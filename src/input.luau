@@ -23,8 +23,6 @@ local function wait_for(seconds, f)
 	return f()
 end
 
-------------------------------------------------------------------------------------------------------------------- what he sees
-
 -- All gui things at a point, the topmost first. Points here count from the corner of the glass, as the mouse does; Roblox's own
 -- `AbsolutePosition` begins under the top bar.
 local function inset() return (game:GetService("GuiService"):GetGuiInset()) end
@@ -90,8 +88,6 @@ function INPUT.frames()
 		return `{#all} frames of the {if ME then "player" else "server"} in {string.format("%.1f", os.clock() - began)} s: middle {at(0.5)}, 99 of 100 within {at(0.99)}, slowest {at(1)}`
 	end
 end
-
-------------------------------------------------------------------------------------------------------------------- what he means
 
 local function plain(s) return string.lower(string.match((string.gsub(s, "%s+", " ")), "^ ?(.-) ?$")) end
 
@@ -183,8 +179,6 @@ local function by_path(text)
 	return nil, if not x:IsA("ProximityPrompt") then `{named(x)} is a {x.ClassName}: nothing to click`
 		else `{named(x)} takes a key: --@ key {x.KeyboardKeyCode.Name} {x.HoldDuration + 0.2}s, within {x.MaxActivationDistance} studs of it`
 end
-
-------------------------------------------------------------------------------------------------------------------- what he does
 
 local function send(what, ...)
 	INPUT.hand = INPUT.hand or UIS:CreateVirtualInput()
