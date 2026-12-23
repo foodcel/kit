@@ -16,6 +16,7 @@ use std::time::{Duration, SystemTime};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Storage::FileSystem::*;
 use windows_sys::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoInitializeEx};
+use windows_sys::Win32::System::Registry::*;
 use windows_sys::Win32::System::SystemInformation::*;
 use windows_sys::Win32::System::Threading::*;
 use windows_sys::Win32::System::{JobObjects::*, ProcessStatus::*, StationsAndDesktops::*};
@@ -508,6 +509,23 @@ impl Drop for Com {
     fn drop(&mut self) {
         unsafe { self.call(2, [0; 4]) };
     }
+}
+
+/// Does `work`, and puts one text of this Windows user's registry back as it was before.
+pub fn keeps<T>(key: &str, name: &str, work: impl FnOnce() -> T) -> T {
+    let (key, name, user) = (wide(key.as_ref()), wide(name.as_ref()), HKEY_CURRENT_USER);
+    let (key, name, mut was) = (key.as_ptr(), name.as_ptr(), [0u16; 64]);
+    let (to, mut size) = (was.as_mut_ptr().cast(), size_of_val(&was) as u32);
+    let had = unsafe { RegGetValueW(user, key, name, RRF_RT_REG_SZ, null_mut(), to, &mut size) };
+    let done = work();
+    match had {
+        ERROR_SUCCESS => unsafe {
+            RegSetKeyValueW(user, key, name, REG_SZ, was.as_ptr().cast(), size)
+        },
+        ERROR_FILE_NOT_FOUND => unsafe { RegDeleteKeyValueW(user, key, name) },
+        other => other,
+    };
+    done
 }
 
 /// Switches a program's sound off in Windows' own mixer. Windows keeps that for its path: every later Studio from our folder, a player's

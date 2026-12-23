@@ -1,6 +1,6 @@
 """The real kit with real Studios: a list of calls one after the other, the time of each as an agent sees it.
     python -I -X utf8 lab/lost/real.py <kit.exe> <home> [first|window|players|light]      `first`: only the first so many calls; `window`: a phone (4 GB); `players`: two of them (10.5 GB); `light`: a lamp above a floor, no window"""
-import json, os, re, subprocess, sys, time
+import json, os, re, subprocess, sys, time, winreg
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from turn import turn
@@ -48,14 +48,19 @@ return v.X, v.Y, game:GetService("UserInputService").TouchEnabled
     ] if WHAT == 'window' else [('a lamp above a floor', ['a.rbxl', LAMP])] if WHAT == 'light' else [('two players', ['a.rbxl', text('const SCENE') + text('fn two_players')])]
 (WORK / 'bad.rbxl').write_bytes((WORK / 'a.rbxl').read_bytes()[:20000])
 now = lambda: json.loads((HOME / 'now.json').read_bytes())
-last = ''
+def held():
+    "how the owner's Studio will hold a simulated phone at its next start (F312)"
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r'Software\Roblox\RobloxStudio') as k:
+        try: return winreg.QueryValueEx(k, 'rbxEmulationDeviceOrientationMode')[0]
+        except FileNotFoundError: return None
+last, his = '', held()
 with turn(gb={'window': 4, 'players': 10.5}.get(WHAT, 2), minutes=6, who='hub', core=True):
     try:
         for name, args in CALLS[:FIRST]:
             t = time.time()
             r = subprocess.run([str(EXE), 'do', *[a.replace('{last}', last) for a in args]], cwd=WORK, env={**os.environ, 'KIT_HOME': str(HOME)}, stdin=subprocess.DEVNULL, capture_output=True, creationflags=0x08004000)
             out = r.stdout.decode('utf8', 'replace').strip(); last = (re.findall(r'^(j\d+) ', out, re.M) or [last])[-1]
-            print(f'{time.time() - t:6.2f} s  {name}\n    ' + out.replace('\n', '\n    ') + r.stderr.decode('utf8', 'replace'), flush=True)
+            print(f'{time.time() - t:6.2f} s  {name}\n    ' + out.replace('\n', '\n    ') + r.stderr.decode('utf8', 'replace') + ('' if held() == his else f'\n!!! his phone is held {held()} now, not {his}'), flush=True)
     finally:
         (HOME / 'pause').write_text(''); end = time.time() + 60
         while time.time() < end and now()['studios']: time.sleep(0.2)

@@ -69,7 +69,7 @@ fn silent(studio: &mut Studio) -> Result<(), String> {
     Err("the Studio with a window can not be switched silent".into())
 }
 
-/// Only for this Studio, and gone with it. Studio draws a phone in its real inches on this PC's screen and rounds, 844 x 390 became 843 x 388.
+/// Gone with this Studio. Studio draws a phone in its real inches on this PC's screen and rounds, 844 x 390 became 843 x 388.
 /// Only at the density of the screen itself a point stays a point, in the game and in the picture (F263).
 fn phone(studio: &Studio, w: u32, h: u32) -> Result<(), String> {
     // Without a device the game sees no touch
@@ -85,7 +85,9 @@ s:SetResolutionAsync(math.max(W, H), math.min(W, H)) -- as it lies on its side, 
 local began, v = os.clock(), nil
 while os.clock() - began < 10 do task.wait() v = workspace.CurrentCamera.ViewportSize if v == Vector2.new(W, H) then return 42 end end
 return `the screen is {v}`"#;
-    edit(studio, &format!("local W, H = {w}, {h}{SET}"))
+    // How it is held Studio writes down at once, for all Studios of this user, and reads only at its start (F312)
+    let (key, held) = (r"Software\Roblox\RobloxStudio", "rbxEmulationDeviceOrientationMode");
+    win::keeps(key, held, || edit(studio, &format!("local W, H = {w}, {h}{SET}")))
         .map_err(|e| format!("Studio's device simulator does not give a screen of {w}x{h}: {e}"))
 }
 
