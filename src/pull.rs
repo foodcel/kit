@@ -49,9 +49,16 @@ pub fn build(home: &Home, project: &Path, out: &Path) -> Result<Vec<String>, Str
     Ok(used.notes)
 }
 
+/// A project is a folder with its `default.project.json`, or a project file of another name.
+pub fn file_of(project: &Path) -> Option<PathBuf> {
+    let named = project.to_string_lossy().ends_with(".project.json") && project.is_file();
+    let default = || project.is_dir().then(|| project.join("default.project.json"));
+    named.then(|| project.into()).or_else(default)
+}
+
 /// When the youngest file of a project changed. One that was taken away shows nothing.
 pub fn newest(project: &Path) -> Result<SystemTime, String> {
-    Ok(Used::by(&full(project)?)?.key(&project.join("default.project.json"))?.1)
+    Ok(Used::by(&full(project)?)?.key(&file_of(project).unwrap_or_default())?.1)
 }
 
 /// Keeps the last place of each of the last five projects. If that fails, the next build only takes longer.
@@ -243,8 +250,10 @@ struct Used {
 
 impl Used {
     fn by(project: &Path) -> Result<Used, String> {
-        let mut used = Used { root: project.to_owned(), ..Used::default() };
-        used.add(&project.join("default.project.json"))?;
+        let file = file_of(project).ok_or("this is no project")?;
+        let root = file.parent().unwrap_or(project).to_owned();
+        let mut used = Used { root, ..Used::default() };
+        used.add(&file)?;
         while let Some(path) = used.paths.iter().find(|p| !p.starts_with(&used.root)) {
             let path = path.display().to_string();
             if !used.root.pop() {

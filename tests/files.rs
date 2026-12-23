@@ -210,12 +210,15 @@ impl Project {
 
     /// A whole job through `kit do` and a hub. None here needs a Studio.
     fn job(&self, text: &str) -> String {
+        self.job_of("small", text)
+    }
+    fn job_of(&self, what: &str, text: &str) -> String {
         let exe = self.at("kit.exe");
         if !exe.exists() {
             fs::copy(env!("CARGO_BIN_EXE_kit"), &exe).unwrap(); // Windows takes no link away while the program runs
         }
         let mut run = Command::new(exe);
-        run.args(["do", "small", text]).current_dir(&self.0).env("KIT_HOME", self.at("home"));
+        run.args(["do", what, text]).current_dir(&self.0).env("KIT_HOME", self.at("home"));
         String::from_utf8(run.output().unwrap().stdout).unwrap()
     }
 
@@ -405,7 +408,7 @@ fn a_job_keeps_all_it_says_and_no_more() {
     has(&project.job("--@ publish 123\n--@ pull two.rbxl dry"), &["FAIL", "no file for these"]);
 
     // The second one would write over the first, and nobody would know.
-    let two = "--@ job a\n--@ shot to=a.png\n--@ job b\n--@ shot to=A.png";
+    let two = "--@ job a\n--@ shot to=a.png\n--@ job b\n--@ shot to=./A.png";
     has(&project.job(two), &["BAD", "line 4: two pictures"]);
 
     {
@@ -420,6 +423,14 @@ fn a_job_keeps_all_it_says_and_no_more() {
     has(&project.job("--@ pull one.rbxl\n--@ pull three.rbxl dry"), &["OK"]);
     assert_eq!(project.read("src/shared/A.luau"), "return 'one'\n");
     assert!(!project.path("src/shared/Empty").exists());
+
+    // A project file of another name is a project, too
+    project.edited(|d| write(d, "ReplicatedStorage.A", "return 'four'\n"));
+    let other = "small/other.project.json";
+    fs::rename(project.path("default.project.json"), project.at(other)).unwrap();
+    has(&project.job_of(other, "--@ save other.rbxl"), &["OK"]);
+    has(&project.job_of(other, "--@ pull place.rbxl"), &["OK"]);
+    assert_eq!(project.read("src/shared/A.luau"), "return 'four'\n");
 }
 
 /// Somebody worked in the project after the place was made: that stays, and is named.

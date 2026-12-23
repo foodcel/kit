@@ -206,7 +206,7 @@ fn lay(home: &Home, from: &Path, to: &Path) -> Result<Vec<String>, String> {
         let done = fs::write(to, include_bytes!("blank.rbxl"));
         return done.map(|()| vec![]).map_err(at(to));
     }
-    if from.is_dir() {
+    if pull::file_of(from).is_some() {
         return pull::build(home, from, to);
     }
     home.copy(from, to).map(|()| vec![])
@@ -227,7 +227,9 @@ fn split(args: &[String]) -> Result<(Vec<String>, String), String> {
     let is_place = |a: &str| {
         let text = a.contains('\n') || a.trim_start().starts_with("--"); // `--@ save out.rbxl` ends like a place, too
         let ends = ["rbxl", "rbxlx", "rbx"].contains(&&*ending(a.as_ref()));
-        a == "blank" || number(a).is_some() || !text && (ends || Path::new(a).is_dir())
+        a == "blank"
+            || number(a).is_some()
+            || !text && (ends || pull::file_of(a.as_ref()).is_some())
     };
     let (mut places, mut texts) = (Vec::new(), Vec::new());
     for a in args {
@@ -348,7 +350,7 @@ fn plan(home: &Home, call: Call, job: &Job) -> Result<Plan, String> {
         let blank = call.what == "blank";
         let place = if blank { "blank".into() } else { call.cwd.join(&call.what) };
         call.copy = "place.rbxl".into();
-        if !blank && !place.is_dir() {
+        if !blank && pull::file_of(&place).is_none() {
             File::open(&place).map_err(at(&place))?;
             call.copy = format!("place.{}", ending(&place));
             own = Some((place.clone(), call.copy.clone().into()));
@@ -413,7 +415,7 @@ fn has_changed(chain: &[(Folder, Call)], copy: &Path, own: Option<&(PathBuf, Pat
     let pulled = |(job, _): &(Folder, Call)| win::changed(&job.path("answer.json")).ok();
     let ours = chain.iter().filter(|(_, c)| c.text.contains("--@ pull")).find_map(pulled);
     let since = |at| since(at) && ours.is_none_or(|ours| at > ours + Duration::from_secs(1));
-    project.is_dir() && pull::newest(&project).is_ok_and(since)
+    pull::file_of(&project).is_some() && pull::newest(&project).is_ok_and(since)
 }
 
 /// `Town.rbxl`, `town.rbxl` and a way through another folder are one file (F159).

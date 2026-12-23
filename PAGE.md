@@ -13,11 +13,11 @@ local way = game.Players.LocalPlayer.Character:GetPivot().Position - R[1]
 return way.Magnitude
 EOF
 
-<what>: a place file, a project folder (built first), `blank`, or j812 to go on with that job. Several, like maps/*.rbxl: every job in each.
+<what>: a place file, a project (its folder or a *.project.json, built first), `blank`, or j812 to go on with that job. Several, like maps/*.rbxl: every job in each.
 Jobs come from standard input, a file, or the call: kit do Town.rbxl '--@ tree'. In PowerShell use a file.
 **Put all you want to know into one call, each question as a job of its own:** they run side by side, each in a fresh copy.
 
---@ lines cut a job into parts. They run in order; the first error ends this job, not the others. Luau stands behind or under edit, server, client and cloud only. It runs at once: what comes later (a map loads, a gui appears) needs `until`. `return` and `print` go into the answer, the prints of the game's own scripts into a file it names. A failed `assert` fails the job, a returned false does not. R[1] is what this job's first part returned (a click or a shot is a part, too); locals do not cross parts.
+--@ lines cut a job into parts. They run in order; the first error ends this job, not the others. Luau stands behind or under edit, server, client and cloud only. It runs at once: what comes later (a map loads, a gui appears) needs `until`. `return` and `print` go into the answer, the prints of the game's own scripts into a file it names. A failed `assert` fails the job, and so does a returned { ok = false }; a returned false does not. R[1] is what this job's first part returned (a click or a shot is a part, too); locals do not cross parts.
 
 --@ job title
 --@ tree  begin with it: what is in the place, in a second: names, classes, values, texts, and all scripts as files

@@ -160,6 +160,7 @@ local function run(p)
 		local v
 		good, text = xpcall(function()
 			v = table.pack(KIT.F[p.n]())
+			if type(v[1]) == "table" and rawget(v[1], "ok") == false then error(v[1], 0) end -- so many checks end like this
 			return whole(v)
 		end, function(e)
 			left = 20000

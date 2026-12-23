@@ -125,7 +125,7 @@ A slip in the Luau itself is found by Studio, in the first trip of step 9: also 
 | Step | Lowest time (measured on real Studios) | How kit gets there |
 |---|---|---|
 | start a Studio | 2.0 to 3.3 s, 4 core-s | rarely: one takes a hundred places |
-| open a small place | 0.6 to 1.1 s; 6.5 s while Roblox refuses the assistant service (F278) | behind the last answer: the place used last lies ready as a fresh copy, if its stamp still fits; never while a job waits. Has a job only read a place (`tree`, `diff`), that one: in an idle Studio, else a new one starts for it when 6 GB stay free |
+| open a small place | 0.6 to 1.1 s; 6.5 s while Roblox refuses the assistant service (F278) | behind the last answer: the place used last lies ready as a fresh copy, if its stamp still fits; never while a job waits. Has a job only read a place (`tree`, `diff`), that one, in an idle Studio or a new one, as long as 6 GB stay free |
 | open a 19 MB map | 1.1 to 2.7 s | the same |
 | edit and read | 0.02 to 0.05 s | one trip for all parts |
 | start a game, first value | 2.2 s through the log (3.0 through the link, 3.9 when Studio says "started") | parts lie in the place before the game starts |
