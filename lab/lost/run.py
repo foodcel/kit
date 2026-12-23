@@ -84,19 +84,18 @@ class Studio(Job):
         except OSError: pass
     def part(s,n,world,code,limit):
         "R1, R2: asks until the part has its result, however often that takes. Gives (went well, value)"
-        q={'datamodel_type':world,'timeout':900,'code':ONCE%(WORLD[world],n,n,code,DIRTY if world=='Edit' else '',SLICE)}; t=time.time(); there=False; away=0
+        q={'datamodel_type':world,'timeout':900,'code':ONCE%(WORLD[world],n,n,code,DIRTY if world=='Edit' else '',SLICE)}; t=good=time.time(); there=False
         while True:
-            r=s.ask('execute_luau',q,SLICE+3,s.id); late=time.time()-t>limit
-            if r=='early' or r and 'is not connected' in r:
-                if time.time()-(t if not there else away)>15: raise Gone(f'part {n}: {r[:60]}')
-                if r!='early': s.find()
-                time.sleep(.02); continue
-            if not there: there=True; t=time.time()
-            away=time.time()
+            r=s.ask('execute_luau',q,SLICE+3,s.id); ours=r=='still' or r and r[0]=='{'; now=time.time()
+            if ours: there,t,good=True,t if there else now-(SLICE if r=='still' else 0),now
             if r and r[0]=='{': d=json.loads(r); return d['1'],d.get('2')
-            if late and r=='still': return False,f'still running after {limit} s'
-            if late and r is None: raise Gone(f'part {n} gave no sign for {limit} s: Luau that never waits?')
-            if r not in (None,'still'): raise Gone(f'part {n}: {r[:200]}')
+            if there and now-t>limit:
+                if ours: return False,f'still running after {limit} s'
+                if r is None: raise Gone(f'part {n} gave no sign for {limit} s: Luau that never waits?')
+            # any other text: the game or the place is not there yet, or the link has lost it for a moment. We read no words in it (F39), we ask again
+            if not ours and now-good>(limit+15 if r is None else 15): raise Gone(f'part {n}'+(f': {r[:120]}' if r else f' gave no sign for {limit} s: Luau that never waits?'))
+            if not ours and r!='early': s.find()
+            if r!='still': time.sleep(.02)
     def saved(s):
         "R8: takes the file away first, so what lies there afterwards is what Studio wrote just now"
         with contextlib.suppress(FileNotFoundError): os.remove(s.file)

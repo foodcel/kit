@@ -65,9 +65,10 @@ def helper(run):
     import psutil
     return next((c.pid for c in psutil.Process(run.pid).children() if c.name()=='StudioMCP.exe'),0)
 def judge():
-    bad=[]; said=Counter(); files=sorted({J['place'] for J in jobs}); has=json.loads(lune('list',*files)); runs=Counter()
+    bad=[]; said=Counter(); files=sorted({J['place'] for J in jobs}); has=json.loads(lune('list',*files)); runs=Counter(); packs=0
     for f in glob.glob(raw.LOGS+r'\*Studio*.log'):
-        if os.path.getctime(f)>T0-5: runs.update(m.groups() for m in re.finditer(r'KITRUN (\S+) (\d+) (\d+)',open(f,encoding='utf8',errors='replace').read()))
+        if os.path.getctime(f)>T0-5: text=open(f,encoding='utf8',errors='replace').read(); runs.update(m.groups() for m in re.finditer(r'KITRUN (\S+) (\d+) (\d+)',text)); packs+='TexturePack' in text and 'KITRUN' in text
+    if packs: bad.append(f'TEXTUREPACK lines in {packs} of our logs: an upload may have gone out')
     for (uid,n,tok),c in runs.items():
         if c>1: bad.append(f'{uid} part {n} ran {c} times in one copy')
     for J in jobs:
@@ -97,7 +98,7 @@ with turn(gb=1.3*STUDIOS,minutes=min(15,SEC/60+3),who='lost hurt'):
     while any(t.is_alive() for t in X):
         time.sleep(.1)
         if run.poll() is not None: say('the runner ended by itself, code',run.returncode); did['runner ended by itself']+=1; run=runner()
-        if time.time()>lim: over=True; say('time is up, some jobs have no answer')
+        if time.time()>lim and not over: over=True; say('time is up, some jobs have no answer')
         if time.time()<nxt or time.time()-T0>SEC: continue
         nxt=time.time()+R.uniform(.4,1.6)*GAP; what=R.choices(('studio','runner','helper','helper hangs'),(45,25,22,8))[0]
         try: hp=helper(run)
