@@ -50,8 +50,8 @@ const FILES: [(&str, &str); 17] = [
     ("src/shared/Kit/default.project.json", KIT),
     ("src/shared/Kit/code/K.luau", "return 'k'\n"),
     ("src/shared/Kit/code/hidden.txt", "ignored"),
-    ("src/shared/Zed/note.txt", "what a project in a project ignores, its neighbours keep"),
     ("../outside/Main.server.luau", "print('main')\n"),
+    ("../outside/note.txt", "what a project in a project ignores, its neighbours keep"),
 ];
 const BANG: &str = r#"{"ClassName": "Sound", "Properties": {"Volume": 0.7}}"#;
 const KIT: &str = r#"{"name": "Kit", "globIgnorePaths": ["**/*.txt"], "tree": {"$path": "code"}}"#;
@@ -212,7 +212,12 @@ impl Project {
     fn job(&self, text: &str) -> String {
         let exe = self.at("kit.exe");
         if !exe.exists() {
-            fs::copy(env!("CARGO_BIN_EXE_kit"), &exe).unwrap();
+            // Linux runs no file that is open to write, and a child of another test may hold a fresh copy open. Windows
+            // takes no link away while the program runs.
+            let kit = env!("CARGO_BIN_EXE_kit");
+            let done =
+                if cfg!(unix) { fs::hard_link(kit, &exe) } else { fs::copy(kit, &exe).map(drop) };
+            done.unwrap();
         }
         let mut run = Command::new(exe);
         run.args(["do", "small", text]).current_dir(&self.0).env("KIT_HOME", self.at("home"));
@@ -370,6 +375,8 @@ fn check(name: &str, hand: Hand, files: Names, folders: Names, left: Names) {
         let mut told = files.iter().chain(folders);
         let told = told.any(|f| f.split(' ').next_back() == Some(path));
         assert_eq!(before.get(path) != after.get(path), told, "{name}: {path}");
+        let ends = [&before, &after].map(|all| Some(all.get(path)?.contains(&b'\r')));
+        assert!(ends[0] == ends[1] || ends.contains(&None), "{name}: {path} has other line ends");
     }
     let copies = project.0.join("job/pull/a/small/src/shared");
     let copied = ["keep.spec.luau", "big", "Tools/a.spec.luau", "big/deep", "Kit/code/hidden.txt"];
@@ -470,9 +477,10 @@ fn a_build_is_not_done_twice() {
     let real = env::home_dir().unwrap().join(ROJO);
     let [rojo, ran, late, out] = [ROJO, "ran", "late", "out.rbxl"].map(|n| project.at(n));
     let file = project.path("src/shared/A.luau");
-    // While `late` is there, somebody saves it over A right after Rojo has read A.
-    let [r, n, l, f] = [&real, &ran, &late, &file].map(|p| p.display());
-    let script = format!("#!/bin/sh\n{r} \"$@\"\necho >{n}\n[ ! -e {l} ] || mv {l} {f}\n");
+    // While `late` is there, somebody makes a new file of it just before Rojo looks.
+    let guest = project.path("src/shared/Guest.luau");
+    let [r, n, l, g] = [&real, &ran, &late, &guest].map(|p| p.display());
+    let script = format!("#!/bin/sh\n[ ! -e {l} ] || mv {l} {g}\necho >{n}\n{r} \"$@\"\n");
     fs::create_dir_all(rojo.parent().unwrap()).unwrap();
     fs::write(&rojo, script).unwrap();
     fs::set_permissions(&rojo, fs::Permissions::from_mode(0o755)).unwrap();
@@ -500,9 +508,12 @@ fn a_build_is_not_done_twice() {
     fs::create_dir(project.path("src/shared/Empty2")).unwrap();
     assert!(build(&new) && !build(&new));
 
+    // The place with the guest is not kept as the one of the project without him.
     project.write("src/shared/A.luau", "early");
-    fs::write(&late, "later").unwrap();
-    assert!(build("early") && build("later") && !build("later"));
+    fs::write(&late, "return 'guest'").unwrap();
+    assert!(build("early"));
+    fs::remove_file(&guest).unwrap();
+    assert!(build("early") && !build("early"));
     let kept = fs::read_dir(project.at("home/built")).unwrap().count();
     assert_eq!(kept, 1);
 }
