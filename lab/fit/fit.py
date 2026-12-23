@@ -23,7 +23,8 @@ class Link2(Link):
         with s.lock: Link.send(s,o)
 class Job2(Job):
     last=None
-    def start(s,args,name,exe=None): s.last=Job.start(s,args,name,exe); return s.last
+    def start(s,args,name,exe=None):          # runs under the start lock, so the one new log is ours
+        had=set(glob.glob(raw.LOGS+r'\*Studio*.log')); s.last=Job.start(s,args,name,exe); s.log=[f for f in glob.glob(raw.LOGS+r'\*Studio*.log') if f not in had]; return s.last
 def secs(h,f=K.GetProcessTimes):
     a=[FT() for _ in range(4)]; f(w.HANDLE(h),*[ctypes.byref(x) for x in a]); return sum((x.h<<32|x.l)/1e7 for x in a[2:])
 def pc():
@@ -48,7 +49,7 @@ class Studio:
         "a new empty Studio; only ever the one we started (Job.empty)"
         F=s.F
         with F.starting:
-            had=set(glob.glob(raw.LOGS+r'\*Studio*.log')); t=time.time(); F.J.x=flags.exe(s.cfg['flags']) if 'flags' in s.cfg else F.x
+            t=time.time(); F.J.x=flags.exe(s.cfg['flags']) if 'flags' in s.cfg else F.x
             for a in range(4):
                 was=F.J.last
                 try: s.id=F.J.empty(F.L,s.name); break
@@ -56,7 +57,7 @@ class Studio:
                     if F.J.last is not was: K.TerminateProcess(F.J.last.p,1); K.WaitForSingleObject(F.J.last.p,5000)      # started, but not sure which number is its own
                     say(f'Studio {s.k}: {e}'); time.sleep(1)
             else: raise SystemExit('no Studio')
-            s.pi=F.J.last; s.places=0; s.gbs=s.wsgbs=0.; s.start=time.time()-t; s.logs+=[f for f in glob.glob(raw.LOGS+r'\*Studio*.log') if f not in had]
+            s.pi=F.J.last; s.places=0; s.gbs=s.wsgbs=0.; s.start=time.time()-t; s.logs+=F.J.log
         K.SetPriorityClass(s.pi.p,0x20 if s.cfg.get('prio')=='normal' else 0x4000)
         if n:=int(s.cfg.get('cpus',0)): c=os.cpu_count(); K.SetProcessAffinityMask(s.pi.p,ctypes.c_size_t(sum(1<<(s.k*n+i)%c for i in range(n))))
         return s.start
@@ -109,7 +110,10 @@ class Fleet:
     "Studios in one job object behind one link; `with Fleet(gb) as F: F.grow(4); F.run(60)`"
     def __init__(s,gb,minutes): s.J=Job2(int(gb*1024*1.5)+2500,minutes=minutes); s.x=s.J.x; s.L=Link2(s.x); s.S=[]; s.starting=threading.RLock(); s.on=True; s.low=0; s.stop=False; threading.Thread(target=s.watch,daemon=True).start()
     def __enter__(s): return s
-    def __exit__(s,*a): s.on=False; s.J.end(); s.L.end(); [os.remove(f) for f in glob.glob(raw.OUT+f'fit{os.getpid()}_*.rbxl*')]
+    def __exit__(s,*a): 
+        s.on=False; s.J.end(); [K.WaitForSingleObject(x.pi.p,5000) for x in s.S]; s.L.end()
+        for f in glob.glob(raw.OUT+f'fit{os.getpid()}_*.rbxl*'):
+            with contextlib.suppress(OSError): os.remove(f)
     def grow(s,n,cfgs=({},)):
         while len(s.S)<n: s.S.append(Studio(s,len(s.S),cfgs[len(s.S)%len(cfgs)]))
         say(f'{n} Studios; warm after',[round(x.start,1) for x in s.S],'s; empty',[round(x.mem()[0],2) for x in s.S],'GB; free (memory, promised)',[round(x,1) for x in room()])
@@ -120,7 +124,7 @@ class Fleet:
             for x,(p,ws) in zip([x for x in s.S if x.pi],m): x.gbs+=p*d; x.wsgbs+=ws*d
             f=room(); s.frees.append(f); s.sum.append((sum(a for a,_ in m),sum(b for _,b in m)))
             if f[0]<s.low and not s.stop: s.stop=True; say(f'free memory {f[0]:.1f} GB is under {s.low}: this step ends')
-            if n%5==0: threading.Thread(target=s.ping,daemon=True).start()
+            if n%20==0: threading.Thread(target=s.ping,daemon=True).start()
     def ping(s): t=time.time(); s.L.call('list_roblox_studios',{},20); s.pings.append(time.time()-t)
     def run(s,sec,seed=1,kinds=None,low=2.5,look=False):
         "all Studios work off the same line of jobs for `sec` seconds; gives the finished ones"

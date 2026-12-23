@@ -9,6 +9,7 @@ SETS={
  'noup':{'FFlagTexturePackUploadUnpublished':'False'},
  'tear':{'DFIntMiddleTeardownTimeoutSeconds':'1'},
  'throttle':{'FFlagStudioNoRenderThrottleWhileMcpActive':'False','FFlagStudioKeepDisplayAwakeWhileMcpActive':'False','DFIntStudioMcpRenderThrottleExemptionSeconds':'0','DFIntStudioMcpPlaytestRenderThrottleExemptionSeconds':'0','DFIntStudioMcpToolCallRenderThrottleExemptionSeconds':'0'},
+ 'sleep0':{'FIntStudioStartPlayerSleepTimeMs':'0'},
  'thr2':{'FIntTaskSchedulerAutoThreadLimit':'2','FIntTaskSchedulerThreadMin':'2'},
  'thr4':{'FIntTaskSchedulerAutoThreadLimit':'4'},
 }
