@@ -1,8 +1,7 @@
 //! One Studio without a window. It is started once, signs in, and then takes a fresh copy of one place after the other (F222, F234).
 //! The hub starts, opens, closes and ends it; `play.rs` plays a job in the open place; `shot.rs` asks it through `tool`.
 //!
-//! The one idea: Studio's own log says what has happened, 0.35 s before the link does, and it names things nobody else can know.
-//! So a number on the link is ours when OUR log names the file we asked that number for.
+//! The one idea: Studio's own log says what has happened, 0.35 s before the link does, and it says things the link does not.
 
 use crate::folder::{Home, alike};
 use crate::link::{self, Link, Trip};
@@ -246,7 +245,6 @@ impl Studio {
         Ok(clean)
     }
 
-    /// Ends the game, if there is one.
     pub fn stop(&mut self) -> Result<(), String> {
         if self.plays() {
             self.ends("start_stop_play", json!({"is_start": false}), Line::Stopped)?;
@@ -320,8 +318,8 @@ impl Studio {
         Ok(())
     }
 
-    /// Waits for an answer. A game may compute for a minute and say nothing: that burns a core. A Studio that is silent for 20 s and burns
-    /// next to nothing (idle 0.12 of a core, F64) has hung: nobody waits longer for it.
+    /// A game may compute for a minute and say nothing: that burns a core. A Studio that is silent for 20 s and burns next to nothing (idle
+    /// 0.12 of a core, F64) has hung: nobody waits longer for it.
     fn patient(&self, mut trip: Trip, limit: Duration) -> Result<Value, String> {
         let end = Instant::now() + limit;
         loop {
@@ -409,7 +407,7 @@ impl Studio {
         self.place.as_ref().map(|p| p.file.as_path())
     }
 
-    /// The size of the open place: a big one takes longer in everything.
+    /// A big place takes longer in everything.
     pub fn mb(&self) -> u64 {
         self.file().and_then(|f| f.metadata().ok()).map_or(0, |m| m.len() >> 20)
     }
@@ -569,7 +567,6 @@ fn signs_in(studios: &[(u32, SystemTime)], logs: &[(SystemTime, String)]) -> boo
     })
 }
 
-/// Waits until no Studio of this PC signs in.
 pub fn all_signed_in(limit: Duration) -> Result<(), String> {
     let end = Instant::now() + limit;
     let studios = || -> Vec<(u32, SystemTime)> {

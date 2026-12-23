@@ -34,7 +34,6 @@ const ENDED: &str = "Studio's link helper has ended";
 pub const SILENT: &str = "Studio gave no answer";
 
 impl Trip {
-    /// Has it been answered?
     pub fn is_there(&mut self) -> Result<bool, String> {
         if self.answer.is_none() {
             self.answer = match self.way.try_recv() {
@@ -60,7 +59,6 @@ impl Trip {
     }
 }
 
-/// All the text of an answer.
 pub fn text(answer: &Value) -> String {
     let parts = answer["content"].as_array().into_iter().flatten();
     parts.filter_map(|p| p["text"].as_str()).collect()
@@ -114,7 +112,6 @@ impl Link {
         Link { input, waiting, next: AtomicU64::new(1), helper }
     }
 
-    /// One of the link's tools.
     pub fn send(&self, tool: &str, arguments: Value) -> Result<Trip, String> {
         self.ask("tools/call", json!({"name": tool, "arguments": arguments}))
     }

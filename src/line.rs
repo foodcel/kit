@@ -6,7 +6,6 @@
 use serde_json::Value;
 use std::collections::HashMap;
 
-/// A job in the line.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Wait {
     pub n: u32,
@@ -19,7 +18,7 @@ pub struct Wait {
     pub place: String,
 }
 
-/// One Studio, as the line sees it.
+/// One Studio.
 #[derive(Debug, Clone, Default)]
 pub struct Desk {
     /// The job whose game it holds: then it takes nobody but the one that goes on with it.

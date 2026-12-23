@@ -32,7 +32,6 @@ pub enum End {
 
 /// Why a job ends before its last part.
 enum Stop {
-    /// The job is over with this verdict and reason.
     Over(Verdict, String),
     Dead(String),
 }
@@ -172,7 +171,7 @@ impl<'a> Play<'a> {
                 matches!(p.kind, Kind::Save { .. } | Kind::Publish { .. } | Kind::Diff { .. })
             });
 
-        // 1. the place, in as few trips as its pictures allow. The first one looks at the spelling of everything
+        // The place, in as few trips as its pictures allow. The first one looks at the spelling of everything
         let mut trip = Edit { check: spelling(parts), ..Edit::default() };
         for n in before {
             if self.part(n).kind == Kind::Edit {
@@ -193,7 +192,6 @@ impl<'a> Play<'a> {
         }
         self.edit(&mut trip)?;
         self.plant_in_game(&scripts)?; // it holds some only when the game runs already
-        // 2. the game
         if plays {
             self.game(&in_game, on)?;
         }
@@ -204,8 +202,6 @@ impl<'a> Play<'a> {
         }
         Ok(())
     }
-
-    // ------------------------------------------------------------------------------------------------ the trips into Edit
 
     /// Sends what has gathered, if there is something. Afterwards the trip is empty.
     fn edit(&mut self, trip: &mut Edit) -> Result<(), Stop> {
@@ -271,8 +267,6 @@ impl<'a> Play<'a> {
         self.saved = Some(to);
         Ok(())
     }
-
-    // ------------------------------------------------------------------------------------------------ the game
 
     /// The two scripts: our half, then each part on the line it has in the agent's text, then the start.
     fn scripts(&self, in_game: &[usize]) -> Result<Vec<[String; 3]>, Stop> {
@@ -530,8 +524,6 @@ impl<'a> Play<'a> {
         said.map(|said| (said, vec![file]))
     }
 
-    // ------------------------------------------------------------------------------------------------ what comes back
-
     /// What `run` in play.luau says of a part: its text, or `prints NUL error NUL where`.
     fn ended(&mut self, n: usize, good: bool, text: &str, began: Instant) -> Result<(), Stop> {
         let part = self.part(n);
@@ -576,7 +568,6 @@ impl<'a> Play<'a> {
         self.note(n, prints, Some(error), files, began)
     }
 
-    /// Its line as the agent wrote it.
     fn what(&self, n: usize) -> String {
         let line = self.text.get(self.part(n).line.wrapping_sub(1)).map_or("", |l| l);
         line.trim_start_matches(['-', '@', ' ']).trim().into()

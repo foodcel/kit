@@ -40,13 +40,11 @@ pub enum Line {
 }
 
 impl Log {
-    /// From its start.
     pub fn follow(path: &Path) -> Result<Log, String> {
         let file = File::open(path).map_err(|e| format!("Studio's log can not be read: {e}"))?;
         Ok(Log { file, rest: vec![], said: false })
     }
 
-    /// What has been said since the last look.
     pub fn more(&mut self) -> Vec<Line> {
         let _ = self.file.read_to_end(&mut self.rest); // what a failed read misses comes with the next one
         let whole = self.rest.iter().rposition(|b| *b == b'\n').map_or(0, |end| end + 1);
