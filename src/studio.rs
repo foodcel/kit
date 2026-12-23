@@ -6,7 +6,7 @@
 
 use crate::folder::{Home, alike};
 use crate::link::{self, Link, Trip};
-use crate::log::{Line, Log};
+use crate::log::{Line, Log, SIGNED_IN};
 use crate::win::{self, Lock, Program};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -66,6 +66,7 @@ pub struct Studio {
     pub hangs: bool,
 }
 
+#[derive(Default)]
 struct Place {
     /// Its own number on the link while it is open.
     id: String,
@@ -86,7 +87,7 @@ pub enum Heard {
     Link(Value),
 }
 
-fn secs(n: u64) -> Duration {
+pub fn secs(n: u64) -> Duration {
     Duration::from_secs(n)
 }
 
@@ -193,7 +194,7 @@ impl Studio {
         let file = self.dir.join(name).with_extension(from.extension().unwrap_or("rbxl".as_ref()));
         fs::copy(from, &file).map_err(|e| format!("{} can not be copied: {e}", from.display()))?;
         let ours = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        // What Studio had open before (at the start: our question for its number) takes a moment to go
+        // What Studio had open before takes a moment to go
         let id = self
             .again(secs(15), &["already has a place open"], |s| {
                 let to = json!({"studio_id": s.host, "file_path": file});
@@ -202,10 +203,8 @@ impl Studio {
                     Heard::Log(Line::Opened { file, id }) if file.ends_with(&ours) => Some(Ok(id)),
                     Heard::Link(v) => {
                         let text = link::text(&v);
-                        let id = serde_json::from_str::<Value>(&text)
-                            .ok()
-                            .and_then(|v| Some(v["studio_id"].as_str()?.to_string()));
-                        Some(id.ok_or(text))
+                        let said: Value = serde_json::from_str(&text).unwrap_or_default();
+                        Some(said["studio_id"].as_str().map(String::from).ok_or(text))
                     }
                     Heard::Log(_) => None,
                 };
@@ -213,8 +212,7 @@ impl Studio {
                     .ok_or("the place was not open after 2 minutes")?
             })
             .inspect_err(|_| away(&file))?;
-        self.place =
-            Some(Place { id, file, plays: false, used: false, changed: false, alone: false });
+        self.place = Some(Place { id, file, ..Place::default() });
         // The link learns of the new number a moment later
         self.again(secs(60), &["not connected"], |s| s.luau("Edit", "return 42", secs(60)))
             .map_err(|e| format!("the open place does not answer: {e}"))?;
@@ -244,9 +242,7 @@ impl Studio {
     fn tidy(&mut self) -> Result<bool, String> {
         self.stop()?;
         let clean = self.luau("Edit", TIDY, secs(30))? == "true";
-        if let Some(p) = &mut self.place {
-            p.used = !clean;
-        }
+        self.place.iter_mut().for_each(|p| p.used = !clean);
         Ok(clean)
     }
 
@@ -254,9 +250,7 @@ impl Studio {
     pub fn stop(&mut self) -> Result<(), String> {
         if self.plays() {
             self.ends("start_stop_play", json!({"is_start": false}), Line::Stopped)?;
-            if let Some(p) = &mut self.place {
-                p.plays = false;
-            }
+            self.place.iter_mut().for_each(|p| p.plays = false);
         }
         Ok(())
     }
@@ -291,18 +285,13 @@ impl Studio {
     /// Asks for the game. Its scripts speak in the log long before this trip is answered.
     pub fn start_game(&mut self) -> Result<Trip, String> {
         let trip = self.send("start_stop_play", json!({"is_start": true}))?;
-        if let Some(p) = &mut self.place {
-            p.plays = true;
-        }
+        self.place.iter_mut().for_each(|p| p.plays = true);
         Ok(trip)
     }
 
     /// The open place itself runs, without a player (`RunService:Run()`): nothing puts it back, so it is closed after this job (F81).
     pub fn runs_alone(&mut self) {
-        self.changed();
-        if let Some(p) = &mut self.place {
-            p.alone = true;
-        }
+        self.place.iter_mut().for_each(|p| (p.changed, p.alone) = (true, true));
     }
 
     pub fn is_alone(&self) -> bool {
@@ -311,9 +300,7 @@ impl Studio {
 
     /// The next job can not have this place.
     pub fn changed(&mut self) {
-        if let Some(p) = &mut self.place {
-            p.changed = true;
-        }
+        self.place.iter_mut().for_each(|p| p.changed = true);
     }
 
     /// Back to an empty Studio. Refused while a game still starts, so it is asked again. An error: this Studio is of no use any more.
@@ -324,9 +311,7 @@ impl Studio {
         if self.hangs {
             return Err("Studio hangs".into());
         }
-        let Some(id) = self.place.as_ref().map(|p| p.id.clone()) else {
-            return Ok(());
-        };
+        let Some(id) = self.place.as_ref().map(|p| p.id.clone()) else { return Ok(()) };
         // A game that still runs is not stopped first: Studio takes no stop for a second after the game is up, but it closes at once (F306)
         self.ends("close_place", json!({}), Line::Closed(id))
             .map_err(|e| format!("the place does not close: {e}"))?;
@@ -375,17 +360,13 @@ impl Studio {
     pub fn wait<T>(
         &mut self,
         limit: Duration,
-        trip: Option<&mut Trip>,
+        mut trip: Option<&mut Trip>,
         mut f: impl FnMut(Heard) -> Option<T>,
     ) -> Result<Option<T>, String> {
-        let end = Instant::now() + limit;
-        let mut trip = trip;
-        let mut answered = false;
+        let (end, mut answered) = (Instant::now() + limit, false);
         loop {
             while let Some(line) = self.lines.pop_front() {
-                if line == Line::Upload {
-                    self.uploads += 1;
-                }
+                self.uploads += u32::from(line == Line::Upload);
                 if let Some(t) = f(Heard::Log(line)) {
                     return Ok(Some(t));
                 }
@@ -411,9 +392,7 @@ impl Studio {
 
     /// A job begins: what was said until now belongs to nobody.
     pub fn begin(&mut self) {
-        if let Some(p) = &mut self.place {
-            p.used = true;
-        }
+        self.place.iter_mut().for_each(|p| p.used = true);
         for log in &mut self.logs {
             self.lines.extend(log.more());
             log.cut();
@@ -500,23 +479,15 @@ fn numbers(link: &Link) -> Result<Vec<String>, String> {
     Ok(all.iter().filter(empty).filter_map(|s| Some(s["id"].as_str()?.to_string())).collect())
 }
 
-fn logs() -> PathBuf {
-    local().join("Roblox").join("logs")
-}
-
 pub fn local() -> PathBuf {
     std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_default()
 }
 
 /// Studio's logs that were born after `since`.
 pub fn logs_since(since: SystemTime) -> impl Iterator<Item = PathBuf> {
-    let files = fs::read_dir(logs()).into_iter().flatten().flatten();
-    let young =
-        move |f: &fs::DirEntry| f.metadata().and_then(|m| m.created()).is_ok_and(|t| t >= since);
-    files
-        .filter(|f| f.file_name().to_string_lossy().contains("Studio"))
-        .filter(young)
-        .map(|f| f.path())
+    let files = fs::read_dir(local().join("Roblox").join("logs")).into_iter().flatten().flatten();
+    let young = move |f: &PathBuf| f.metadata().and_then(|m| m.created()).is_ok_and(|t| t >= since);
+    files.map(|f| f.path()).filter(|f| f.to_string_lossy().contains("Studio")).filter(young)
 }
 
 pub fn head(path: &Path) -> String {
@@ -525,7 +496,6 @@ pub fn head(path: &Path) -> String {
     String::from_utf8_lossy(&b).into_owned()
 }
 
-const SIGNED_IN: &str = "Login ready to enter User scope";
 /// So long after its birth a Studio no longer signs in, whatever its log says.
 const SIGN_IN: Duration = Duration::from_secs(15 * 60);
 
@@ -640,12 +610,12 @@ pub fn folder(home: &Home) -> Result<PathBuf, String> {
     let no = |e: std::io::Error| format!("{} can not be made: {e}", to.display());
     let file = to.join("ClientSettings").join("ClientAppSettings.json");
     let switches = switches();
-    if !to.join("ready").exists() || fs::read_to_string(&file).ok().as_ref() != Some(&switches) {
-        mirror(&from.path(), &to).map_err(no)?;
-        fs::create_dir_all(to.join("ClientSettings"))
+    // It is written last, so where it is right the whole folder is
+    if fs::read_to_string(&file).ok().as_ref() != Some(&switches) {
+        mirror(&from.path(), &to)
+            .and_then(|()| fs::create_dir_all(to.join("ClientSettings")))
             .and_then(|()| fs::write(&file, &switches))
             .map_err(no)?;
-        fs::write(to.join("ready"), "").map_err(no)?;
     }
     Ok(to)
 }
@@ -782,69 +752,5 @@ mod tests {
         std::thread::sleep(Duration::from_millis(50));
         assert!(few_aside().is_ok(), "one is through");
         let _ = fs::remove_dir_all(dir);
-    }
-}
-
-/// With a real Studio: `python -I lab/short/real.py studio`.
-#[cfg(test)]
-mod real {
-    use super::*;
-
-    /// Started twice at the same moment, from two homes: four Studios, and each kit must open its places in its own two.
-    #[test]
-    #[ignore = "starts two real Studios"]
-    fn two_at_once() {
-        let home = Home::open().unwrap();
-        let place = PathBuf::from(std::env::var_os("KIT_PLACE").unwrap());
-        std::thread::scope(|s| {
-            for n in 1..=2 {
-                let (home, place) = (&home, &place);
-                s.spawn(move || {
-                    let began = Instant::now();
-                    let mut studio = Studio::start(home).unwrap();
-                    let (number, up) = (studio.host.clone(), began.elapsed().as_secs_f64());
-                    studio.open(place).unwrap();
-                    let said = studio.luau("Edit", "return #workspace:GetChildren()", secs(9));
-                    let all = began.elapsed().as_secs_f64();
-                    println!(
-                        "Studio {n}: {number} after {up:.1} s, open after {all:.1} s, says {said:?}"
-                    );
-                    std::thread::sleep(secs(5)); // so that all four are there together
-                    studio.end();
-                });
-            }
-        });
-    }
-
-    #[test]
-    #[ignore = "starts a real Studio"]
-    fn ten_places_one_after_the_other() {
-        let home = Home::open().unwrap();
-        let place = PathBuf::from(std::env::var_os("KIT_PLACE").unwrap());
-        let mut last = Instant::now();
-        let mut lap = |what: String| {
-            println!("{:7.3} s  {what}", last.elapsed().as_secs_f64());
-            last = Instant::now();
-        };
-        folder(&home).unwrap();
-        lap("our folder is there".into());
-        let mut studio = Studio::start(&home).unwrap();
-        lap(format!("started: {}, {:.2} GB", studio.host, studio.program.gb()));
-        for n in 1..=10 {
-            studio.open(&place).unwrap();
-            lap(format!("open {n}"));
-            let said = studio.luau("Edit", "return #workspace:GetChildren()", secs(9)).unwrap();
-            lap(format!("asked: {said}"));
-            studio.close().unwrap();
-            lap(format!(
-                "closed, {:.2} GB, {:.1} core-s",
-                studio.program.gb(),
-                studio.program.cpu()
-            ));
-        }
-        studio.end();
-        lap("ended".into());
-        assert!(!studio.program.lives());
-        assert_eq!(fs::read_dir(home.dir.join("open")).unwrap().count(), 0, "copies left behind");
     }
 }

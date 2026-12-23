@@ -6,6 +6,8 @@ use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
+pub const SIGNED_IN: &str = "Login ready to enter User scope";
+
 pub struct Log {
     file: File,
     rest: Vec<u8>,
@@ -82,9 +84,7 @@ fn line(l: &str) -> Option<Line> {
         return Some(said(kind, text));
     }
     match kind {
-        "FLog::LoginController" => {
-            text.contains("Login ready to enter User scope").then_some(Line::SignedIn)
-        }
+        "FLog::LoginController" => text.contains(SIGNED_IN).then_some(Line::SignedIn),
         "FLog::AssetsUploadApiFlow" => Some(Line::Upload),
         "DFLog::WebSocketTrace" => text.contains("received").then_some(Line::Message),
         "FLog::HeadlessMcp" => {
