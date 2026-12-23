@@ -112,6 +112,7 @@ impl<'a> Surfaces<'a> {
                 let values = values(kind, rest, ours.len());
                 let values = values.map_err(|e| format!("{name} of a surface: {e}"))?;
                 for (surface, value) in found.all[ours.clone()].iter_mut().zip(values) {
+                    surface.says.remove(&name); // the last word counts, an empty one too
                     if !value.is_empty() {
                         surface.says.insert(name.clone(), value);
                     }

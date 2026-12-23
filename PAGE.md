@@ -17,7 +17,7 @@ EOF
 Jobs come from standard input, a file, or the call: kit do Town.rbxl '--@ tree'. In PowerShell use a file.
 **A job is one question. Put all you want to know into one call, each as a job of its own:** each gets a fresh copy and a Studio, side by side.
 
---@ lines cut a job into parts. They run in order; the first error ends this job, not the others. Luau stands behind or under edit, server, client and cloud, nowhere else. It runs at once: what the game does later (a map loads, a gui appears) needs `until`. `return` and `print` go into the answer. A failed `assert` fails the job, a returned false does not. R[1] is what this job's first part returned (a click or a shot counts as a part, too); locals do not cross parts.
+--@ lines cut a job into parts. They run in order; the first error ends this job, not the others. Luau stands behind or under edit, server, client and cloud, nowhere else. It runs at once: what the game does later (a map loads, a gui appears) needs `until`. `return` and `print` go into the answer; what the game's own scripts print, into a file it names. A failed `assert` fails the job, a returned false does not. R[1] is what this job's first part returned (a click or a shot counts as a part, too); locals do not cross parts.
 
 --@ job title
 --@ tree  what is in the place, at once and without a Studio: names, classes, values, texts, scripts. Their code lies as files where the answer says. Begin with it

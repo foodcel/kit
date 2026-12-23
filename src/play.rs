@@ -74,7 +74,6 @@ struct Ear {
     /// The next line may belong to the last of them.
     open_error: bool,
     warnings: u32,
-    noise: u32,
 }
 
 enum Got {
@@ -119,9 +118,8 @@ impl Studio {
         if let Some(e) = play.ear.errors.iter().find(|e| e.contains(OURS)) {
             return End::Dead(format!("kit's own code failed: {e}"));
         }
-        let Ear { errors, warnings, noise, .. } = play.ear;
-        let answer =
-            Answer { verdict, why, ms: ms(began), parts: play.ended, errors, warnings, noise };
+        let Ear { errors, warnings, .. } = play.ear;
+        let answer = Answer { verdict, why, ms: ms(began), parts: play.ended, errors, warnings };
         let good = verdict == Verdict::Ok;
         let held = good && parts.iter().any(|p| p.kind == Kind::Keep);
         End::Done { answer, saved: play.saved.filter(|_| good), held }
@@ -677,7 +675,6 @@ impl Ear {
                     self.open_error = true;
                 }
             }
-            Line::Noise => self.noise += 1,
             _ => {}
         }
         None

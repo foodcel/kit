@@ -236,8 +236,9 @@ struct Used {
     /// Relative to `root`.
     paths: BTreeSet<PathBuf>,
     notes: Vec<String>,
-    /// The `globIgnorePaths` with the folder each counts from.
-    ignore: Vec<(PathBuf, String)>,
+    /// The `globIgnorePaths` of the project itself, and the folder they count from. What a project inside of it ignores comes along:
+    /// a file too many does no harm, and the project may point at that very file from somewhere else.
+    ignore: (PathBuf, Vec<String>),
 }
 
 impl Used {
@@ -280,34 +281,30 @@ impl Used {
         if path.is_dir() {
             // Rojo makes an item of a `.git` folder too, so the folder counts, but not its files.
             let git = path.iter().any(|part| part == ".git");
-            let mut all = entries(path)?;
-            all.sort_by_key(|p| !name_of(p).contains(".project.json")); // it says what the folders beside it ignore
-            return all.iter().filter(|p| !git || p.is_dir()).try_for_each(|p| self.add(p));
+            let mut all = entries(path)?.into_iter().filter(|p| !git || p.is_dir());
+            return all.try_for_each(|p| self.add(&p));
         }
         let name = name_of(path);
         if name.ends_with(".project.json") || name.ends_with(".project.jsonc") {
             let text = fs::read_to_string(path).map_err(failed("read", path))?;
             let json = serde_json::from_str::<Value>(&plain_json(&text));
             let json = json.map_err(|e| format!("{}: {e}", path.display()))?;
-            let before = self.ignore.len();
-            for glob in json["globIgnorePaths"].as_array().into_iter().flatten() {
-                let base = path.parent().expect("a file is in a folder").to_owned();
-                self.ignore.push((base, glob.as_str().unwrap_or_default().to_owned()));
+            if self.paths.len() == 1 {
+                let globs = json["globIgnorePaths"].as_array().into_iter().flatten();
+                let globs = globs.filter_map(|g| Some(g.as_str()?.to_owned())).collect();
+                self.ignore = (self.root.clone(), globs);
             }
-            let done = self.add_node(path, &json["tree"], "");
-            self.ignore.truncate(before); // its neighbours keep what it ignores
-            return done;
+            return self.add_node(path, &json["tree"], "");
         }
         Ok(())
     }
 
     /// The last glob that matches wins, `!` keeps (F180).
     fn ignores(&self, path: &Path) -> bool {
-        let last = self.ignore.iter().rev().find(|(base, glob)| {
-            let path = path.strip_prefix(base).unwrap_or(path).to_string_lossy();
-            matches(glob.trim_start_matches('!'), &path.replace('\\', "/"))
-        });
-        last.is_some_and(|(_, glob)| !glob.starts_with('!'))
+        let (base, globs) = &self.ignore;
+        let path = path.strip_prefix(base).unwrap_or(path).to_string_lossy().replace('\\', "/");
+        let last = globs.iter().rev().find(|glob| matches(glob.trim_start_matches('!'), &path));
+        last.is_some_and(|glob| !glob.starts_with('!'))
     }
 
     fn add_node(&mut self, file: &Path, node: &Value, at: &str) -> Result<(), String> {

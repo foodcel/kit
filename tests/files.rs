@@ -374,9 +374,9 @@ fn check(name: &str, hand: Hand, files: Names, folders: Names, left: Names) {
         assert!(ends[0] == ends[1] || ends.contains(&None), "{name}: {path} has other line ends");
     }
     let copies = project.0.join("job/pull/a/small/src/shared");
-    let copied = ["keep.spec.luau", "big", "Tools/a.spec.luau", "big/deep", "Kit/code/hidden.txt"];
+    let copied = ["keep.spec.luau", "big", "Tools/a.spec.luau", "big/deep"];
     let copied = copied.map(|file| copies.join(file).exists());
-    assert_eq!(copied, [true, true, false, false, false], "{name}");
+    assert_eq!(copied, [true, true, false, false], "{name}");
     let again = project.pull(&place).unwrap();
     assert!(project.save(&again).is_empty(), "{name}: {again:#}");
     assert_eq!(again["left"], done["left"], "{name}");

@@ -168,7 +168,7 @@ impl Home {
             4,
             |_| true,
             || {
-                let _lock = self.same_lock();
+                let lock = self.same_lock();
                 // Its answer was printed after this call had begun: then this is no new wish, it only came late.
                 if win::changed(&read).is_ok_and(|at| at > UNIX_EPOCH + began)
                     && let Some(old) = its(&read)?
@@ -185,6 +185,10 @@ impl Home {
                     return Ok(Some(old));
                 }
                 // Its job went after three days, or a power cut has emptied it: away with it, and once more.
+                if lock.is_none() {
+                    let why = "an old call like this one is in the way and can not be taken away now, so this is no job yet: send it again";
+                    return Err(io::Error::other(why));
+                }
                 let _ = fs::rename(&key, self.dir.join("dead"));
                 linked.map(|()| None)
             },
@@ -213,16 +217,15 @@ impl Home {
 
     /// Takes a key out of `same/` if it is still the one with these bytes. One after the other, else a slow one takes the key that a quick one has just made.
     fn take_key(&self, key: &Path, to: &Path, its: &[u8]) {
-        let _lock = self.same_lock();
+        let Some(_lock) = self.same_lock() else { return };
         let still = || fs::read(key).is_ok_and(|b| b == its);
         let _ = patient(2, |_| true, || if still() { fs::rename(key, to) } else { Ok(()) });
     }
 
-    /// Two seconds at most: one of ours that stands still shall not stop the others.
+    /// Two seconds at most: one of ours that stands still shall not stop the others. But without it nobody takes a key away.
     fn same_lock(&self) -> Option<File> {
         let lock = win::lock_file(&self.dir.join("same.lock")).ok()?;
-        let _ = patient(2, |_| true, || Ok(lock.try_lock()?));
-        Some(lock)
+        patient(2, |_| true, || Ok(lock.try_lock()?)).ok().map(|()| lock)
     }
 
     /// The numbers in `line/` or `jobs/`, the oldest first.
@@ -600,6 +603,16 @@ pub mod tests {
             assert_eq!(made.iter().filter(|(new, _)| *new).count(), 1, "{key}: {made:?}");
             assert!(made.iter().all(|(_, n)| h.line() == [*n]), "{key}: {made:?}");
         }
+    }
+
+    /// Red when it is replaced: of many equal calls a slow one takes away the key that a quick one has just made, and one call is two jobs.
+    #[test]
+    fn without_the_lock_a_dead_key_stays() {
+        let h = home("no-lock");
+        fs::create_dir(h.dir.join("same.lock")).unwrap(); // nobody can open it as a file
+        fs::write(h.dir.join("same").join(call(0).key()), "half a line").unwrap();
+        let made = h.make(&call(0), &h.new_folder().unwrap());
+        assert!(made.is_err_and(|why| why.contains("send it again")) && h.line().is_empty());
     }
 
     #[test]
