@@ -1,10 +1,11 @@
 """Random kills against the real kit with real Studios. Counted from outside: in the place files (read by Lune), in Studio's own logs, at a small
 web server, and in what the agents' calls printed. Never from what the hub says of itself.
 
-    python -I -X utf8 lab/lost/night.py <kit.exe> <minutes> <agents> <seconds between two kills> [GB to book] [seed]
+    python -I -X utf8 lab/lost/night.py <kit.exe> <minutes> <agents> <seconds between two kills> [GB to book, less when less is free] [seed]
 
 Killed at random: a Studio that has signed in, the hub, an agent's call, our link helper (only while no Studio of others can hang on it).
-One line for each run goes to C:/tmp/kit-new/lost/ledger.txt; the last line of the output is the result. It ends by itself after <minutes> + 4."""
+One line for each run goes to C:/tmp/kit-new/lost/ledger.txt; the last line of the output is the result. It ends by itself after <minutes> + 4;
+is NIGHT_END set (seconds since 1970), a long wait at the desk makes the run shorter and never its slot longer."""
 import collections, glob, http.server, json, os, random, re, shutil, socket, subprocess, sys, threading, time
 from pathlib import Path
 HERE = Path(__file__).resolve().parent; sys.path.insert(0, str(HERE.parent)); sys.path.insert(0, str(HERE))
@@ -12,7 +13,7 @@ from link import *   # raw, K, w, owner
 from turn import turn, free
 import psutil
 EXE, MINUTES, AGENTS, GAP = Path(sys.argv[1]).resolve(), float(sys.argv[2]), int(sys.argv[3]), float(sys.argv[4])
-BOOK = float(sys.argv[5]) if len(sys.argv) > 5 else 2.6; SEED = int(sys.argv[6]) if len(sys.argv) > 6 else int(time.time())
+BOOK = min(float(sys.argv[5]) if len(sys.argv) > 5 else 2.6, max(2.6, free()[0] - 7)); SEED = int(sys.argv[6]) if len(sys.argv) > 6 else int(time.time()); END = float(os.environ.get('NIGHT_END', 'inf'))
 HOME = Path(f'C:/tmp/kit-new/lost/n{SEED}'); WORK = Path(f'{HOME}-work'); HOME.mkdir(); WORK.mkdir()
 LEAST = 2.5; NICE = 0x08004000; lock = threading.Lock(); did, said, hits = collections.Counter(), collections.Counter(), collections.Counter()
 jobs, theirs, live, bad, times, stops = [], [], {}, [], [], set(); halt = ''; T0 = until = 0; low = 99.
@@ -162,11 +163,11 @@ def judge():
     for place, marks in has.items():
         for x in marks:
             if x[:2] != 'H_' and not halt and not any(J['uid'] == x[2:] for J in jobs): bad.append(f'a mark of nobody: {x}')
-    if (left := [j.name for j in (HOME / 'line').iterdir()]) and not halt: bad.append(f'still in the line: {left}')
+    if (left := [j.name for j in (HOME / 'line').glob('*')]) and not halt: bad.append(f'still in the line: {left}')
     if (log := HOME / 'hub.log').exists(): bad.append(f"kit's own fault: {log.read_text('utf8')[:400]}")
 
-with turn(gb=BOOK, minutes=MINUTES + 5, who='hub'):
-    T0 = time.time(); until = T0 + MINUTES * 60; crew = [threading.Thread(target=agent, args=(k,), daemon=True) for k in range(AGENTS)]
+with turn(gb=BOOK, minutes=MINUTES + 5, who='hub', wait_minutes=min(60, (END - time.time()) / 60)):
+    T0 = time.time(); until = min(T0 + MINUTES * 60, END); crew = [threading.Thread(target=agent, args=(k,), daemon=True) for k in range(AGENTS)]
     [t.start() for t in crew]; [threading.Thread(target=f, daemon=True).start() for f in (attacker, guard)]; most = 0
     while any(t.is_alive() for t in crew) and time.time() < until + (60 if halt else 240):
         time.sleep(1); most = max(most, len(now().get('studios', [])))
@@ -181,7 +182,7 @@ with turn(gb=BOOK, minutes=MINUTES + 5, who='hub'):
     [end(p.pid) for p in helpers if p.pid not in listens or not strangers() and not ours('RobloxStudioBeta.exe')]
     if ours('RobloxStudioBeta.exe'): bad.append('a Studio of ours was left behind')
 judge(); times.sort()
-again = sum(len((j / 'tries').read_bytes()) > 1 for j in (HOME / 'jobs').iterdir() if (j / 'tries').exists())
+again = sum(len((j / 'tries').read_bytes()) > 1 for j in (HOME / 'jobs').glob('*') if (j / 'tries').exists())
 line = f'{time.strftime("%H:%M")} night.py seed {SEED}: {halt and "HALT, " + halt + ". "}{len(jobs)} jobs in {(until - T0) / 60:.1f} min, {AGENTS} agents, up to {most} Studios, {low:.1f} GB free at the least, {sum(v for k, v in did.items() if k[:6] == "killed")} kills, {again} jobs begun more than once, {sum(v for k, v in said.items() if "BROKEN" in k)} BROKEN, middle {times[len(times) // 2] if times else 0:.1f} s, slowest {times[-1] if times else 0:.1f} s. WRONG: {len(bad)}'
 print('  ', dict(did)); print('  ', dict(sorted(said.items()))); [print('   WRONG', b) for b in bad[:30]]; print(line)
 open('C:/tmp/kit-new/lost/ledger.txt', 'a').write(line + ' | ' + json.dumps(did) + ' | ' + json.dumps(said) + ''.join('\n      ' + b for b in bad[:30]) + '\n'); sys.exit(bool(bad))
