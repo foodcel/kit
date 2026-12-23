@@ -222,14 +222,10 @@ impl Hub {
                 let _ = fs::remove_file(path); // one that still runs can not go
             }
         }
-        let live = |name: &str| {
-            self.state()
-                .seats
-                .values()
-                .any(|s| s.studio.as_ref().is_none_or(|p| name.starts_with(&format!("{}-", p.pid))))
-        };
-        for (path, name) in files(&dir.join("open")) {
-            if !live(&name) {
+        // Left behind by a Studio that died: each takes its own away. Older than any job; a copy keeps the change time of its source.
+        let old = |f: &Path| f.metadata().ok()?.created().ok()?.elapsed().ok();
+        for (path, _) in files(&dir.join("open")) {
+            if old(&path).is_some_and(|age| age > Duration::from_secs(3 * 3600)) {
                 let _ = fs::remove_file(path);
             }
         }
