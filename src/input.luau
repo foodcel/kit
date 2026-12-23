@@ -168,7 +168,7 @@ end
 
 local function by_path(text)
 	local far, root, rest = {}, string.match(text, "^(%w+)%.?(.*)$")
-	local x = follow(if root == "Workspace" then workspace else ME.PlayerGui, rest, far)
+	local x = follow(if root == "Workspace" then workspace elseif root == "Character" then ME.Character or workspace else ME.PlayerGui, rest, far)
 	if not x then
 		local there = {}
 		for _, c in far.from:GetChildren() do there[c.Name] = true end

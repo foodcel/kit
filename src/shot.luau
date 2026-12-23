@@ -56,7 +56,8 @@ local function nearest(root, word)
 end
 local function thing(path)
 	local top, rest = string.match(string.gsub(path, "%[%s*[\"'](.-)[\"']%s*%]", ".%1"), "^(%a+)%.?(.*)")
-	local root = top == "PlayerGui" and gui or workspace -- job.rs lets nothing else through
+	local own = top == "Character" and (me and me.Character or no("There is no %s: no player stands in the game yet.", path))
+	local root = own or top == "PlayerGui" and gui or workspace -- job.rs lets nothing else through
 	local deep = { at = root, rest = rest .. " " }
 	local got = find(root, rest, deep)
 	if got then
@@ -141,6 +142,7 @@ local function seen(it, eye)
 			meets += 1
 			local others, open = RaycastParams.new(), false
 			others.IgnoreWater = true
+			if it.worn then others:AddToFilter(it.worn) end
 			for _ = 1, 6 do -- through glass and invisible walls
 				local first = workspace:Raycast(eye.Position, way, others)
 				open = not first or first.Distance >= hit.Distance - 0.01
@@ -174,24 +176,33 @@ local function ways(frame, front)
 	end
 	return list
 end
+local asleep = {} -- what rays do not meet, hats and whole maps: awake until this trip ends, and no frame passes meanwhile
 local function aim(list)
-	local things, all, frame = {}, {}, CFrame.identity
+	local things, all, frame, body = {}, {}, CFrame.identity, nil
 	for i, path in list do
 		local root, own = parts(thing(path), path)
 		local it = { path = path, only = RaycastParams.new() }
 		it.only.FilterType, it.only.FilterDescendantsInstances = Enum.RaycastFilterType.Include, own
-		if #list == 1 then frame = root:GetPivot().Rotation end
+		if #list == 1 and root:IsA("PVInstance") then frame = root:GetPivot().Rotation end -- a Folder has no front
 		it.middle, it.corners = around(own, frame)
 		for _, d in root:IsA("BasePart") and root:GetChildren() or {} do -- a sign: seen from its front. Not one that lies on the floor
 			local face = (d:IsA("Decal") or d:IsA("SurfaceGui")) and root.CFrame:VectorToWorldSpace(Vector3.fromNormalId(d.Face))
 			if face and math.abs(face.Y) < 0.9 then it.front = face end
 		end
+		body = #list == 1 and root:IsA("BasePart") and root.Parent:FindFirstChildOfClass("Humanoid") -- a head: the face, and from outside the hat
+		if body then it.front, it.worn = root.CFrame.LookVector, root.Parent end -- his own hair hides nothing
 		table.move(own, 1, #own, #all + 1, all)
 		things[i] = it
 	end
+	for _, p in workspace:GetDescendants() do
+		if p:IsA("BasePart") and not p.CanQuery and p.Transparency < 1 then
+			p.CanQuery = true
+			table.insert(asleep, p)
+		end
+	end
 	local middle, corners = around(all, frame)
 	local best = { worth = -math.huge }
-	for _, fill in { 0.67, 1, 1.7 } do -- nearer only where walls leave no room
+	for _, fill in body and { 0.3 } or { 0.67, 1, 1.7 } do -- nearer only where walls leave no room
 		for n, way in ways(frame, #list == 1 and things[1].front) do
 			local eye = stand(corners, middle, way, fill)
 			local least, shares, worth = 1, {}, -0.005 * n
@@ -252,5 +263,6 @@ local ok, wrong = pcall(function()
 		hold(aim({ "Workspace" }))
 	end
 end)
+for _, p in asleep do p.CanQuery = false end
 if not ok then out.error = type(wrong) == "table" and wrong[1] or tostring(wrong) end
 return game:GetService("HttpService"):JSONEncode(out)

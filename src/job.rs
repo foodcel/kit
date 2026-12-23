@@ -322,7 +322,7 @@ impl Line {
                     to = Some(std::mem::take(&mut name));
                 }
                 let of = of.iter().flat_map(|of| of.split(','));
-                let what = "path that begins with Workspace or PlayerGui";
+                let what = "path that begins with Workspace, PlayerGui or Character";
                 let of = of.map(|p| self.need(path(p), p, what)).collect();
                 let to = to.map(|to| self.file(&to, "png"));
                 Kind::Shot { name, of, to }
@@ -513,7 +513,7 @@ fn has(list: &str, word: &str) -> bool {
     list.split(' ').any(|w| w == word && !w.is_empty())
 }
 
-/// `Workspace.A`, `PlayerGui.A`. What stands in StarterGui is seen by a player as his copy in PlayerGui.
+/// `Workspace.A`, `PlayerGui.A`, `Character.A`: the player's own. What stands in StarterGui is seen by a player as his copy in PlayerGui.
 fn path(text: &str) -> Option<String> {
     let text = unquote(text.trim());
     let lower = text.to_ascii_lowercase();
@@ -521,7 +521,7 @@ fn path(text: &str) -> Option<String> {
     for front in ["game.", "players.", "localplayer."] {
         path = path.strip_prefix(front).unwrap_or(path);
     }
-    let mut roots = ["Workspace", "PlayerGui", "StarterGui"].into_iter();
+    let mut roots = ["Workspace", "PlayerGui", "StarterGui", "Character"].into_iter();
     let root = roots.find(|r| path.starts_with(&r.to_lowercase()))?;
     let rest = &text[text.len() - path.len() + root.len()..];
     let whole =
@@ -729,6 +729,7 @@ mod tests {
         shot("shot of=workspace.Door,Workspace.Big Door to=a.png", "", &door, Some("a.png"));
         shot("shot lamp of=Workspace.Town.Street Light try", "lamp", &lamp, None);
         shot("shot Workspace.Door", "", &door[..1], None);
+        shot("shot hat of=game.Players.LocalPlayer.Character.Hat", "hat", &["Character.Hat"], None);
         shot("shot a.png", "", &[], Some("a.png"));
         let posts = ["Workspace.Post[1]", "Workspace.Post[2]"];
         shot("shot posts of=Workspace.Post[1],Workspace.Post[2]", "posts", &posts, None);

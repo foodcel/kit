@@ -52,6 +52,10 @@ part("Tower", V(10, 90, 10), V(-150, 45, -150), rgb(120, 120, 200))
 local wire = Instance.new("Folder")
 wire.Name = "Empty"
 wire.Parent = workspace
+local yard = Instance.new("Folder")
+yard.Name = "Yard"
+yard.Parent = workspace
+for i = 1, 3 do part("Bench", V(10, 2, 3), V(-60, 1, 60 + 12 * i), rgb(230, 190, 40), yard) end
 local s = Instance.new("Script")
 s.Name = "Rules"
 s.Parent = workspace
@@ -81,7 +85,12 @@ return #workspace:GetDescendants()
 --@ shot wheel of="Workspace.Car v2.5.Wheel[3]"
 --@ shot typo of=Workspace.Hause.Chest try
 --@ shot nosize of=Workspace.Empty try
+--@ shot benches of=Workspace.Yard
+--@ shot early of=Character try
+--@ client return 1
 --@ shot gfirst
+--@ shot gme of=Character
+--@ shot ghead of=Players.LocalPlayer.Character.Head
 --@ shot gchest of=Workspace.House.Chest
 --@ shot gwindow of=PlayerGui.Shop.Window
 --@ shot gmenu of=PlayerGui.Shop
