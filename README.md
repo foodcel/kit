@@ -1,8 +1,54 @@
 # kit
 
-One small tool that lets many AI agents use Roblox Studio on one Windows PC. Being built from zero since 23 Dec 2026.
+Many AI agents use Roblox Studio on one Windows PC, all at once. An agent sends its questions, kit answers. Nobody opens, books, cleans, closes or waits for a Studio.
 
-- `lab/` small programs that ask real Studios one question each. `lab/README.md` says how to start a Studio without hurting anybody. Read it first.
-- `lab/HANDS-OFF.md` what nobody may touch.
-- `PAGE.md` what an agent reads, and all it ever sees of the tool.
-- `src/` the tool, `docs/RULES.md` how code is written here, `docs/FACTS.md` what it cost days to find out (`F114` in a comment means fact 114), `docs/EXAM.md` forty real jobs, `docs/board.png` one drawing of the board.
+```
+kit do Town.rbxl <<'EOF'
+--@ job does the laser open the door?
+--@ server
+workspace.Laser.Enabled = true
+--@ server until workspace.Door.Open.Value max=20s
+--@ shot of=Workspace.Door
+EOF
+```
+
+`PAGE.md` is all an agent ever reads of it. `kit` alone prints it.
+
+## Set it up on a PC
+
+1. Windows 11, and Roblox Studio, opened once and signed in.
+2. `cargo install --path .` (Rust from rustup.rs).
+3. `kit do blank '--@ edit return 1 + 1'`. The first call takes about half a minute: kit makes its own copy of Studio's folder. The next ones take seconds.
+
+A project folder needs Rojo from Rokit, in the version the project names. There is nothing to configure. `KIT_HOME` gives kit another folder of its own (the usual one is `%LOCALAPPDATA%/kit-jobs`), and so a second kit beside the first: that is how it is tested.
+
+## How it works, in five lines
+
+A job is a folder. The call makes it and copies the place into it; a program in the background (the hub) gives it to a Studio without a window; the job's code travels inside the copy, and its values come back through Studio's log; the answer lies in the folder. Studio dead? The same job goes to another one. The tool dead? The next call starts it again, and it looks into the folders. `docs/DESIGN.md` has the rest, and what must never happen.
+
+## Read the code in one evening
+
+In this order; each file says in its first lines what it does and the one idea behind it.
+
+| File | |
+|---|---|
+| `job.rs` | an agent's text becomes jobs and parts, or `BAD` |
+| `folder.rs` | the job's folder: made once, answered once |
+| `main.rs` | the commands: make the folders, wait, print |
+| `hub.rs`, `line.rs` | who gets the next Studio, and is there room for one more |
+| `studio.rs`, `link.rs`, `log.rs` | one Studio: start, open, close, end; how kit talks to it and reads its log |
+| `play.rs`, `play.luau` | one job in one Studio |
+| `shot.rs`, `input.rs` with their `.luau` | pictures; clicks, keys, text |
+| `finish.rs`, `save.rs` | the end of a job: files go to their places, all or nothing |
+| `place.rs`, `pull.rs` | place files and projects, without Studio |
+| `cloud.rs` | publish, code on Roblox's servers, only after the owner's yes |
+| `answer.rs`, `win.rs` | the text an agent reads; every call to Windows |
+
+## Work on it
+
+- `cargo test` needs no Studio and ends in seconds. `docs/RULES.md` says how code is written here.
+- `docs/FACTS.md`: what it cost days to find out. `F114` in a comment means fact 114.
+- A try with a real Studio starts only through `lab/turn.py`, so all tries together leave memory for others. `lab/README.md` says how; `lab/HANDS-OFF.md` says what nobody may touch.
+- `proof/` kills kit and its Studios at random and counts what is lost. `docs/EXAM.md` has forty real jobs.
+- `board/` is a page for Cloudroom: who does what, memory and processor live, errors, and the owner's yes or no.
+- `docs/SWITCH.md`: what changes on the day kit takes the place of the tool before it.
