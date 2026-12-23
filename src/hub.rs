@@ -13,6 +13,7 @@ use crate::place;
 use crate::play::{End, of_the_hub};
 use crate::studio::{self, Studio};
 use crate::win::{self, Program};
+use crate::window;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File, OpenOptions};
@@ -87,17 +88,27 @@ impl State {
         let its = |w: &Wait| w.after.is_some() && self.seats.values().any(|s| s.held == w.after);
         self.waiting.iter().filter(|w| !taken(w) && !its(w)).cloned().collect()
     }
+    /// It needs a Studio with a window: one of its own, that comes and goes with it.
+    fn has_window(&self, w: &Wait) -> bool {
+        self.sorts.get(&w.n).is_some_and(|(_, world, ..)| *world == "window")
+    }
     fn needs(&self, w: &Wait) -> f64 {
         self.sorts.get(&w.n).map_or(0.0, |(place, world, players, picture)| {
             self.sizes.need(place, world, *players, *picture)
         })
     }
-    /// The job for this Studio, or for a new one. A job that finds no room is passed by those that do; but one that would fit beside nobody
+    /// The job for this Studio, or for a new one: that is for those who find no empty one, and for a window. A job that finds no room is passed by those that do; but one that would fit beside nobody
     /// and has waited long enough is passed no more.
     fn pick(&mut self, id: Option<usize>, (free, promise): (f64, f64)) -> Option<Wait> {
-        let free_job =
-            |w: &&Wait| !self.seats.values().any(|s| s.job.as_ref().is_some_and(|j| j.n == w.n));
-        let mut open: Vec<Wait> = self.waiting.iter().filter(free_job).cloned().collect();
+        let taken =
+            |w: &Wait| self.seats.values().any(|s| s.job.as_ref().is_some_and(|j| j.n == w.n));
+        let empty = self.seats.values().filter(|s| s.job.is_none() && s.held.is_none()).count();
+        let more = self.open().iter().filter(|w| !self.has_window(w)).count() > empty;
+        let ours = |w: &&Wait| !taken(w) && (id.is_some() || more || self.has_window(w));
+        let mut open: Vec<Wait> = self.waiting.iter().filter(ours).cloned().collect();
+        if open.is_empty() {
+            return None; // `full` still says why the others wait
+        }
         let desk = |s: &Seat| Desk {
             held: s.held,
             place: s.place.clone(),
@@ -116,6 +127,8 @@ impl State {
         {
             let w = open.remove(i);
             let needs = self.needs(&w);
+            let not_here = id.is_some() && self.has_window(&w);
+            let holds = if not_here { 0.0 } else { holds };
             match line::room(free, promise, &at_work, holds, needs) {
                 Err(why) if desk_of_me.held.is_none() => {
                     let alone = line::room(free + ours, promise + ours, &[], holds, needs).is_ok();
@@ -127,6 +140,7 @@ impl State {
                         break;
                     }
                 }
+                _ if not_here => {} // the first thread starts one for it
                 _ => {
                     found = Some(w); // a held game has its memory already
                     break;
@@ -331,16 +345,13 @@ impl Hub {
                 sweep = Instant::now() + EMPTY;
                 threads.spawn(|| self.sweep());
             }
-            let waits = st.open();
-            let idle = st.seats.values().filter(|s| s.job.is_none() && s.held.is_none()).count();
-            if !(waits.is_empty() && st.seats.is_empty() && st.apart.is_empty()) {
+            if !(st.waiting.is_empty() && st.seats.is_empty() && st.apart.is_empty()) {
                 busy = Instant::now();
             }
             // One start after the other: they wait for each other's sign-in anyway, and until then the jobs may be done.
             let starts = st.seats.values().any(|s| s.state == "starts");
             if st.closed.is_none()
                 && !starts
-                && waits.len() > idle
                 && Instant::now() > calm
                 && !st.away()
                 && st.trouble.as_ref().is_none_or(|(_, at)| now_ms() - at > 5000)
@@ -350,10 +361,13 @@ impl Hub {
                 match line::pays(all, burnt, st.seats.len()) {
                     Ok(()) => {
                         next += 1;
-                        st.seats.insert(
-                            next,
-                            Seat { state: "starts", since: now_ms(), needs, ..Seat::default() },
-                        );
+                        let mut seat =
+                            Seat { state: "starts", since: now_ms(), needs, ..Seat::default() };
+                        if st.has_window(&w) {
+                            st.served.insert(w.chat.clone(), now_ms());
+                            seat.job = Some(w);
+                        }
+                        st.seats.insert(next, seat);
                         threads.spawn(move || self.seat(next));
                     }
                     Err(why) => st.full = why,
@@ -384,7 +398,9 @@ impl Hub {
             job.has("played.json") || c.after.is_none() && !own.is_empty() && world(&own) == "file";
         let sort = (!alone).then(|| sort(&c, &[before, own].concat()));
         let place = lies(&c, &job.path(&c.copy));
-        Some((Wait { n, chat: c.chat, after: c.after, sent: c.sent, place }, sort))
+        // A Studio that holds a game has no window: such a job plays all from the start.
+        let after = c.after.filter(|_| sort.as_ref().is_none_or(|s| s.1 != "window"));
+        Some((Wait { n, chat: c.chat, after, sent: c.sent, place }, sort))
     }
 
     /// What the jobs before have played that it goes on with, and its own. Empty when the text can not be read: `play` says why.
@@ -411,16 +427,23 @@ impl Hub {
     /// The thread of one Studio, from its start to its end.
     fn seat(&self, id: usize) {
         let seat = Chair { hub: self, id }; // whatever happens below, its job is free again and the seat is gone
-        let mut studio = match Studio::start(&self.home) {
-            Ok(s) => s,
-            Err(e) => {
-                let away = e.starts_with("login:") && !roblox_answers();
-                return self.state().trouble = Some((if away { AWAY.into() } else { e }, now_ms()));
+        let its = self.state().seats.get(&id).and_then(|s| s.job.as_ref().map(|j| j.n));
+        if let Some(job) = its {
+            return seat.window(job);
+        }
+        match Studio::start(&self.home) {
+            Ok(mut studio) => {
+                self.state().trouble = None;
+                let _ = seat.work(&mut studio); // why it is of no more use stands in the job it was playing
+                studio.end();
             }
-        };
-        self.state().trouble = None;
-        let _ = seat.work(&mut studio); // why it is of no more use stands in the job it was playing
-        studio.end();
+            Err(e) => self.no_start(e),
+        }
+    }
+
+    fn no_start(&self, why: String) {
+        let away = why.starts_with("login:") && !roblox_answers();
+        self.state().trouble = Some((if away { AWAY.into() } else { why }, now_ms()));
     }
 
     /// The thread of a job that needs no Studio (any more). It may wait for the owner's yes for days.
@@ -463,7 +486,8 @@ impl Hub {
     fn tell(&self, st: &State) {
         let studio = |s: &Seat| {
             json!({"pid": s.studio.as_ref().map(|p| p.pid), "state": s.state, "job": s.job.as_ref().map(|j| j.n).or(s.held),
-                                       "since": s.since, "gb": s.gb, "cpu": s.burns, "needs": s.needs})
+                                       "since": s.since, "gb": s.gb, "cpu": s.burns, "needs": s.needs,
+                                       "window": s.job.as_ref().is_some_and(|j| st.has_window(j))})
         };
         let why = st.closed.unwrap_or(match () {
             () if st.away() => "no Studio can start",
@@ -560,6 +584,38 @@ impl Chair<'_> {
     }
     fn is(&self, state: &'static str) {
         self.set(|s| (s.state, s.since) = (state, now_ms()));
+    }
+
+    /// One job in a Studio with a window, which comes with the place open and goes with the job (F265). A start that fails for another reason
+    /// than the sign-in costs the job a try: it may be its own fault, like a screen of a size that does not exist.
+    fn window(&self, n: u32) {
+        let hub = self.hub;
+        let Some(job) = hub.home.job(n).filter(|j| !j.has("answer.json")) else { return };
+        let began = now_ms();
+        let studio = job.call().and_then(|c| {
+            let (before, own) = hub.parts(&c);
+            let quiet = hub.quiet(&job.path(&c.copy))?;
+            window::start(&hub.home, &quiet, &[before, own].concat())
+        });
+        let mut studio = match studio {
+            Ok(studio) => studio,
+            Err(why) => {
+                if !why.starts_with("login:") && matches!(self.begin(&job), Ok(Some(_))) {
+                    died(&job, why.clone());
+                }
+                return hub.no_start(why);
+            }
+        };
+        hub.state().trouble = None;
+        self.set(|s| s.studio = Some(studio.program.clone()));
+        if let Ok(Some(call)) = self.begin(&job)
+            && let Err(why) = self.play(&mut studio, &job, &call, false, began)
+        {
+            died(&job, why);
+        }
+        self.is("ends");
+        hub.state().uploads += studio.uploads;
+        studio.end();
     }
 
     /// Job after job until this Studio is of no more use (an error) or not needed any more.
@@ -800,11 +856,12 @@ impl Chair<'_> {
     }
 }
 
-/// Does Roblox take a connection?
+/// Does Roblox take connections? All three have to: `apis` answered while a Studio waited 21 s for each of the other two, and could not start.
 fn roblox_answers() -> bool {
-    let to = std::env::var("KIT_ROBLOX").unwrap_or("apis.roblox.com:443".into());
+    let names = "apis.roblox.com:443 www.roblox.com:443 auth.roblox.com:443";
+    let names = std::env::var("KIT_ROBLOX").unwrap_or(names.into());
     let takes = |a| TcpStream::connect_timeout(&a, Duration::from_secs(3)).is_ok();
-    to.to_socket_addrs().is_ok_and(|all| all.take(2).any(takes))
+    names.split(' ').all(|n| n.to_socket_addrs().is_ok_and(|all| all.take(2).any(takes)))
 }
 
 /// Written down for the answer of a job that fails three times. While Roblox is away it is no fault of the job, and costs it no try.
@@ -916,5 +973,29 @@ mod tests {
             Some(3),
             "it fits not even alone: it stops nobody"
         );
+    }
+
+    #[test]
+    fn a_job_with_a_window_gets_a_studio_of_its_own() {
+        let mut st = State::default();
+        for (n, world) in [(1, "window"), (2, "edit")] {
+            st.waiting.push(Wait { n, sent: now_ms(), ..Wait::default() });
+            st.sorts.insert(n, (String::new(), world, 1, false));
+        }
+        st.seats.insert(1, Seat { state: "ready", gb: 0.8, ..Seat::default() });
+        let memory = (20.0, 40.0);
+        let warm = |st: &mut State, memory| st.pick(Some(1), memory).map(|w| w.n);
+        assert_eq!(warm(&mut st, memory), Some(2), "the empty Studio has no window");
+        let new = st.pick(None, memory);
+        assert_eq!(new.as_ref().map(|w| w.n), Some(1), "though one is empty");
+        st.seats.insert(2, Seat { state: "starts", job: new, needs: 4.0, ..Seat::default() });
+        assert_eq!(st.pick(None, memory), None, "the other job has the empty one");
+        // It waits for room: small ones pass it, but not for ever.
+        st.seats.remove(&2);
+        let little = Seat { job: Some(Wait::default()), needs: 3.0, gb: 3.0, ..Seat::default() };
+        st.seats.insert(3, little);
+        assert_eq!(warm(&mut st, (7.5, 40.0)), Some(2));
+        st.waiting[0].sent -= PASSED + 1;
+        assert_eq!(warm(&mut st, (7.5, 40.0)), None);
     }
 }
