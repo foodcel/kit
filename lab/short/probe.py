@@ -65,7 +65,8 @@ def holders(f):
 
 def no_packs(log):
     "Studio must not have tried to upload texture packs: nothing goes out without the owner's yes"
-    n = open(log, 'rb').read().count(b'TexturePack'); print(f'!!!!!! {n} LINES ABOUT TEXTURE PACKS in this Studio\'s log: it may have uploaded something. Tell the lead' if n else '   no texture packs in the log', flush=True)
+    n = len(re.findall(rb'^(?!.*FFlag).*TexturePack', open(log, 'rb').read(), re.M))      # a switch of that name is only listed
+   ; print(f'!!!!!! {n} LINES ABOUT TEXTURE PACKS in this Studio\'s log: it may have uploaded something. Tell the lead' if n else '   no texture packs in the log', flush=True)
 
 class Warm:
     "with Warm('name') as S: S.L the link, S.host the empty Studio, S.pid its process"

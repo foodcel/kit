@@ -16,7 +16,7 @@ for m = 1, 300 do
 	model.Parent = ws
 end
 local letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+/"
-for m = 1, 600 do      -- modules full of text that does not shrink, so the file gets as big as a real map
+for m = 1, 450 do      -- modules full of text that does not shrink, so the file gets as big as a real map
 	local out = table.create(700)
 	for l = 1, 700 do local t = table.create(56) for k = 1, 56 do local c = 1 + r(64) t[k] = string.sub(letters, c, c) end out[l] = "-- " .. table.concat(t) end
 	local s = I.new("ModuleScript") s.Name = "Data" .. m s.Source = table.concat(out, "\n") .. "\nreturn {}" s.Parent = m % 2 == 0 and rs or sss

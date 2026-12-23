@@ -212,7 +212,7 @@ class Studio:
             s.log = Log(next(f for f in glob.glob(raw.LOGS + r'\*Studio*.log') if os.path.getctime(f) > t - 1 and pid in holders(f)))
         except BaseException: s.end(); raise
     def end(s):
-        if n := s.log and open(s.log.f.name, 'rb').read().count(b'TexturePack'): print(f"!!!!!! {n} LINES ABOUT TEXTURE PACKS in this Studio's log: it may have uploaded something. Tell the lead", flush=True)
+        if n := s.log and len(re.findall(rb'^(?!.*FFlag).*TexturePack', open(s.log.f.name, 'rb').read(), re.M)): print(f"!!!!!! {n} LINES ABOUT TEXTURE PACKS in this Studio's log: it may have uploaded something. Tell the lead", flush=True)
         s.log = None; s.J.end(); s.L.end()
     def open(s, place):
         "a private copy of `place` is open; s.id is its number"
