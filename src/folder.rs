@@ -79,12 +79,12 @@ pub fn now_ms() -> u64 {
 
 impl Home {
     pub fn open() -> Result<Home, String> {
-        let own = std::env::var_os("KIT_HOME").map(PathBuf::from);
+        let own = std::env::var_os("KIT_HOME").filter(|d| !d.is_empty()).map(PathBuf::from);
         let local = || std::env::var_os("LOCALAPPDATA").map(|d| Path::new(&d).join("kit-jobs"));
-        Home::at(
-            own.or_else(local)
-                .ok_or("neither KIT_HOME nor LOCALAPPDATA is set, so kit has no folder")?,
-        )
+        let dir = own.or_else(local);
+        let dir = dir.ok_or("neither KIT_HOME nor LOCALAPPDATA is set, so kit has no folder")?;
+        // The hub works in another folder than the call that starts it.
+        Home::at(std::path::absolute(&dir).map_err(|e| format!("{}: {e}", dir.display()))?)
     }
 
     pub fn at(dir: PathBuf) -> Result<Home, String> {
@@ -110,7 +110,22 @@ impl Home {
         fs::write(job.path("call.json"), call.to_json(job.n).to_string())?;
         let key = self.dir.join("same").join(call.key());
         let (mut since, mut last) = (Instant::now(), None);
+        let same = |old: Folder| {
+            let same = |name: &str| alike(&job.path(&call.copy), &old.path(name)).unwrap_or(false);
+            let older = !same(&call.copy) && !same(&call.saved());
+            Ok(Made::Same { job: old, older })
+        };
         loop {
+            let lock = self.same_lock();
+            // Its answer was printed after this call had begun: then this is no new wish, it only came late.
+            let read = key.with_extension("read");
+            let began = UNIX_EPOCH + Duration::from_millis(call.sent);
+            if win::changed(&read).is_ok_and(|at| at > began)
+                && let Some(old) = fs::read(&read).ok().and_then(|b| self.job(number_in(&b)?))
+            {
+                drop(lock);
+                return same(old);
+            }
             // A link to call.json is there at once, whole, and only if nobody was quicker.
             match fs::hard_link(job.path("call.json"), &key) {
                 Ok(()) => {
@@ -121,19 +136,15 @@ impl Home {
                 Err(e) if since.elapsed() > Duration::from_secs(4) => return Err(e),
                 Err(_) => {}
             }
+            drop(lock);
             let there = fs::read(&key).ok();
             let n = there.as_ref().and_then(|b| number_in(b));
             if there != last {
                 (since, last) = (Instant::now(), there.clone());
             }
             if let Some(old) = n.and_then(|n| self.job(n)) {
-                if !old.has("answer.json") {
-                    self.promise(&old)?; // that call may have died just before
-                }
-                let same =
-                    |name: &str| alike(&job.path(&call.copy), &old.path(name)).unwrap_or(false);
-                let older = !same(&call.copy) && !same(&call.saved());
-                return Ok(Made::Same { job: old, older });
+                self.on_the_line(&old)?; // that call may have died just before
+                return same(old);
             }
             if let Some(dead) = there
                 && (n.is_some() || since.elapsed() > Duration::from_secs(2))
@@ -148,19 +159,38 @@ impl Home {
         fs::write(self.dir.join("line").join(job.n.to_string()), "")
     }
 
-    /// The answer of this job has been printed: the same call from now on is a new job.
+    /// The promise once more, if it is gone and there is no answer.
+    pub fn on_the_line(&self, job: &Folder) -> io::Result<()> {
+        let there = self.dir.join("line").join(job.n.to_string()).exists();
+        if there || job.has("answer.json") { Ok(()) } else { self.promise(job) }
+    }
+
+    /// The answer of this job has been printed: the same call, begun after this, is a new job.
     pub fn read(&self, job: &Folder) {
         let (Ok(call), Ok(its)) = (job.call(), fs::read(job.path("call.json"))) else { return };
         let key = self.dir.join("same").join(call.key());
-        self.take_key(&key, &job.path("read"), &its);
+        self.take_key(&key, &key.with_extension("read"), &its);
     }
 
     /// Takes a key out of `same/` if it is still the one with these bytes. One after the other, else a slow one takes the key that a quick one has just made.
     fn take_key(&self, key: &Path, to: &Path, its: &[u8]) {
-        let Ok(lock) = fs::File::create(self.dir.join("same.lock")) else { return };
-        if lock.lock().is_ok() && fs::read(key).is_ok_and(|b| b == its) {
-            let _ = fs::rename(key, to);
+        let (_lock, end) = (self.same_lock(), Instant::now() + Duration::from_secs(2));
+        while fs::read(key).is_ok_and(|b| b == its)
+            && fs::rename(key, to).is_err()
+            && Instant::now() < end
+        {
+            std::thread::sleep(Duration::from_millis(5)); // somebody looks at it
         }
+    }
+
+    /// Two seconds at most: one of ours that stands still shall not stop the others.
+    fn same_lock(&self) -> Option<fs::File> {
+        let lock = win::lock_file(&self.dir.join("same.lock")).ok()?;
+        let end = Instant::now() + Duration::from_secs(2);
+        while lock.try_lock().is_err() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Some(lock)
     }
 
     /// The numbers in `line/`, the oldest first.
@@ -232,6 +262,10 @@ impl Home {
             }
         }
         used.push(self.highest()); // so that no number is given twice
+        // Nobody has read their answers: the same call may still come for them.
+        let keys = fs::read_dir(self.dir.join("same")).into_iter().flatten().flatten();
+        let keys = keys.map(|k| k.path()).filter(|k| k.extension().is_none());
+        let unread: Vec<u32> = keys.filter_map(|k| number_in(&fs::read(k).ok()?)).collect();
         let names = fs::read_dir(self.dir.join("jobs")).into_iter().flatten().flatten();
         let all = names.filter_map(|d| self.job(d.file_name().to_str()?.parse().ok()?));
         let age = |f: &Path| f.metadata().ok()?.modified().ok()?.elapsed().ok();
@@ -248,7 +282,8 @@ impl Home {
         let hour = Duration::from_secs(3600);
         for (age, size, job) in all {
             let free = !used.contains(&job.n) && !(job.has("asks") && !job.has("answer.json"));
-            if free && (age > 72 * hour || age > hour && (sum > most || tight())) {
+            let small = !unread.contains(&job.n) && age > hour && (sum > most || tight());
+            if free && (age > 72 * hour || small) {
                 let _ = fs::remove_dir_all(&job.dir);
                 sum -= size;
             }
@@ -324,16 +359,12 @@ impl Folder {
     pub fn call(&self) -> Result<Call, String> {
         let bad = |e: String| format!("{}: {e}", self.path("call.json").display());
         let v: Value = serde_json::from_slice(
-            &fs::read(self.path("call.json")).map_err(|e| bad(e.to_string()))?,
+            &read_ours(&self.path("call.json")).map_err(|e| bad(e.to_string()))?,
         )
         .map_err(|e| bad(e.to_string()))?;
-        let text = fs::read_to_string(self.path("job.luau")).map_err(|e| bad(e.to_string()))?;
+        let text = read_ours(&self.path("job.luau")).map_err(|e| bad(e.to_string()))?;
+        let text = String::from_utf8(text).map_err(|e| bad(e.to_string()))?;
         Call::from_json(&v, text).ok_or_else(|| bad("a field is missing".into()))
-    }
-
-    /// The untouched copy of the place. Studio opens a copy of this copy, so each try begins with the same file.
-    pub fn place(&self) -> Result<PathBuf, String> {
-        Ok(self.path(&self.call()?.copy))
     }
 
     /// Before the first part runs: one letter more. Gives how often this job has begun now, this time counted.
@@ -372,8 +403,9 @@ impl Folder {
     pub fn answer(&self) -> Option<Answer> {
         let (file, end) = (self.path("answer.json"), Instant::now() + Duration::from_secs(1));
         loop {
-            let bytes = match fs::read(&file) {
+            let bytes = match read_ours(&file) {
                 Err(e) if e.kind() == ErrorKind::NotFound => return None,
+                Err(e) if win::is_shut(&e) => return None, // it is not broken: whoever holds it lets go some time
                 other => other.unwrap_or_default(),
             };
             if let Some(a) = serde_json::from_slice(&bytes).ok().and_then(|v| Answer::from_json(&v))
@@ -454,6 +486,19 @@ impl Call {
             after: v["after"].as_u64().map(|n| n as u32),
             sent: v["sent"].as_u64()?,
         })
+    }
+}
+
+/// Another program may have a file of ours in its hand, a virus scanner or a backup: asked again for five seconds.
+fn read_ours(file: &Path) -> io::Result<Vec<u8>> {
+    let end = Instant::now() + Duration::from_secs(5);
+    loop {
+        match fs::read(file) {
+            Err(e) if win::is_shut(&e) && Instant::now() < end => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            other => return other,
+        }
     }
 }
 
@@ -554,7 +599,7 @@ mod tests {
         );
         assert_eq!(again("somebody's"), (job.n, true));
         h.read(&job);
-        assert!(new(make(&h, &call(0), "somebody's")).n > job.n);
+        assert!(new(make(&h, &Call { sent: now_ms() + 20, ..call(0) }, "somebody's")).n > job.n);
         assert_eq!(
             fs::read_dir(h.dir.join("jobs")).unwrap().count(),
             3,
@@ -612,12 +657,16 @@ mod tests {
                 h.off_the_line(f.n);
                 let file = OpenOptions::new().write(true).open(f.path("answer.json")).unwrap();
                 file.set_modified(ago(old)).unwrap();
+                if f.call().unwrap().text != "unread" {
+                    h.read(&f);
+                }
             }
             f.n
         };
         // Copies of the same bytes are one file only when `Home::copy` makes them, so each job here takes its 1000 bytes and some more
         let old: Vec<u32> = (0..30).map(|i| job(format!("{i}"), None, 60 * (40 - i))).collect();
         let young = job("young".into(), None, 50);
+        let unread = job("unread".into(), None, 45 * 60);
         let base = job("base".into(), None, 90 * 60);
         let held = job("held".into(), Some(base), 80 * 60);
         let first = job("first".into(), None, 90 * 60);
@@ -630,20 +679,20 @@ mod tests {
                 .sum::<u64>()
         };
         let keep: Vec<u32> =
-            old[20..].iter().copied().chain([young, base, held, first, waits]).collect();
+            old[20..].iter().copied().chain([young, unread, base, held, first, waits]).collect();
         h.sweep(&[held], sum(&keep), || false);
         assert_eq!(there(), keep, "the oldest twenty and nobody else");
         h.sweep(&[held], u64::MAX, || true);
-        assert_eq!(there(), [young, base, held, first, waits], "the last hour stays");
+        assert_eq!(there(), [young, unread, base, held, first, waits], "the last hour stays");
         h.sweep(&[], u64::MAX, || false);
         assert_eq!(
             there(),
-            [young, first, waits],
+            [young, unread, first, waits],
             "after three days a game nobody holds goes, too"
         );
         assert_eq!(
             fs::read_dir(h.dir.join("same")).unwrap().count(),
-            3,
+            4,
             "one key for each job that is left"
         );
     }
@@ -679,6 +728,25 @@ mod tests {
             assert!(all.iter().all(|n| *n == all[0]), "{text}: {all:?}");
             assert_eq!(h.line(), [all[0]]);
         }
+    }
+
+    #[test]
+    fn the_same_call_that_came_before_the_answer_was_read_is_no_new_job() {
+        let h = home("late");
+        let sent = |at: u64| Call { sent: at, ..call(0) };
+        let Made::New(job) = make(&h, &sent(now_ms()), "old") else { panic!() };
+        job.end(&Answer::short(Verdict::Ok, "")).unwrap();
+        let before = now_ms();
+        std::thread::sleep(Duration::from_millis(40)); // it begins, and copies its place
+        h.read(&job);
+        std::thread::sleep(Duration::from_millis(40));
+        assert!(
+            matches!(make(&h, &sent(before), "old"), Made::Same { job: j, .. } if j.n == job.n)
+        );
+        assert!(
+            matches!(make(&h, &sent(now_ms()), "old"), Made::New(_)),
+            "asked after it was read"
+        );
     }
 
     #[test]

@@ -9,6 +9,7 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 #[cfg(windows)]
 use std::ptr::{null, null_mut};
+use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 #[cfg(windows)]
 use windows_sys::Win32::{
@@ -80,11 +81,16 @@ pub fn stamp(file: &File) -> Option<String> {
     known.then(|| format!("{drive:x}-{n:x}-{size:x}-{at:x}"))
 }
 
-/// A path as Windows wants it: 16-bit letters and a zero.
+/// A path as Windows wants it: 16-bit letters and a zero. A long one needs a mark in front, or it does not exist for Windows.
 #[cfg(windows)]
 pub fn wide(path: &Path) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
-    path.as_os_str().encode_wide().chain([0]).collect()
+    let network = path.to_string_lossy().starts_with(r"\\");
+    let long = path.as_os_str().len() > 240 && path.is_absolute() && !network;
+    let whole = std::path::absolute(path).ok().filter(|_| long); // only \ behind the mark
+    let mark = if whole.is_some() { r"\\?\" } else { "" };
+    let path = whole.as_deref().unwrap_or(path);
+    mark.encode_utf16().chain(path.as_os_str().encode_wide()).chain([0]).collect()
 }
 #[cfg(windows)]
 fn check(ok: BOOL) -> io::Result<()> {
@@ -135,7 +141,6 @@ impl Transaction {
     /// The folders this file will lie in, as far as they are missing.
     #[cfg(windows)]
     pub fn folders_for(&self, file: &Path) -> io::Result<()> {
-        use std::os::windows::io::AsRawHandle;
         let missing: Vec<&Path> = file.ancestors().skip(1).take_while(|d| !d.exists()).collect();
         for dir in missing.into_iter().rev() {
             let (dir, h) = (wide(dir), self.0.as_raw_handle());
@@ -149,7 +154,6 @@ impl Transaction {
 
     #[cfg(windows)]
     pub fn delete(&self, path: &Path) -> io::Result<()> {
-        use std::os::windows::io::AsRawHandle;
         check(unsafe { DeleteFileTransactedW(wide(path).as_ptr(), self.0.as_raw_handle()) })
     }
 
@@ -227,7 +231,8 @@ pub fn size(file: &Path) -> u64 {
 }
 #[cfg(not(windows))]
 pub fn size(file: &Path) -> u64 {
-    file.metadata().map_or(0, |d| d.len())
+    use std::os::unix::fs::MetadataExt;
+    file.metadata().map_or(0, |d| d.len() / d.nlink().max(1))
 }
 
 /// GB of memory nobody uses, and GB Windows can still promise to programs.
@@ -332,6 +337,22 @@ pub fn is_held(e: &io::Error) -> bool {
     cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 33 | 1224 | 6800))
 }
 
+/// Somebody has it open and lets nobody else read or write it.
+pub fn is_shut(e: &io::Error) -> bool {
+    cfg!(windows) && matches!(e.raw_os_error(), Some(32 | 33))
+}
+
+/// A file to `try_lock`. While somebody has it open, nobody can take it away and put another one in its place, or two would hold the lock.
+pub fn lock_file(path: &Path) -> io::Result<File> {
+    let mut how = File::options();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        how.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
+    }
+    how.write(true).create(true).truncate(false).open(path)
+}
+
 /// Studio as `Program::start` made it, in a job object of Windows together with all it starts itself (the crash handler).
 #[cfg(windows)]
 pub struct Program {
@@ -339,6 +360,8 @@ pub struct Program {
     group: OwnedHandle,
     gb: f64,
     pub pid: u32,
+    /// What it plays now, for the board: `play.rs` says it, the hub reads it once a second.
+    pub part: Mutex<String>,
 }
 
 #[cfg(windows)]
@@ -358,7 +381,7 @@ impl Program {
             let thread = OwnedHandle::from_raw_handle(made.hThread);
             let process = OwnedHandle::from_raw_handle(made.hProcess);
             let pid = made.dwProcessId;
-            let program = Program { process, group, gb, pid };
+            let program = Program { process, group, gb, pid, part: Mutex::default() };
             let ready = program.limit(false).and_then(|()| {
                 check(AssignProcessToJobObject(program.group.as_raw_handle(), made.hProcess))
             });
@@ -443,15 +466,16 @@ const GB: f64 = (1u64 << 30) as f64;
 
 #[cfg(not(windows))]
 pub struct Program {
-    child: std::sync::Mutex<std::process::Child>,
+    child: Mutex<std::process::Child>,
     pub pid: u32,
+    pub part: Mutex<String>,
 }
 #[cfg(not(windows))]
 impl Program {
     pub fn start(exe: &Path, args: &[&str], cwd: &Path, _gb: f64) -> io::Result<Program> {
         let child = std::process::Command::new(exe).args(args).current_dir(cwd).spawn()?;
         let pid = child.id();
-        Ok(Program { child: child.into(), pid })
+        Ok(Program { child: child.into(), pid, part: Mutex::default() })
     }
     pub fn ends_with_us(&self) -> io::Result<()> {
         Ok(())

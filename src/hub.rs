@@ -16,7 +16,7 @@ use crate::win::{self, Program};
 use crate::window;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::Write as _;
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
@@ -55,7 +55,7 @@ struct State {
     /// The jobs without an answer that need a Studio.
     waiting: Vec<Wait>,
     /// What each of them asks of the PC.
-    sorts: BTreeMap<u32, Sort>,
+    sorts: BTreeMap<u32, MemoryKey>,
     /// Jobs that need no Studio any more: each gets a thread of its own. `true`: it has it.
     apart: BTreeMap<u32, bool>,
     seats: BTreeMap<usize, Seat>,
@@ -75,7 +75,7 @@ struct State {
 }
 
 /// Place, world, players, with a picture: what the line learns sizes by.
-type Sort = (String, &'static str, u64, bool);
+type MemoryKey = (String, &'static str, u64, bool);
 
 impl State {
     fn away(&self) -> bool {
@@ -174,7 +174,7 @@ struct Seat {
 /// Works until there is nothing more to do. `source`: the kit.exe that was called; this is a copy of it, so that installing
 /// a new one never meets a file in use. Is it another one some day, this hub ends its jobs and goes, and the next call starts the new.
 pub fn run(home: Home, source: &Path) -> Result<(), String> {
-    let lock = File::create(home.dir.join("hub.lock")).map_err(|e| format!("hub.lock: {e}"))?;
+    let lock = win::lock_file(&home.dir.join("hub.lock")).map_err(|e| format!("hub.lock: {e}"))?;
     let end = Instant::now() + Duration::from_secs(2); // a call that looks whether we live holds it for a moment
     while lock.try_lock().is_err() {
         if Instant::now() > end {
@@ -200,7 +200,7 @@ pub fn run(home: Home, source: &Path) -> Result<(), String> {
 }
 
 impl Hub {
-    /// Everything of ours that is of no more use goes: at the start, and every ten minutes.
+    /// Everything of ours that is of no more use goes: half a minute after the start, at once when the disk is full, and every ten minutes.
     fn sweep(&self) {
         let dir = &self.home.dir;
         let held: Vec<u32> = self.state().seats.values().filter_map(|s| s.held).collect();
@@ -321,6 +321,10 @@ impl Hub {
             let second = told.map(|t| t.elapsed().as_secs_f64());
             if second.is_none_or(|s| s >= 1.0) {
                 told = Some(Instant::now());
+                let old = |(_, at): &(String, u64)| now_ms() - at > 60_000;
+                if st.trouble.as_ref().is_some_and(old) && !st.away() {
+                    st.trouble = None; // it did not come again
+                }
                 st.closed = if stamp(source) != mine {
                     Some(NEW_KIT)
                 } else if self.full() {
@@ -387,7 +391,7 @@ impl Hub {
 
     /// A new job in the line, and what it asks of the PC; `None` there: it needs no Studio (any more).
     /// One whose folder can not be read goes to a Studio, too: there it gets its answer.
-    fn look(&self, n: u32) -> Option<(Wait, Option<Sort>)> {
+    fn look(&self, n: u32) -> Option<(Wait, Option<MemoryKey>)> {
         let Some(job) = self.home.job(n).filter(|j| !j.has("answer.json")) else {
             self.home.off_the_line(n); // the hub before us was ended between the answer and this
             return None;
@@ -460,7 +464,9 @@ impl Hub {
             if closed.is_none() && !asks(&job.dir) {
                 let began = now_ms();
                 let done = job.call().and_then(|c| {
-                    let own = own_parts(&c, &levels(&self.home, &c)?.concat())?;
+                    let before = levels(&self.home, &c)?.concat();
+                    let own = own_parts(&c, &before)?;
+                    let edits = before.iter().chain(&own).any(|p| p.kind == Kind::Edit);
                     let so_far = match so_far(&job)? {
                         Some(answer) => answer,
                         None if world(&own) == "file" => Answer::short(Verdict::Ok, ""),
@@ -468,7 +474,7 @@ impl Hub {
                             return Err("what this job has played is gone from its folder".into());
                         }
                     };
-                    finish(&self.home, &job, &c, &own, so_far)
+                    finish(&self.home, &job, &c, &own, so_far, edits)
                 });
                 match done {
                     Ok(false) => {}
@@ -491,6 +497,7 @@ impl Hub {
         let studio = |s: &Seat| {
             json!({"pid": s.studio.as_ref().map(|p| p.pid), "state": s.state, "job": s.job.as_ref().map(|j| j.n).or(s.held),
                                        "since": s.since, "gb": s.gb, "cpu": s.burns, "needs": s.needs,
+                                       "part": (s.state == "plays").then(|| s.studio.as_ref().map(|p| p.part.lock().map_or(String::new(), |t| t.clone()))),
                                        "window": s.job.as_ref().is_some_and(|j| st.has_window(j))})
         };
         let starts = st.seats.values().filter(|s| s.state == "starts");
@@ -541,9 +548,10 @@ impl Hub {
         let verdict = if a.why.starts_with(STOPPED) { "STOPPED" } else { a.verdict.word() };
         let went = |n: usize| a.parts.iter().any(|p| p.n == n && p.error.is_none());
         let published = (1..).zip(&own).find_map(|(n, p)| match p.kind {
-            Kind::Publish { place, .. } if went(n) => Some(place),
+            Kind::Publish { place, draft } if went(n) => Some((place, draft)),
             _ => None,
         });
+        let (published, draft) = published.unzip();
         let picture = a
             .parts
             .iter()
@@ -559,7 +567,7 @@ impl Hub {
         });
         let line = json!({"job": job.n, "chat": c.chat, "cwd": c.cwd, "title": c.title, "place": place, "verdict": verdict, "why": a.why, "sent": c.sent,
                           "began": began, "ended": now_ms(), "tries": job.tries(), "gb": most, "world": world, "players": players, "picture": picture,
-                          "saved": c.saves.first().filter(|_| ok).map(|s| &s.to), "published": published});
+                          "saved": c.saves.first().filter(|_| ok).map(|s| &s.to), "published": published, "draft": draft});
         st.sizes.learn(&line);
         drop(st);
         let day = self.home.dir.join("days").join(win::today() + ".jsonl");
@@ -679,7 +687,12 @@ impl Chair<'_> {
             };
             free = Instant::now();
             let began = now_ms();
-            if let Some(call) = self.begin(&job)? {
+            let begun = self.begin(&job);
+            if let Err(why) = &begun {
+                // Its folder takes no writes. Another Studio would not help it, so this one goes on, and it comes again.
+                self.hub.state().trouble = Some((why.clone(), began));
+                sleep(Duration::from_secs(5));
+            } else if let Ok(Some(call)) = begun {
                 let on = self
                     .play(studio, &job, &call, held.is_some(), began)
                     .map_err(|why| died(&job, why))?;
@@ -832,6 +845,12 @@ impl Chair<'_> {
         if !edits {
             self.set(|s| s.place = lies(call, &job.path(&call.copy)));
         }
+        // What Studio opened may have had another ending than the place.
+        let own_name = job.path(&call.saved());
+        if let Some(file) = saved.as_ref().filter(|f| **f != own_name) {
+            fs::rename(file, &own_name).map_err(|e| format!("{}: {e}", own_name.display()))?;
+        }
+        let saved = saved.map(|_| own_name);
         if let Some(file) = saved.as_ref().filter(|_| quiet != place)
             && let Err(e) = place::ask("put_back", &[file, file])
         {
@@ -848,7 +867,7 @@ impl Chair<'_> {
             st.apart.insert(job.n, false);
             st.waiting.retain(|w| w.n != job.n);
         } else {
-            finish(&self.hub.home, job, call, &own, answer)?;
+            finish(&self.hub.home, job, call, &own, answer, edits)?;
             self.hub.log(job, began, Some(self.id));
         }
         Ok(held)
@@ -907,14 +926,14 @@ pub fn levels(home: &Home, call: &Call) -> Result<Vec<Vec<Part>>, String> {
             || matches!(p.kind, Kind::Shot { .. } | Kind::NoErrors)
             || then.is_none() && !of_the_hub(&p.kind)
         {
-            (p.kind, p.code) = (Kind::Wait { time: Duration::ZERO }, String::new()); // it keeps its number, for `R`
+            (p.kind, p.code) = (Kind::Keep, String::new()); // nothing to play, but it keeps its number, for `R`
         }
     }
     all.push(own);
     Ok(all)
 }
 
-fn sort(call: &Call, parts: &[Part]) -> Sort {
+fn sort(call: &Call, parts: &[Part]) -> MemoryKey {
     let players = |p: &Part| {
         if let Kind::Game { players, .. } = p.kind { Some(players as u64) } else { None }
     };
