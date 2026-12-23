@@ -21,6 +21,7 @@ mod pull;
 mod save;
 mod shot;
 mod studio;
+mod surfaces;
 mod win;
 
 use answer::{Answer, Shown, Verdict};

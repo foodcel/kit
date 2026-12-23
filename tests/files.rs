@@ -318,13 +318,53 @@ fn check(name: &str, hand: Hand, files: Names, folders: Names, left: Names) {
         let told = told.any(|f| f.split(' ').next_back() == Some(path));
         assert_eq!(before.get(path) != after.get(path), told, "{name}: {path}");
     }
-    let copies = project.0.join("job/pull/clean/small/src/shared");
+    let copies = project.0.join("job/pull/a/small/src/shared");
     let copied = ["keep.spec.luau", "big", "Tools/a.spec.luau", "big/deep"];
     let copied = copied.map(|file| copies.join(file).exists());
     assert_eq!(copied, [true, true, false, false], "{name}");
     let again = project.pull(&place).unwrap();
     assert!(project.save(&again).is_empty(), "{name}: {again:#}");
     assert_eq!(again["left"], done["left"], "{name}");
+}
+
+/// To Windows `a.luau` and `A.luau` are one file: a script renamed like that was deleted.
+#[test]
+fn a_rename_in_case_only_deletes_nothing() {
+    let project = Project::new("case");
+    let place = project.edited(|d| {
+        for (path, name) in [("ReplicatedStorage.A", "a"), ("ReplicatedStorage.Tools", "tools")] {
+            let r = find(d, path);
+            d.get_by_ref_mut(r).unwrap().name = name.into();
+        }
+        write(d, "ReplicatedStorage.a", "return 'new'\n");
+    });
+    let done = project.pull(&place).unwrap();
+    let left = texts(&done["left"]).join("\n");
+    assert_eq!(project.save(&done), ["changed small/src/shared/A.luau"], "{done:#}");
+    let how = "renamed in upper and lower case only, was";
+    has(
+        &left,
+        &[
+            &format!("ReplicatedStorage.a: {how} \"A\""),
+            &format!("ReplicatedStorage.tools: {how} \"Tools\""),
+        ],
+    );
+    has(&done["notes"].to_string(), &["rename its file yourself"]);
+    assert_eq!(fs::read_to_string(project.path("src/shared/A.luau")).unwrap(), "return 'new'\n");
+}
+
+/// What a project in a project ignores, its neighbours keep: else every pull names `Zed.note` as new.
+#[test]
+fn a_nested_project_ignores_only_for_itself() {
+    let project = Project::new("nested");
+    let kit = r#"{"name": "Kit", "globIgnorePaths": ["**/*.txt"], "tree": {"$path": "code"}}"#;
+    project.write("src/shared/Kit/default.project.json", kit);
+    project.write("src/shared/Kit/code/hidden.txt", "hidden");
+    project.write("src/shared/Zed/note.txt", "seen");
+    let place = project.edited(|d| write(d, "ReplicatedStorage.A", "return 'new'\n"));
+    let done = project.pull(&place).unwrap();
+    assert_eq!(project.save(&done), ["changed small/src/shared/A.luau"]);
+    assert!(texts(&done["left"]).is_empty(), "{done:#}");
 }
 
 /// Somebody worked in the project after the place was made: that stays, and is named.
@@ -353,9 +393,12 @@ fn newer_work_is_never_put_back() {
         let mine = fs::read_to_string(project.path(file)).unwrap();
         assert_eq!(mine, "return 'somebody'\n");
     }
-    let studio = left[0].split("lies in ").nth(1).unwrap();
+    let studio = left[0].split("lies in ").nth(1).unwrap().split(". Is").next().unwrap();
     assert_eq!(fs::read_to_string(studio).unwrap(), "return 'studio'\n");
-    assert!(left[2].ends_with("has no such file"), "{}", left[2]);
+    has(
+        left[2],
+        &["has no such file. Is that change in the place already? Pull a copy of the place"],
+    );
 }
 
 #[test]
@@ -458,6 +501,27 @@ fn diff_says_who_is_who() {
     let wanted = ["Workspace.L: Text \"Label\" -> \"\""];
     assert_eq!(diff("empty", label("Label"), label("")), wanted);
 
+    // A file that says nothing about its light opens at 1 (F70): an edit or not, it is named.
+    let light = |has: bool| {
+        let all = new("Lighting", "Lighting").with_property("ClockTime", 9.0f32);
+        vec![if has { all.with_property("Brightness", 1.0f32) } else { all }]
+    };
+    let project = Project::new("light");
+    let [x, y] = ["a.rbxl", "b.rbxl"].map(|n| project.0.join(n));
+    store(&place(light(false)), &x);
+    store(&place(light(true)), &y);
+    let lines = answer(&mut project.kit("diff", &[&x, &y])).unwrap();
+    has(&lines.to_string(), &["Lighting.Brightness 1.0"]);
+
+    // The part is another one, at the same path.
+    let link = |class: &str| {
+        let x = new(class, "X");
+        let weld = new("WeldConstraint", "W").with_property("Part0Internal", x.referent());
+        vec![x, weld]
+    };
+    let lines = diff("same path", link("Part"), link("MeshPart")).join("\n");
+    has(&lines, &["X: gone Part", "X: new MeshPart", "points to another Workspace.X"]);
+
     let world = |to: usize, source: &str| {
         let [x, y] = [part("X", 1.0), part("Y", 2.0)];
         let link = [x.referent(), y.referent()][to];
@@ -515,17 +579,21 @@ fn what_the_reader_drops_is_named() {
     assert!(left.len() == 1 && left[0].contains(".NewerKind: differs, but kit cannot"), "{left:?}");
 }
 
+const NOTE: &str = "kit_maps_5e1b0c7d9a42";
+
 /// What Studio would make an asset of on the owner's account (F271): it must not see one map, and every map comes back,
 /// whatever an edit did meanwhile. Without the maps in the note, or with one forgotten, it is red.
 #[test]
 fn studio_sees_no_maps_and_all_come_back() {
     let project = Project::new("surfaces");
-    let [mine, quiet, saved, back, packs] =
-        ["mine.rbxl", "quiet.rbxl", "saved.rbxl", "back.rbxl", "packs.json"]
-            .map(|n| project.0.join(n));
+    let [mine, quiet, saved, back] =
+        ["mine.rbxl", "quiet.rbxl", "saved.rbxl", "back.rbxl"].map(|n| project.0.join(n));
     let uri = |n: u32| Content::from_uri(format!("rbxassetid://{n}"));
     let hand = BinaryString::from(b"hand".to_vec()); // so a text comes back (F127)
-    let note = Attributes::new().with("Mine", hand);
+    // Looks like the note kit itself writes, and is none.
+    let trap = b"AAA\x08\0\0\0kit_maps\x02\x02\0\0\0{}BBB".to_vec();
+    let note = Attributes::new().with("Mine", hand).with("kit_maps", 42.0);
+    let note = note.with("Atrap", BinaryString::from(trap));
     let look = |name: &str| new("SurfaceAppearance", name);
     let surfaces = [
         look("Plain")
@@ -539,18 +607,15 @@ fn studio_sees_no_maps_and_all_come_back() {
             .with_property("RoughnessMapContent", uri(6))
             .with_property("TexturePackContent", uri(7))
             .with_property("Attributes", note.clone()),
-        look("Bare"),
+        look("Bare").with_property("Attributes", note.clone()),
         look("Goes").with_property("ColorMapContent", uri(8)),
         new("MaterialVariant", "Mud").with_property("MetalnessMapContent", uri(9)),
+        new("TerrainDetail", "Side").with_property("ColorMapContent", uri(10)),
+        part("Trap", 1.0).with_property("Attributes", note.clone()),
     ];
     store(&place(vec![new("Workspace", "Workspace").with_children(surfaces)]), &mine);
-    let n = answer(&mut project.kit("quiet", &[&mine, &quiet, &packs])).unwrap();
-    assert_eq!(n, 5, "all but the bare one");
-    let known = fs::read_to_string(&packs).unwrap();
-    assert_eq!(
-        known,
-        r#"{"ColorMap=3":"rbxassetid://4","ColorMap=5,RoughnessMap=6":"rbxassetid://7"}"#
-    );
+    let n = answer(&mut project.kit("quiet", &[&mine, &quiet])).unwrap();
+    assert_eq!(n, 6, "all but the bare one");
     let maps = |file: &Path| {
         let dom = load(file);
         let line = |i: &rbx_dom_weak::Instance| {
@@ -566,7 +631,7 @@ fn studio_sees_no_maps_and_all_come_back() {
         all.sort();
         all.join(", ")
     };
-    assert_eq!(maps(&quiet), "Anew, Bare, Goes, Mud, Packed, Plain");
+    assert_eq!(maps(&quiet), "Anew, Bare, Goes, Mud, Packed, Plain, Side, Trap");
 
     let mut dom = load(&quiet);
     let twin = dom.clone_within(find(&dom, "Workspace.Plain"));
@@ -576,28 +641,37 @@ fn studio_sees_no_maps_and_all_come_back() {
     set(&mut dom, "Workspace.Anew", "ColorMapContent", uri(50));
     store(&dom, &saved);
     answer(&mut project.kit("put_back", &[&saved, &back])).unwrap();
-    assert_eq!(maps(&back), "Anew C50 R6, Bare, Mud M9, Packed C3 T4, Plain C1 N2, Twin C1 N2");
+    let wanted = "Anew C50 R6, Bare, Mud M9, Packed C3 T4, Plain C1 N2, Side C10, Trap, Twin C1 N2";
+    assert_eq!(maps(&back), wanted);
     let dom = load(&back);
     for i in dom.descendants() {
         let left = i.properties.get(&ustr("Attributes")).cloned();
         let left = left.filter(|a| *a != Variant::Attributes(Attributes::new()));
-        assert_eq!(left, (i.name == "Anew").then(|| note.clone().into()), "{}", i.name);
+        let had = ["Anew", "Bare", "Trap"].contains(&i.name.as_str());
+        assert_eq!(left, had.then(|| note.clone().into()), "{}", i.name);
     }
 
     // Nothing edited: the same place. Somebody changed the note, or copied it to a part: nothing may be saved.
     answer(&mut project.kit("put_back", &[&quiet, &back])).unwrap();
     assert_eq!(answer(&mut project.kit("diff", &[&mine, &back])).unwrap().to_string(), "[]");
-    for (item, text, words) in [("Plain", "{", "was changed"), ("Block", "{}", "no surface")] {
+    for (item, text, words) in
+        [("Plain", "{", "was changed"), ("Block", "{}", "take that attribute away")]
+    {
         let mut dom = load(&quiet);
         dom.insert(find(&dom, "Workspace"), part("Block", 1.0));
-        let bad = Attributes::new().with("kit_maps", text.to_owned());
+        let bad = Attributes::new().with(NOTE, text.to_owned());
         set(&mut dom, &format!("Workspace.{item}"), "Attributes", bad);
         store(&dom, &saved);
         has(&answer(&mut project.kit("put_back", &[&saved, &back])).unwrap_err(), &[words]);
     }
+    // A copy made for Studio is no place to begin with.
+    has(
+        &answer(&mut project.kit("quiet", &[&quiet, &back])).unwrap_err(),
+        &["take the place itself"],
+    );
     store(&place(vec![new("Workspace", "Workspace")]), &mine);
     let none = project.0.join("none.rbxl");
-    assert_eq!(answer(&mut project.kit("quiet", &[&mine, &none, &packs])).unwrap(), 0);
+    assert_eq!(answer(&mut project.kit("quiet", &[&mine, &none])).unwrap(), 0);
     assert!(!none.exists());
 }
 
@@ -622,10 +696,10 @@ fn a_bad_file_ends_in_one_sentence() {
     for (name, bytes, wanted) in table {
         let path = project.0.join(name);
         fs::write(&path, bytes).unwrap();
-        // `facts` is such a child itself. A pull asks one, and some of these kill it.
+        // `read` is such a child itself. A pull asks one, and some of these kill it.
         let error = match name {
             "x.rbxl" => project.pull(&path).err(),
-            _ => answer(&mut project.kit("facts", &[&path])).err(),
+            _ => answer(&mut project.kit("read", &[&path])).err(),
         };
         let error = error.unwrap_or_default();
         assert_eq!(error.is_empty(), wanted.is_empty(), "{name}: {error}");
@@ -658,7 +732,7 @@ fn times() {
         println!("{what}: {:?}", start.elapsed());
     };
     for n in 0..3 {
-        time("read 20,000 items", project.kit("facts", &[&x]));
+        time("read 20,000 items", project.kit("read", &[&x]));
         time("diff of 20,000 and 20,000", project.kit("diff", &[&x, &y]));
         project.write("src/shared/A.luau", &format!("return {n}\n"));
         thread::sleep(Duration::from_millis(100));

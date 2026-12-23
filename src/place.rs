@@ -1,58 +1,26 @@
-//! Reads Roblox place files: `diff` (what a person would call different), `facts` (what to know before
-//! Studio opens one), `tidy` (a copy without Studio's own noise). Others call `ask`, never the readers.
-//! The idea: a damaged file makes the readers take 17 GB or die (F118), so the work runs in a short
-//! child of this same exe with a cap on its memory, and only the child dies.
-//! `quiet` and `put_back` hide the maps of surfaces from Studio and bring them back, `unread` names what the reader
-//! drops: these three look at the raw chunks, for there nothing gets lost.
-//! Measured on the owner's PC, others at work, with the child's start: `diff` of two places of 4.5 MB 0.15 s, of two of
-//! 346 MB 3.4 s and 1.7 GB; `quiet` and `put_back` of 19 MB with 151 surfaces 0.10 s each.
+//! Reads Roblox place files: `diff` (what a person would call different) and `tidy` (copies without Studio's own noise, for
+//! `pull.rs`). Others call `ask`, never the readers.
+//! The idea: a damaged file makes the readers take 17 GB or die (F118), so the work runs in a short child of this same exe
+//! that may take 3 GB, and only the child dies. What the readers drop without a word is found in the raw chunks.
+//! TIMES
 
-use crate::win;
+use crate::{surfaces, win};
 use rbx_dom_weak::types::{Ref, Variant};
 use rbx_dom_weak::{Instance, Ustr, WeakDom, ustr};
 use serde_json::{Value, json};
-use std::alloc::{GlobalAlloc, Layout, System};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher, Hash};
+use std::io::Read;
 use std::path::Path;
-use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
 
-/// Counts the bytes in use. Over the cap, which only the child sets, there are no more: it ends.
-struct Capped;
-#[global_allocator]
-static MEMORY: Capped = Capped;
-static CAP: AtomicIsize = AtomicIsize::new(isize::MAX);
-static USED: AtomicIsize = AtomicIsize::new(0);
-
-fn take(bytes: isize, get: impl FnOnce() -> *mut u8) -> *mut u8 {
-    if USED.fetch_add(bytes, Relaxed) + bytes <= CAP.load(Relaxed) {
-        return get();
-    }
-    USED.fetch_sub(bytes, Relaxed);
-    std::ptr::null_mut()
-}
-
-// SAFETY: each call goes to the system unchanged or answers null, which the trait allows.
-unsafe impl GlobalAlloc for Capped {
-    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        take(l.size() as isize, || unsafe { System.alloc(l) })
-    }
-    unsafe fn realloc(&self, p: *mut u8, l: Layout, new: usize) -> *mut u8 {
-        take(new as isize - l.size() as isize, || unsafe { System.realloc(p, l, new) })
-    }
-    unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-        USED.fetch_sub(l.size() as isize, Relaxed);
-        unsafe { System.dealloc(p, l) }
-    }
-}
-
-/// Asks a child: `facts file`, `diff old new` (a sentence for each item) or `tidy file base out` (what it took for nobody's
-/// edit without being sure).
+/// Asks a child: `read file` (can it be read?), `diff old new` (a sentence for each item), `left old new` (the same for `pull`:
+/// what Studio writes by itself is no line), `tidy base place out out` (what it took for Studio's own without being sure), and
+/// `quiet file out`, `put_back file out` of `surfaces.rs`.
 pub fn ask(op: &str, paths: &[&Path]) -> Result<Value, String> {
     let exe = std::env::current_exe().map_err(|e| format!("kit cannot find its own exe: {e}"))?;
     let mut command = std::process::Command::new(exe);
-    let run = win::no_window(command.args(["_file", op]).args(paths)).output();
+    let run = win::output_within(command.args(["_file", op]).args(paths), 3.0);
     let run = run.map_err(|e| format!("kit cannot start its file reader: {e}"))?;
     if let Ok(mut answer) = serde_json::from_slice::<Value>(&run.stdout) {
         let error = answer["error"].as_str().map(str::to_owned);
@@ -66,7 +34,7 @@ pub fn ask(op: &str, paths: &[&Path]) -> Result<Value, String> {
     Err(format!("{names} is damaged or far too large: reading it {why}"))
 }
 
-/// `ask`, for the answers that are a list: `diff` and `tidy`.
+/// `ask`, for the answers that are a list: `diff`, `left` and `tidy`.
 pub fn list(op: &str, paths: &[&Path]) -> Result<Vec<String>, String> {
     let list = ask(op, paths)?;
     let list = list.as_array().into_iter().flatten();
@@ -75,23 +43,21 @@ pub fn list(op: &str, paths: &[&Path]) -> Result<Vec<String>, String> {
 
 /// The child's side of `ask`.
 pub fn answer(op: &str, paths: &[&Path]) -> Result<Value, String> {
-    CAP.store(3_000_000_000, Relaxed);
     match (op, paths) {
-        ("facts", [path]) => facts(path),
-        ("unread", [path]) => {
-            Ok(json!(unread(path, &stored(&read(path)?))?.keys().collect::<Vec<_>>()))
-        }
-        ("diff", [old, new]) => compare(old, new).map(|sentences| json!(sentences)),
-        ("tidy", [path, base, out]) => write_tidy(path, base, out).map(|unsure| json!(unsure)),
-        ("quiet", [path, out, packs]) => write_quiet(path, out, packs).map(|n| json!(n)),
+        ("read", [path]) => read(path).map(|_| Value::Null),
+        ("diff", [old, new]) => compare(old, new, true).map(|sentences| json!(sentences)),
+        ("left", [old, new]) => compare(old, new, false).map(|sentences| json!(sentences)),
+        ("tidy", [base, place, a, b]) => write_tidy(base, place, a, b).map(|unsure| json!(unsure)),
+        ("quiet", [path, out]) => surfaces::write_quiet(path, out).map(|n| json!(n)),
         ("put_back", [path, out]) => {
-            write_file(out, &put_back(&bytes_of(path)?)?).map(|()| json!(null))
+            let bytes = surfaces::put_back(&bytes_of(path)?)?;
+            write_file(out, &bytes).map(|()| Value::Null)
         }
         _ => Err(format!("_file does not know `{op}` like that")),
     }
 }
 
-fn read(path: &Path) -> Result<WeakDom, String> {
+pub fn read(path: &Path) -> Result<WeakDom, String> {
     let bytes = bytes_of(path)?;
     let bad = |why: &str| Err(format!("{} {why}", path.display()));
     // XML may begin with a mark and spaces (F128).
@@ -120,19 +86,6 @@ fn read(path: &Path) -> Result<WeakDom, String> {
         rbx_xml::from_reader(text, options).map_err(|e| e.to_string())
     };
     dom.or_else(|e| bad(&format!("is damaged: {}", e.replace('\n', " "))))
-}
-
-fn facts(path: &Path) -> Result<Value, String> {
-    let dom = read(path)?;
-    let of = |class, name| {
-        let value = service(&dom, class)?.properties.get(&ustr(name))?;
-        Some(short(class, name, value))
-    };
-    Ok(json!({
-        "items": dom.descendants().count() - 1,
-        "NextGenerationReplication": of("Workspace", "NextGenerationReplication"),
-        "HttpEnabled": of("HttpService", "HttpEnabled").is_some_and(|v| v == "true"),
-    }))
 }
 
 // ---- small helpers around the class list
@@ -174,9 +127,10 @@ fn is_nothing(value: &Variant) -> bool {
 
 // ---- what is no edit
 
-/// Each class with the names of the properties that the file stores for it.
+/// Each class with the names of the properties that the file stores for it, and with an empty one.
 fn stored(dom: &WeakDom) -> HashSet<(Ustr, Ustr)> {
-    dom.descendants().flat_map(|i| i.properties.keys().map(|name| (i.class, *name))).collect()
+    let names = |i: &Instance| i.properties.keys().copied().chain([ustr("")]).collect::<Vec<_>>();
+    dom.descendants().flat_map(|i| names(i).into_iter().map(|name| (i.class, name))).collect()
 }
 
 /// Takes out what a save by Studio writes though nobody edited it (F120, `lab/saved.rbxl`). `other`
@@ -207,10 +161,15 @@ fn tidy(dom: &mut WeakDom, other: &HashSet<(Ustr, Ustr)>) -> BTreeSet<String> {
                 *list = all.filter(|(k, _)| !k.starts_with("RBX")).collect();
             }
             let lone = !other.contains(&(class, *name));
-            // So Studio opens a file that says nothing about these.
-            let silent = match (class.as_str(), name.as_str()) {
+            // So Studio opens a file that says nothing about its light (F70). If it speaks of `Lighting`, somebody may
+            // have set just that.
+            let light = match (class.as_str(), name.as_str()) {
                 ("Lighting", "Brightness") => *value == Variant::Float32(1.0),
                 ("Lighting", "Technology") => short(&class, name, value) == "Compatibility",
+                _ => false,
+            };
+            // And these always, so with them there is no difference to see.
+            let silent = match (class.as_str(), name.as_str()) {
                 ("StarterGui", "CopyWithoutCharacter") => *value == Variant::Bool(false),
                 ("Workspace", "UseNewLuauTypeSolver") => short(&class, name, value) == "Disabled",
                 _ => false,
@@ -218,34 +177,72 @@ fn tidy(dom: &mut WeakDom, other: &HashSet<(Ustr, Ustr)>) -> BTreeSet<String> {
             // A property newer than our class list (F122): Studio stores its default, mostly `false`.
             // If the other place stores it too, somebody may have switched it off.
             let off = *value == Variant::Bool(false) && default_of(&class, name).is_none();
-            if lone && off && !silent {
-                unsure.insert(format!("{class}.{name}"));
+            if lone && !silent && (off || light && other.contains(&(class, ustr("")))) {
+                unsure.insert(format!("{class}.{name} {}", short(&class, name, value)));
             }
             // Studio writes every property out. Rojo's class list is older and takes the defaults it
             // does not know for edits: a file of its own for each script.
             !(NOISE.contains(&name.as_str())
                 || class == "Workspace" && name == "WorldPivotData"
-                || lone && (off || silent || is_default(&class, name, value)))
+                || lone && (off || light || silent || is_default(&class, name, value)))
         });
     }
     unsure
 }
 
-fn write_tidy(path: &Path, base: &Path, out: &Path) -> Result<BTreeSet<String>, String> {
-    let base = stored(&read(base)?); // one place in memory at a time
-    let mut dom = read(path)?;
-    let unsure = tidy(&mut dom, &base);
-    write_file(out, &binary_of(&dom, path)?).map(|()| unsure)
+/// Writes both places for Rojo's way back, one after the other: a large one takes 1.3 GB.
+fn write_tidy(base: &Path, place: &Path, a: &Path, b: &Path) -> Result<BTreeSet<String>, String> {
+    let mut dom = read(base)?;
+    let (names, base_says) = (names(&dom), stored(&dom));
+    tidy(&mut dom, &base_says);
+    write_file(a, &binary_of(&dom, base)?)?;
+    drop(dom);
+    let mut dom = read(place)?;
+    let unsure = tidy(&mut dom, &base_says);
+    keep_case(&mut dom, &names);
+    write_file(b, &binary_of(&dom, place)?).map(|()| unsure)
 }
 
-fn binary_of(dom: &WeakDom, path: &Path) -> Result<Vec<u8>, String> {
+/// All names of a place, under the path to them in small letters.
+fn names(dom: &WeakDom) -> HashMap<String, Vec<String>> {
+    let mut names: HashMap<String, Vec<String>> = HashMap::new();
+    let mut open = vec![(dom.root_ref(), String::new())];
+    while let Some((r, path)) = open.pop() {
+        for &child in item(dom, r).children() {
+            let name = &item(dom, child).name;
+            let path = format!("{path}/{}", name.to_lowercase());
+            names.entry(path.clone()).or_default().push(name.clone());
+            open.push((child, path));
+        }
+    }
+    names
+}
+
+/// `Tools` is renamed `tools`: to Windows both are one file, and Rojo writes the new one and then deletes the old one, so
+/// both are gone. So Rojo sees the old name, and the rename is named as what is left.
+fn keep_case(dom: &mut WeakDom, base: &HashMap<String, Vec<String>>) {
+    let now = names(dom);
+    let mut open = vec![(dom.root_ref(), String::new())];
+    while let Some((r, path)) = open.pop() {
+        for child in item(dom, r).children().to_vec() {
+            let i = dom.get_by_ref_mut(child).expect("a listed item is there");
+            let path = format!("{path}/{}", i.name.to_lowercase());
+            if let (Some([old]), [_]) = (base.get(&path).map(Vec::as_slice), &now[&path][..]) {
+                i.name.clone_from(old);
+            }
+            open.push((child, path));
+        }
+    }
+}
+
+pub fn binary_of(dom: &WeakDom, path: &Path) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     let done = rbx_binary::to_writer(&mut bytes, dom, dom.root().children());
     done.map_err(|e| format!("{} cannot be written again: {e}", path.display()))?;
     Ok(bytes)
 }
 
-fn write_file(out: &Path, bytes: &[u8]) -> Result<(), String> {
+pub fn write_file(out: &Path, bytes: &[u8]) -> Result<(), String> {
     std::fs::write(out, bytes).map_err(|e| format!("{} cannot be written: {e}", out.display()))
 }
 
@@ -261,29 +258,30 @@ fn unread(path: &Path, held: &HashSet<(Ustr, Ustr)>) -> Result<BTreeMap<String, 
         return Ok(out);
     }
     for chunk in chunks(&bytes)? {
-        let data = if is(chunk, b"INST") || is(chunk, b"PROP") { unpack(chunk)? } else { continue };
-        let (class, name, _) = head(&data)?;
         if is(chunk, b"INST") {
-            classes.insert(class, ustr(name));
-        } else if let Some(&class) = classes.get(&class)
+            let (class, name) = peek(chunk)?;
+            classes.insert(class, ustr(&name));
+        } else if is(chunk, b"PROP")
+            && let (class, name) = peek(chunk)?
+            && let Some(&class) = classes.get(&class)
             && name != "Name"
-            && !read_as(&class, name).iter().any(|name| held.contains(&(class, ustr(name))))
+            && !read_as(&class, &name).iter().any(|name| held.contains(&(class, ustr(name))))
         {
-            out.insert(format!("{class}.{name}"), hash(&data[4..]));
+            out.insert(format!("{class}.{name}"), hash(&unpack(chunk)?[4..]));
         }
     }
     Ok(out)
 }
 
-fn bytes_of(path: &Path) -> Result<Vec<u8>, String> {
+pub fn bytes_of(path: &Path) -> Result<Vec<u8>, String> {
     std::fs::read(path).map_err(|e| format!("{} cannot be read: {e}", path.display()))
 }
 
-const TORN: &str = "this place is damaged: a chunk of it ends too early";
+pub const TORN: &str = "this place is damaged: a chunk of it ends too early";
 
 /// The chunks of a binary place as they lie there, each with its 16 bytes before the data: four letters, packed length (0:
 /// not packed), length, nothing.
-fn chunks(bytes: &[u8]) -> Result<Vec<&[u8]>, String> {
+pub fn chunks(bytes: &[u8]) -> Result<Vec<&[u8]>, String> {
     let (mut all, mut rest) = (Vec::new(), bytes.get(32..).ok_or(TORN)?);
     while !rest.is_empty() {
         let (packed, plain) = (number(rest, 4)?, number(rest, 8)?);
@@ -295,11 +293,11 @@ fn chunks(bytes: &[u8]) -> Result<Vec<&[u8]>, String> {
     Ok(all)
 }
 
-fn is(chunk: &[u8], kind: &[u8]) -> bool {
+pub fn is(chunk: &[u8], kind: &[u8]) -> bool {
     chunk.starts_with(kind)
 }
 
-fn unpack(chunk: &[u8]) -> Result<Cow<'_, [u8]>, String> {
+pub fn unpack(chunk: &[u8]) -> Result<Cow<'_, [u8]>, String> {
     let (packed, plain, data) = (number(chunk, 4)?, number(chunk, 8)?, &chunk[16..]);
     let bad = |e: String| format!("this place is damaged: {e}");
     Ok(match data {
@@ -313,18 +311,44 @@ fn unpack(chunk: &[u8]) -> Result<Cow<'_, [u8]>, String> {
 }
 
 /// INST: number of the class, its name, a sign, how many. PROP: number of the class, name of the property, kind, values.
-fn head(data: &[u8]) -> Result<(usize, &str, &[u8]), String> {
+pub fn head(data: &[u8]) -> Result<(usize, &str, &[u8]), String> {
     let (name, rest) = text(data.get(4..).ok_or(TORN)?)?;
     Ok((number(data, 0)?, str::from_utf8(name).map_err(|_| TORN)?, rest))
 }
 
+/// The number of the class and the name, of an INST or a PROP. They stand first, and packing leaves the first bytes nearly as
+/// they are: most chunks need not be unpacked for it.
+pub fn peek(chunk: &[u8]) -> Result<(usize, String), String> {
+    let data = &chunk[16..];
+    let start: Cow<[u8]> = match data {
+        _ if number(chunk, 4)? == 0 => data.into(),
+        [0x28, 0xB5, 0x2F, 0xFD, ..] => {
+            let mut start = vec![];
+            let _ = zstd::Decoder::new(data).and_then(|d| d.take(100).read_to_end(&mut start));
+            start.into()
+        }
+        // The other packing says first how many bytes follow as they are; from 15 on the next bytes count too.
+        [n, rest @ ..] => {
+            let more =
+                if *n < 0xF0 { 0 } else { 1 + rest.iter().take_while(|b| **b == 255).count() };
+            let more = more.min(rest.len());
+            let long =
+                rest[..more].iter().map(|b| usize::from(*b)).sum::<usize>() + usize::from(n >> 4);
+            rest[more..rest.len().min(more + long)].into()
+        }
+        [] => data.into(),
+    };
+    let named = |data: &[u8]| head(data).map(|(class, name, _)| (class, name.to_owned()));
+    named(&start).or_else(|_| named(&unpack(chunk)?))
+}
+
 /// A text with its length before it, and what comes after it.
-fn text(bytes: &[u8]) -> Result<(&[u8], &[u8]), String> {
+pub fn text(bytes: &[u8]) -> Result<(&[u8], &[u8]), String> {
     let len = number(bytes, 0)?;
     Ok(bytes[4..].split_at_checked(len).ok_or(TORN)?)
 }
 
-fn number(bytes: &[u8], at: usize) -> Result<usize, String> {
+pub fn number(bytes: &[u8], at: usize) -> Result<usize, String> {
     let four = bytes.get(at..).and_then(|b| b.first_chunk()).ok_or(TORN)?;
     Ok(u32::from_le_bytes(*four) as usize)
 }
@@ -345,316 +369,6 @@ fn read_as(class: &str, name: &str) -> Vec<String> {
         next += 1;
     }
     names
-}
-
-// ---- surfaces: Studio must not see their maps
-
-/// For each of these with maps and without a pack Studio makes an asset on the owner's account, at each open (F271).
-const SURFACES: [&str; 2] = ["SurfaceAppearance", "MaterialVariant"];
-/// Newer files put `Content` at the end of these names. The pack is made of the others.
-const MAPS: [&str; 5] = ["ColorMap", "EmissiveMask", "MetalnessMap", "NormalMap", "RoughnessMap"];
-const PACK: &str = "TexturePack";
-const PACK_NOW: &str = "TexturePackContent";
-const NOTE: &str = "kit_maps";
-const ATTRIBUTES: &str = "AttributesSerialize";
-/// Off until the owner's test has shown that Studio makes nothing for a surface that names its pack. On: those keep
-/// their maps, and one whose pack another file told gets it.
-const TRUST_PACKS: bool = false;
-
-/// Maps -> pack, from every place that went through here. `<home>/packs.json`.
-type Packs = BTreeMap<String, String>;
-
-/// One property of all surfaces of one class.
-struct Column {
-    /// The chunk it stands in. A new one has none yet.
-    at: Option<usize>,
-    kind: u8,
-    values: Vec<Vec<u8>>,
-}
-
-/// The surfaces of a place with their maps, packs and attributes; everything else stays as it lies there.
-struct Surfaces<'a> {
-    bytes: &'a [u8],
-    chunks: Vec<&'a [u8]>,
-    count: BTreeMap<usize, usize>,
-    columns: BTreeMap<(usize, String), Column>,
-}
-
-fn is_map(name: &str) -> bool {
-    MAPS.contains(&name.trim_end_matches("Content"))
-}
-
-fn is_pack(name: &str) -> bool {
-    name.trim_end_matches("Content") == PACK
-}
-
-impl<'a> Surfaces<'a> {
-    /// `None`: the place has none. The class list alone says so, nothing else is unpacked.
-    fn find(bytes: &'a [u8], look_anyway: bool) -> Result<Option<Surfaces<'a>>, String> {
-        let chunks = chunks(bytes)?;
-        let mut found =
-            Surfaces { bytes, chunks, count: BTreeMap::new(), columns: BTreeMap::new() };
-        for chunk in found.chunks.iter().filter(|c| is(c, b"INST")) {
-            let data = unpack(chunk)?;
-            let (class, name, rest) = head(&data)?;
-            if SURFACES.contains(&name) {
-                found.count.insert(class, number(rest, 1)?);
-            }
-        }
-        if found.count.is_empty() && !look_anyway {
-            return Ok(None);
-        }
-        for (at, chunk) in found.chunks.iter().enumerate().filter(|(_, c)| is(c, b"PROP")) {
-            let data = unpack(chunk)?;
-            let (class, name, rest) = head(&data)?;
-            let Some(&count) = found.count.get(&class) else {
-                if name == ATTRIBUTES && note(rest).is_some() {
-                    return Err(format!(
-                        "something that is no surface has the attribute `{NOTE}`, which belongs to kit: \
-                        take it away, copy attributes without it"
-                    ));
-                }
-                continue;
-            };
-            if is_map(name) || is_pack(name) || name == ATTRIBUTES {
-                let (&kind, rest) = rest.split_first().ok_or(TORN)?;
-                let values =
-                    values(kind, rest, count).map_err(|e| format!("{name} of a surface: {e}"))?;
-                found
-                    .columns
-                    .insert((class, name.to_owned()), Column { at: Some(at), kind, values });
-            }
-        }
-        Ok(Some(found))
-    }
-
-    /// Each surface: the number of its class and its own in there.
-    fn each(&self) -> Vec<(usize, usize)> {
-        self.count.iter().flat_map(|(class, n)| (0..*n).map(|i| (*class, i))).collect()
-    }
-
-    /// What of its properties is not empty, by name.
-    fn has(&self, class: usize, i: usize, which: fn(&str) -> bool) -> BTreeMap<String, String> {
-        let all = self.columns.range((class, String::new())..(class + 1, String::new()));
-        let all = all.filter(|((_, name), c)| which(name) && !c.values[i].is_empty());
-        all.map(|((_, name), c)| (name.clone(), String::from_utf8_lossy(&c.values[i]).into()))
-            .collect()
-    }
-
-    fn value(&mut self, class: usize, i: usize, name: &str) -> &mut Vec<u8> {
-        let kind = if name.ends_with("Content") { CONTENT } else { TEXT };
-        let count = self.count[&class];
-        let new = || Column { at: None, kind, values: vec![vec![]; count] };
-        &mut self.columns.entry((class, name.to_owned())).or_insert_with(new).values[i]
-    }
-
-    /// The same place with these columns. A new one stands before the list of parents, as all properties do.
-    fn write(self) -> Vec<u8> {
-        let chunk = |((class, name), c): (&(usize, String), &Column)| {
-            let mut data = (*class as u32).to_le_bytes().to_vec();
-            put_text(&mut data, name.as_bytes());
-            data.push(c.kind);
-            put_values(&mut data, c);
-            let len = (data.len() as u32).to_le_bytes();
-            [b"PROP\0\0\0\0", &len[..], &[0; 4], &data].concat()
-        };
-        let (old, new): (Vec<_>, Vec<_>) = self.columns.iter().partition(|(_, c)| c.at.is_some());
-        let old: HashMap<_, _> = old.into_iter().map(|c| (c.1.at, chunk(c))).collect();
-        let new = new.into_iter().map(chunk).collect::<Vec<_>>().concat();
-        let mut out = self.bytes[..32].to_vec();
-        for (at, chunk) in self.chunks.iter().enumerate() {
-            if is(chunk, b"PRNT") {
-                out.extend(&new);
-            }
-            out.extend(old.get(&Some(at)).map_or(*chunk, |c| c));
-        }
-        out
-    }
-}
-
-const TEXT: u8 = 0x01;
-const CONTENT: u8 = 0x22;
-
-/// Texts stand one after the other. `Content` has a list of kinds first (0 nothing, 1 an address), then the addresses.
-fn values(kind: u8, bytes: &[u8], count: usize) -> Result<Vec<Vec<u8>>, String> {
-    let (kinds, mut rest) = match kind {
-        TEXT => (vec![1; count], bytes),
-        CONTENT => {
-            let (kinds, rest) = bytes.split_at_checked(4 * count).ok_or(TORN)?;
-            // Four rows of bytes, the lowest last, and each number doubled.
-            let (high, low) = kinds.split_at(3 * count);
-            if high.iter().any(|b| *b != 0) || low.iter().any(|b| *b > 2) {
-                return Err("kit knows only maps with an address".into());
-            }
-            (low.iter().map(|b| b / 2).collect(), rest.get(4..).ok_or(TORN)?)
-        }
-        _ => return Err(format!("a kind of value kit does not know ({kind})")),
-    };
-    let mut one = |kind: u8| -> Result<Vec<u8>, String> {
-        if kind == 0 {
-            return Ok(vec![]);
-        }
-        let (value, next) = text(rest)?;
-        rest = next;
-        Ok(value.to_vec())
-    };
-    let all = kinds.into_iter().map(&mut one).collect::<Result<_, _>>()?;
-    let end: &[u8] = if kind == CONTENT { &[0; 8] } else { &[] }; // no objects, neither inside nor outside of the file
-    if rest == end { Ok(all) } else { Err("it holds more than kit knows".into()) }
-}
-
-fn put_values(out: &mut Vec<u8>, column: &Column) {
-    let all = &column.values;
-    if column.kind == TEXT {
-        return all.iter().for_each(|v| put_text(out, v));
-    }
-    out.extend(vec![0; 3 * all.len()]);
-    out.extend(all.iter().map(|v| if v.is_empty() { 0 } else { 2 }));
-    let full: Vec<_> = all.iter().filter(|v| !v.is_empty()).collect();
-    out.extend((full.len() as u32).to_le_bytes());
-    full.into_iter().for_each(|v| put_text(out, v));
-    out.extend([0; 8]);
-}
-
-fn put_text(out: &mut Vec<u8>, text: &[u8]) {
-    out.extend((text.len() as u32).to_le_bytes());
-    out.extend(text);
-}
-
-/// The note among the attributes of an item: how many, then name, kind (2 is a text) and value of each. Found by its
-/// bytes, so the others may be of kinds we do not know. Answers where it begins, its text and where it ends.
-fn note(attributes: &[u8]) -> Option<(usize, &[u8], usize)> {
-    let sign = [&[8, 0, 0, 0], NOTE.as_bytes(), &[2]].concat();
-    let start = attributes.windows(sign.len()).position(|w| w == sign)?;
-    let (value, _) = text(&attributes[start + sign.len()..]).ok()?;
-    Some((start, value, start + sign.len() + 4 + value.len()))
-}
-
-/// The place Studio may see: the maps and packs of each surface are empty and stand in a note among its attributes, so they
-/// go with it wherever it is moved or cloned. And how many it were; with 0 it is the same place.
-pub fn quiet(bytes: &[u8], packs: &Packs) -> Result<(Vec<u8>, usize), String> {
-    let Some(mut all) = Surfaces::find(bytes, false)? else { return Ok((bytes.to_vec(), 0)) };
-    let mut quieted = 0;
-    for (class, i) in all.each() {
-        let maps = all.has(class, i, is_map);
-        let pack = all.has(class, i, is_pack);
-        if maps.is_empty() {
-            continue; // nothing to make a pack of
-        }
-        if note(all.value(class, i, ATTRIBUTES)).is_some() {
-            return Err(format!(
-                "a surface has the attribute `{NOTE}` already: this is a copy kit made for Studio, \
-                take the place itself"
-            ));
-        }
-        let known = pack.values().next().or(packs.get(&key(&maps))).filter(|_| TRUST_PACKS);
-        if let Some(known) = known.cloned() {
-            *all.value(class, i, PACK_NOW) = known.into();
-            continue;
-        }
-        let old: BTreeMap<_, _> = maps.into_iter().chain(pack).collect();
-        old.keys().for_each(|name| all.value(class, i, name).clear());
-        let attributes = all.value(class, i, ATTRIBUTES);
-        let count = if attributes.is_empty() { 0 } else { number(attributes, 0)? as u32 };
-        let mut new = (count + 1).to_le_bytes().to_vec();
-        new.extend(attributes.get(4..).unwrap_or_default());
-        put_text(&mut new, NOTE.as_bytes());
-        new.push(2);
-        put_text(&mut new, json!(old).to_string().as_bytes());
-        *attributes = new;
-        quieted += 1;
-    }
-    if quieted == 0 && !TRUST_PACKS {
-        return Ok((bytes.to_vec(), 0));
-    }
-    Ok((all.write(), quieted))
-}
-
-/// What Studio saved of a quiet place, with the maps in it again. A map that was set anew meanwhile stays, and then the
-/// old pack is wrong and stays away. An error means: do not save.
-pub fn put_back(bytes: &[u8]) -> Result<Vec<u8>, String> {
-    let mut all = Surfaces::find(bytes, true)?.expect("it looked anyway");
-    for (class, i) in all.each() {
-        let attributes = all.value(class, i, ATTRIBUTES);
-        let Some((start, old, end)) = note(attributes) else { continue };
-        let old: BTreeMap<String, String> = serde_json::from_slice(old).map_err(|_| {
-            format!(
-                "the attribute `{NOTE}` of a surface was changed, so kit cannot put its maps back"
-            )
-        })?;
-        let count = number(attributes, 0)? as u32 - 1;
-        let rest = [&attributes[4..start], &attributes[end..]].concat();
-        *attributes = if count == 0 { vec![] } else { [&count.to_le_bytes()[..], &rest].concat() };
-        let new = all.has(class, i, is_map);
-        let set = |name: &str| new.keys().any(|n| n.trim_end_matches("Content") == name);
-        for (name, value) in old {
-            let short = name.trim_end_matches("Content");
-            if set(short) || short == PACK && !new.is_empty() {
-                continue;
-            }
-            // Studio may have saved it under the newer name.
-            let other = format!("{short}Content");
-            let there = |name: &String| all.columns.contains_key(&(class, name.clone()));
-            let name = if !there(&name) && there(&other) { other } else { name };
-            *all.value(class, i, &name) = value.into();
-        }
-    }
-    Ok(all.write())
-}
-
-/// The numbers of its maps: what a pack is made of, however the address is written.
-fn key(maps: &BTreeMap<String, String>) -> String {
-    let id = |uri: &str| uri.chars().filter(char::is_ascii_digit).collect::<String>();
-    let all =
-        maps.iter().map(|(name, uri)| format!("{}={}", name.trim_end_matches("Content"), id(uri)));
-    all.collect::<Vec<_>>().join(",")
-}
-
-/// Could `quiet` have anything to hide? Asked in the hub itself, for most places have no surfaces and a child costs 40 to 100 ms. In doubt yes.
-pub fn surfaces(path: &Path) -> bool {
-    let small = std::fs::metadata(path).is_ok_and(|m| m.len() < 100 << 20);
-    let Ok(bytes) = std::fs::read(if small { path } else { "".as_ref() }) else { return true };
-    if !bytes.starts_with(b"<roblox!") {
-        let says = |s: &&str| bytes.windows(s.len()).any(|w| w == s.as_bytes());
-        return SURFACES.iter().any(says);
-    }
-    let named = |chunk: &&[u8]| match number(chunk, 8) {
-        Ok(plain) if plain < 50 << 20 => {
-            unpack(chunk).and_then(|data| Ok(SURFACES.contains(&head(&data)?.1))).unwrap_or(true)
-        }
-        _ => true, // a damaged one may ask for gigabytes
-    };
-    chunks(&bytes).map_or(true, |all| all.iter().filter(|c| is(c, b"INST")).any(named))
-}
-
-/// The child's side: `quiet` writes `out` only if there is something to quiet, or if the place is XML. Answers how many.
-fn write_quiet(path: &Path, out: &Path, packs: &Path) -> Result<usize, String> {
-    let mut bytes = bytes_of(path)?;
-    let binary = bytes.starts_with(b"<roblox!");
-    if !binary {
-        bytes = binary_of(&read(path)?, path)?;
-    }
-    // Only a help: a broken file of packs is as good as none.
-    let old = std::fs::read(packs).ok().and_then(|b| serde_json::from_slice::<Packs>(&b).ok());
-    let mut known = old.clone().unwrap_or_default();
-    if let Some(all) = Surfaces::find(&bytes, false)? {
-        for (class, i) in all.each() {
-            let (maps, pack) = (all.has(class, i, is_map), all.has(class, i, is_pack));
-            if let (false, Some(pack)) = (maps.is_empty(), pack.into_values().next()) {
-                known.insert(key(&maps), pack);
-            }
-        }
-    }
-    if !known.is_empty() && old.as_ref() != Some(&known) {
-        let new = packs.with_extension(format!("{}", std::process::id()));
-        let _ = std::fs::write(&new, json!(known).to_string());
-        let _ = std::fs::rename(&new, packs);
-    }
-    let (quiet, count) = quiet(&bytes, &known)?;
-    if count > 0 || !binary {
-        write_file(out, &quiet)?;
-    }
-    Ok(count)
 }
 
 // ---- the comparison
@@ -769,15 +483,18 @@ impl<'a> Side<'a> {
     }
 }
 
-fn compare(old_file: &Path, new_file: &Path) -> Result<Vec<String>, String> {
+fn compare(old_file: &Path, new_file: &Path, all: bool) -> Result<Vec<String>, String> {
     let (mut old, mut new) = (read(old_file)?, read(new_file)?); // two threads were slower
     let (in_old, in_new) = (stored(&old), stored(&new));
     let (x, y) = (unread(old_file, &in_old)?, unread(new_file, &in_new)?);
     let names = x.keys().chain(y.keys()).filter(|name| x.get(*name) != y.get(*name));
     let cannot = |name| format!("{name}: differs, but kit cannot read it: look at it in Studio");
     let mut out: Vec<String> = names.collect::<BTreeSet<_>>().into_iter().map(cannot).collect();
-    tidy(&mut old, &in_new);
-    tidy(&mut new, &in_old);
+    let unsure = [tidy(&mut old, &in_new), tidy(&mut new, &in_old)];
+    let own = |what: &String| {
+        format!("{what}: only one of them says so. Studio writes that by itself, too")
+    };
+    out.extend(unsure.iter().flatten().filter(|_| all).map(own));
     let (a, b) = (Side::new(&old), Side::new(&new));
     let (mut pairs, mut next) = (vec![(old.root_ref(), new.root_ref())], 0);
     while let Some(&(old, new)) = pairs.get(next) {
@@ -838,13 +555,17 @@ fn changes(a: &Side, b: &Side, old: Ref, new: Ref, same: &HashMap<Ref, Ref>) -> 
     let (i, j) = (item(a.dom, old), item(b.dom, new));
     let mut out = Vec::new();
     if i.name != j.name && i.parent().is_some() {
-        out.push(format!("renamed, was {:?}", i.name));
+        let same = i.name.to_lowercase() == j.name.to_lowercase();
+        let how = if same { " in upper and lower case only" } else { "" };
+        out.push(format!("renamed{how}, was {:?}", i.name));
     }
     let (x, y) = (&a.says[&old], &b.says[&new]);
     for name in x.keys().chain(y.keys()).collect::<BTreeSet<_>>() {
         let default = default_of(&i.class, name);
         let (from, to) = (x.get(name).copied().or(default), y.get(name).copied().or(default));
         let show = |s: &Side, v: Option<&Variant>| v.map_or("unset".into(), |v| s.show(i, name, v));
+        let there = |s: &Side, v: Option<&Variant>| matches!(v, Some(Variant::Ref(r)) if s.dom.get_by_ref(*r).is_some());
+        let other = there(a, from) && there(b, to);
         match (from, to) {
             _ if from == to => {}
             (Some(Variant::Ref(f)), Some(Variant::Ref(t))) if same.get(f) == Some(t) => {}
@@ -853,10 +574,11 @@ fn changes(a: &Side, b: &Side, old: Ref, new: Ref, same: &HashMap<Ref, Ref>) -> 
             }
             _ => match (show(a, from), show(b, to)) {
                 (from, to) if from != to => out.push(format!("{name} {from} -> {to}")),
+                (_, to) if other => out.push(format!("{name} points to another {to}")),
                 (_, to) if to.ends_with("...") || to.ends_with(" bytes") => {
                     out.push(format!("{name} changed, still {to}"));
                 }
-                _ => {} // NaN, or a link to a new item at the same path
+                _ => {} // NaN
             },
         }
     }
@@ -905,32 +627,4 @@ fn script(old: &str, new: &str) -> Option<String> {
     let text: String = y.get(first).unwrap_or(&"").chars().take(80).collect();
     let first = first + 1;
     (old != new).then(|| format!("Source {lines} lines changed, first line {first}: {text}"))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use rbx_dom_weak::InstanceBuilder;
-
-    /// Red when a place with surfaces is taken for one without: Studio would see the maps and upload packs of them.
-    #[test]
-    fn a_place_with_surfaces_is_known_without_a_child() {
-        let file = std::env::temp_dir().join(format!("kit-test-surfaces-{}", std::process::id()));
-        let says = |bytes: &[u8]| {
-            std::fs::write(&file, bytes).unwrap();
-            surfaces(&file)
-        };
-        for (class, there) in [("Part", false), ("SurfaceAppearance", true)] {
-            let child = InstanceBuilder::new(class);
-            let dom = WeakDom::new(InstanceBuilder::new("DataModel").with_child(child));
-            let all = dom.root().children();
-            let (mut binary, mut xml) = (vec![], vec![]);
-            rbx_binary::to_writer(&mut binary, &dom, all).unwrap();
-            rbx_xml::to_writer_default(&mut xml, &dom, all).unwrap();
-            assert_eq!((says(&binary), says(&xml)), (there, there), "{class}");
-            assert!(says(&binary[..binary.len() - 9]), "a damaged one goes to the child");
-        }
-        std::fs::remove_file(&file).unwrap();
-        assert!(surfaces(&file));
-    }
 }
