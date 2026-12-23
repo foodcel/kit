@@ -17,10 +17,10 @@ EOF
 Jobs come from standard input, a file, or the call: kit do Town.rbxl '--@ tree'. In PowerShell use a file.
 **Put all you want to know into one call, each question as a job of its own:** they run side by side, each in a fresh copy.
 
---@ lines cut a job into parts. They run in order; the first error ends this job, not the others. Luau stands behind or under edit, server, client and cloud only. It runs at once: what comes later (a map loads, a gui appears) needs `until`. `return` and `print` go into the answer, the prints of the game's own scripts into a file it names. A failed `assert` fails the job, and so does a returned { ok = false }; a returned false does not. R[1] is what this job's first part returned (a click or a shot is a part, too); locals do not cross parts.
+--@ lines cut a job into parts. They run in order; the first error ends this job, not the others. Luau stands behind or under edit, server, client and cloud only. It runs at once: what comes later (a map loads, a gui appears) needs `until`. `return` and `print` go into the answer, the prints of the game's own scripts into a file it names. A failed `assert` or a returned { ok = false } fails the job, a returned false does not. R[1] is what this job's first part returned (a click or a shot is a part, too); locals do not cross parts.
 
 --@ job title
---@ tree  begin with it: what is in the place, in a second: names, classes, values, texts, and all scripts as files
+--@ tree  begin with it: all names, classes, values and texts of the place, and its scripts as files
 --@ edit  changes the place before the game runs
 --@ server, --@ client  code in the running game, like a script of its own; tests go here. No part needs a player? --@ game players=0 above them is 3 times faster. In client, onscreen(x) tells if the player sees the middle of x, and why not
 --@ server until <Luau>  waits until this is true (an error is a not yet), then runs the code under it; FAIL after max. client too
