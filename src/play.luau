@@ -1,6 +1,5 @@
--- What runs inside Studio. kit sends it into Edit, and plants it as one script on the server and one on the client; it is the same
--- text, so a value looks the same wherever it comes from. `SIDE, N, PARTS, KEEP, START, COUNT` are given to it. In the game it is a module
--- under each of the two scripts: they hold the agent's code alone, on its own lines, and share no global with us.
+-- What runs inside Studio: one text for all sides, so a value looks the same wherever it comes from. In the game it is a module under
+-- each of our two scripts: they hold the agent's code alone, on its own lines, and share no global with us. SIDE:
 --   Edit    checks the spelling of all parts, runs the edit parts, plants the two scripts: one trip
 --   Server  goes through the parts of the game in their order, and writes each answer into Studio's log
 --   Client  runs a part when the server asks for it
@@ -194,6 +193,7 @@ if SIDE == "Edit" then
 		was.before = #was.all()
 		shared.KIT = was
 	end
+	local function refused(why) return HttpService:JSONEncode({ fail = why }) end
 	-- With the server alone `IsClient` says yes, `loadstring` works and a script with RunContext Server stays still. What can be put right is
 	-- put right just before the start, so a saved file keeps the owner's; what would notice the rest is refused.
 	-- shortcut: it reads the words, so a name put together out of pieces ("Is" .. "Client") passes
@@ -204,18 +204,19 @@ if SIDE == "Edit" then
 		end
 		return source, if string.find(source, "%f[%w_]loadstring%f[^%w_]") then "would find a loadstring that works, a game has none" else nil
 	end
-	local function notices(starts)
-		local still, who, why = {}, nil, nil
+	local function notices()
+		local still = {}
+		local function no(who, why) return refused(`with the server alone {who} {why}. Right: leave out players=0`) end
 		for _, p in PLANT do
-			p[3], why = right(p[3])
-			if why then who = "a server part of this job" break end
+			local source, why = right(p[3])
+			if why then return no("a server part of this job", why) end
+			p[3] = source
 		end
-		for _, s in if why then {} else was.all() do
+		for _, s in was.all() do
 			if not s:IsA("LuaSourceContainer") or s:IsA("LocalScript") or table.find(was.ours, s) then continue end
 			local context = s:IsA("Script") and s.RunContext
 			if context == Enum.RunContext.Client then continue end
-			local source
-			source, why = right(s.Source)
+			local source, why = right(s.Source)
 			if source ~= s.Source then table.insert(still, { s, "Source", source }) end
 			if context == Enum.RunContext.Server then
 				if s:IsDescendantOf(workspace) or s:FindFirstAncestorOfClass("ServerScriptService") or s:FindFirstAncestorOfClass("ServerStorage") then
@@ -224,10 +225,9 @@ if SIDE == "Edit" then
 					why = "would not start: its RunContext is Server and it is not in ServerScriptService"
 				end
 			end
-			if why then who = safe(s:GetFullName()) break end
+			if why then return no(safe(s:GetFullName()), why) end
 		end
-		if why then return HttpService:JSONEncode({ fail = `with the server alone {who} {why}. Right: leave out players=0` }) end
-		for _, c in if starts then still else {} do c[1][c[2]] = c[3] end
+		for _, c in still do c[1][c[2]] = c[3] end
 		return nil
 	end
 	local function plant(side, before, after)
@@ -268,8 +268,6 @@ if SIDE == "Edit" then
 		local _, wrong = loadstring(string.rep("\n", c[1]) .. c[2], N)
 		if wrong then return HttpService:JSONEncode({ spelling = safe(wrong) }) end
 	end
-	local no = ALONE and notices(#PARTS == 0 and #PLANT > 0)
-	if no then return no end
 	for _, p in PARTS do
 		KIT.F[p.n] = loadstring(`local R, print = ... return function(...) {string.rep("\n", p.line - 1)}{p.code}\nend`, N)(KIT.R, KIT.printer(p.n))
 		say(p.n, "begins", "")
@@ -279,15 +277,16 @@ if SIDE == "Edit" then
 	end
 	if SAVE then
 		for _, x in was.all() do
-			if not x.Archivable then return HttpService:JSONEncode({ fail = `{safe(x:GetFullName())} would be missing from the saved file: its Archivable is false. Right: set it to true, or destroy it in the edit part` }) end
+			if not x.Archivable then return refused(`{safe(x:GetFullName())} would be missing from the saved file: its Archivable is false. Right: set it to true, or destroy it in the edit part`) end
 		end
 		Instance.new("Folder", workspace):Destroy() -- else a change of attributes only is not written (F114)
 	end
-	if #PLANT > 0 then HttpService.HttpEnabled = WEB end -- a copy never reaches the web (F240); saved before, so the file keeps its own
-	no = ALONE and #PARTS > 0 and notices(#PLANT > 0) -- the edits may have brought such a script
+	if #PLANT == 0 then return "{}" end
+	HttpService.HttpEnabled = WEB -- a copy never reaches the web (F240); saved before, so the file keeps its own
+	local no = ALONE and notices()
 	if no then return no end
 	for _, p in PLANT do plant(table.unpack(p)) end
-	if ALONE and #PLANT > 0 then game:GetService("RunService"):Run() end
+	if ALONE then game:GetService("RunService"):Run() end
 	return "{}"
 end
 
@@ -295,12 +294,10 @@ if SIDE == "Client" then
 	function KIT.go()
 		local ask = HOME:WaitForChild(N .. "ask")
 		if not game:IsLoaded() then game.Loaded:Wait() end
-		local by = {}
-		for _, p in PARTS do by[p.n] = p end
-		ask.OnClientInvoke = function(n, values)
+		ask.OnClientInvoke = function(p, values)
 			for k, v in values do KIT.R[tonumber(k)] = unpacked(v) end
-			local good, text = run(by[n])
-			return good, text, packed[n]
+			local good, text = run(p)
+			return good, text, packed[p.n]
 		end
 	end
 	return KIT
@@ -328,7 +325,7 @@ function KIT.go()
 			task.spawn(function()
 				local values = {}
 				for k, v in packed do values[tostring(k)] = v end
-				got = table.pack(pcall(ask.InvokeClient, ask, player(p), p.n, values))
+				got = table.pack(pcall(ask.InvokeClient, ask, player(p), p, values))
 			end)
 			if not wait_for(p.max + 10, function() return got end) then
 				good, text = false, "\0the player's side does not answer any more: does its code run for ever without a task.wait()?\0"
