@@ -20,7 +20,7 @@ When it refuses, it is right, and nothing has been opened:
 
 **Memory: ask `turn.py` first, always.** `with turn(gb=2, minutes=5, who="name"):` around everything that starts a Studio. All programs of this build share that desk, so together they leave 6 GB free. `alone=True` for a run that measures time.
 
-**Our copy of Studio with our switches:** `sys.path.insert(0,'lab/fit'); import flags; J.x=flags.exe('fps60+nopack')`, before `Link(J.x)`: all worlds at 60 frames, as on Roblox's servers (else the owner's own setting counts, 240), and no texture packs made on his account. `J.window` still takes the plain copy.
+**Our copy of Studio with our switches:** `sys.path.insert(0,'lab/fit'); import flags; J.x=flags.exe('fps60')`, before `Link(J.x)`: all worlds at 60 frames, as on Roblox's servers (else the owner's own setting counts, 240). **Do not open a map with SurfaceAppearances yet:** Studio then makes texture packs on the owner's account by itself (252 last night), and no switch is proven to stop it (`nopack` does not). `J.window` still takes the plain copy.
 
 **With a window** (`Job.window`): on the same hidden desktop, from our own copy of Studio's folder (made once, 1.6 GB). Its sound is off before you get it; the owner's Studio keeps its own. It takes one place in its life, so the next job needs a new one.
 - `two/win_link.py window`: a whole job there, with true light, a phone's screen, play, click, key, picture. 25 s, 4 GB. `less` does the same without a window.

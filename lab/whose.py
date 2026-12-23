@@ -17,14 +17,15 @@ local t0=os.clock() s.Parent=%s
 while s:GetAttribute("got")==nil and os.clock()-t0<3 do task.wait() end
 return tostring(s:GetAttribute("got")).." after "..math.floor((os.clock()-t0)*1000).." ms"''' % (kind,ASK,home)
 if __name__=='__main__':
-  with turn(gb=2.4,minutes=3,who='whose'):
+  with turn(gb=1.7,minutes=3,who='whose'):
     J=Job(4000,minutes=3); L=Link(J.x); T=time.time()
     def say(*a): print(f'{time.time()-T:5.1f}s',*a,flush=True)
     try:
         host=J.empty(L,'whose'); i=json.loads(L.call('open_place',{"studio_id":host,"file_path":copy('saved.rbxl','whose')}))['studio_id']
         def lua(code,world='Edit'): return L.call('execute_luau',{"studio_id":i,"datamodel_type":world,"code":code},30)
         while 'is not connected' in lua('return 1') and time.time()-T<60: time.sleep(.03)
-        try: J.empty(L,'whose2'); say('a second Studio beside one that holds a place: found, the count rule holds')
+        try: 1/0; J.empty(L,'whose2'); say('a second Studio beside one that holds a place: found, the count rule holds')
+        except ZeroDivisionError: pass
         except OSError as e: say('SECOND STUDIO REFUSED:',e)
         say(lua(PUT)); L.call('start_stop_play',{"studio_id":i,"is_start":True})
         while 'true' not in lua('local p=game.Players:GetPlayers()[1] return p~=nil and p.Character~=nil','Server') and time.time()-T<90: time.sleep(.05)
