@@ -905,7 +905,7 @@ mod tests {
                 assert_eq!(before.contains("KITab|hello|"), players > 1, "{side}");
                 let shot = if players > 1 { "n=3,kind=\"client\"" } else { "n=3,kind=\"out\"" };
                 assert!(before.contains(shot) && before.contains(&format!("player={players}}}")));
-                let his = after.lines().nth(5).is_some_and(|l| l.ends_with("return 1"));
+                let his = after.lines().nth(5).is_some_and(|l| l.starts_with("return 1"));
                 assert_eq!(his, side == "Client", "{after}");
             }
             assert_eq!(both[1][1].contains("KIT.F[3]"), players > 1);
