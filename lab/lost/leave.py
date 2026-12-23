@@ -29,7 +29,7 @@ def leftovers(file):
     finally: K.ReleaseMutex(raw.ONE)
 if __name__=='__main__':
     if sys.argv[1:2]==['child']:
-        x=sys.executable if sys.argv[2]=='stub' else flags.exe('fps60+nopack'); o=Own(lambda t:open(NOTE,'a').write(t+'\n')); print('go',flush=True); o.start(x,['-I','-c','import time;time.sleep(60)'] if sys.argv[2]=='stub' else ['--headless'],'lost-leave'); print('signed in',flush=True); time.sleep(60); sys.exit()
+        x=sys.executable if sys.argv[2]=='stub' else flags.exe('fps60'); o=Own(lambda t:open(NOTE,'a').write(t+'\n')); print('go',flush=True); o.start(x,['-I','-c','import time;time.sleep(60)'] if sys.argv[2]=='stub' else ['--headless'],'lost-leave'); print('signed in',flush=True); time.sleep(60); sys.exit()
     T=time.time(); say=lambda *a:print(f'{time.time()-T:6.2f}s',*a,flush=True)
     def try_(what,when):
         open(NOTE,'w').close(); p=subprocess.Popen([sys.executable,'-I','-X','utf8',__file__,'child',what],stdout=subprocess.PIPE,text=True,creationflags=0x08000000); p.stdout.readline()

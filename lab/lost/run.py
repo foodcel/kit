@@ -109,7 +109,7 @@ class Studio(Job):
     def end(s): K.TerminateJobObject(s.h,1); K.CloseHandle(s.h); K.CloseHandle(s.proc)
 class Hub:
     def __init__(h,home):
-        h.home=home; h.notes=home+'/studios.txt'; h.x=flags.exe('fps60+nopack'); h.lock=threading.RLock(); h.w=None; h.busy=set(); h.silent={}; os.makedirs(home+'/open',exist_ok=True)
+        h.home=home; h.notes=home+'/studios.txt'; h.x=flags.exe('fps60'); h.lock=threading.RLock(); h.w=None; h.busy=set(); h.silent={}; os.makedirs(home+'/open',exist_ok=True)
         for f in os.listdir(home+'/open'):
             with contextlib.suppress(OSError): os.remove(f'{home}/open/{f}')
         threading.Thread(target=leftovers,args=(h.notes,),daemon=True).start()                                              # R9
@@ -171,6 +171,7 @@ class Hub:
             except (Gone,OSError,ValueError,KeyError) as e:
                 print(time.strftime('%H:%M:%S'),name,type(e).__name__,str(e)[:160],flush=True)
                 if st: st.end()
+                elif h.w: h.check(h.w)                                                                                      # no start came through: is it the helper?
                 st=None
                 if j: h.done(j)
         if st: st.end()

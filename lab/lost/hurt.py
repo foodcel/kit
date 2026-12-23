@@ -67,7 +67,7 @@ def helper(run):
 def judge():
     bad=[]; said=Counter(); files=sorted({J['place'] for J in jobs}); has=json.loads(lune('list',*files)); runs=Counter(); packs=0
     for f in glob.glob(raw.LOGS+r'\*Studio*.log'):
-        if os.path.getctime(f)>T0-5: text=open(f,encoding='utf8',errors='replace').read(); runs.update(m.groups() for m in re.finditer(r'KITRUN (\S+) (\d+) (\d+)',text)); packs+='TexturePack' in text and 'KITRUN' in text
+        if os.path.getctime(f)>T0-5: text=open(f,encoding='utf8',errors='replace').read(); runs.update(m.groups() for m in re.finditer(r'KITRUN (\S+) (\d+) (\d+)',text)); packs+='KITRUN' in text and any('TexturePack' in l and 'FFlag' not in l for l in text.splitlines())
     if packs: bad.append(f'TEXTUREPACK lines in {packs} of our logs: an upload may have gone out')
     for (uid,n,tok),c in runs.items():
         if c>1: bad.append(f'{uid} part {n} ran {c} times in one copy')
