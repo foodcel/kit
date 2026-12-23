@@ -7,7 +7,8 @@ What calls the tool of today (`kit`, often through the alias `STUDIO`), and what
 2. The new exe takes the name `kit`. An old call (`kit '{"action":...}'`, `kit open`, `--steps`) is refused with one line that shows the new form. That line reaches agents whose pages are old.
 3. The pages: one page (`kit help` prints it) takes the place of the text in the skills. The skills keep only what is about Roblox, not about the tool.
 4. The scripts below.
-5. The loop `kit eye` reads the old tool's log and would stay quiet for ever: replace it by the board, or end it.
+5. The old config holds `open_gate`: `todo-gate.mjs` ran before each open and refused it to an agent without a to-do list. The new tool has no open and no such gate. Ask the owner whether he wants it somewhere else (a hook of Cloudroom fits better).
+6. The loop `kit eye` reads the old tool's log and would stay quiet for ever: replace it by the board, or end it.
 
 ## Scripts that call it
 
