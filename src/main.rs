@@ -250,7 +250,7 @@ fn matching(dir: &str, mask: &str) -> Vec<String> {
 fn words(bytes: Vec<u8>) -> Result<String, String> {
     if let Some(rest) = bytes.strip_prefix(&[0xff, 0xfe]) {
         let wide: Vec<u16> =
-            rest.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+            rest.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
         return String::from_utf16(&wide)
             .map_err(|_| "the text is neither UTF-8 nor UTF-16".into());
     }
