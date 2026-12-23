@@ -114,21 +114,15 @@ impl Transaction {
 
     /// `new`: the file must not exist yet; else it must. Close it before `commit`.
     pub fn file(&self, path: &Path, new: bool) -> io::Result<File> {
-        let h = unsafe {
-            CreateFileTransactedW(
-                wide(path).as_ptr(),
-                GENERIC_READ | GENERIC_WRITE,
-                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                null(),
-                if new { CREATE_NEW } else { OPEN_EXISTING },
-                FILE_ATTRIBUTE_NORMAL,
-                null_mut(),
-                self.0.as_raw_handle(),
-                null(),
-                null(),
-            )
-        };
-        owned(h).map(File::from)
+        let (path, all, no) = (wide(path), self.0.as_raw_handle(), null_mut());
+        let rights = GENERIC_READ | GENERIC_WRITE;
+        let others = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE; // they may, until we write
+        let how = if new { CREATE_NEW } else { OPEN_EXISTING };
+        let (path, none) = (path.as_ptr(), null());
+        owned(unsafe {
+            CreateFileTransactedW(path, rights, others, none, how, 0, no, all, null(), null())
+        })
+        .map(File::from)
     }
 
     /// The folders this file will lie in, as far as they are missing.
@@ -163,7 +157,6 @@ pub fn has_transactions(dir: &Path) -> bool {
     }
 }
 
-/// GB free on the drive of `dir`.
 pub fn disk(dir: &Path) -> f64 {
     let mut free = 0;
     unsafe { GetDiskFreeSpaceExW(wide(dir).as_ptr(), &mut free, null_mut(), null_mut()) };
@@ -178,7 +171,7 @@ pub fn memory() -> (f64, f64) {
     (m.ullAvailPhys as f64 / GB, m.ullAvailPageFile as f64 / GB)
 }
 
-/// Today where the owner lives, like `2026-12-23`.
+/// Like `2026-12-23`.
 pub fn today() -> String {
     let mut t = SYSTEMTIME::default();
     unsafe { GetLocalTime(&mut t) };
@@ -319,7 +312,6 @@ impl Program {
     }
 }
 
-/// Does it still live after so many milliseconds?
 fn lives(process: &OwnedHandle, ms: u32) -> bool {
     unsafe { WaitForSingleObject(process.as_raw_handle(), ms) == WAIT_TIMEOUT }
 }
@@ -348,7 +340,6 @@ pub fn output_within(command: &mut Command, gb: f64) -> io::Result<Output> {
     child.wait_with_output()
 }
 
-/// A console program that opens no window.
 pub fn no_window(command: &mut Command) -> &mut Command {
     command.creation_flags(CREATE_NO_WINDOW)
 }
@@ -386,7 +377,6 @@ fn process(pid: u32, rights: u32) -> Option<OwnedHandle> {
     owned(unsafe { OpenProcess(rights, 0, pid) }).ok()
 }
 
-/// All programs of this PC that we may ask about: number and path.
 pub fn programs() -> Vec<(u32, PathBuf)> {
     let (mut all, mut bytes) = (vec![0u32; 16384], 0);
     unsafe { K32EnumProcesses(all.as_mut_ptr(), (all.len() * 4) as u32, &mut bytes) };
@@ -431,7 +421,6 @@ impl Left {
     pub fn lives(&self) -> bool {
         lives(&self.0, 0)
     }
-    /// Ends it, and waits until it is gone.
     pub fn end(&self) {
         unsafe { TerminateProcess(self.0.as_raw_handle(), 1) };
         lives(&self.0, 10_000);
@@ -470,22 +459,8 @@ pub fn picture(
         GdipGetImageGraphicsContext(new.cast(), &mut on);
         GdipSetInterpolationMode(on, InterpolationModeHighQualityBicubic);
         GdipSetPixelOffsetMode(on, PixelOffsetModeHalf);
-        GdipDrawImageRectRectI(
-            on,
-            old.cast(),
-            0,
-            0,
-            tw,
-            th,
-            x,
-            y,
-            w,
-            h,
-            UnitPixel,
-            null(),
-            0,
-            null_mut(),
-        );
+        let (all, no) = (old.cast(), null_mut());
+        GdipDrawImageRectRectI(on, all, 0, 0, tw, th, x, y, w, h, UnitPixel, null(), 0, no);
         // Whatever went wrong before, this call says it: each one gets what the last one made.
         let status = GdipSaveImageToFile(new.cast(), wide(to).as_ptr(), &kind, null());
         let mut bright = 0;
@@ -500,9 +475,7 @@ pub fn picture(
         GdiplusShutdown(token);
         match status {
             0 => Ok((tw, th, bright / (16 * 9 * 3))),
-            n => {
-                Err(format!("Windows could not make the picture {} (GDI+ says {n})", to.display()))
-            }
+            n => Err(format!("Windows can not make the picture {} (GDI+: {n})", to.display())),
         }
     }
 }
