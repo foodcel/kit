@@ -226,23 +226,21 @@ local function blind()
 	return workspace:FindFirstChildWhichIsA("BasePart", true) ~= nil
 end
 
--- Studio's own picture can aim, too, but a game that moves its camera in every frame wins against it, and its tool leaves a `Scriptable` camera as
--- `Custom` (both measured). So we hold the camera, and `BACK`, sent right behind the picture, gives it, its type and the menus back.
--- `Focus` goes along, else the camera of Edit turns by itself.
+-- Studio's own picture can aim, too, but a game that moves its camera in every frame wins against it (measured). So we hold the camera, and
+-- `BACK`, sent right behind the picture, gives it and the menus back. `Focus` goes along, else the camera of Edit turns by itself. Never touch
+-- `CameraType` here: Studio sets it back at the end of each of our trips, also the one that gives it back, and the game's camera stood still.
 local function hold(eye, middle)
 	if not me and game:GetService("RunService"):IsRunning() then return end -- the server was only asked whether the thing exists
-	local was, focus, kind, menus, held = camera.CFrame, camera.Focus, camera.CameraType, {}, nil
-	if eye then
-		for _, m in gui:GetChildren() do if m:IsA("ScreenGui") and m.Enabled then m.Enabled = false; table.insert(menus, m) end end
-		local function set() if not camera.CFrame:FuzzyEq(eye) then camera.CFrame, camera.Focus = eye, CFrame.new(middle) end end
-		set()
-		held = camera:GetPropertyChangedSignal("CFrame"):Connect(set)
-	end
+	local was, focus, menus = camera.CFrame, camera.Focus, {}
+	for _, m in gui:GetChildren() do if m:IsA("ScreenGui") and m.Enabled then m.Enabled = false; table.insert(menus, m) end end
+	local function set() if not camera.CFrame:FuzzyEq(eye) then camera.CFrame, camera.Focus = eye, CFrame.new(middle) end end
+	set()
+	local held = camera:GetPropertyChangedSignal("CFrame"):Connect(set)
 	_G.kit_back = function()
 		_G.kit_back = nil
-		if held then held:Disconnect() end
+		held:Disconnect()
 		for _, m in menus do m.Enabled = true end
-		if held or camera.CameraType ~= kind then camera.CameraType, camera.CFrame, camera.Focus = kind, was, focus end
+		camera.CFrame, camera.Focus = was, focus
 	end
 end
 
@@ -251,14 +249,11 @@ local ok, wrong = pcall(function()
 	if first and (first == gui or first:IsA("GuiBase2d") and not first:FindFirstAncestorWhichIsA("BasePart")) then
 		if #OF > 1 then no("A picture is a piece of the screen or things in the world: ask for %s in a shot of its own.", OF[1]) end
 		out.piece = piece(first, OF[1])
-		hold()
 	elseif first then
 		hold(aim(OF))
 	elseif not me and blind() then
 		table.insert(out.say, "its own camera shows nothing, so this is the whole place")
 		hold(aim({ "Workspace" }))
-	else
-		hold()
 	end
 end)
 if not ok then out.error = type(wrong) == "table" and wrong[1] or tostring(wrong) end

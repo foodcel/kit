@@ -858,7 +858,7 @@ mod tests {
         let fake = Fake::new("lost", &[("GET /assets/v1/operations", "403 No\r\n\r\n{}")]);
         has(&fake.with_yes(1, LIVE).unwrap_err(), &["May be live", "refuses the key"]);
         let unlisted = "200 OK\r\n\r\n{\"assetVersions\":[{\"path\":\"assets/7/versions/41\"}]}";
-        let mut rules = vec![("GET /assets/v1/assets/7/versions", unlisted); 60];
+        let mut rules = vec![("GET /assets/v1/assets/7/versions", unlisted); 999];
         rules.push(("GET /none", ""));
         let fake = Fake::new("unlisted", &rules);
         has(&fake.with_yes(1, LIVE).unwrap_err(), &["May be live", "as version 41 but"]);
