@@ -13,7 +13,7 @@ use std::io::{self, ErrorKind, Read, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-/// kit's own folder: `KIT_HOME`, else `%LOCALAPPDATA%/kit`. One hub works in each.
+/// kit's own folder: `KIT_HOME`, else `%LOCALAPPDATA%/kit-jobs` (`kit` is the folder of the tool before this one). One hub works in each.
 #[derive(Clone, Debug)]
 pub struct Home {
     pub dir: PathBuf,
@@ -80,7 +80,7 @@ pub fn now_ms() -> u64 {
 impl Home {
     pub fn open() -> Result<Home, String> {
         let own = std::env::var_os("KIT_HOME").map(PathBuf::from);
-        let local = || std::env::var_os("LOCALAPPDATA").map(|d| Path::new(&d).join("kit"));
+        let local = || std::env::var_os("LOCALAPPDATA").map(|d| Path::new(&d).join("kit-jobs"));
         Home::at(
             own.or_else(local)
                 .ok_or("neither KIT_HOME nor LOCALAPPDATA is set, so kit has no folder")?,

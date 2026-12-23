@@ -79,6 +79,7 @@ const HELP: Record<string, string> = {
 };
 const ASKS: Record<string, [title: string, sure: string, yes: string, detail: string]> = {
   publish: ["Publish", "Publish to place", "Yes, publish", "It goes live: the next players who join get it."],
+  draft: ["Save on Roblox", "Save, not live, in place", "Yes, save it", "Players do not get it: it is only kept there."],
   cloud: ["Run on Roblox's servers", "Run on the servers of place", "Yes, run it", "It runs with the game's real saved data."],
 };
 function AskRow({ a, rpc, read }: { a: Board["live"]["asks"][number]; rpc: Rpc; read: () => Promise<void> }) {

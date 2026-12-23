@@ -6,9 +6,14 @@ import raw,link
 HOME='C:/tmp/kit-new/fit/rs/'                                     # one place for all programs of this build: the copy takes 1.6 GB once
 SETS={
  'fps60':{'DFIntTaskSchedulerTargetFps':'60','FFlagGameBasicSettingsFramerateCap5':'False'},          # else the owner's own setting counts (240 on this PC)
+ 'norest':{k:'503:POST:gamejoin.roblox.com:/v1/{join-endpoint}:linear:10:6|429:POST:gamejoin.roblox.com:/v1/{join-endpoint}:linear:10:6|429:GET:apis.roblox.com:/studio-assistant/v1/skills/assets:none::' for k in ('DFStringHttpRetryOverridesDsv2','FStringHttpRetryOverridesDsv2Static')},   # Roblox's own value and one rule more: no 5 s rest after a refused call of the assistant (F286)
  'fps30':{'DFIntTaskSchedulerTargetFps':'30','FFlagGameBasicSettingsFramerateCap5':'False'},
  'nopack':{'FFlagEnableTexturePackGeneratorOnClient2':'False'},           # does NOT stop the uploads: 302 lines of tries on the 19 MB map with it on
  'noup':{'FFlagTexturePackUploadUnpublished':'False'},
+ # never tried, and not to be tried on a map with surfaces: if it fails, assets are made on the owner's account. Use nopbr.py
+ 'quiet':{'FFlagEnableTexturePackGeneratorOnClient2':'False','FFlagTexturePackUploadUnpublished':'False','FFlagTexturePackShadowUploadPropertySets':'False','FIntTexturePackShadowUploadPropertySetsHundredthPercent':'0','DFIntPropsetCreationAttempts':'0'},
+ 'noskills':{'FFlagAssistantSkillsCloudSync':'False','FFlagAssistantUserSkills2':'False'},      # at every open the Assistant asks Roblox for the account's skills; refused (429) it retries 5 s before the place joins the link (late.py)
+ 'packlog':{'FLogTexturePackGenerator':'7','FLogTexturePackPropsetUploader':'7'},
  'tear':{'DFIntMiddleTeardownTimeoutSeconds':'1'},
  'throttle':{'FFlagStudioNoRenderThrottleWhileMcpActive':'False','FFlagStudioKeepDisplayAwakeWhileMcpActive':'False','DFIntStudioMcpRenderThrottleExemptionSeconds':'0','DFIntStudioMcpPlaytestRenderThrottleExemptionSeconds':'0','DFIntStudioMcpToolCallRenderThrottleExemptionSeconds':'0'},
  # Roblox refuses a web call of Studio's assistant (429) in nearly every new place since 23 Dec, and the place answers only when Studio's web client has rested 5 s and asked again:
@@ -16,6 +21,8 @@ SETS={
  # both for joining a live game, which a copy never does: so they need not be kept, and nothing is frozen
  'norest':{'DFStringHttpRetryOverridesDsv2':'429:GET:apis.roblox.com:/studio-assistant/v1/skills/assets:none::'},
  'sleep0':{'FIntStudioStartPlayerSleepTimeMs':'0'},
+ 'nosrv':{'FFlagDebugDontLoadServerCoreScriptsNoMatterWhat':'True'},
+ 'notel':{'FFlagStudioMCPTelemetryEnabled':'False','DFIntHttpPointsReporterTimerInterval':'3600','DFIntAnalyticsDeferredEventIngestReportingIntervalSeconds':'3600'},
  'thr2':{'FIntTaskSchedulerAutoThreadLimit':'2','FIntTaskSchedulerThreadMin':'2'},
  'thr4':{'FIntTaskSchedulerAutoThreadLimit':'4'},
 }
