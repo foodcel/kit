@@ -230,7 +230,7 @@ if SIDE == "Edit" then
 	local function plant(side, before, after)
 		local s, n, lines, room = Instance.new("Script"), 0, {}, 199000 - #before - #after -- a script takes 200,000 letters
 		local function code(v) -- a value as code of that script: numbers, colours and paths of things survive only as attributes
-			if type(v) == "string" then return '"' .. string.gsub(v, "[^%w ]", function(c) return string.format("\\%03d", string.byte(c)) end) .. '"' end
+			if type(v) == "string" and #v < 1000 then return '"' .. string.gsub(v, "[^%w ]", function(c) return string.format("\\%03d", string.byte(c)) end) .. '"' end
 			if type(v) == "boolean" then return tostring(v) end
 			if type(v) == "number" and v - v == 0 then return string.format("%.17g", v) end
 			if type(v) == "table" then

@@ -591,6 +591,9 @@ impl Left {
         let h = unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, 0, pid) };
         (!h.is_null()).then(|| Left(unsafe { OwnedHandle::from_raw_handle(h) }))
     }
+    pub fn lives(&self) -> bool {
+        unsafe { WaitForSingleObject(self.0.as_raw_handle(), 0) == WAIT_TIMEOUT }
+    }
     /// Ends it, and waits until it is gone.
     pub fn end(&self) {
         unsafe {
@@ -605,6 +608,9 @@ pub struct Left(u32);
 impl Left {
     pub fn hold(pid: u32) -> Option<Left> {
         Some(Left(pid))
+    }
+    pub fn lives(&self) -> bool {
+        true
     }
     pub fn end(&self) {
         let _ = std::process::Command::new("kill").arg(self.0.to_string()).status();
