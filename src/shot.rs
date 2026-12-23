@@ -54,7 +54,7 @@ fn shoot(ask: Ask, game: bool, of: &[String], to: &Path) -> Result<String, Strin
         alike = bright >= DARK && next.len().abs_diff(long) < long / 50;
         long = next.len();
     }
-    let mut said = format!("{}: {wide} x {high}", to.display());
+    let mut said = format!("{wide} x {high}");
     for more in plan["say"].as_array().into_iter().flatten() {
         said += &format!("; {}", more.as_str().unwrap_or_default());
     }
