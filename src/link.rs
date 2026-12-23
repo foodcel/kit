@@ -30,6 +30,9 @@ pub struct Trip {
 
 const ENDED: &str = "Studio's link helper has ended";
 
+/// So begins the error of a trip that nobody answered.
+pub const SILENT: &str = "Studio gave no answer";
+
 impl Trip {
     /// Has it been answered?
     pub fn is_there(&mut self) -> Result<bool, String> {
@@ -48,11 +51,11 @@ impl Trip {
     }
 
     /// An answer that is an error comes as one.
-    pub fn wait(mut self, limit: Duration) -> Result<Value, String> {
+    pub fn wait(&mut self, limit: Duration) -> Result<Value, String> {
         match self.take().map_or_else(|| self.way.recv_timeout(limit), Ok) {
             Ok(v) if v["isError"] == true => Err(text(&v)),
             Ok(v) => Ok(v),
-            Err(RecvTimeoutError::Timeout) => Err(format!("Studio gave no answer in {limit:?}")),
+            Err(RecvTimeoutError::Timeout) => Err(format!("{SILENT} in {limit:?}")),
             Err(RecvTimeoutError::Disconnected) => Err(ENDED.into()),
         }
     }

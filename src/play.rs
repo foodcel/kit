@@ -12,7 +12,7 @@ use crate::finish::takes_time;
 use crate::folder::Folder;
 use crate::input;
 use crate::job::{Kind, Part, starts};
-use crate::link::Trip;
+use crate::link::{SILENT, Trip};
 use crate::log::Line;
 use crate::studio::{Heard, Studio};
 use crate::window::{self, Players};
@@ -514,7 +514,7 @@ impl Play<'_> {
         if let Some(e) = said["spelling"].as_str() {
             return Err(Stop::Over(Verdict::Bad, self.ear.words(e).0));
         }
-        if let Some(why) = said["alone"].as_str() {
+        if let Some(why) = said["fail"].as_str() {
             return Err(Stop::Over(Verdict::Fail, why.into()));
         }
         if v["isError"] == true || edit && !said.is_object() {
@@ -534,7 +534,7 @@ impl Play<'_> {
         if game {
             self.in_game("Client", "return 42")?;
         }
-        Ok(match &part.kind {
+        let said = match &part.kind {
             Kind::Studio { tool, args } => {
                 self.studio.changed();
                 self.studio.tool(tool, args.clone()).map(|v| (crate::link::text(&v), vec![]))
@@ -544,7 +544,15 @@ impl Play<'_> {
                 self.picture(n, part.player, name, of, game, to)
             }
             _ => Err(format!("part {n}: kit can not do this from outside the game")),
-        })
+        };
+        // No answer at all is Studio's fault first: the hub plays the job again, and only then it is the job's
+        match said {
+            Err(e) if e.starts_with(SILENT) => Err(match self.silent(Some(part)) {
+                Stop::Dead(_) => Stop::Dead(format!("line {}: {e}", part.line)),
+                over => over,
+            }),
+            said => Ok(said),
+        }
     }
 
     /// Its line for the answer, and the file: in the job's folder, or where the agent wants it.
@@ -696,7 +704,7 @@ impl Play<'_> {
             Some(p) if self.job.tries() > 1 => Stop::Over(
                 Verdict::Fail,
                 format!(
-                    "line {}: this part never gives Studio back: a loop without task.wait()?",
+                    "line {}: here Studio stops answering, twice now: a loop without task.wait()?",
                     p.line
                 ),
             ),

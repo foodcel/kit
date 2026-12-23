@@ -23,7 +23,7 @@ Jobs come from standard input, a file, or the call: kit do Town.rbxl '--@ tree'.
 --@ job title
 --@ tree  what is in the place, at once and without a Studio: names, classes, values, texts, scripts. Their code lies as files where the answer says. Begin with it
 --@ edit  changes the place before the game runs
---@ server, --@ client  code in the running game, like a script of its own; tests go here. In client, onscreen(x) tells if the player sees the middle of x
+--@ server, --@ client  code in the running game, like a script of its own; tests go here. No part needs a player? --@ game players=0 above them is 3 times faster. In client, onscreen(x) tells if the player sees the middle of x
 --@ server until <Luau>  waits until this is true (an error is a not yet), then runs the code under it; FAIL after max. client too
 --@ key W 2s  holds a key. --@ type hello world  writes into the focused box. --@ wait 3s
 --@ click "Buy"  the button with these words, or a path (PlayerGui.Shop.Buy); scrolls to it, waits for the game's answer. --@ hover: the same
@@ -35,7 +35,7 @@ Jobs come from standard input, a file, or the call: kit do Town.rbxl '--@ tree'.
 --@ pull edited.rbxl [dry]  takes Studio edits back into the project's files; dry only names them
 --@ publish 123456 [draft]  sends the place live to that place id (draft: only saved there). --@ cloud 123456  code on a server of Roblox, with that game's real saved data. Both wait for the owner's yes on his board
 --@ studio <tool> {json}  any other tool of Studio's own agent link
---@ game [players=2] [size=844x390] [web]  more players, a phone's screen, or the web (a copy reaches neither web nor saved data). players=0: the server alone, 4 times lighter, for tests of server code
+--@ game [players=2] [size=844x390] [web]  more players, a phone's screen, or the web (a copy reaches neither web nor saved data). players=0: the server alone
 
 The first line that needs the game (a wait too, a shot not) starts it and waits until its players are in; edit stands above it. save and publish come last, only if every part passed.
 Any line takes at its end: max=60s (default 30s, up to 30m), try (its error is shown, but ends nothing), measure (frame times meanwhile), player=2 (the second player, shot too).

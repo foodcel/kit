@@ -1,6 +1,6 @@
 """Crash/kill proof runner against PAGE.md `kit do` on real `.rbxl` places (Lune-built & Lune-checked), login-safe kills, night time limit."""
 from __future__ import annotations
-import argparse, os, random, secrets, shutil, sys, tempfile, threading, time
+import argparse, ctypes, os, random, secrets, shutil, socket, sys, tempfile, threading, time
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path: sys.path.insert(0, _HERE)
@@ -8,8 +8,75 @@ if _HERE not in sys.path: sys.path.insert(0, _HERE)
 from adapter import (
     JobResult, JobSpec, WitnessLogReader, build_job_text, check_rbxl, compute_seal,
     detect_signout, fresh_seal_spec, load_adapter, make_rbxl, now_filetime,
-    safe_kill_pid, studio_signing_in, wait_roblox_online,
+    safe_kill_pid, studio_signing_in,
 )
+
+_ROBLOX_HOSTS = (("www.roblox.com", 443), ("auth.roblox.com", 443), ("apis.roblox.com", 443))
+
+
+class _MEMSTAT(ctypes.Structure):
+    _fields_ = [("len", ctypes.c_uint32), ("load", ctypes.c_uint32)] + [(n, ctypes.c_uint64) for n in ("tp", "ap", "tpf", "apf", "tv", "av", "ex")]
+
+
+def _free_ram_gb() -> float:
+    if os.name != "nt": return 99.0
+    m = _MEMSTAT(); m.len = ctypes.sizeof(m)
+    if not ctypes.WinDLL("kernel32", use_last_error=True).GlobalMemoryStatusEx(ctypes.byref(m)):
+        return 99.0
+    return m.ap / (1024.0 ** 3)
+
+
+def _wait_roblox_all(deadline: float, poll_s: float = 30.0) -> tuple[bool, float]:
+    def _up() -> tuple[bool, str]:
+        for host, port in _ROBLOX_HOSTS:
+            rem = deadline - time.monotonic()
+            if rem <= 0: return False, f"{host}:{port} (deadline)"
+            try:
+                with socket.create_connection((host, port), timeout=min(5.0, max(0.3, rem))): pass
+            except OSError as e:
+                return False, f"{host}:{port} ({e})"
+        return True, ""
+    ok, why = _up()
+    if ok: return True, 0.0
+    t0 = time.monotonic()
+    print(f"ROBLOX_OFFLINE {why}; pausing and retrying www/auth/apis every {poll_s:.0f}s", flush=True)
+    while True:
+        rem = deadline - time.monotonic()
+        if rem <= 0: return False, time.monotonic() - t0
+        time.sleep(min(poll_s, rem))
+        ok, _ = _up()
+        if ok:
+            lost = time.monotonic() - t0
+            print(f"ROBLOX_ONLINE www/auth/apis back after {lost:.1f}s", flush=True)
+            return True, lost
+
+
+def _save_kill_forensics(froot: str, r: int, err: str, rdir: str, home: str, logs: list[str], results: dict[str, JobResult]) -> str:
+    fdir = os.path.join(froot, f"fault_r{r}_{int(time.time())}")
+    os.makedirs(fdir, exist_ok=True)
+    with open(os.path.join(fdir, "fault.txt"), "w", encoding="utf-8") as f:
+        f.write(f"round: {r}\nerror: {err}\n\n")
+        for k, res in results.items():
+            f.write(f"=== {k} ({res.outcome} {res.job_id} rc={res.exit_code}) ===\n{res.raw_stdout}\n{res.raw_stderr}\n")
+    try: shutil.copytree(rdir, os.path.join(fdir, "places"), dirs_exist_ok=True)
+    except OSError: pass
+    jdir = os.path.join(home, "jobs")
+    if os.path.isdir(jdir):
+        try: shutil.copytree(jdir, os.path.join(fdir, "jobs"), dirs_exist_ok=True)
+        except OSError: pass
+    tail: list[str] = []
+    for lp in logs[-4:]:
+        try:
+            with open(lp, "rb") as f:
+                f.seek(max(0, os.path.getsize(lp) - 131072))
+                for ln in f.read().decode("utf-8", errors="replace").splitlines():
+                    if "[FLog::Creator" in ln or "[FLog::HeadlessMcp]" in ln:
+                        tail.append(f"{os.path.basename(lp)}: {ln}")
+        except OSError: pass
+    if tail:
+        with open(os.path.join(fdir, "studio_safe_tail.log"), "w", encoding="utf-8") as f:
+            f.write("\n".join(tail[-400:]) + "\n")
+    return fdir
 
 
 def _rbytes(path: str) -> bytes | None:
@@ -43,6 +110,7 @@ def _submit_and_wait(adapter, home: str, job: JobSpec) -> JobResult:
 def run_kill_proof(
     adapter_spec: str, rounds: int = 6, seed: int = 1, jobs_per_round: int = 4,
     minutes: float = 45.0, out_path: str | None = None,
+    keep_going: bool = False, forensics_dir: str | None = None,
 ) -> tuple[bool, str]:
     t0, start_ts = time.monotonic(), time.time()
     deadline = t0 + minutes * 60.0
@@ -50,15 +118,20 @@ def run_kill_proof(
     root = tempfile.mkdtemp(prefix="kit_kill_")
     home, work = os.path.join(root, "home"), os.path.join(root, "work")
     os.makedirs(home, exist_ok=True); os.makedirs(work, exist_ok=True)
+    froot = forensics_dir or (os.path.join(os.path.dirname(os.path.abspath(out_path)), "kill_forensics") if out_path else os.path.join(root, "forensics"))
     total_jobs = hub_kills = studio_kills = both_kills = mid_save_kills = done_rounds = 0
-    outage_s, offline_stop, first_err = 0.0, False, None
+    outage_s, offline_stop, low_ram_stop, first_err = 0.0, False, False, None
+    faults: list[tuple[int, str, str]] = []
 
     try:
         adapter.start(home)
         for r in range(rounds):
-            if first_err or time.monotonic() >= deadline: break
+            if (first_err and not keep_going) or time.monotonic() >= deadline: break
             if adapter.is_real_studio:
-                online, lost = wait_roblox_online(deadline)
+                if _free_ram_gb() < 2.5:
+                    print(f"HALT_LOW_RAM free={_free_ram_gb():.2f} GB < 2.5 GB -> stopping", flush=True)
+                    low_ram_stop = True; break
+                online, lost = _wait_roblox_all(deadline)
                 outage_s += lost
                 if not online: offline_stop = True; break
                 so = detect_signout(start_ts)
@@ -150,64 +223,79 @@ def run_kill_proof(
             probe = _submit_and_wait(adapter, home, JobSpec(p_read, build_job_text(f"probe_{r}", seal_spec=s_probe), seal_spec=s_probe))
             total_jobs += 1; logs = adapter.witness_log_paths(home)
 
-            first_err = _check_seal(probe, compute_seal(s_probe), witness, logs, f"r{r} probe") if probe.outcome == "OK" else f"r{r} probe failed: {probe.outcome}"
-            if first_err is None and _rbytes(p_read) != o_read: first_err = f"r{r}: read-only place mutated or missing"
-            if first_err is None:
-                if results["read"].outcome == "FAIL": first_err = f"r{r} read: unexpected FAIL on valid read job"
-                elif results["read"].outcome == "OK": first_err = _check_seal(results["read"], compute_seal(s_read), witness, logs, f"r{r} read")
-            if first_err is None:
+            r_err = _check_seal(probe, compute_seal(s_probe), witness, logs, f"r{r} probe") if probe.outcome == "OK" else f"r{r} probe failed: {probe.outcome}"
+            if r_err is None and _rbytes(p_read) != o_read: r_err = f"r{r}: read-only place mutated or missing"
+            if r_err is None:
+                if results["read"].outcome == "FAIL": r_err = f"r{r} read: unexpected FAIL on valid read job"
+                elif results["read"].outcome == "OK": r_err = _check_seal(results["read"], compute_seal(s_read), witness, logs, f"r{r} read")
+            if r_err is None:
                 rs = results["single"]
-                if rs.outcome == "FAIL": first_err = f"r{r} single: unexpected FAIL on uncontested save"
+                if rs.outcome == "FAIL": r_err = f"r{r} single: unexpected FAIL on uncontested save"
                 elif rs.outcome == "OK":
-                    first_err = _check_saved_rbxl(p_single, sec_single, [d_single], 0, f"r{r} single") or _check_seal(rs, compute_seal(s_single), witness, logs, f"r{r} single")
+                    r_err = _check_saved_rbxl(p_single, sec_single, [d_single], 0, f"r{r} single") or _check_seal(rs, compute_seal(s_single), witness, logs, f"r{r} single")
                 else:
                     chk = check_rbxl(p_single)
-                    if not chk.get("ok") or chk.get("secret") != sec_single: first_err = f"r{r} single: target corrupted ({chk})"
-            if first_err is None:
+                    if not chk.get("ok") or chk.get("secret") != sec_single: r_err = f"r{r} single: target corrupted ({chk})"
+            if r_err is None:
                 ra, rb = results["ca"], results["cb"]
-                if ra.outcome == "OK" and rb.outcome == "OK": first_err = f"r{r} conflict: BOTH conflicting saves returned OK"
+                if ra.outcome == "OK" and rb.outcome == "OK": r_err = f"r{r} conflict: BOTH conflicting saves returned OK"
                 elif ra.outcome == "OK":
-                    first_err = _check_saved_rbxl(p_conf, sec_conf, [d_ca], 0, f"r{r} conflict A") or _check_seal(ra, compute_seal(s_ca), witness, logs, f"r{r} conflict A")
+                    r_err = _check_saved_rbxl(p_conf, sec_conf, [d_ca], 0, f"r{r} conflict A") or _check_seal(ra, compute_seal(s_ca), witness, logs, f"r{r} conflict A")
                 elif rb.outcome == "OK":
-                    first_err = _check_saved_rbxl(p_conf, sec_conf, [d_cb], 0, f"r{r} conflict B") or _check_seal(rb, compute_seal(s_cb), witness, logs, f"r{r} conflict B")
+                    r_err = _check_saved_rbxl(p_conf, sec_conf, [d_cb], 0, f"r{r} conflict B") or _check_seal(rb, compute_seal(s_cb), witness, logs, f"r{r} conflict B")
                 else:
-                    first_err = f"r{r} conflict: NO winner (A={ra.outcome}, B={rb.outcome})"
-            if first_err is None:
+                    r_err = f"r{r} conflict: NO winner (A={ra.outcome}, B={rb.outcome})"
+            if r_err is None:
                 ro = results["once"]
                 chk_o = check_rbxl(p_once)
-                if not chk_o.get("ok"): first_err = f"r{r} once: target missing/corrupted ({chk_o})"
-                elif chk_o.get("counter", 0) > 1: first_err = f"r{r} once: side effect executed {chk_o.get('counter')} times"
-                elif ro.outcome != "OK": first_err = f"r{r} once: expected OK, got {ro.outcome}"
+                if not chk_o.get("ok"): r_err = f"r{r} once: target missing/corrupted ({chk_o})"
+                elif chk_o.get("counter", 0) > 1: r_err = f"r{r} once: side effect executed {chk_o.get('counter')} times"
+                elif ro.outcome != "OK": r_err = f"r{r} once: expected OK, got {ro.outcome}"
                 else:
-                    first_err = _check_saved_rbxl(p_once, sec_once, [], 1, f"r{r} once") or _check_seal(ro, compute_seal(s_once), witness, logs, f"r{r} once")
-            if first_err is None:
+                    r_err = _check_saved_rbxl(p_once, sec_once, [], 1, f"r{r} once") or _check_seal(ro, compute_seal(s_once), witness, logs, f"r{r} once")
+            if r_err is None:
                 orphans = sorted(set(os.listdir(rdir)) - expected_files)
-                if orphans: first_err = f"r{r}: orphan files beside targets: {orphans}"
+                if orphans: r_err = f"r{r}: orphan files beside targets: {orphans}"
+            if r_err is not None:
+                if first_err is None: first_err = r_err
+                if keep_going:
+                    fdir = _save_kill_forensics(froot, r, r_err, rdir, home, logs, {**results, "probe": probe})
+                    faults.append((r, r_err, fdir))
+                    print(f"KILL_FAULT #{len(faults)} r={r} folder={fdir} | {r_err}", flush=True)
             done_rounds += 1
 
-        if first_err is None and done_rounds >= 3:
+        if first_err is None and not faults and done_rounds >= 3:
             if hub_kills == 0 or studio_kills == 0 or both_kills == 0 or mid_save_kills == 0:
                 first_err = f"missing required kill types (hub={hub_kills}, studio={studio_kills}, both={both_kills}, mid_save={mid_save_kills})"
+        if adapter.is_real_studio:
+            wait_si = time.monotonic() + 60.0
+            while studio_signing_in() and time.monotonic() < wait_si:
+                time.sleep(0.5)
         adapter.stop(home)
         leaked = adapter.pids(home)
         if leaked and first_err is None: first_err = f"leaked owned processes after stop: {leaked}"
     finally:
         try: adapter.stop(home)
         except Exception: pass
-        for pid, ct, role in adapter.pids(home):
-            pref = (os.path.join(home, "studio") if role == "studio" else home) if adapter.is_real_studio else None
-            aexe = adapter.kit_exe if (adapter.is_real_studio and role == "hub") else None
-            safe_kill_pid(pid, ct, allowed_prefix=pref, allowed_exe=aexe)
+        if not adapter.is_real_studio or not studio_signing_in():
+            for pid, ct, role in adapter.pids(home):
+                pref = (os.path.join(home, "studio") if role == "studio" else home) if adapter.is_real_studio else None
+                aexe = adapter.kit_exe if (adapter.is_real_studio and role == "hub") else None
+                safe_kill_pid(pid, ct, allowed_prefix=pref, allowed_exe=aexe)
         shutil.rmtree(root, ignore_errors=True)
 
     sec = time.monotonic() - t0; active = max(0.0, sec - outage_s); tot_k = hub_kills + studio_kills
     timing = f"outage={outage_s:.1f}s active={active:.1f}s elapsed={sec:.1f}s"
-    if first_err:
-        ok, msg = False, f"FAIL adapter={adapter.name} rounds={done_rounds}/{rounds} jobs={total_jobs} kills={tot_k} (hub={hub_kills},studio={studio_kills},both={both_kills},mid_save={mid_save_kills}) {timing} | {first_err}"
+    if first_err or faults:
+        ok, head = False, f"FAIL adapter={adapter.name} rounds={done_rounds}/{rounds} jobs={total_jobs} faults={len(faults) or 1} kills={tot_k} (hub={hub_kills},studio={studio_kills},both={both_kills},mid_save={mid_save_kills}) {timing} | {first_err}"
+    elif low_ram_stop:
+        ok, head = False, f"STOPPED_LOW_RAM adapter={adapter.name} rounds={done_rounds}/{rounds} jobs={total_jobs} kills={tot_k} (hub={hub_kills},studio={studio_kills},both={both_kills},mid_save={mid_save_kills}) {timing} | free RAM < 2.5 GB"
     elif offline_stop:
-        ok, msg = False, f"STOPPED_OFFLINE adapter={adapter.name} rounds={done_rounds}/{rounds} jobs={total_jobs} kills={tot_k} (hub={hub_kills},studio={studio_kills},both={both_kills},mid_save={mid_save_kills}) {timing} | apis.roblox.com:443 unreachable"
+        ok, head = False, f"STOPPED_OFFLINE adapter={adapter.name} rounds={done_rounds}/{rounds} jobs={total_jobs} kills={tot_k} (hub={hub_kills},studio={studio_kills},both={both_kills},mid_save={mid_save_kills}) {timing} | www/auth/apis unreachable"
     else:
-        ok, msg = True, f"PASS adapter={adapter.name} rounds={done_rounds}/{rounds} jobs={total_jobs} kills={tot_k} (hub={hub_kills},studio={studio_kills},both={both_kills},mid_save={mid_save_kills}) leaked=0 {timing}"
+        ok, head = True, f"PASS adapter={adapter.name} rounds={done_rounds}/{rounds} jobs={total_jobs} kills={tot_k} (hub={hub_kills},studio={studio_kills},both={both_kills},mid_save={mid_save_kills}) leaked=0 {timing}"
+    extra = [f"  FAULT #{i+1} r={r} folder={fd} | {fe}" for i, (r, fe, fd) in enumerate(faults)]
+    msg = "\n".join([head, *extra])
     if out_path:
         os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
         with open(out_path, "w", encoding="utf-8") as f: f.write(msg + "\n")
@@ -220,5 +308,7 @@ if __name__ == "__main__":
     ap.add_argument("--rounds", type=int, default=6); ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--jobs-per-round", type=int, default=4); ap.add_argument("--minutes", type=float, default=45.0)
     ap.add_argument("--out", default=None)
-    a = ap.parse_args(); ok, msg = run_kill_proof(a.adapter, a.rounds, a.seed, a.jobs_per_round, a.minutes, a.out)
+    ap.add_argument("--keep-going", action="store_true", help="preserve forensics and keep running remaining rounds after a fault")
+    ap.add_argument("--forensics-dir", default=None)
+    a = ap.parse_args(); ok, msg = run_kill_proof(a.adapter, a.rounds, a.seed, a.jobs_per_round, a.minutes, a.out, a.keep_going, a.forensics_dir)
     print(msg, flush=True); sys.exit(0 if ok else 1)

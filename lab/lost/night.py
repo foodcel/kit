@@ -9,13 +9,13 @@ import collections, glob, http.server, json, os, random, re, shutil, socket, sub
 from pathlib import Path
 HERE = Path(__file__).resolve().parent; sys.path.insert(0, str(HERE.parent)); sys.path.insert(0, str(HERE))
 from link import *   # raw, K, w, owner
-from turn import turn
+from turn import turn, free
 import psutil
 EXE, MINUTES, AGENTS, GAP = Path(sys.argv[1]).resolve(), float(sys.argv[2]), int(sys.argv[3]), float(sys.argv[4])
 BOOK = float(sys.argv[5]) if len(sys.argv) > 5 else 2.6; SEED = int(sys.argv[6]) if len(sys.argv) > 6 else int(time.time())
 HOME = Path(f'C:/tmp/kit-new/lost/n{SEED}'); WORK = Path(f'{HOME}-work'); HOME.mkdir(); WORK.mkdir()
-NICE = 0x08004000; lock = threading.Lock(); did, said, hits = collections.Counter(), collections.Counter(), collections.Counter()
-jobs, theirs, live, bad, times, stops = [], [], {}, [], [], set(); halt = ''; T0 = until = 0
+LEAST = 2.5; NICE = 0x08004000; lock = threading.Lock(); did, said, hits = collections.Counter(), collections.Counter(), collections.Counter()
+jobs, theirs, live, bad, times, stops = [], [], {}, [], [], set(); halt = ''; T0 = until = 0; low = 99.
 def tick(what):
     with lock: did[what] += 1
 def say(*a): print(f'{time.time() - T0:6.1f}s', *a, flush=True)
@@ -117,19 +117,22 @@ def attacker():
         if pid and end(pid): tick('killed ' + what)
 
 def guard():
-    "the PC is signed out, or Roblox does not answer twice in a row: nobody starts anything more"
-    global halt, until
+    "the PC is signed out, Roblox does not answer twice in a row, or under 2.5 GB of memory are free for 2 s: nobody starts anything more"
+    global halt, until, low
     sys.path.insert(0, str(HERE.parent.parent / 'proof')); from adapter import detect_signout
     def away():
         try: [socket.create_connection((f'{name}.roblox.com', 443), 5).close() for name in ('apis', 'www', 'auth')]
         except OSError: return True
-    for k in range(10**6):
-        why = away() and (time.sleep(10) or away()) and 'Roblox does not answer' or k % 4 == 0 and (f := detect_signout(T0)) and f'the PC may be SIGNED OUT, see {f}'
+    k = short = 0
+    while True:
+        why = k % 15 == 0 and away() and (time.sleep(10) or away()) and 'Roblox does not answer' or k % 60 == 0 and (f := detect_signout(T0)) and f'the PC may be SIGNED OUT, see {f}'
+        gb = free()[0]; low = min(low, gb); short = short + 1 if gb < LEAST else 0
+        if short > 1: why = f'only {gb:.1f} GB of memory free'
         if why: halt = why; until = time.time(); (HOME / 'pause').write_text(''); say('HALT:', why); return
-        time.sleep(15)
+        k += 1; time.sleep(1)
 
 def judge():
-    has = json.loads(lune('list', *sorted({J['place'] for J in jobs}))); runs, packs = collections.Counter(), 0
+    has = {f: list(marks) for f, marks in json.loads(lune('list', *sorted({J['place'] for J in jobs}))).items()} if jobs else {}; runs, packs = collections.Counter(), 0      # no mark at all comes as {}
     for f in glob.glob(raw.LOGS + r'\*Studio*.log'):
         if os.path.getctime(f) > T0 - 5:
             log = open(f, encoding='utf8', errors='replace').read()
@@ -179,6 +182,6 @@ with turn(gb=BOOK, minutes=MINUTES + 5, who='hub'):
     if ours('RobloxStudioBeta.exe'): bad.append('a Studio of ours was left behind')
 judge(); times.sort()
 again = sum(len((j / 'tries').read_bytes()) > 1 for j in (HOME / 'jobs').iterdir() if (j / 'tries').exists())
-line = f'{time.strftime("%H:%M")} night.py seed {SEED}: {halt and "HALT, " + halt + ". "}{len(jobs)} jobs in {MINUTES:.0f} min, {AGENTS} agents, up to {most} Studios, {sum(v for k, v in did.items() if k[:6] == "killed")} kills, {again} jobs begun more than once, {sum(v for k, v in said.items() if "BROKEN" in k)} BROKEN, middle {times[len(times) // 2] if times else 0:.1f} s, slowest {times[-1] if times else 0:.1f} s. WRONG: {len(bad)}'
+line = f'{time.strftime("%H:%M")} night.py seed {SEED}: {halt and "HALT, " + halt + ". "}{len(jobs)} jobs in {(until - T0) / 60:.1f} min, {AGENTS} agents, up to {most} Studios, {low:.1f} GB free at the least, {sum(v for k, v in did.items() if k[:6] == "killed")} kills, {again} jobs begun more than once, {sum(v for k, v in said.items() if "BROKEN" in k)} BROKEN, middle {times[len(times) // 2] if times else 0:.1f} s, slowest {times[-1] if times else 0:.1f} s. WRONG: {len(bad)}'
 print('  ', dict(did)); print('  ', dict(sorted(said.items()))); [print('   WRONG', b) for b in bad[:30]]; print(line)
 open('C:/tmp/kit-new/lost/ledger.txt', 'a').write(line + ' | ' + json.dumps(did) + ' | ' + json.dumps(said) + ''.join('\n      ' + b for b in bad[:30]) + '\n'); sys.exit(bool(bad))

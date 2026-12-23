@@ -2,6 +2,9 @@
 -- It stands in front of play.luau and runs on the player's side, inside a part like any other. `input.rs` writes the calls.
 -- The one idea: Studio gives a script of the game a mouse and a keyboard of its own (`CreateVirtualInput`). So nothing comes from
 -- outside, no trip of 80 ms and no tool of 570, and the part's answer reaches the server behind all that the click has sent there.
+-- Taken before any code of a job runs: an edit part shares its globals with us, and its forgotten `local` (type = "Fire") must not break us.
+local bit32, debug, error, loadstring, math, next, os, pcall, print, rawget, setmetatable, string, table, task, tonumber, tostring, type, typeof, utf8, xpcall, game, workspace, Enum, Instance, Vector2 =
+	bit32, debug, error, loadstring, math, next, os, pcall, print, rawget, setmetatable, string, table, task, tonumber, tostring, type, typeof, utf8, xpcall, game, workspace, Enum, Instance, Vector2
 local UIS, ME = game:GetService("UserInputService"), game:GetService("Players").LocalPlayer -- ME is nil on the server
 local LEFT, CUT = Enum.UserInputType.MouseButton1, "its middle is off the screen, or cut off by the frame around it"
 local INPUT = {}
