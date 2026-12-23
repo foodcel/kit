@@ -33,7 +33,7 @@ local p = Instance.new("PointLight") p.Range = 40 p.Brightness = 4 p.Color = n.C
 '''
     CALLS = [
         ('a phone: true light, its screen, a click', ['a.rbxl', SHOP + '''--@ shot light of=Workspace.Lamp to=lamp.png
---@ game size=844x390
+--@ game size=390x844
 --@ client
 local v = workspace.CurrentCamera.ViewportSize
 return v.X, v.Y, game:GetService("UserInputService").TouchEnabled
