@@ -318,7 +318,7 @@ impl Play<'_> {
         parts: &[Part],
         in_game: &[usize],
     ) -> Result<Vec<[String; 3]>, Stop> {
-        let count = window::players(parts);
+        let count = window::game(parts).0;
         let inside = if count > 1 { window::for_more(INSIDE, count) } else { INSIDE.into() };
         let list = in_game.iter().map(|n| {
             let p = &parts[n - 1];
@@ -420,7 +420,7 @@ impl Play<'_> {
     }
 
     fn game(&mut self, parts: &[Part], in_game: &[usize], on: bool) -> Result<(), Stop> {
-        let count = window::players(parts);
+        let count = window::game(parts).0;
         let mut asked = if on || count > 1 { None } else { Some(self.studio.start_game()?) };
         if count > 1 {
             self.players = Some(Players::start(self.studio, &self.name, count)?);
@@ -837,9 +837,9 @@ mod tests {
             let at = both[side][2].find(what).unwrap_or_else(|| panic!("{what}"));
             both[side][2][..at].matches('\n').count()
         };
-        assert_eq!(line(0, "KIT.hand(3, {kind=\"click\", player=2, words=\"Buy\""), 6);
-        assert_eq!(line(0, "KIT.hand(4, {kind=\"picture\", player=1,"), 6, "three on one line");
-        assert_eq!(line(0, "KIT.hand(5, {kind=\"key\", player=1, key=\"W\", hold=1"), 6);
+        assert_eq!(line(0, "KIT.hand(3, {player=2, kind=\"click\", words=\"Buy\""), 6);
+        assert_eq!(line(0, "KIT.hand(4, {player=1, kind=\"picture\","), 6, "three on one line");
+        assert_eq!(line(0, "KIT.hand(5, {player=1, kind=\"key\", key=\"W\", hold=1"), 6);
         assert_eq!((line(1, "local a = 1"), line(0, "return 5")), (4, 8));
         assert!(!both[1][2].contains("KIT.hand("), "only the server asks");
         for (side, ours) in [(0, "KIT.log(\"KITab|hello|"), (1, "KIT.log(\"KITab|hello|")] {

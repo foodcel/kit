@@ -235,17 +235,23 @@ impl Program {
             let group = CreateJobObjectW(null(), null());
             check((!group.is_null()).into())?;
             let group = OwnedHandle::from_raw_handle(group);
-            let how = STARTUPINFOW {
-                cb: size_of::<STARTUPINFOW>() as u32,
-                lpDesktop: desktop.as_mut_ptr(),
-                ..std::mem::zeroed()
-            };
             // All desktops share one mouse pointer, and a game would hold the owner's (F169). So Studio gets our window station without the
             // right to change it (0x10), and takes this one because the name of its desktop has no station in front.
             let (us, mut station) = (GetCurrentProcess(), null_mut());
             let rights = 0xF037F & !0x10;
             check(DuplicateHandle(us, GetProcessWindowStation(), us, &mut station, rights, 1, 0))?;
             let _station = OwnedHandle::from_raw_handle(station);
+            // This handle alone: a pipe of a curl that starts at this moment would stay open for as long as Studio lives
+            let (mut room, mut size) = ([0usize; 16], size_of::<[usize; 16]>());
+            let (list, which) = (room.as_mut_ptr().cast(), PROC_THREAD_ATTRIBUTE_HANDLE_LIST);
+            check(InitializeProcThreadAttributeList(list, 1, 0, &mut size))?;
+            let (what, long) = ((&raw const station).cast(), size_of::<HANDLE>());
+            let none = null_mut();
+            check(UpdateProcThreadAttribute(list, 0, which as usize, what, long, none, null()))?;
+            let mut how: STARTUPINFOEXW = std::mem::zeroed();
+            how.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+            how.StartupInfo.lpDesktop = desktop.as_mut_ptr();
+            how.lpAttributeList = list;
             let mut made = std::mem::zeroed();
             check(CreateProcessW(
                 wide(exe).as_ptr(),
@@ -253,10 +259,13 @@ impl Program {
                 null(),
                 null(),
                 1,
-                CREATE_SUSPENDED | CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS,
+                CREATE_SUSPENDED
+                    | CREATE_NO_WINDOW
+                    | BELOW_NORMAL_PRIORITY_CLASS
+                    | EXTENDED_STARTUPINFO_PRESENT,
                 null(),
                 wide(cwd).as_ptr(),
-                &how,
+                (&raw const how).cast(),
                 &mut made,
             ))?;
             let thread = OwnedHandle::from_raw_handle(made.hThread);
@@ -515,7 +524,39 @@ unsafe extern "system" {
 }
 
 /// A window message: its number, its two values, and how long to wait behind it.
-pub type Message = (u32, usize, isize, Duration);
+type Message = (u32, usize, isize, Duration);
+const SHORT: Duration = Duration::from_millis(50);
+
+/// WM_KEYDOWN and WM_KEYUP. In one word: once, where it sits on the keyboard, is it an arrow, was it down and does it go up.
+pub fn press(key: usize, hold: Duration) -> Vec<Message> {
+    #[cfg(windows)]
+    let seat = unsafe { MapVirtualKeyW(key as u32, 0) as usize };
+    #[cfg(not(windows))]
+    let seat = 0;
+    let down = 1 | seat << 16 | usize::from((37..=40).contains(&key)) << 24;
+    vec![(0x100, key, down as isize, hold), (0x101, key, (down | 0xC000_0000) as isize, SHORT)]
+}
+
+/// WM_MOUSEMOVE, and for a click WM_LBUTTONDOWN and WM_LBUTTONUP, at a point of the picture.
+pub fn mouse(x: i32, y: i32, click: bool) -> Vec<Message> {
+    let at = (y << 16 | x) as isize;
+    let all = [(0x200, 0, at, SHORT), (0x201, 1, at, SHORT), (0x202, 0, at, SHORT)];
+    all[..if click { 3 } else { 1 }].to_vec()
+}
+
+pub const KEYS: &str = "with more players a key is a letter, a digit, an arrow, Space, Return, Tab, Escape, Backspace, LeftShift or LeftControl";
+
+/// A key's number in Windows, from its name in `Enum.KeyCode`.
+pub fn key(name: &str) -> Option<usize> {
+    const NAMED: &str = "Backspace 8 Tab 9 Return 13 LeftShift 16 LeftControl 17 Escape 27 Space 32 Left 37 Up 38 Right 39 \
+        Down 40 Zero 48 One 49 Two 50 Three 51 Four 52 Five 53 Six 54 Seven 55 Eight 56 Nine 57";
+    if let [c @ b'A'..=b'Z'] = name.as_bytes() {
+        return Some((*c).into());
+    }
+    let mut words = NAMED.split(' ');
+    words.find(|w| *w == name)?;
+    words.next()?.parse().ok()
+}
 
 /// Sends messages to the game's picture in a program on our desktop: to the child window that is exactly as big, the innermost for `nth` 0,
 /// the next one out for 1. From a thread that stands on another desktop nothing arrives, and nothing complains (F257).
@@ -570,16 +611,6 @@ pub fn post(pid: u32, size: (i32, i32), nth: usize, messages: &[Message]) -> io:
 #[cfg(not(windows))]
 pub fn post(_: u32, _: (i32, i32), _: usize, _: &[Message]) -> io::Result<()> {
     Err(ErrorKind::Unsupported.into())
-}
-
-/// Where a key sits on the keyboard, from its number in Windows.
-#[cfg(windows)]
-pub fn scan_code(key: usize) -> usize {
-    unsafe { MapVirtualKeyW(key as u32, 0) as usize }
-}
-#[cfg(not(windows))]
-pub fn scan_code(_: usize) -> usize {
-    0
 }
 
 /// An object of Windows' sound service: a table of functions that take whole words.
@@ -661,24 +692,50 @@ mod tests {
     }
 
     /// Red when a Studio could hold the owner's mouse (F169). This test starts itself like a Studio, and there asks Windows to set the time
-    /// of a double click to what it is: that needs the same right as holding the pointer, and changes nothing.
+    /// of a double click to what it is: that needs the same right as holding the pointer, and changes nothing. Red, too, when it would hold
+    /// a pipe that is open here just now: who reads from that waits until Studio ends.
     #[test]
-    fn a_program_of_ours_can_not_hold_the_mouse() {
+    fn a_program_of_ours_holds_neither_the_mouse_nor_our_pipes() {
         if std::env::args().any(|a| a == "as-studio") {
             let may = unsafe { SetDoubleClickTime(GetDoubleClickTime()) };
-            return std::fs::write("may", may.to_string()).unwrap();
+            let mut tries = 0..500;
+            while !Path::new("go").exists() && tries.next().is_some() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            return std::fs::write("said", format!("{may} {tries:?}")).unwrap();
         }
         let dir = std::env::temp_dir().join(format!("kit-test-mouse-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let me = "win::tests::a_program_of_ours_can_not_hold_the_mouse";
+        let me = "win::tests::a_program_of_ours_holds_neither_the_mouse_nor_our_pipes";
         let exe = std::env::current_exe().unwrap();
+        let (mut reader, writer) = io::pipe().unwrap();
+        let inherit = HANDLE_FLAG_INHERIT;
+        check(unsafe { SetHandleInformation(writer.as_raw_handle(), inherit, inherit) }).unwrap();
         let program = Program::start(&exe, &["--exact", me, "as-studio"], &dir, 1.0).unwrap();
+        drop(writer);
+        io::copy(&mut reader, &mut io::sink()).unwrap();
         assert!(program.pids().contains(&program.pid));
+        std::fs::write(dir.join("go"), "").unwrap();
         while program.lives() {
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert_eq!(std::fs::read_to_string(dir.join("may")).unwrap(), "0");
+        let said = std::fs::read_to_string(dir.join("said")).unwrap();
+        assert!(said.starts_with("0 ") && said != "0 500..500", "mouse or pipe: {said}");
         std::fs::remove_dir_all(dir).unwrap();
         assert_eq!(program_of(unsafe { GetCurrentThreadId() }), Some(std::process::id()));
+    }
+
+    /// The numbers that worked in lab/two (F257). Red when one bit moves.
+    #[test]
+    fn a_key_and_a_click_as_window_messages() {
+        let long = Duration::from_secs(1);
+        assert_eq!((key("W"), key("Seven"), key("F5")), (Some(0x57), Some(0x37), None));
+        let both = [(0x100, 0x57, 0x11_0001, long), (0x101, 0x57, 0xC011_0001, SHORT)];
+        assert_eq!(press(0x57, long), both);
+        assert_eq!(press(38, long)[0].2 >> 24, 1, "an arrow is no key of the number pad");
+        let at = 0x4D_0037;
+        let click = [(0x200, 0, at, SHORT), (0x201, 1, at, SHORT), (0x202, 0, at, SHORT)];
+        assert_eq!(mouse(55, 77, true), click);
+        assert_eq!(mouse(55, 77, false), click[..1]);
     }
 }
