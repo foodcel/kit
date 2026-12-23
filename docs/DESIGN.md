@@ -19,16 +19,18 @@ Draft 2, 23 Dec 2026, after the first attacks. `F12` = fact 12 in `FACTS.md`. Wh
   leave                        the hub ends its running jobs and goes: a newer kit waits
   now.json                     once a second while the hub works: its exe, Studios (job, since, GB, processor), who waits, what is wrong
   line/812                     an empty file: job 812 has no answer yet. The promise
+  same/<key>                   chat, folder, text, which place and which job of the call: this was asked and its answer not read yet. The same call again finds its job here
+  last                         a hint where the next free number is
   jobs/812/                    made by the call; the number is the first free one that `create_dir` gives
-    call.json                  chat, folder, which job of the text, the place's path and stamp (file id, time, size), when
+    call.json                  chat, folder, which job of the text, the place's path, what it saves and onto which copy, when
     job.luau                   the whole text of the call as the agent sent it, so every line number is his
-    place.rbxl                 the untouched copy of the place, or the built project
+    place.rbxl                 the untouched copy of the place, or the built project; over.0.rbxl the copy of another file a save goes onto
     tries                      one letter for each beginning, written before it begins
     once                       from here on it must not be played again (publish, cloud, the web)
     stop                       somebody wants it to end
-    answer.part                the whole answer, written before a saved file moves
-    answer.json                the end: verdict, parts, times; made by one rename
-    before.rbxl                what a save replaced; pictures, the game's prints
+    answer.json                the end: verdict, parts, times. Can be made only once, and in one move with the saved file
+    read                       an agent has printed the answer: the same call from now on is a new job
+    saved.rbxl                 what the job made of the place; pictures, the game's prints. The undo of a save is place.rbxl: the save went onto exactly these bytes
   days/2026-12-23.jsonl        one line for each finished job: the board reads it, the line learns sizes from it
   studio/<version>/            our own copy of Studio's folder. What runs from there is ours, nothing else is
 ```
@@ -39,8 +41,8 @@ Jobs older than three days go. What waits for the owner's yes stays.
 ```
 kit do Town.rbxl job.luau
   the call   reads the text (job.rs). Something wrong: BAD, at once, nothing else happens
-             copies the place, or builds the project; the stamp before and after the copy must be the same
-             starts the hub if nobody holds hub.lock, then makes  line/812
+             copies the place while nobody can write into it, or builds the project
+             makes  same/<key> , then  line/812 ; starts the hub if nobody holds hub.lock
              waits for  jobs/812/answer.json ; starts a hub again if there is none
   the hub    gives it to a Studio as soon as there is room (line.rs)
   a Studio   opens a copy of the copy; edits; saves the result if the job keeps it; plants the parts; starts the game; reads the log (play.rs)
@@ -52,16 +54,14 @@ kit do Town.rbxl job.luau
 
 | It finds | It does |
 |---|---|
-| `answer.json` | only the line was left: takes it away |
-| `answer.part`, and the new file is gone from beside its target | the save is in: `answer.part` becomes `answer.json` |
-| `answer.part`, and the new file still lies beside its target | nothing has happened: both go, the job is played again |
+| `answer.json` | only the line was left: takes it away. Was there a save, it is in: file and answer are one move |
 | `once` | `BROKEN`: says what may have gone out |
 | three letters in `tries` | `BROKEN`: this job has ended the tool or its Studio three times |
 | nothing of these | plays it |
 
 - **Studio dead, hung or talking nonsense:** end it, take another, play again, three times at most.
 - **`kit do j812`** while that game is still held: the new parts go to that Studio. Later: it is a new job, made of j812's place and text (without its `save`, `publish`, `cloud`) and the new parts behind them.
-- **The same call sent twice** is two jobs. If both save, the second one's stamp no longer fits, and its answer names the first.
+- **The same call sent again** (F198: a shell dies, the agent repeats itself) finds its job through `same/` and prints that answer, until somebody has read it. Else an edit would go in twice: the second copy already holds the first one's save. Has the place changed since, and not by that job, line 1 says so. `BAD` leaves nothing behind.
 - **A new kit:** the hub runs from a copy of the exe, so installing never meets a file in use. A call that sees another version in `now.json` writes `leave`.
 
 ## The files
@@ -105,13 +105,24 @@ kit do Town.rbxl job.luau
 | Two Studios renew the shared login at once and the whole PC is signed out | one start at a time on the PC, the next only when every young Studio has signed in; nobody is ended in the middle of a sign-in, so a Studio gets "end with the hub" only after it (F20 to F24) |
 | Somebody else's Studio is used or ended | ours run from our own folder. A new number on the link's list is ours only if it is the only new empty one and list and port agree (F250, F251) |
 | Everybody's link is cut | the link helper is not in the job object, and is ended only when no Studio hangs on it (F254, F266) |
-| Somebody's save is overwritten | `save.rs`: under one lock for the PC the file's stamp must still be the one of the call; a hard link keeps the old file in the job's folder; the new one goes in with one rename (0 of 400 kills left a hole; `ReplaceFileW` 208) |
+| Somebody's save is overwritten, or a save is half done | `save.rs`: one Windows transaction holds the target, compares it with the job's own copy, writes the new bytes over it and makes `answer.json`: all or nothing. 480 kills beside a second program that saved all the time: nothing gone. Look, then rename lost 11 of his 563 saves; no lock helps, Studio and Rojo do not take ours |
 | kit's own parts end up in a saved file | the file is saved before the parts are planted |
 | An edit is lost behind a polite "saved" (F114, F115) | a folder is made and destroyed before each save, and the file must have changed when the edits changed something |
 | Studio uploads assets to the owner's account by itself (seen: 252 in one night) | being measured. Whatever stops it, `log.rs` ends a Studio at the first line that shows a try, and the board says so |
 | A copy reaches the web or live data | the web switch is off in the copy (F240), saved data is out of reach (F241) |
 | An answer about the wrong place or an old try | every line of ours in the log carries the job's number and try; the place holds as many things as the file says (F2, F128) |
 | The account's name gets into a job's folder | only what games print is copied from Studio's log, never the log itself (F27) |
+
+## What the board reads and writes
+
+The board is a Cloudroom plugin (`board/`). It never talks to the hub: it reads these files, and writes three empty ones.
+
+- `now.json`, once a second while the hub works, older than 10 s = nobody works:
+  `{"at":ms, "pid":1, "exe":"...", "studios":[{"pid":2, "state":"starts|empty|ready|plays|held|closes", "job":812, "part":"3 of 5: click Buy", "since":ms, "gb":1.2, "cpu":0.4, "window":false}], "waiting":[{"job":813, "why":"needs 1.3 GB, 0.4 to give"}], "trouble":[{"what":"login|link|studio|uploads|disk", "say":"one sentence", "since":ms}]}`
+- `days/2026-12-23.jsonl`, one line for each finished job:
+  `{"job":812, "chat":"thr_...", "cwd":"C:/Repos/X", "title":"...", "place":"Town.rbxl", "verdict":"OK|FAIL|BROKEN|STOPPED", "why":"...", "sent":ms, "began":ms, "ended":ms, "tries":1, "gb":1.3, "cpu_s":4.1, "world":"file|edit|game|window", "saved":"path", "published":123456, "picture":"door.jpg"}`
+- `jobs/812/call.json` for the title and chat of a job that runs or waits; `jobs/812/asks`: `{"what":"publish|cloud", "place":123456, "say":"...", "file":"fingerprint"}`.
+- It writes `jobs/812/yes` or `jobs/812/no` (the owner's answer, counts once, for exactly that file) and `pause` (no new job starts, running ones end, empty Studios go).
 
 ## Open, being measured now
 
