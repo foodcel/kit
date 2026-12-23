@@ -12,7 +12,7 @@ workspace.Laser.Enabled = true
 EOF
 ```
 
-`PAGE.md` is all an agent ever reads of it. `kit` alone prints it.
+`PAGE.md` is all an agent ever reads of it. `kit` alone prints it, and the tree of the place that lies there.
 
 ## Set it up on a PC
 

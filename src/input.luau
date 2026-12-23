@@ -3,8 +3,8 @@
 -- The one idea: Studio gives a script of the game a mouse and a keyboard of its own (`CreateVirtualInput`). So nothing comes from
 -- outside, no trip of 80 ms and no tool of 570, and the part's answer reaches the server behind all that the click has sent there.
 -- Taken before any code of a job runs: an edit part shares its globals with us, and its forgotten `local` (type = "Fire") must not break us.
-local bit32, debug, error, loadstring, math, next, os, pcall, print, rawget, setmetatable, string, table, task, tonumber, tostring, type, typeof, utf8, xpcall, game, workspace, Enum, Instance, Vector2 =
-	bit32, debug, error, loadstring, math, next, os, pcall, print, rawget, setmetatable, string, table, task, tonumber, tostring, type, typeof, utf8, xpcall, game, workspace, Enum, Instance, Vector2
+local bit32, debug, error, loadstring, math, next, os, pcall, print, rawget, setmetatable, string, table, task, time, tonumber, tostring, type, typeof, utf8, xpcall, game, workspace, Enum, Instance, Vector2 =
+	bit32, debug, error, loadstring, math, next, os, pcall, print, rawget, setmetatable, string, table, task, time, tonumber, tostring, type, typeof, utf8, xpcall, game, workspace, Enum, Instance, Vector2
 local UIS, ME = game:GetService("UserInputService"), game:GetService("Players").LocalPlayer -- ME is nil on the server
 local LEFT, CUT = Enum.UserInputType.MouseButton1, "its middle is off the screen, or cut off by the frame around it"
 local INPUT = {}
@@ -66,12 +66,32 @@ local function unseen(x)
 	return lid(at), at
 end
 
+-- One frame, and then `pile` is true. A Studio without a window loses what has moved out of its list of what lies where, until its gui gets
+-- something new or a new ZIndex (F315): so one thing of each gui gets one and has its own back at once. Its position is read before that, or
+-- the list would be made of the old ones; and the list is made behind `PreRender`, which a `task.wait` alone may not have reached yet.
+local looked
+local function look()
+	for _, g in ME.PlayerGui:GetDescendants() do
+		local o = g:IsA("ScreenGui") and g:FindFirstChildWhichIsA("GuiObject", true)
+		if not o then continue end
+		local was, _ = o.ZIndex, o.AbsolutePosition
+		o.ZIndex = if was == 0 then 1 else 0
+		o.ZIndex = was
+	end
+	game:GetService("RunService").PreRender:Wait()
+	task.wait()
+	looked = time()
+end
+
 -- For the agent's own code: true, or false and why. So `assert(onscreen(x))` says it, too.
+local fresh = 60 -- so many in one part get a frame of their own; then all in one frame share it, or 500 things would take 8 s
 function INPUT.onscreen(x)
 	if not ME then error("onscreen(x) stands in a client part: only the player has a screen", 2) end
 	if typeof(x) ~= "Instance" or not (x:IsA("GuiObject") or x:IsA("Model") or x:IsA("BasePart")) then
 		error(`onscreen(x) takes a gui object, a part or a model, not {if typeof(x) == "Instance" then x.ClassName else tostring(x)}`, 2)
 	end
+	fresh -= 1
+	if fresh >= 0 or looked ~= time() then look() end
 	local why = unseen(x)
 	return why == nil, why and `{named(x)}: {why}`
 end
@@ -201,6 +221,7 @@ end
 function INPUT.click(find, text, hover, max)
 	local began, last, x, button, at = os.clock(), nil, nil, nil, nil
 	while true do -- until it stands still where he sees it
+		look()
 		local why, none
 		x, button, none = (if find == "words" then by_words else by_path)(text)
 		if x then
@@ -214,7 +235,6 @@ function INPUT.click(find, text, hover, max)
 		if why and since > math.min(if none then max else 3, max * 0.9) then fail(why) end
 		if not why and last and ((at - last).Magnitude < 1 or since > 3) then break end
 		last = not why and at
-		task.wait()
 	end
 	send("SendMousePosition", at)
 	task.wait()

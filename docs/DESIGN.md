@@ -169,6 +169,7 @@ Found by the reviews, judged, and left on purpose: rare, harmless or not worth t
 - Every start of a Studio with a window leaves one handle open; while a Studio starts, the folder of logs is read ten times a second.
 - A Studio with a window writes our copy into the owner's list of recent files, one without never. kit deletes the copy, and Studio drops the line when it writes that list again.
 - `size=390x844` stands upright only if the game allows it (`StarterGui.ScreenOrientation`); else Roblox turns the screen, and the picture's own size in the answer says so.
+- A game that asks `GetGuiObjectsAtPosition` by itself gets Studio's list, and without a window that forgets what has moved (F315). Only kit's own looks and clicks make it true first.
 - The owner's yes is a file in the job's folder. It stops a mistake, not an agent that wants to cheat: all of them run as the same Windows user.
 - The same call sent again while its answer is unread copies the place (or builds the project) before it finds its old job.
 - Half a line in `days/` after a kill in the middle of it takes the next line with it. A power cut may take files that Windows had not yet written; only `once` is flushed, and the save goes through Windows' own journal.
@@ -180,7 +181,7 @@ Found by the reviews, judged, and left on purpose: rare, harmless or not worth t
 - `pull`: a map somebody cleared on purpose comes back; a package that updates itself on opening can bring its maps along; a stale copy of a place looks fresh, so the answer names every file it changed, and the old texts stay in the job's folder.
 - 16 damaged bytes in the plain numbers of a property open with wrong numbers, in Studio and here (F302).
 
-Ideas for later, each measured once: a game that already runs when the next call comes; two starts at once while the login is young.
+Ideas for later, each measured once: a game that already runs when the next call comes; two starts at once while the login is young; Roblox's own menus left out of a game that surely does not use them (nearly half of the processor time of a small game job, F311).
 
 ## Open, being measured now
 
