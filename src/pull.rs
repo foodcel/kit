@@ -449,5 +449,8 @@ fn rojo(program: &Path, verb: &str, project: &Path, flag: &str, file: &Path) -> 
         String::from_utf8_lossy(&run.stderr).replace(&*project.join("").to_string_lossy(), "");
     let error = text.split_once("[ERROR rojo] ").map_or(&*text, |(_, error)| error);
     let words: Vec<&str> = error.split_whitespace().collect();
+    if words.is_empty() {
+        return Err(format!("Rojo ended without a word: {}", run.status)); // somebody ended it, or memory ran out
+    }
     Err(format!("Rojo: {}", words.join(" ").chars().take(700).collect::<String>()))
 }

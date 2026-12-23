@@ -625,7 +625,7 @@ fn write_quiet(path: &Path, out: &Path, packs: &Path) -> Result<usize, String> {
             }
         }
     }
-    if old.is_some_and(|old| old != known) || !known.is_empty() && !packs.exists() {
+    if !known.is_empty() && old.as_ref() != Some(&known) {
         let new = packs.with_extension(format!("{}", std::process::id()));
         let _ = std::fs::write(&new, json!(known).to_string());
         let _ = std::fs::rename(&new, packs);
