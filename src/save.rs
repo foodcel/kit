@@ -8,10 +8,10 @@
 //! The undo is `place.rbxl` in the job's folder: we write only onto exactly these bytes.
 
 use crate::answer::{Answer, Verdict};
-use crate::folder::{Folder, Home, Save, alike};
+use crate::folder::{Folder, Home, Save, alike, same_bytes};
 use crate::win::{self, Transaction};
 use std::fs::{self, File};
-use std::io::{self, ErrorKind, Read, Write};
+use std::io::{self, ErrorKind, Write};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -68,18 +68,17 @@ fn once<'a>(
     let all = Transaction::new().map_err(|e| (None, e))?;
     let mut open: Vec<(&Save, File)> = Vec::new();
     for s in saves {
-        let mut f = match all.file(&s.to, s.over.is_none()) {
+        let f = match all.file(&s.to, s.over.is_none()) {
             Ok(f) => f,
-            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::AlreadyExists) => {
-                return Ok(Some(s));
-            }
+            // Gone, or come since the call. A folder that is gone under a new file is an error with a sentence of its own.
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => return Ok(Some(s)),
+            Err(e) if e.kind() == ErrorKind::NotFound && s.over.is_some() => return Ok(Some(s)),
             Err(e) => return Err((Some(s), e)),
         };
         // From here on nobody else can write there.
         if let Some(copy) = &s.over {
-            let mut there = Vec::new();
-            f.read_to_end(&mut there).map_err(|e| (Some(s), e))?;
-            if there != fs::read(job.path(copy)).map_err(|e| (None, e))? {
+            let copy = File::open(job.path(copy)).map_err(|e| (None, e))?;
+            if !same_bytes(&f, &copy).map_err(|e| (Some(s), e))? {
                 return Ok(Some(s));
             }
         }
@@ -104,21 +103,13 @@ fn over(f: &mut File, new: &[u8]) -> io::Result<()> {
 
 /// Which job of ours left what lies there now? Asked only after a refusal.
 fn who(home: &Home, me: &Folder, s: &Save) -> Option<u32> {
-    let mut all: Vec<u32> = fs::read_dir(home.dir.join("jobs"))
-        .ok()?
-        .flatten()
-        .filter_map(|d| d.file_name().to_str()?.parse().ok())
-        .collect();
-    all.sort_unstable_by(|a, b| b.cmp(a));
-    all.into_iter().filter(|n| *n != me.n).find(|n| {
-        let Some(job) = home.job(*n) else {
+    (1..=home.highest()).rev().filter(|n| *n != me.n).find(|n| {
+        let Some((job, call)) = home.job(*n).and_then(|j| Some((j.clone(), j.call().ok()?))) else {
             return false;
         };
-        let saved = job.answer().is_some_and(|a| a.verdict == Verdict::Ok)
-            && job
-                .call()
-                .is_ok_and(|c| c.saves.iter().any(|x| x.to == s.to));
-        saved && alike(&job.path("saved.rbxl"), &s.to).unwrap_or(false)
+        call.saves.iter().any(|x| x.to == s.to)
+            && job.answer().is_some_and(|a| a.verdict == Verdict::Ok)
+            && alike(&job.path(&call.saved()), &s.to).unwrap_or(false)
     })
 }
 
@@ -148,6 +139,8 @@ mod tests {
             place: Some(target.into()),
             copy: "place.rbxl".into(),
             saves: saves.clone(),
+            title: "t".into(),
+            after: None,
         };
         let fill = |d: &Path| {
             fs::write(d.join("place.rbxl"), over.unwrap_or("")).map_err(|e| e.to_string())
@@ -200,6 +193,8 @@ mod tests {
             "a file that came meanwhile is not written over"
         );
         assert_eq!(fs::read_to_string(&t).unwrap(), "his");
+        let no = run(&h, &job(&h, "D2", &h.dir.join("gone/new.rbxl"), None));
+        assert!(no.why.contains("can not be written"), "{}", no.why);
         let fresh = h.dir.join("new.rbxl");
         assert_eq!(run(&h, &job(&h, "E's", &fresh, None)).verdict, Verdict::Ok);
         assert_eq!(fs::read_to_string(&fresh).unwrap(), "E's");
