@@ -1,6 +1,6 @@
 # Two players through kit itself, as an agent calls it: twice right, once with a fault in the code, once stopped in the middle.
 # For each: the time as the agent sees it, the least free memory, the most that kit's Studios held together. Afterwards: is all as it was?
-# usage: python -I -X utf8 lab/two/pair.py <kit.exe> <home> [two] [again] [fail] [stop] [robbed]      8.5 GB, 5 minutes, nothing else of ours; below 3 GB free it stops its own job
+# usage: python -I -X utf8 lab/two/pair.py <kit.exe> <home> [two] [again] [fail] [stop] [robbed]      7.2 GB, 5 minutes, nothing else of ours; below 3 GB free it stops its own job
 import ctypes, ctypes.wintypes as w, glob, hashlib, json, os, re, subprocess, sys, threading, time
 from pathlib import Path
 HERE = Path(__file__).resolve().parent; sys.path.insert(0, str(HERE.parent)); import turn
@@ -76,7 +76,7 @@ def rob():
 DECOYS = [LOCAL / 'tmp-capture-storage' / n for n in ('wob-99999123456', 'kit-decoy.png')]
 for d in DECOYS: d.write_bytes(b'kit'); os.utime(d, (time.time() - 86400,) * 2)      # files of nobody: does Studio clear this folder by itself?
 before = his(); (HOME / 'pause').unlink(missing_ok=True)
-with turn.turn(gb=8.5, minutes=5, who='window', one=True):
+with turn.turn(gb=7.2, minutes=5, who='window', one=True):
     T = time.time(); threading.Thread(target=watch, daemon=True).start()
     try:
         for name in WANT:
