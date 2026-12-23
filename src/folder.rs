@@ -20,7 +20,7 @@ pub struct Home {
     pub dir: PathBuf,
 }
 
-/// The folder of one job, `jobs/812`.
+/// `jobs/812`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Folder {
     pub dir: PathBuf,
@@ -105,7 +105,7 @@ pub fn at<E: Display>(file: &Path) -> impl Fn(E) -> String {
     move |e| format!("{}: {e}", file.display())
 }
 
-/// What lies in a folder, by name.
+/// By name.
 pub fn list(dir: &Path) -> Vec<PathBuf> {
     let mut all: Vec<_> =
         fs::read_dir(dir).into_iter().flatten().flatten().map(|f| f.path()).collect();
@@ -181,7 +181,7 @@ impl Home {
             },
         )?;
         let Some(old) = known else {
-            self.promise(job)?;
+            self.on_the_line(job)?;
             return Ok(Made::New(job.clone()));
         };
         let same = |name: &str| alike(&job.path(&call.copy), &old.path(name)).unwrap_or(false);
@@ -189,14 +189,10 @@ impl Home {
         Ok(Made::Same { job: old, older })
     }
 
-    fn promise(&self, job: &Folder) -> io::Result<()> {
-        fs::write(self.dir.join("line").join(job.n.to_string()), "")
-    }
-
-    /// The promise once more, if it is gone and there is no answer.
+    /// The promise, as long as there is no answer.
     pub fn on_the_line(&self, job: &Folder) -> io::Result<()> {
-        let there = self.dir.join("line").join(job.n.to_string()).exists();
-        if there || job.has("answer.json") { Ok(()) } else { self.promise(job) }
+        let line = self.dir.join("line").join(job.n.to_string());
+        if line.exists() || job.has("answer.json") { Ok(()) } else { fs::write(line, "") }
     }
 
     /// The answer of this job has been printed: the same call, begun after this, is a new job.
@@ -595,8 +591,7 @@ pub mod tests {
         wait(40);
         assert_eq!(again(before, "old").0, job.n, "it had begun before the answer was read");
         assert!(again(now_ms(), "old").0 > job.n, "asked after it was read");
-        let left = fs::read_dir(h.dir.join("jobs")).unwrap().count();
-        assert_eq!(left, 3, "calls that found a job leave no folder");
+        assert_eq!(h.numbers("jobs").len(), 3, "calls that found a job leave no folder");
     }
 
     /// Red when the promise is not made good: the call died between its name and its promise, the next one would wait for ever.
@@ -637,52 +632,38 @@ pub mod tests {
     #[test]
     fn a_full_disk_costs_only_old_jobs_that_nobody_needs() {
         let h = home("sweep");
-        let ago = |minutes: u64| SystemTime::now() - Duration::from_secs(minutes * 60);
-        let job = |text: String, after, old: u64| {
-            let f = new(make(&h, &Call { text, after, ..call(0) }, &"x".repeat(1000)));
-            if old > 0 {
+        // `old`: hours since its answer. 0: it has none.
+        let job = |text: &str, after, old: f64| {
+            let f = new(make(&h, &Call { text: text.into(), after, ..call(0) }, &"x".repeat(1000)));
+            if old > 0.0 {
                 f.end(&Answer::short(Verdict::Ok, "")).unwrap();
                 h.off_the_line(f.n);
                 let file = File::options().write(true).open(f.path("answer.json")).unwrap();
-                file.set_modified(ago(old)).unwrap();
-                if f.call().unwrap().text != "unread" {
+                let at = SystemTime::now() - Duration::from_secs_f64(old * 3600.0);
+                file.set_modified(at).unwrap();
+                if text != "unread" {
                     h.read(&f);
                 }
             }
             f.n
         };
-        // Copies of the same bytes are one file only when `Home::copy` makes them, so each job here takes its 1000 bytes and some more
-        let old: Vec<u32> = (0..30).map(|i| job(format!("{i}"), None, 60 * (40 - i))).collect();
-        let young = job("young".into(), None, 50);
-        let unread = job("unread".into(), None, 45 * 60);
-        let base = job("base".into(), None, 90 * 60);
-        let held = job("held".into(), Some(base), 80 * 60);
-        let first = job("first".into(), None, 90 * 60);
-        let waits = job("waits".into(), Some(first), 0);
-        let there = || (1..=h.highest()).filter(|n| h.job(*n).is_some()).collect::<Vec<_>>();
-        let sum = |all: &[u32]| {
-            all.iter()
-                .flat_map(|n| fs::read_dir(&h.job(*n).unwrap().dir).unwrap())
-                .map(|f| win::size(&f.unwrap().path()))
-                .sum::<u64>()
-        };
-        let keep: Vec<u32> =
-            old[20..].iter().copied().chain([young, unread, base, held, first, waits]).collect();
-        h.sweep(&[held], sum(&keep), || false);
-        assert_eq!(there(), keep, "the oldest twenty and nobody else");
+        let old = ["1", "2", "3", "4"].map(|t| job(t, None, 40.0 - f64::from(h.highest())));
+        let (young, unread) = (job("young", None, 0.8), job("unread", None, 45.0));
+        let base = job("base", None, 90.0);
+        let held = job("held", Some(base), 80.0);
+        let first = job("first", None, 90.0);
+        let waits = job("waits", Some(first), 0.0);
+        let needed = [young, unread, base, held, first, waits];
+        let keep = [&old[2..], &needed].concat();
+        let files = keep.iter().flat_map(|n| list(&h.job(*n).unwrap().dir));
+        h.sweep(&[held], files.map(|f| win::size(&f)).sum(), || false);
+        assert_eq!(h.numbers("jobs"), keep, "the oldest two and nobody else");
         h.sweep(&[held], u64::MAX, || true);
-        assert_eq!(there(), [young, unread, base, held, first, waits], "the last hour stays");
+        assert_eq!(h.numbers("jobs"), needed, "the last hour stays");
         h.sweep(&[], u64::MAX, || false);
-        assert_eq!(
-            there(),
-            [young, unread, first, waits],
-            "after three days a game nobody holds goes, too"
-        );
-        assert_eq!(
-            fs::read_dir(h.dir.join("same")).unwrap().count(),
-            4,
-            "one key for each job that is left"
-        );
+        let left = [young, unread, first, waits];
+        assert_eq!(h.numbers("jobs"), left, "after three days a game nobody holds goes, too");
+        assert_eq!(list(&h.dir.join("same")).len(), 4, "one key for each job that is left");
     }
 
     #[test]

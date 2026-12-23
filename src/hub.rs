@@ -44,7 +44,6 @@ const MOST_GB: u64 = 20;
 struct Hub {
     home: Home,
     state: Mutex<State>,
-    /// Rung when the line has changed.
     bell: Condvar,
     /// Places we have looked at, and what Studio may see of each: see `quiet`.
     quiets: Mutex<Vec<(PathBuf, PathBuf)>>,
@@ -52,12 +51,8 @@ struct Hub {
 
 #[derive(Default)]
 struct State {
-    /// The jobs without an answer that need a Studio.
-    waiting: Vec<Wait>,
-    /// What each of them asks of the PC.
-    sorts: BTreeMap<u32, MemoryKey>,
-    /// Jobs that need no Studio any more: each gets a thread of its own. `true`: it has it.
-    apart: BTreeMap<u32, bool>,
+    /// The jobs without an answer, and what each asks of the PC. `None`: it needs no Studio (any more), a thread of its own has it.
+    jobs: BTreeMap<u32, (Wait, Option<MemoryKey>)>,
     seats: BTreeMap<usize, Seat>,
     /// When the last job of each chat was taken.
     served: HashMap<String, u64>,
@@ -76,22 +71,26 @@ struct State {
 type MemoryKey = (String, &'static str, u64, bool);
 
 impl State {
+    fn waiting(&self) -> impl Iterator<Item = &Wait> {
+        self.jobs.values().filter(|(_, sort)| sort.is_some()).map(|(w, _)| w)
+    }
     fn taken(&self, w: &Wait) -> bool {
         self.seats.values().any(|s| s.job.as_ref().is_some_and(|j| j.n == w.n))
     }
     /// The jobs that no Studio plays yet, without those that go on in a game that is held: its own Studio takes them.
     fn open(&self) -> Vec<Wait> {
         let its = |w: &Wait| w.after.is_some() && self.seats.values().any(|s| s.held == w.after);
-        self.waiting.iter().filter(|w| !self.taken(w) && !its(w)).cloned().collect()
+        self.waiting().filter(|w| !self.taken(w) && !its(w)).cloned().collect()
     }
     /// It needs a Studio with a window: one of its own, that comes and goes with it.
     fn has_window(&self, w: &Wait) -> bool {
-        self.sorts.get(&w.n).is_some_and(|(_, world, ..)| *world == "window")
+        matches!(self.jobs.get(&w.n), Some((_, Some((_, "window", ..)))))
     }
     fn needs(&self, w: &Wait) -> f64 {
-        self.sorts.get(&w.n).map_or(0.0, |(place, world, players, picture)| {
-            self.sizes.need(place, world, *players, *picture)
-        })
+        let Some((_, Some((place, world, players, picture)))) = self.jobs.get(&w.n) else {
+            return 0.0;
+        };
+        self.sizes.need(place, world, *players, *picture)
     }
     /// The job for this Studio, or for a new one: that is for those who find no empty one, and for a window. A job that finds no room is
     /// passed by those that do; but one that would fit beside nobody and has waited long enough is passed no more.
@@ -99,7 +98,7 @@ impl State {
         let empty = self.seats.values().filter(|s| s.job.is_none() && s.held.is_none()).count();
         let more = self.open().iter().filter(|w| !self.has_window(w)).count() > empty;
         let ours = |w: &&Wait| !self.taken(w) && (id.is_some() || more || self.has_window(w));
-        let mut open: Vec<Wait> = self.waiting.iter().filter(ours).cloned().collect();
+        let mut open: Vec<Wait> = self.waiting().filter(ours).cloned().collect();
         if open.is_empty() {
             return None; // `full` still says why the others wait
         }
@@ -144,7 +143,6 @@ impl State {
     }
 }
 
-/// One Studio and its thread, as the others see it.
 #[derive(Default)]
 struct Seat {
     state: &'static str,
@@ -264,37 +262,29 @@ impl Hub {
         // Behind the first jobs, unless there is no room for them.
         let mut sweep = Instant::now() + Duration::from_secs(if self.full() { 0 } else { 30 });
         let all = std::thread::available_parallelism().map_or(4, |n| n.get()) as f64;
-        let mut line: Vec<u32> = vec![];
         loop {
-            let now = self.home.line();
-            let new: Vec<_> =
-                now.iter().filter(|n| !line.contains(n)).filter_map(|n| self.look(*n)).collect();
-            let mut st = self.state();
-            if now != line {
-                line = now;
-                st.waiting.retain(|w| line.contains(&w.n));
-                st.sorts.retain(|n, _| line.contains(n));
-                for (w, sort) in new {
-                    match sort {
-                        Some(sort) => {
-                            st.sorts.insert(w.n, sort);
-                            st.waiting.push(w);
-                        }
-                        None => _ = st.apart.insert(w.n, false),
-                    }
-                }
-                self.bell.notify_all();
+            let line = self.home.line();
+            let mut new = line.clone();
+            {
+                let known = &mut self.state().jobs;
+                known.retain(|n, _| line.binary_search(n).is_ok());
+                new.retain(|n| !known.contains_key(n));
             }
-            for (n, has) in st.apart.iter_mut().filter(|(_, has)| !**has) {
-                let n = *n;
-                *has = true;
-                threads.spawn(move || self.alone(n));
+            let new: Vec<_> = new.into_iter().filter_map(|n| self.look(n)).collect();
+            let mut st = self.state();
+            for job in new {
+                let n = job.0.n;
+                if job.1.is_none() {
+                    threads.spawn(move || self.alone(n));
+                }
+                st.jobs.insert(n, job);
+                self.bell.notify_all();
             }
 
             let second = told.map(|t| t.elapsed().as_secs_f64());
             if second.is_none_or(|s| s >= 1.0) {
                 told = Some(Instant::now());
-                if st.waiting.is_empty() {
+                if st.waiting().next().is_none() {
                     st.trouble = None; // nobody needs what does not go
                 }
                 let paused = || self.home.dir.join("pause").exists();
@@ -314,7 +304,7 @@ impl Hub {
                 sweep = Instant::now() + EMPTY;
                 threads.spawn(|| self.sweep());
             }
-            if !(st.waiting.is_empty() && st.seats.is_empty() && st.apart.is_empty()) {
+            if !(st.jobs.is_empty() && st.seats.is_empty()) {
                 busy = Instant::now();
             }
             // One start after the other: they wait for each other's sign-in anyway, and until then the jobs may be done.
@@ -380,18 +370,17 @@ impl Hub {
         if !roblox_answers() {
             return self.no_start(AWAY.into());
         }
-        let its = self.state().seats.get(&id).and_then(|s| s.job.as_ref().map(|j| j.n));
-        let its = its.map(|n| self.home.waits(n));
+        let n = self.state().seats.get(&id).and_then(|s| s.job.as_ref().map(|j| j.n));
+        let its = n.and_then(|n| self.home.waits(n));
         let started = match &its {
+            None if n.is_some() => return,
             None => Studio::start(&self.home),
-            Some(None) => return,
-            Some(Some(job)) => job.call().and_then(|c| {
+            Some(job) => job.call().and_then(|c| {
                 let (before, own) = self.parts(&c);
                 let quiet = self.quiet(&job.path(&c.copy))?;
                 window::start(&self.home, &quiet, &[before, own].concat())
             }),
         };
-        let its = its.flatten();
         let mut studio = match started {
             Ok(studio) => studio,
             Err(why) => {
@@ -445,7 +434,6 @@ impl Hub {
             }
             sleep(Duration::from_millis(200));
         }
-        self.state().apart.remove(&n);
     }
 
     /// `false`: it waits for the owner's yes.
@@ -532,7 +520,7 @@ impl Hub {
     }
 }
 
-/// 41 of "version 41 is live (was 40)" and of "saved as version 41, not live".
+/// 41 of "version 41 is live (was 40)".
 fn version(say: &str) -> Option<u64> {
     say.split_once("version ")?.1.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
 }
@@ -651,7 +639,7 @@ impl Chair<'_> {
         let w = st.pick(Some(self.id), win::memory())?;
         // The list is some milliseconds old: it may have got its answer since.
         let Some(job) = self.hub.home.waits(w.n) else {
-            st.waiting.retain(|x| x.n != w.n);
+            st.jobs.remove(&w.n);
             return None;
         };
         st.served.insert(w.chat.clone(), now_ms());
@@ -778,11 +766,9 @@ impl Chair<'_> {
         } else if saves && edits && saved.is_none() {
             return Err("all parts passed, but Studio gave no file to save".into());
         } else if own.iter().any(is(takes_time)) {
-            // Its own thread goes on with it, and this Studio takes the next job.
+            // The first thread finds it anew, now as one that needs no Studio, and this Studio takes the next job.
             note(job, &answer)?;
-            let mut st = self.hub.state();
-            st.apart.insert(job.n, false);
-            st.waiting.retain(|w| w.n != job.n);
+            self.hub.state().jobs.remove(&job.n);
         } else {
             finish(&self.hub.home, job, call, &own, answer, edits)?;
             self.log(job);
@@ -895,29 +881,31 @@ mod tests {
         assert_eq!(version("yes"), None);
     }
 
-    /// A line of jobs, and what each of them needs.
     fn waiting(worlds: &[&'static str]) -> State {
         let mut st = State::default();
         for (n, world) in (1..).zip(worlds) {
-            st.waiting.push(Wait { n, sent: now_ms(), ..Wait::default() });
-            st.sorts.insert(n, (String::new(), world, 1, false));
+            let wait = Wait { n, sent: now_ms(), ..Wait::default() };
+            st.jobs.insert(n, (wait, Some((String::new(), world, 1, false))));
         }
         st
+    }
+    fn waits_long(st: &mut State, n: u32) {
+        st.jobs.get_mut(&n).unwrap().0.sent -= PASSED + 1;
     }
 
     #[test]
     fn a_job_too_big_is_passed_but_not_for_ever() {
         let mut st = waiting(&["edit", "window", "edit"]);
-        let one = Seat { job: Some(st.waiting[0].clone()), needs: 0.8, gb: 0.8, ..Seat::default() };
+        let one = Seat { job: Some(st.jobs[&1].0.clone()), needs: 0.8, gb: 0.8, ..Seat::default() };
         st.seats.insert(1, one);
         let memory = (8.0, 40.0);
         let new = |st: &mut State, memory| st.pick(None, memory).map(|w| w.n);
         assert_eq!(new(&mut st, memory), Some(3), "the window needs 4 GB, 2 are to give");
-        st.waiting[1].sent -= PASSED + 1;
+        waits_long(&mut st, 2);
         assert_eq!(new(&mut st, memory), None, "beside nobody it fits, so now it waits for that");
         assert!(st.full.starts_with("needs 4.0 GB"), "{}", st.full);
         st.seats.clear();
-        st.waiting.remove(0);
+        st.jobs.remove(&1);
         assert_eq!(new(&mut st, memory), Some(2));
         assert_eq!(new(&mut st, (4.5, 40.0)), Some(3), "it fits not even alone: it stops nobody");
     }
@@ -938,7 +926,7 @@ mod tests {
         let little = Seat { job: Some(Wait::default()), needs: 3.0, gb: 3.0, ..Seat::default() };
         st.seats.insert(3, little);
         assert_eq!(warm(&mut st, (7.5, 40.0)), Some(2));
-        st.waiting[0].sent -= PASSED + 1;
+        waits_long(&mut st, 1);
         assert_eq!(warm(&mut st, (7.5, 40.0)), None);
     }
 }
