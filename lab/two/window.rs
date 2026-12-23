@@ -71,7 +71,7 @@ return `{v.X}x{v.Y} {game:GetService("UserInputService").TouchEnabled}`
 --@ shot
 "#;
     let (answer, _) = play("phone", job);
-    assert!(answer.parts.iter().any(|p| p.value.as_deref() == Some("843x388 true")));
+    assert!(answer.parts.iter().any(|p| p.value.as_deref() == Some("844x390 true")));
 }
 
 #[test]

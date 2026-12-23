@@ -32,7 +32,8 @@ local l = Instance.new("PointLight") l.Range = 40 l.Brightness = 6 l.Shadows = t
 if WINDOW:
     jobs = (Path(__file__).parent.parent / 'two' / 'window.rs').read_text('utf8'); text = lambda name: re.search(name + r'.*?r#"(.*?)"#', jobs, re.S)[1]
     CALLS = [
-        ('a phone: its screen, a click', ['a.rbxl', text('const SCENE') + '''--@ shot of=Workspace.Lamp to=lamp.png
+        ('a phone: its screen, a click', ['a.rbxl', text('const SCENE') + '''game.StarterGui.ScreenOrientation = Enum.ScreenOrientation.Portrait
+--@ shot of=Workspace.Lamp to=lamp.png
 --@ game size=390x844
 --@ client
 local v = workspace.CurrentCamera.ViewportSize
@@ -40,7 +41,8 @@ return v.X, v.Y, game:GetService("UserInputService").TouchEnabled
 --@ click Buy
 --@ client until game.Players.LocalPlayer.PlayerGui.Shop:FindFirstChildOfClass("TextButton").Text == "Bought 1"
 --@ shot to=phone.png''']),
-        ('a window, then save', ['a.rbxl', '--@ edit\nInstance.new("Folder", workspace).Name = "Mine"\n--@ save\n--@ game size=844x390\n--@ client\nreturn 1']),
+        ('a window, then save', ['a.rbxl', '--@ edit\nInstance.new("Folder", workspace).Name = "Mine"\n--@ save\n--@ game size=844x390\n--@ client\nreturn workspace.CurrentCamera.ViewportSize']),
+        ('a tablet', ['a.rbxl', '--@ game size=1180x820\n--@ client\nreturn workspace.CurrentCamera.ViewportSize\n--@ shot to=tablet.png']),
         ('true light, without a window', ['a.rbxl', text('const SCENE') + '--@ shot of=Workspace.Lamp to=glow.png']),
         ('is it in the file? without a window', ['a.rbxl', '--@ edit\nreturn workspace:FindFirstChild("Mine") ~= nil']),
     ] if WHAT == 'window' else [('a lamp above a floor', ['a.rbxl', LAMP])] if WHAT == 'light' else [('two players', ['a.rbxl', text('const SCENE') + text('fn two_players')])]

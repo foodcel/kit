@@ -68,19 +68,22 @@ fn silent(studio: &mut Studio) -> Result<(), String> {
     Err("the Studio with a window can not be switched silent".into())
 }
 
-/// Only for this Studio, and gone with it. The picture shrinks to fit Studio's window (F263): how it is scaled is a setting of all Studios
-/// of this Windows user, the owner's too, so that one stays as it is.
+/// Only for this Studio, and gone with it. Studio draws a phone in its real inches on this PC's screen and rounds, 844 x 390 became 843 x 388.
+/// Only at the density of the screen itself a point stays a point, in the game and in the picture (F263).
 fn phone(studio: &Studio, w: u32, h: u32) -> Result<(), String> {
     // Without a device the game sees no touch
     const SET: &str = r#"
 local s, pick = game:GetService("StudioDeviceSimulatorService"), nil
 for _, d in s:GetDeviceListAsync() do pick = pick or string.find(string.lower(d), "iphone") and d end
 s:SetDeviceAsync(pick or error("it knows no iPhone", 0))
+s:SetOrientationAsync(Enum.ScreenOrientation.LandscapeRight)
+s:SetResolutionAsync(499, 491) -- two primes: exact at the right density only
+for density = 72, 400 do s:SetPixelDensityAsync(density) if workspace.CurrentCamera.ViewportSize == Vector2.new(499, 491) then break end end
 s:SetOrientationAsync(if W < H then Enum.ScreenOrientation.Portrait else Enum.ScreenOrientation.LandscapeRight)
 s:SetResolutionAsync(math.max(W, H), math.min(W, H)) -- as it lies on its side, also when it stands upright
 local began, v = os.clock(), nil
-while os.clock() - began < 10 do task.wait() v = workspace.CurrentCamera.ViewportSize if (v - Vector2.new(W, H)).Magnitude < 4 then return 42 end end
-return `the screen is {v}`"#; // 844 x 390 becomes 843 x 388
+while os.clock() - began < 10 do task.wait() v = workspace.CurrentCamera.ViewportSize if v == Vector2.new(W, H) then return 42 end end
+return `the screen is {v}`"#;
     edit(studio, &format!("local W, H = {w}, {h}{SET}"))
         .map_err(|e| format!("Studio's device simulator does not give a screen of {w}x{h}: {e}"))
 }
