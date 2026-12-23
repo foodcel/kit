@@ -56,7 +56,8 @@ local function nearest(root, word)
 end
 local function thing(path)
 	local top, rest = string.match(string.gsub(path, "%[%s*[\"'](.-)[\"']%s*%]", ".%1"), "^(%a+)%.?(.*)")
-	local root = top == "PlayerGui" and gui or workspace -- job.rs lets nothing else through
+	local own = top == "Character" and (me and me.Character or no("There is no %s: no player stands in the game yet.", path))
+	local root = own or top == "PlayerGui" and gui or workspace -- job.rs lets nothing else through
 	local deep = { at = root, rest = rest .. " " }
 	local got = find(root, rest, deep)
 	if got then

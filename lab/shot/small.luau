@@ -81,7 +81,10 @@ return #workspace:GetDescendants()
 --@ shot wheel of="Workspace.Car v2.5.Wheel[3]"
 --@ shot typo of=Workspace.Hause.Chest try
 --@ shot nosize of=Workspace.Empty try
+--@ shot early of=Character try
 --@ shot gfirst
+--@ shot gme of=Character
+--@ shot ghead of=Players.LocalPlayer.Character.Head
 --@ shot gchest of=Workspace.House.Chest
 --@ shot gwindow of=PlayerGui.Shop.Window
 --@ shot gmenu of=PlayerGui.Shop
