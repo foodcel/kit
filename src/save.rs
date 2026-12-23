@@ -72,9 +72,9 @@ fn once(home: &Home, job: &Folder, files: &[Write], good: &Answer) -> Result<(),
         }
         open.push((w, f));
     }
-    let answer = good.to_json().to_string();
+    let answer = serde_json::to_vec(good).map_err(|e| own(e.into()))?;
     let made = all.file(&job.path("answer.json"), true);
-    made.and_then(|mut f| f.write_all(answer.as_bytes())).map_err(own)?;
+    made.and_then(|mut f| f.write_all(&answer)).map_err(own)?;
     for (w, mut f) in open {
         let done = match &w.new {
             Some(new) => fs::read(job.dir.join(new)).and_then(|b| over(&mut f, &b)),

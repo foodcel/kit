@@ -5,7 +5,6 @@
 //! line says it again. Long things are cut here, by us, with the name of the file that holds them whole.
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -73,15 +72,6 @@ impl Answer {
     /// An answer without parts.
     pub fn short(verdict: Verdict, why: impl Into<String>) -> Answer {
         Answer { verdict, why: why.into(), ..Answer::default() }
-    }
-
-    pub fn to_json(&self) -> Value {
-        serde_json::to_value(self).unwrap_or_default()
-    }
-
-    /// `None` when a field is missing: then the file is not one of ours.
-    pub fn from_json(v: &Value) -> Option<Answer> {
-        Answer::deserialize(v).ok()
     }
 }
 
@@ -181,8 +171,8 @@ mod tests {
         let bad = json!({"n": 2, "line": 4, "what": "server", "ms": 5, "value": null, "error": "line 9: oh", "files": []});
         let all = json!({"verdict": verdict.word(), "why": why, "ms": 4210, "parts": [shot, bad],
                          "errors": ["Shop:4: nil"], "warnings": 3, "noise": 70});
-        let answer = Answer::from_json(&all).unwrap();
-        assert_eq!((answer.to_json(), answer.verdict), (all, verdict));
+        let answer = Answer::deserialize(&all).unwrap();
+        assert_eq!((json!(answer), answer.verdict), (all, verdict));
         answer
     }
     fn shown(n: u32, answer: Answer) -> Shown {
@@ -192,7 +182,7 @@ mod tests {
     #[test]
     fn json_there_and_back() {
         VERDICTS.iter().for_each(|(v, _)| _ = answer(*v, "because \"so\"\nand so"));
-        assert_eq!(Answer::from_json(&json!({"verdict": "OK"})), None);
+        assert!(serde_json::from_str::<Answer>("{\"verdict\": \"OK\"}").is_err());
     }
 
     /// `head -1` and `tail -1` both show a FAIL, and what is too long names its file.

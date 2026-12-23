@@ -104,6 +104,10 @@ fn read_ours(file: &Path) -> io::Result<Vec<u8>> {
     patient(5, win::is_shut, || fs::read(file))
 }
 
+pub fn read_answer(file: &Path) -> io::Result<Answer> {
+    Ok(serde_json::from_slice(&read_ours(file)?)?)
+}
+
 /// An error in words: which file, and what is wrong with it.
 pub fn at<E: Display>(file: &Path) -> impl Fn(E) -> String {
     move |e| format!("{}: {e}", file.display())
@@ -405,7 +409,7 @@ impl Folder {
     pub fn end(&self, answer: &Answer) -> io::Result<bool> {
         let whole =
             self.path(&format!("answer.{}.{:?}", std::process::id(), std::thread::current().id()));
-        fs::write(&whole, answer.to_json().to_string())?;
+        fs::write(&whole, serde_json::to_vec(answer)?)?;
         // Held: a save is making its answer in this very moment. A few milliseconds, then it is there, or was given up.
         let made = patient(5, win::is_held, || fs::hard_link(&whole, self.path("answer.json")));
         let _ = fs::remove_file(whole);
@@ -420,11 +424,7 @@ impl Folder {
         let file = self.path("answer.json");
         // Shut is not broken: whoever holds it lets go some time.
         let none = |e: &io::Error| e.kind() == ErrorKind::NotFound || win::is_shut(e);
-        let read = || {
-            let all = serde_json::from_slice(&read_ours(&file)?)?;
-            Answer::from_json(&all).ok_or(io::Error::other("cut short"))
-        };
-        match patient(1, |e| !none(e), read) {
+        match patient(1, |e| !none(e), || read_answer(&file)) {
             Err(e) if none(&e) => None,
             Err(_) => {
                 let why = format!("the answer is there, but {} can not be read", file.display());
