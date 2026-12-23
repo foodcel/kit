@@ -46,6 +46,7 @@ pub enum Kind {
         until: Option<String>,
     },
     Game {
+        /// 0: the server alone, nobody joins.
         players: u8,
         size: Option<(u32, u32)>,
         web: bool,
@@ -222,6 +223,17 @@ pub fn starts(kind: &Kind) -> bool {
     )
 }
 
+/// Not for a game with `players=0`.
+fn needs_a_player(part: &Part) -> bool {
+    use Kind::*;
+    match &part.kind {
+        Client { .. } | Key { .. } | Type { .. } | Click { .. } => true,
+        Shot { of, light, .. } => *light || !of.iter().any(|of| of.starts_with("Workspace")),
+        Game { players: 0, size, .. } => size.is_some(),
+        _ => part.player > 1,
+    }
+}
+
 /// What only the whole job shows.
 fn misfits(at: usize, before: &[Part], parts: &[Part]) -> Vec<(usize, String)> {
     if parts.is_empty() {
@@ -230,12 +242,15 @@ fn misfits(at: usize, before: &[Part], parts: &[Part]) -> Vec<(usize, String)> {
     let mut wrong = vec![];
     let all = || before.iter().chain(parts);
     let (mut players, mut saved, mut game) = (1, vec![], None);
+    let nobody = all().any(|p| matches!(p.kind, Kind::Game { players: 0, .. }));
     for (n, part) in all().enumerate() {
         let mut say = |text: String| wrong.push((part.line, text));
+        if nobody && n >= before.len() && needs_a_player(part) {
+            say("this needs a player, and `players=0` is the server alone. Right: --@ game without it".into())
+        }
         match &part.kind {
             Kind::Game { players: p, .. } => {
-                // A wrong `players=` is 0 here, and no `player=2` shall be called wrong too
-                players = if *p == 0 { 8 } else { players.max(*p) };
+                players = players.max(*p);
                 match game.replace(n) {
                     Some(first) if first < before.len() && n >= before.len() => {
                         say("the job you go on with has its game already. Right: a new call with the place".into())
@@ -325,7 +340,12 @@ impl Line {
                 Kind::Click { target, hover }
             }
             "game" => {
-                let players = self.take("players").map_or(1, |p| self.count(&p));
+                // A wrong number counts as 8, so that no `player=2` is called wrong, too
+                let players = match self.take("players") {
+                    None => 1,
+                    Some(p) if p == "0" => 0,
+                    Some(p) => self.count(&p).unwrap_or(8),
+                };
                 let size = self.take("size").map(|s| s + &text); // `844 x 390` is cut at its spaces
                 if size.is_none() {
                     left = &text;
@@ -402,7 +422,7 @@ impl Line {
         };
         let usual = (own + Duration::from_secs(30)).min(Duration::from_secs(1800));
         let max = self.take("max").map_or(usual, |max| self.time(&max));
-        let player = self.take("player").map_or(1, |p| self.count(&p));
+        let player = self.take("player").map_or(1, |p| self.count(&p).unwrap_or(1));
         self.nothing_left(left);
         Part { kind, line, code: code.into(), max, go_on, measure, player }
     }
@@ -480,9 +500,10 @@ impl Line {
         self.need(time, text, "time like 20s, 500ms or 2m, 30m at most")
     }
 
-    fn count(&mut self, text: &str) -> u8 {
+    fn count(&mut self, text: &str) -> Option<u8> {
         let count = text.parse().ok().filter(|n| (1..=8).contains(n));
-        self.need(count, text, "number from 1 to 8, Studio has no more players")
+        self.need(count, text, "number from 1 to 8, Studio has no more players");
+        count
     }
 
     fn file(&mut self, text: &str, endings: &str) -> PathBuf {
@@ -873,6 +894,14 @@ mod tests {
             ("--@ publish draft", &["missing: a number of a place"]),
             ("--@ cloud 5", &["missing: a line of code"]),
             ("--@ game players=2\n--@ shot player=3", &["line 2: `player=3`, but players=2"]),
+            (
+                "--@ client\nx()\n--@ game players=0 size=9x9\n--@ server\nx()\n--@ shot\n--@ shot of=Workspace.A",
+                &[
+                    "line 1: this needs a player",
+                    "line 3: this needs a player",
+                    "line 6: this needs a player",
+                ],
+            ),
             (
                 "--@ game players=9 size=844\n--@ client player=2",
                 &["`844` is no width", "`9` is no number"],

@@ -10,6 +10,7 @@ mod cloud;
 mod finish;
 mod folder;
 mod hub;
+mod input;
 mod job;
 mod line;
 mod link;
@@ -39,7 +40,7 @@ fn main() -> ExitCode {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     let done = match words[..] {
         ["do", ..] => ask(&args[1..]),
-        ["wait", ..] => numbers(&args[1..]).and_then(|(home, jobs)| wait(&home, jobs, "")),
+        ["wait", ..] => numbers(&args[1..]).and_then(|(home, jobs)| wait(&home, jobs, vec![], "")),
         ["stop", ..] => numbers(&args[1..]).and_then(|(home, jobs)| stop(&home, jobs)),
         ["list"] => Home::open().map(|home| (Verdict::Ok, list(&home), vec![])),
         ["_file", op, ref paths @ ..] => {
@@ -127,11 +128,13 @@ fn ask(args: &[String]) -> Done {
         ready.iter().for_each(|(_, job)| _ = fs::remove_dir_all(&job.dir));
         return Err(why);
     }
+    // From the first promise on the call has begun: a job that can not be promised gets a block of its own, the others go on.
+    let mut lost = vec![];
     for (call, job) in ready {
-        made.push(match home.make(&call, &job)? {
-            Made::New(job) => job,
-            Made::Same { job, older } => {
-                let ago = now_ms().saturating_sub(job.call()?.sent) / 1000;
+        match home.make(&call, &job) {
+            Ok(Made::New(job)) => made.push(job),
+            Ok(Made::Same { job, older }) => {
+                let ago = now_ms().saturating_sub(job.call().map_or(0, |c| c.sent)) / 1000;
                 let more = if older {
                     ". The place has changed since: send it once more to run it on the new one"
                 } else {
@@ -141,11 +144,15 @@ fn ask(args: &[String]) -> Done {
                     "j{} is your same call from {ago} s ago, nobody had read its answer{more}",
                     job.n
                 ));
-                job
+                made.push(job);
             }
-        });
+            Err(why) => {
+                let answer = Answer::short(Verdict::Bad, format!("this one never began: {why}"));
+                lost.push(Shown { n: job.n, title: call.title, answer, file: job.dir });
+            }
+        }
     }
-    wait(&home, made, &notes.join("\n"))
+    wait(&home, made, lost, &notes.join("\n"))
 }
 
 /// One copy into a job's folder. Nobody ever writes into it, so jobs of one call share the copy of their place: a project of 346 MB is not
@@ -395,36 +402,46 @@ fn numbers(args: &[String]) -> Result<(Home, Vec<Folder>), String> {
     }
 }
 
-fn wait(home: &Home, jobs: Vec<Folder>, note: &str) -> Done {
-    let (start, mut look) = (Instant::now(), Instant::now());
-    // What only waits for the owner's yes may take hours.
-    while start.elapsed() < PATIENCE
-        && jobs.iter().any(|j| !j.has("answer.json") && !finish::asks(&j.dir))
-    {
-        if Instant::now() >= look {
-            wake(home)?;
-            look = Instant::now() + Duration::from_secs(1); // it may end, or be ended, at any moment
+fn wait(home: &Home, jobs: Vec<Folder>, mut shown: Vec<Shown>, note: &str) -> Done {
+    let (start, mut look, mut trouble) = (Instant::now(), Instant::now(), String::new());
+    let mut open = jobs.clone();
+    loop {
+        // What only waits for the owner's yes may take hours.
+        open.retain(|j| !j.has("answer.json") && !finish::asks(&j.dir));
+        if open.is_empty() || start.elapsed() > PATIENCE {
+            break;
         }
-        std::thread::sleep(Duration::from_millis(5));
+        if Instant::now() >= look {
+            // It may end, or be ended, at any moment. Does it not start, the job is in the line all the same.
+            trouble = wake(home, None).err().map_or(String::new(), |e| format!("; {e}"));
+            look = Instant::now() + Duration::from_secs(1);
+        }
+        std::thread::sleep(Duration::from_millis(if start.elapsed().as_secs() < 2 {
+            5
+        } else {
+            25
+        }));
     }
     let now = fs::read(home.dir.join("now.json"))
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or(Value::Null);
-    let mut shown = Vec::new();
-    for j in &jobs {
-        let answer = j.answer().unwrap_or_else(|| {
-            Answer::short(
-                Verdict::Wait,
-                format!("{}. kit wait j{} gives the rest", where_is(&now, j), j.n),
-            )
+    let mut read = vec![];
+    for j in jobs {
+        // Read is only what is printed here: an answer that comes a moment later is still nobody's.
+        let answer = j.answer();
+        if answer.is_some() {
+            read.push((home.clone(), j.clone()));
+        }
+        let answer = answer.unwrap_or_else(|| {
+            let why = format!("{}{trouble}. kit wait j{} gives the rest", where_is(&now, &j), j.n);
+            Answer::short(Verdict::Wait, why)
         });
-        shown.push(Shown { n: j.n, title: j.call()?.title, answer, file: j.path("answer.json") });
+        let title = j.call().map_or(String::new(), |c| c.title);
+        shown.push(Shown { n: j.n, title, answer, file: j.path("answer.json") });
     }
     let worst =
         shown.iter().map(|s| s.answer.verdict).find(|v| *v != Verdict::Ok).unwrap_or(Verdict::Ok);
-    let read =
-        jobs.into_iter().filter(|j| j.has("answer.json")).map(|j| (home.clone(), j)).collect();
     Ok((worst, answer::text(&shown, note), read))
 }
 
@@ -447,17 +464,18 @@ fn where_is(now: &Value, job: &Folder) -> String {
     }
 }
 
-/// Starts a hub if none works. Only one call at a time looks, else sixty that wait would start sixty.
-fn wake(home: &Home) -> Result<(), String> {
+/// Starts a hub if none works, of this kit or of `source`, a newer one. Only one call at a time looks, else sixty that wait would start sixty.
+fn wake(home: &Home, source: Option<&Path>) -> Result<(), String> {
     let open = |name: &str| File::create(home.dir.join(name)).map_err(|e| format!("{name}: {e}"));
     let (looks, hub) = (open("start.lock")?, open("hub.lock")?);
     if looks.try_lock().is_err() || hub.try_lock().is_err() {
         return Ok(());
     }
     drop(hub);
-    let source = std::env::current_exe().map_err(|e| format!("kit does not find itself: {e}"))?;
+    let me = std::env::current_exe().map_err(|e| format!("kit does not find itself: {e}"))?;
+    let source = source.unwrap_or(&me);
     // It runs from a copy, so that installing a new kit never meets a file in use.
-    let m = fs::metadata(&source).map_err(|e| format!("{}: {e}", source.display()))?;
+    let m = fs::metadata(source).map_err(|e| format!("{}: {e}", source.display()))?;
     let at = m
         .modified()
         .ok()
@@ -466,11 +484,11 @@ fn wake(home: &Home) -> Result<(), String> {
     let exe = home.dir.join(format!("kit-{}-{}.exe", at.as_millis(), m.len()));
     if !exe.exists() {
         let new = exe.with_extension("new");
-        let copied = fs::copy(&source, &new).and_then(|_| fs::rename(&new, &exe));
+        let copied = fs::copy(source, &new).and_then(|_| fs::rename(&new, &exe));
         copied.map_err(|e| format!("{}: {e}", exe.display()))?;
     }
     let mut command = Command::new(&exe);
-    command.arg("hub").arg(&source).env("KIT_HOME", &home.dir).current_dir(&home.dir);
+    command.arg("hub").arg(source).env("KIT_HOME", &home.dir).current_dir(&home.dir);
     win::start_alone(&mut command).map_err(|e| format!("the hub does not start: {e}"))?;
     let end = Instant::now() + Duration::from_secs(5);
     while Instant::now() < end && open("hub.lock")?.try_lock().is_ok() {
@@ -491,7 +509,7 @@ fn stop(home: &Home, jobs: Vec<Folder>) -> Done {
         }
         home.off_the_line(j.n);
     }
-    wait(home, jobs, "")
+    wait(home, jobs, vec![], "")
 }
 
 fn list(home: &Home) -> String {

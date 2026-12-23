@@ -2,13 +2,14 @@
 //!
 //! The one idea: a job is one trip. It carries all edit parts and plants the parts of the game as scripts; the game then goes through them
 //! by itself and writes each answer into Studio's log, where we read it 20 to 45 ms later (F274). Only what comes from outside the game
-//! (a click, a key, a picture) needs trips of its own: there the game waits for us.
+//! (a picture) needs trips of its own: there the game waits for us.
 //!
 //! An answer is never a guess: every line of ours carries a random word of this try, the part's number and how many pieces it has.
 //! What we can not tell from the agent's code is `Dead`, and the hub plays the job again in another Studio.
 
 use crate::answer::{Answer, Ended, Verdict};
 use crate::folder::Folder;
+use crate::input;
 use crate::job::{Kind, Part, starts};
 use crate::link::Trip;
 use crate::log::Line;
@@ -57,6 +58,8 @@ struct Ear {
     shift: usize,
     lines: usize,
     pieces: String,
+    /// Part, word and number of pieces of the word that is being said, and how many we have.
+    open: (String, usize),
     said: Vec<u8>,
     errors: Vec<String>,
     warnings: u32,
@@ -69,7 +72,7 @@ enum Got {
     Answer(Value),
 }
 
-const INSIDE: &str = include_str!("play.luau");
+const INSIDE: &str = concat!(include_str!("input.luau"), include_str!("play.luau"));
 
 impl Studio {
     /// The place is open, or the game of the job before is still held. Writes into the job's folder only.
@@ -85,6 +88,7 @@ impl Studio {
             shift,
             lines,
             pieces: String::new(),
+            open: (String::new(), 0),
             said: vec![],
             errors: vec![],
             warnings: 0,
@@ -224,34 +228,17 @@ impl Play<'_> {
             self.studio.changed();
         }
         let args = json!({"datamodel_type": "Edit", "code": code, "timeout": 900});
-        let mut way = self.studio.send("execute_luau", args)?;
-        let limit = edits.iter().map(|(_, p)| p.max).sum::<Duration>() + Duration::from_secs(15);
-        let answer = loop {
-            match self.next(limit, Some(&mut way))? {
-                Some(Got::Answer(v)) => break crate::link::text(&v),
+        let mut trip = Some(self.studio.send("execute_luau", args)?);
+        let list: Vec<usize> = edits.iter().map(|(n, _)| *n).collect();
+        self.listen(parts, &list, &mut trip, true, 15)?;
+        while trip.is_some() {
+            match self.next(Duration::from_secs(30), trip.as_mut())? {
+                Some(Got::Answer(v)) => self.answered(&mut trip, &v, true)?,
                 Some(Got::Word(..)) => {}
-                None => return Err(self.silent(edits.first().map(|(_, p)| *p))),
+                None => return Err(self.silent(None)),
             }
-        };
-        let v: Value = serde_json::from_str(&answer)
-            .map_err(|_| Stop::Dead(format!("Studio answers the edit parts with: {answer}")))?;
-        if let Some(e) = v["spelling"].as_str() {
-            return Err(Stop::Over(Verdict::Bad, self.ear.words(e).0));
         }
-        for one in v["out"].as_array().into_iter().flatten() {
-            let n = one["n"].as_u64().unwrap_or(0) as usize;
-            let text = one["text"].as_str().unwrap_or_default();
-            let ms = one["ms"].as_u64().unwrap_or(0);
-            let part = parts
-                .get(n.wrapping_sub(1))
-                .ok_or("Studio names an edit part that does not exist".to_string())?;
-            self.ended(n, part, one["good"] == true, text, ms)?;
-        }
-        let missing = edits.iter().find(|(n, _)| !self.ended.iter().any(|e| e.n == *n));
-        match missing {
-            Some((n, _)) => Err(Stop::Dead(format!("part {n} has no answer"))),
-            None => Ok(()),
-        }
+        Ok(())
     }
 
     /// All code of the job, each piece with the line it stands behind.
@@ -296,25 +283,39 @@ impl Play<'_> {
             let (kind, seconds) = match &p.kind {
                 Kind::Server { .. } => ("server", 0.0),
                 Kind::Client { .. } => ("client", 0.0),
+                _ if input::code(p).is_some() => ("client", 0.0),
                 Kind::Wait { time } => ("wait", time.as_secs_f64()),
                 Kind::NoErrors => ("wait", 3.0),
                 _ => ("out", 0.0),
             };
-            // A menu game brings the character only when "Play" was clicked, so nothing but these waits for one
-            let stand = matches!(p.kind, Kind::Client { .. } | Kind::Key { .. })
-                || p.code.contains("Character");
+            // Only these wait for the character, and what the player sees comes with it (a menu game says that it spawns nobody by itself)
+            let needs = ["Character", "Humanoid", "PlayerGui", "Backpack", "CurrentCamera", "onscreen"];
+            let until = match &p.kind {
+                Kind::Server { until: Some(u) } | Kind::Client { until: Some(u) } => u.as_str(),
+                _ => "",
+            };
+            let stand = matches!(p.kind, Kind::Shot { .. } | Kind::Click { .. } | Kind::Type { .. } | Kind::Key { .. })
+                || needs.iter().any(|w| p.code.contains(w) || until.contains(w));
             let (max, go_on) = (p.max.as_secs_f64(), p.go_on);
             format!(
-                "{{n={n},kind=\"{kind}\",max={max},seconds={seconds},stand={stand},try={go_on}}}"
+                "{{n={n},kind=\"{kind}\",max={max},seconds={seconds},stand={stand},try={go_on},measure={}}}",
+                p.measure
             )
         });
         let (list, keep) = (join(list), keeps(parts));
         let mut both = vec![];
         for side in ["Server", "Client"] {
-            let before = format!(
-                "local KIT = (function(SIDE, N, PARTS, KEEP) {INSIDE} end)(\"{side}\", \"{}\", {{{list}}}, {keep}) local R, print = KIT.R, KIT.print ",
-                self.name
+            let mut before = format!(
+                "local KIT = (function(SIDE, N, PARTS, KEEP, START) {INSIDE} end)(\"{side}\", \"{}\", {{{list}}}, {keep}, {}) local R, print, onscreen = KIT.R, KIT.print, KIT.INPUT.onscreen ",
+                self.name,
+                self.start()
             );
+            // A click or a key is ours, so it stands on our side of the agent's line 1
+            for n in in_game.iter().filter(|_| side == "Client") {
+                if let Some(code) = input::code(&parts[n - 1]) {
+                    before += &format!("KIT.F[{n}] = function() {code} end ");
+                }
+            }
             let (mut after, mut line) = (String::new(), 0);
             for n in in_game {
                 let p = &parts[n - 1];
@@ -324,13 +325,15 @@ impl Play<'_> {
                     }
                     _ => continue,
                 };
-                after += &"\n".repeat(p.line - line);
+                after += &"\n".repeat(p.line.saturating_sub(line));
                 if let Some(u) = until {
                     after += &format!("KIT.UNTIL[{n}] = function() return ({u}");
                 }
                 after += if until.is_some() { "\n) end " } else { "\n" };
-                after +=
-                    &format!("KIT.F[{n}] = function() {}\nend ", p.code.trim_end_matches('\n'));
+                // Without code no line of its own: the next part may stand on the very next one
+                let code = p.code.trim_end_matches('\n');
+                let end = if code.is_empty() { "end " } else { "\nend " };
+                after += &format!("KIT.F[{n}] = function() {code}{end}");
                 line = after.matches('\n').count();
             }
             after += "\nKIT.go()";
@@ -377,61 +380,61 @@ impl Play<'_> {
         }
     }
 
+    /// Seconds until the player must be in. A small game speaks after 1 to 3 s or never (F85), a big map takes longer.
+    fn start(&self) -> u64 {
+        15 + self.studio.file().and_then(|f| f.metadata().ok()).map_or(0, |m| m.len() >> 20)
+    }
+
     fn game(&mut self, parts: &[Part], in_game: &[usize], on: bool) -> Result<(), Stop> {
         let mut asked = if on { None } else { Some(self.studio.start_game()?) };
-        // A small game speaks after 1 to 3 s or never (F85), a big map takes longer
-        let mb = self.studio.file().and_then(|f| f.metadata().ok()).map_or(0, |m| m.len() >> 20);
-        let mut limit = Duration::from_secs(15 + mb);
-        let mut now: Option<usize> = None;
-        let mut began = Instant::now();
-        for (at, n) in in_game.iter().enumerate() {
+        self.listen(parts, in_game, &mut asked, false, self.start() + CHARACTER)
+    }
+
+    /// Hears these parts begin and end, one after the other, in Edit or in the game. `trip` is what has brought them there; it is `None`
+    /// once it has its answer. `first`: seconds until the first one begins.
+    fn listen(
+        &mut self,
+        parts: &[Part],
+        list: &[usize],
+        trip: &mut Option<Trip>,
+        edit: bool,
+        first: u64,
+    ) -> Result<(), Stop> {
+        let mut limit = Duration::from_secs(first + 5);
+        for (at, n) in list.iter().enumerate() {
             let part = &parts[n - 1];
+            let mut began = None;
             loop {
-                let Some(got) = self.next(limit, asked.as_mut())? else {
-                    return Err(self.silent(now.map(|n| &parts[n - 1])));
+                let Some(got) = self.next(limit, trip.as_mut())? else {
+                    return Err(self.silent(began.map(|_| part)));
                 };
                 let (m, word, text) = match got {
                     Got::Word(m, word, text) => (m, word, text),
-                    Got::Answer(v) if v["isError"] == true => {
-                        let why = crate::link::text(&v);
-                        if !why.contains("hasn't finished yet") {
-                            return Err(Stop::Dead(format!("the game does not start: {why}")));
-                        }
-                        // The game before is still being taken down (F90)
-                        std::thread::sleep(Duration::from_millis(10));
-                        asked = Some(self.studio.start_game()?);
-                        continue;
-                    }
-                    Got::Answer(_) => {
-                        asked = None;
+                    Got::Answer(v) => {
+                        self.answered(trip, &v, edit)?;
                         continue;
                     }
                 };
                 if word == "nobody" {
-                    return Err(Stop::Dead("no player came into the game within 30 s".into()));
+                    let s = self.start();
+                    return Err(Stop::Dead(format!("no player came into the game within {s} s")));
                 }
-                if m != *n || (word == "begins") == now.is_some() {
+                if m != *n || (word == "begins") == began.is_some() {
                     return Err(Stop::Dead(format!(
-                        "the game speaks of part {m} ({word}) in the middle of part {n}"
+                        "Studio speaks of part {m} ({word}) in the middle of part {n}"
                     )));
                 }
-                if word == "begins" {
-                    now = Some(*n);
-                    began = Instant::now();
-                    // The game itself says when `max` is over. The player's side may first wait 5 s for the character, and 10 for its answer
-                    let more = if matches!(part.kind, Kind::Client { .. }) { 18 } else { 5 };
-                    limit = part.max + Duration::from_secs(more);
-                    let mine = !matches!(
-                        part.kind,
-                        Kind::Server { .. }
-                            | Kind::Client { .. }
-                            | Kind::Wait { .. }
-                            | Kind::NoErrors
-                    );
-                    if mine {
+                let Some(began) = began else {
+                    let now = Instant::now();
+                    began = Some(now);
+                    // Studio itself says when `max` is over; the server gives the player's side 10 s more
+                    let client =
+                        input::code(part).is_some() || matches!(part.kind, Kind::Client { .. });
+                    limit = part.max + Duration::from_secs(if client { 15 } else { 5 });
+                    if matches!(part.kind, Kind::Shot { .. } | Kind::Studio { .. }) {
                         let said = self.outside(*n, part, true)?;
-                        self.over(*n, part, said, began)?;
-                        if at + 1 < in_game.len() {
+                        self.over(*n, part, said, now)?;
+                        if at + 1 < list.len() {
                             let code = format!(
                                 "game:GetService(\"TestService\")[\"{}Server\"]:SetAttribute(\"over\", {n}) return 42",
                                 self.name
@@ -441,15 +444,35 @@ impl Play<'_> {
                         break;
                     }
                     continue;
-                }
+                };
                 if part.kind != Kind::NoErrors {
                     let ms = began.elapsed().as_millis() as u64;
                     self.ended(*n, part, word == "good", &text, ms)?;
                 }
                 break;
             }
-            now = None;
+            limit = Duration::from_secs(CHARACTER + 5);
         }
+        Ok(())
+    }
+
+    /// Studio's link answers the trip that has brought our scripts: into Edit, or the start of the game.
+    fn answered(&mut self, trip: &mut Option<Trip>, v: &Value, edit: bool) -> Result<(), Stop> {
+        let text = crate::link::text(v);
+        if !edit && v["isError"] == true && text.contains("hasn't finished yet") {
+            // The game before is still being taken down (F90)
+            std::thread::sleep(Duration::from_millis(10));
+            *trip = Some(self.studio.start_game()?);
+            return Ok(());
+        }
+        let said: Value = serde_json::from_str(&text).unwrap_or_default();
+        if let Some(e) = said["spelling"].as_str() {
+            return Err(Stop::Over(Verdict::Bad, self.ear.words(e).0));
+        }
+        if v["isError"] == true || edit && !said.is_object() {
+            return Err(Stop::Dead(format!("Studio does not take our scripts: {text}")));
+        }
+        *trip = None;
         Ok(())
     }
 
@@ -504,6 +527,8 @@ impl Play<'_> {
         let mut cut = text.splitn(3, '\0');
         let (prints, error, way) =
             (cut.next().unwrap_or(""), cut.next().unwrap_or(text), cut.next().unwrap_or(""));
+        // Code of the job runs for ever over there, so this Studio is good for nothing any more
+        self.studio.hangs |= error.starts_with("the player's side does not answer");
         let (error, line) = self.ear.words(error);
         // Where it came from: the agent's own lines and the game's modules, our own frames left out
         let frames =
@@ -585,6 +610,8 @@ impl Play<'_> {
 }
 
 const OURS: &str = "kit's own line";
+/// Seconds that play.luau waits for the player's character, once a job.
+const CHARACTER: u64 = 5;
 
 /// One trip into Edit.
 #[derive(Default)]
@@ -651,16 +678,28 @@ impl Ear {
         let _ = writeln!(self.said, "{kind}{text}");
     }
 
-    /// `3|good|1|2|text`: piece 1 of 2. They come in order; the word is whole with its last piece.
+    /// `3|good|1|2|text`: piece 1 of 2. They come in order, or it is no answer: part 0 does not exist, so the job is played again.
     fn word(&mut self, line: &str) -> Option<(usize, String, String)> {
         let mut cut = line.splitn(5, '|');
         let mut field = || cut.next().unwrap_or_default();
         let (n, word, k, of, text) = (field(), field(), field(), field(), field());
-        if k == "1" {
+        let head = format!("{n}|{word}|{of}");
+        let whole = self.open.1 == 0;
+        if whole {
             self.pieces.clear();
+            self.open.0 = head.clone();
+        }
+        self.open.1 += 1;
+        let (k, of) = (k.parse().unwrap_or(0), of.parse().unwrap_or(0));
+        if self.open != (head, k) || k > of {
+            self.open.1 = 0;
+            return Some((0, "a broken line".into(), line.into()));
         }
         self.pieces += text;
-        (k == of).then(|| (n.parse().unwrap_or(0), word.into(), unescaped(&self.pieces)))
+        (k == of).then(|| {
+            self.open.1 = 0;
+            (n.parse().unwrap_or(0), word.into(), unescaped(&self.pieces))
+        })
     }
 }
 
@@ -689,7 +728,7 @@ fn join(all: impl Iterator<Item = String>) -> String {
 }
 
 /// A text as Luau writes it.
-fn quoted(text: &str) -> String {
+pub fn quoted(text: &str) -> String {
     let mut out = String::from("\"");
     for c in text.chars() {
         match c {
@@ -714,6 +753,7 @@ mod tests {
             shift: 200,
             lines: 9,
             pieces: String::new(),
+            open: (String::new(), 0),
             said: vec![],
             errors: vec![],
             warnings: 0,
@@ -736,6 +776,10 @@ mod tests {
         assert_eq!(say("KITab|3|good|2|3|Ab%7"), None);
         assert_eq!(say("KITab|3|good|3|3|Cc%C3%A9%"), Some((3, "good".into(), "a\nb|cé%".into())));
         assert_eq!(say("KITab|4|begins|1|1|"), Some((4, "begins".into(), String::new())));
+        let broken = |got: Option<(usize, String, String)>| assert_eq!(got.unwrap().0, 0);
+        assert_eq!(say("KITab|5|good|1|3|a"), None);
+        broken(say("KITab|5|good|3|3|c")); // piece 2 is missing
+        broken(say("KITab|5|good|3|3|c"));
         assert_eq!(
             String::from_utf8(ear.said).unwrap(),
             "the game says something\nKITzz|3|good|2|3|of another try\n"

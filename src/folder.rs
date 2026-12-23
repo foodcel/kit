@@ -5,7 +5,7 @@
 //! and whenever, the disk says one clear thing: `line/812` is there = job 812 will be played; `answer.json` is there = it is over.
 //! And `same/<key>` is there = an agent has asked this and has not read the answer: the same call again finds that job (F198).
 
-use crate::answer::Answer;
+use crate::answer::{Answer, Verdict};
 use crate::win;
 use serde_json::{Value, json};
 use std::fs::{self, OpenOptions};
@@ -109,6 +109,7 @@ impl Home {
         fs::write(job.path("job.luau"), &call.text)?;
         fs::write(job.path("call.json"), call.to_json(job.n).to_string())?;
         let key = self.dir.join("same").join(call.key());
+        let patience = Instant::now() + Duration::from_secs(2);
         loop {
             // A link to call.json is there at once, whole, and only if nobody was quicker.
             match fs::hard_link(job.path("call.json"), &key) {
@@ -119,19 +120,20 @@ impl Home {
                 Err(e) if e.kind() != ErrorKind::AlreadyExists => return Err(e),
                 Err(_) => {}
             }
-            let Some(n) = number_in(&key) else { continue }; // read in this very moment: ours goes in now
-            match self.job(n) {
-                None => drop(fs::remove_file(&key)), // its folder went after three days
-                Some(old) => {
-                    if !old.has("answer.json") {
-                        self.promise(&old)?; // that call may have died just before
-                    }
-                    let same =
-                        |name: &str| alike(&job.path(&call.copy), &old.path(name)).unwrap_or(false);
-                    let older = !same(&call.copy) && !same(&call.saved());
-                    return Ok(Made::Same { job: old, older });
+            let n = number_in(&key);
+            if let Some(old) = n.and_then(|n| self.job(n)) {
+                if !old.has("answer.json") {
+                    self.promise(&old)?; // that call may have died just before
                 }
+                let same =
+                    |name: &str| alike(&job.path(&call.copy), &old.path(name)).unwrap_or(false);
+                let older = !same(&call.copy) && !same(&call.saved());
+                return Ok(Made::Same { job: old, older });
             }
+            if n.is_some() || Instant::now() > patience {
+                self.take_key(&key, &self.dir.join("dead"), n); // its folder went after three days, or nobody can read it
+            }
+            std::thread::sleep(Duration::from_millis(1)); // read in this very moment: ours goes in now
         }
     }
 
@@ -143,12 +145,14 @@ impl Home {
     pub fn read(&self, job: &Folder) {
         let Ok(call) = job.call() else { return };
         let key = self.dir.join("same").join(call.key());
-        // Moved, not removed: if a newer job of the same call stands there by now, it goes back.
-        if number_in(&key) == Some(job.n)
-            && fs::rename(&key, job.path("read")).is_ok()
-            && number_in(&job.path("read")) != Some(job.n)
-        {
-            let _ = fs::hard_link(job.path("read"), &key);
+        self.take_key(&key, &job.path("read"), Some(job.n));
+    }
+
+    /// Takes a key out of `same/` if it is still that of job `n`. One after the other, else a slow one takes the key that a quick one has just made.
+    fn take_key(&self, key: &Path, to: &Path, n: Option<u32>) {
+        let Ok(lock) = fs::File::create(self.dir.join("same.lock")) else { return };
+        if lock.lock().is_ok() && number_in(key) == n {
+            let _ = fs::rename(key, to);
         }
     }
 
@@ -241,8 +245,9 @@ impl Home {
             }
         }
         for key in fs::read_dir(self.dir.join("same")).into_iter().flatten().flatten() {
-            if number_in(&key.path()).is_none_or(|n| self.job(n).is_none()) {
-                let _ = fs::remove_file(key.path());
+            let n = number_in(&key.path());
+            if n.is_none_or(|n| self.job(n).is_none()) {
+                self.take_key(&key.path(), &self.dir.join("dead"), n);
             }
         }
         for copy in fs::read_dir(self.dir.join("copies")).into_iter().flatten().flatten() {
@@ -339,8 +344,26 @@ impl Folder {
         made
     }
 
+    /// One that is there and can not be read is an answer, too: nobody shall wait for it for ever, and nobody play the job again.
     pub fn answer(&self) -> Option<Answer> {
-        Answer::from_json(&serde_json::from_slice(&fs::read(self.path("answer.json")).ok()?).ok()?)
+        let (file, end) = (self.path("answer.json"), Instant::now() + Duration::from_secs(1));
+        loop {
+            let bytes = match fs::read(&file) {
+                Err(e) if e.kind() == ErrorKind::NotFound => return None,
+                other => other.unwrap_or_default(),
+            };
+            if let Some(a) = serde_json::from_slice(&bytes).ok().and_then(|v| Answer::from_json(&v))
+            {
+                return Some(a);
+            }
+            if Instant::now() > end {
+                return Some(Answer::short(
+                    Verdict::Broken,
+                    format!("the answer is there, but {} can not be read", file.display()),
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     /// A file with a meaning: `stop`, or `once` and in it what may have gone out. On the disk itself when this returns.
@@ -350,10 +373,13 @@ impl Folder {
         file.sync_all()
     }
 
-    /// What may have gone out, in words: the lines of `once`.
+    /// What may have gone out, in words: the lines of `once`. Can it not be read, it has happened all the same.
     pub fn once(&self) -> Option<String> {
-        let text = fs::read_to_string(self.path("once")).ok()?;
-        Some(text.trim().replace('\n', "; "))
+        match fs::read(self.path("once")) {
+            Err(e) if e.kind() == ErrorKind::NotFound => None,
+            Err(e) => Some(format!("what it was can not be read: {e}")),
+            Ok(text) => Some(String::from_utf8_lossy(&text).trim().replace('\n', "; ")),
+        }
     }
 }
 
@@ -437,7 +463,6 @@ pub fn same_bytes(mut a: &fs::File, mut b: &fs::File) -> io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::answer::Verdict;
 
     fn home(name: &str) -> Home {
         let dir = std::env::temp_dir().join(format!("kit-test-{name}-{}", std::process::id()));
@@ -592,6 +617,39 @@ mod tests {
             3,
             "one key for each job that is left"
         );
+    }
+
+    #[test]
+    fn what_can_not_be_read_is_never_played_again() {
+        let h = home("unread");
+        let job = new(make(&h, &call(0), "old"));
+        assert_eq!((job.once(), job.answer()), (None, None));
+        fs::create_dir(job.path("once")).unwrap(); // to read a folder is refused
+        assert!(job.once().unwrap().contains("can not be read"));
+        fs::write(job.path("answer.json"), "{\"verdict\":").unwrap();
+        let answer = job.answer().unwrap();
+        assert!(
+            answer.verdict == Verdict::Broken && answer.why.contains("answer.json"),
+            "{}",
+            answer.why
+        );
+    }
+
+    #[test]
+    fn many_calls_that_find_a_dead_key_still_make_one_job() {
+        for text in ["{\"job\":7777}", "half a line"] {
+            let h = home("dead");
+            fs::write(h.dir.join("same").join(call(0).key()), text).unwrap();
+            let all: Vec<u32> = std::thread::scope(|s| {
+                let all: Vec<_> = (0..12).map(|_| s.spawn(|| make(&h, &call(0), "old"))).collect();
+                let n = |m| match m {
+                    Made::New(job) | Made::Same { job, .. } => job.n,
+                };
+                all.into_iter().map(|t| n(t.join().unwrap())).collect()
+            });
+            assert!(all.iter().all(|n| *n == all[0]), "{text}: {all:?}");
+            assert_eq!(h.line(), [all[0]]);
+        }
     }
 
     #[test]

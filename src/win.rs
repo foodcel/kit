@@ -479,19 +479,52 @@ pub fn programs() -> Vec<(u32, PathBuf)> {
     all.filter_map(one).collect()
 }
 
-/// Ends a program that nobody holds any more, and waits until it is gone.
+/// When a program was started. `None`: it is gone, or not ours to ask.
 #[cfg(windows)]
-pub fn end(pid: u32) {
+pub fn born(pid: u32) -> Option<SystemTime> {
     unsafe {
-        let h = OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, 0, pid);
-        if !h.is_null() {
-            TerminateProcess(h, 1);
-            WaitForSingleObject(h, 10_000);
-            CloseHandle(h);
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return None;
+        }
+        let h = OwnedHandle::from_raw_handle(h);
+        let [mut born, mut a, mut b, mut c] = std::mem::zeroed::<[FILETIME; 4]>();
+        check(GetProcessTimes(h.as_raw_handle(), &mut born, &mut a, &mut b, &mut c)).ok()?;
+        let at = (born.dwHighDateTime as u64) << 32 | born.dwLowDateTime as u64;
+        let since_1970 = at.saturating_sub(116_444_736_000_000_000);
+        Some(SystemTime::UNIX_EPOCH + Duration::from_nanos(since_1970 * 100))
+    }
+}
+#[cfg(not(windows))]
+pub fn born(pid: u32) -> Option<SystemTime> {
+    std::fs::metadata(format!("/proc/{pid}")).ok()?.modified().ok()
+}
+
+/// A program that nobody holds any more. While we have this, its number belongs to nobody else.
+#[cfg(windows)]
+pub struct Left(OwnedHandle);
+#[cfg(windows)]
+impl Left {
+    pub fn hold(pid: u32) -> Option<Left> {
+        let h = unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, 0, pid) };
+        (!h.is_null()).then(|| Left(unsafe { OwnedHandle::from_raw_handle(h) }))
+    }
+    /// Ends it, and waits until it is gone.
+    pub fn end(&self) {
+        unsafe {
+            TerminateProcess(self.0.as_raw_handle(), 1);
+            WaitForSingleObject(self.0.as_raw_handle(), 10_000);
         }
     }
 }
 #[cfg(not(windows))]
-pub fn end(pid: u32) {
-    let _ = std::process::Command::new("kill").arg(pid.to_string()).status();
+pub struct Left(u32);
+#[cfg(not(windows))]
+impl Left {
+    pub fn hold(pid: u32) -> Option<Left> {
+        Some(Left(pid))
+    }
+    pub fn end(&self) {
+        let _ = std::process::Command::new("kill").arg(self.0.to_string()).status();
+    }
 }

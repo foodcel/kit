@@ -13,6 +13,8 @@ pub struct Wait {
     pub chat: String,
     /// It goes on with this job, whose game may still be held.
     pub after: Option<u32>,
+    /// When it was sent, in ms.
+    pub sent: u64,
     /// Two jobs with the same words here most likely want the same open place.
     pub place: String,
 }
@@ -28,16 +30,22 @@ pub struct Desk {
     pub chat: Option<String>,
 }
 
-/// Where in `waiting` (oldest first) stands the job that `me` takes?
-pub fn next(waiting: &[Wait], me: &Desk, others: &[Desk]) -> Option<usize> {
+/// Where in `waiting` (oldest first) stands the job that `me` takes? `served`: when a chat's job was taken last, 0 for never.
+pub fn next(
+    waiting: &[Wait],
+    me: &Desk,
+    others: &[Desk],
+    served: impl Fn(&str) -> u64,
+) -> Option<usize> {
     if me.held.is_some() {
         return waiting.iter().position(|w| w.after == me.held);
     }
     // A job that goes on in a game which another Studio holds is not for us.
     let free = |w: &&Wait| w.after.is_none() || others.iter().all(|o| o.held != w.after);
-    // The chat with the fewest running jobs goes first; the older job at a tie. So a call with 40 jobs does not shut out the others.
+    // The chat with the fewest running jobs goes first, then the one that was served longest ago, then the oldest job.
+    // So a call with 200 jobs does not shut out the others, also with one Studio.
     let runs = |w: &Wait| others.iter().filter(|o| o.chat.as_ref() == Some(&w.chat)).count();
-    let chat = &waiting.iter().filter(free).min_by_key(|w| (runs(w), w.n))?.chat;
+    let chat = &waiting.iter().filter(free).min_by_key(|w| (runs(w), served(&w.chat), w.n))?.chat;
     // Of its jobs the one whose place lies open here costs no opening; one that lies open in another Studio is better off there.
     let far = |w: &Wait| match () {
         () if w.place == me.place => 0,
@@ -89,14 +97,21 @@ impl Sizes {
     }
 }
 
-/// Is there memory for `more` GB? For one more Studio that is what its job needs, for a warm one what its job needs above what it holds.
-/// `free`: GB of memory nobody uses; `promise`: GB Windows can still promise (F131: two different walls); `at_work`: those of ours that
+/// Is there memory for a job that needs `needs` GB, in a Studio that `holds` so much already (0: a new one)?
+/// `free`: GB of memory nobody uses; `promise`: GB Windows can still promise (F131: two different walls); `at_work`: the others of ours that
 /// have a job, what each holds now and what its job will need: one that is only starting holds 0. The answer for the waiting agent when not.
-pub fn room(free: f64, promise: f64, at_work: &[(f64, f64)], more: f64) -> Result<(), String> {
-    let free = free.min(promise);
+pub fn room(
+    free: f64,
+    promise: f64,
+    at_work: &[(f64, f64)],
+    holds: f64,
+    needs: f64,
+) -> Result<(), String> {
+    let (free, more) = (free.min(promise), needs - holds);
     let grow: f64 = at_work.iter().map(|(holds, needs)| (needs - holds).max(0.0)).sum();
     let left = free - FLOOR - grow;
-    let alone = at_work.is_empty() && free >= ONE_RUNS.max(more + 1.0);
+    // What it holds already is as good as free: else a Studio would start, take 0.4 GB, and find no room for the job it came for.
+    let alone = at_work.is_empty() && free + holds >= ONE_RUNS.max(needs + 1.0);
     if more <= 0.0 || left >= more || alone {
         return Ok(());
     }
@@ -126,6 +141,9 @@ mod tests {
     fn wait(n: u32, chat: &str, after: Option<u32>) -> Wait {
         Wait { n, chat: chat.into(), after, ..Wait::default() }
     }
+    fn never(_: &str) -> u64 {
+        0
+    }
     fn plays(chat: &str) -> Desk {
         Desk { chat: Some(chat.into()), ..Desk::default() }
     }
@@ -137,24 +155,41 @@ mod tests {
     fn a_call_with_many_jobs_does_not_shut_out_the_others() {
         let (all, me) =
             ([wait(1, "a", None), wait(2, "a", None), wait(3, "b", None)], Desk::default());
-        assert_eq!(next(&all, &me, &[]), Some(0));
-        assert_eq!(next(&all, &me, &[plays("a")]), Some(2));
-        assert_eq!(next(&all, &me, &[plays("a"), plays("b")]), Some(0));
-        assert_eq!(next(&[], &me, &[]), None);
+        assert_eq!(next(&all, &me, &[], never), Some(0));
+        assert_eq!(next(&all, &me, &[plays("a")], never), Some(2));
+        assert_eq!(next(&all, &me, &[plays("a"), plays("b")], never), Some(0));
+        assert_eq!(next(&[], &me, &[], never), None);
+    }
+
+    #[test]
+    fn with_one_studio_the_chats_take_turns() {
+        let mut all: Vec<Wait> = (0..6)
+            .map(|n| wait(n, "a", None))
+            .chain([wait(6, "b", None), wait(7, "b", None)])
+            .collect();
+        let (mut served, mut order) = (std::collections::HashMap::new(), String::new());
+        for turn in 1..=8 {
+            let w = all.remove(
+                next(&all, &Desk::default(), &[], |c| *served.get(c).unwrap_or(&0)).unwrap(),
+            );
+            served.insert(w.chat.clone(), turn);
+            order += &w.chat;
+        }
+        assert_eq!(order, "ababaaaa");
     }
 
     #[test]
     fn a_held_game_waits_for_its_own_next_job_only() {
         let all = [wait(1, "a", None), wait(2, "b", Some(7))];
-        assert_eq!(next(&all, &holds(7), &[]), Some(1));
-        assert_eq!(next(&all, &holds(8), &[holds(7)]), None);
+        assert_eq!(next(&all, &holds(7), &[], never), Some(1));
+        assert_eq!(next(&all, &holds(8), &[holds(7)], never), None);
         assert_eq!(
-            next(&all[1..], &Desk::default(), &[holds(7)]),
+            next(&all[1..], &Desk::default(), &[holds(7)], never),
             None,
             "somebody else holds its game"
         );
         assert_eq!(
-            next(&all[1..], &Desk::default(), &[]),
+            next(&all[1..], &Desk::default(), &[], never),
             Some(0),
             "that game is gone: anybody plays it again"
         );
@@ -168,7 +203,7 @@ mod tests {
         for turn in 0..10 {
             let [one, other] = &two;
             let (me, others) = if turn % 2 == 0 { (one, other) } else { (other, one) };
-            let w = all.remove(next(&all, me, &[others.clone()]).unwrap());
+            let w = all.remove(next(&all, me, std::slice::from_ref(others), never).unwrap());
             opens += (me.place != w.place) as u32;
             two[turn % 2] = Desk { place: w.place, ..plays("a") };
         }
@@ -177,20 +212,21 @@ mod tests {
 
     #[test]
     fn a_studio_that_only_starts_counts_with_what_it_will_need() {
-        assert!(room(9.3, 40.0, &[(1.6, 1.6)], 1.6).is_ok());
-        let why = room(9.3, 40.0, &[(0.4, 2.4)], 1.6).unwrap_err();
+        assert!(room(9.3, 40.0, &[(1.6, 1.6)], 0.0, 1.6).is_ok());
+        let why = room(9.3, 40.0, &[(0.4, 2.4)], 0.0, 1.6).unwrap_err();
         assert_eq!(why, "needs 1.6 GB of memory, 1.3 to give; 1 at work");
-        assert!(room(20.0, 7.0, &[(1.0, 1.0)], 1.6).is_err(), "the promise runs out");
-        let warm = room(3.0, 40.0, &[(1.0, 1.0)], -0.2);
+        assert!(room(20.0, 7.0, &[(1.0, 1.0)], 0.0, 1.6).is_err(), "the promise runs out");
+        let warm = room(3.0, 40.0, &[(1.0, 1.0)], 1.0, 0.8);
         assert!(warm.is_ok(), "a warm Studio that holds enough asks for nothing");
     }
 
     #[test]
     fn one_job_always_runs() {
-        assert!(room(3.2, 40.0, &[], 1.6).is_ok());
-        assert!(room(3.2, 40.0, &[(1.0, 1.0)], 1.6).is_err(), "the second waits for the 6 GB");
-        assert!(room(2.9, 40.0, &[], 0.5).is_err());
-        assert!(room(3.2, 40.0, &[], 3.0).is_err(), "it would take all there is");
+        assert!(room(3.2, 40.0, &[], 0.0, 1.6).is_ok());
+        assert!(room(3.2, 40.0, &[(1.0, 1.0)], 0.0, 1.6).is_err(), "the second waits for the 6 GB");
+        assert!(room(2.9, 40.0, &[], 0.0, 0.5).is_err());
+        assert!(room(3.2, 40.0, &[], 0.0, 3.0).is_err(), "it would take all there is");
+        assert!(room(2.8, 40.0, &[], 0.4, 1.5).is_ok(), "the Studio that has just started for it");
     }
 
     #[test]
