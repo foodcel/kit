@@ -207,6 +207,21 @@ pub fn plan(job: &Job) -> String {
     words.collect::<Vec<String>>().join(", ")
 }
 
+/// These start the game. What stands behind the first of them belongs to the game, too.
+pub fn starts(kind: &Kind) -> bool {
+    use Kind::*;
+    matches!(
+        kind,
+        Server { .. }
+            | Client { .. }
+            | Game { .. }
+            | Key { .. }
+            | Type { .. }
+            | Click { .. }
+            | Wait { .. }
+    )
+}
+
 /// What only the whole job shows.
 fn misfits(at: usize, before: &[Part], parts: &[Part]) -> Vec<(usize, String)> {
     if parts.is_empty() {
@@ -232,6 +247,14 @@ fn misfits(at: usize, before: &[Part], parts: &[Part]) -> Vec<(usize, String)> {
                 }
             }
             _ if n < before.len() => continue,
+            Kind::Edit if before.iter().any(|p| starts(&p.kind)) => {
+                say("`edit` comes before the game, and this job's game runs already. Right: a new call with the place, or --@ server"
+                    .into())
+            }
+            Kind::Edit if all().take(n).any(|p| starts(&p.kind)) => {
+                say("`edit` comes before the game, and a line above it has started the game. Right: move it up, or --@ server"
+                    .into())
+            }
             Kind::Save { to } if saved.contains(&to) => {
                 say("a second `save` to the same file. Right: one, it is done at the end".into())
             }
@@ -615,7 +638,7 @@ mod tests {
     use super::*;
 
     fn one(text: &str) -> Part {
-        let before = Some(game(8)).filter(|_| !text.contains("game")); // its second game would be wrong
+        let before = (!text.contains("game")).then_some(game(8)); // its second game would be wrong
         let mut jobs = read_on(before.as_slice(), text).unwrap_or_else(|e| panic!("{text}\n{e}"));
         jobs.remove(0).parts.remove(0)
     }
@@ -840,6 +863,10 @@ mod tests {
             ("--@ server until x maxx=5s", &["`maxx=5s` does not belong here"]),
             ("--@ server return 1", &["`return 1` does not belong"]),
             ("--@ server\nx()\n--@ save", &["line 3: `save` keeps what"]),
+            (
+                "--@ edit\nx()\n--@ wait 3s\n--@ edit\ny()",
+                &["line 4: `edit` comes before the game"],
+            ),
             ("--@ edit\n--@ save\n--@ save", &["line 3: a second `save`"]),
             ("--@ edit\n--@ save size=1x1", &["line 2: `size=1x1` does not belong here"]),
             ("--@ save out.txt", &["`out.txt`"]),

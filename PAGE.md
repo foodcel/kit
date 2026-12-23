@@ -40,7 +40,7 @@ The text comes from standard input, from a file, or stands in the call: kit do T
 --@ studio <tool> {json}      any other tool of Studio's own agent link, by its name
 
 save and publish happen at the end, only if every part passed.
-The first server, client, key, type, click, hover or game line starts the real game and waits until its players are in.
+The first server, client, key, type, click, hover, wait or game line starts the real game (else noerrors does) and waits until its players are in; edit stands above it.
 --@ game [players=2] [size=844x390] [web]     for more players, a phone's screen, or a game that needs the web (a copy reaches neither web nor saved data). player=2 on any line, shot too, means the second player
 Any part takes max=60s (default 30s, up to 30m), try (its error does not end the job) and measure (frame times meanwhile).
 
