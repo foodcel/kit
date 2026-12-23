@@ -67,7 +67,10 @@ pub fn today() -> String {
     "2026-01-01".into()
 }
 pub fn start_alone(exe: &Path, args: &[&str], cwd: &Path) -> io::Result<()> {
-    Command::new(exe).args(args).current_dir(cwd).spawn().map(drop)
+    let mut alone = Command::new(exe);
+    // Whoever reads the caller's output would wait for this program, too (F147)
+    alone.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    alone.args(args).current_dir(cwd).spawn().map(drop)
 }
 pub fn output_within(command: &mut Command, _: f64) -> io::Result<Output> {
     command.stdin(Stdio::null()).output()
@@ -120,6 +123,9 @@ impl Lock {
     pub fn take(_: &str, _: Duration) -> io::Result<Lock> {
         Ok(Lock)
     }
+}
+impl Drop for Lock {
+    fn drop(&mut self) {}
 }
 
 pub fn programs() -> Vec<(u32, PathBuf)> {

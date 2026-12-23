@@ -5,9 +5,10 @@ local GRID = 7 -- 7 x 7 rays for each thing and view, 1.3 us each
 local me, camera = game:GetService("Players").LocalPlayer, workspace.CurrentCamera
 local gui = me and me:FindFirstChildOfClass("PlayerGui") or game:GetService("StarterGui")
 local view = camera.ViewportSize
-local out = { first = not _G.kit_drawn, say = {} }
+local out = { first = not _G.kit_drawn, say = "" }
 _G.kit_drawn = true
 local function no(...) error({ string.format(...) }, 0) end
+local function say(...) out.say ..= "; " .. string.format(...) end
 
 -- The full name of a thing, with the account's name taken out: it must not get into an answer (F27).
 local function called(o)
@@ -44,11 +45,9 @@ end
 local function nearest(root, word)
 	local best, had = {}, {}
 	for _, o in root:GetDescendants() do
-		if not had[o.Name] then
-			had[o.Name] = true
-			local n = like(o.Name, word)
-			if n > 0.4 then table.insert(best, { n, o }) end
-		end
+		local n = had[o.Name] and 0 or like(o.Name, word)
+		had[o.Name] = true
+		if n > 0.4 then table.insert(best, { n, o }) end
 	end
 	table.sort(best, function(a, b) return a[1] > b[1] end)
 	local names = {}
@@ -104,17 +103,16 @@ end
 local function parts(o, path)
 	if not o:IsA("PVInstance") then o = o:FindFirstAncestorWhichIsA("BasePart") or o end -- a decal, a light, a SurfaceGui: the part that wears it
 	if o ~= workspace and not o:IsDescendantOf(workspace) then no("%s is not in the world: nothing outside Workspace is drawn.", path) end
-	local shown, all = {}, {}
-	local function take(p)
+	local shown, all, inside = {}, {}, o:GetDescendants()
+	table.insert(inside, o)
+	for _, p in inside do
 		if p:IsA("BasePart") and not p:IsA("Terrain") then
 			table.insert(all, p)
 			if p.Transparency < 1 then table.insert(shown, p) end
 		end
 	end
-	take(o)
-	for _, p in o:GetDescendants() do take(p) end
 	if #all == 0 then no("%s has no size: it is a %s without a part in it.", path, o.ClassName) end
-	if #shown == 0 then table.insert(out.say, path .. " is invisible (Transparency 1)") end
+	if #shown == 0 then say("%s is invisible (Transparency 1)", path) end
 	return o, #shown > 0 and shown or all
 end
 -- The box around parts, along the axes of `frame`: its middle and its eight corners.
@@ -145,15 +143,14 @@ local function seen(it, eye)
 		local hit = workspace:Raycast(eye.Position, way, it.only)
 		if hit then
 			meets += 1
-			local others = RaycastParams.new()
+			local others, open = RaycastParams.new(), false
 			others.IgnoreWater = true
-			local first = workspace:Raycast(eye.Position, way, others)
-			for _ = 1, 5 do -- through glass and invisible walls
-				if not first or first.Distance >= hit.Distance - 0.01 or first.Instance.Transparency < 0.5 then break end
+			for _ = 1, 6 do -- through glass and invisible walls
+				local first = workspace:Raycast(eye.Position, way, others)
+				open = not first or first.Distance >= hit.Distance - 0.01
+				if open or first.Instance.Transparency < 0.5 then break end
 				others:AddToFilter(first.Instance)
-				first = workspace:Raycast(eye.Position, way, others)
 			end
-			local open = not first or first.Distance >= hit.Distance - 0.01
 			if open and math.abs(x) <= FLAT and math.abs(y) <= TALL then free += 1 end
 		end
 	end end
@@ -213,7 +210,7 @@ local function aim(list)
 		if best.least > 0.5 then break end
 	end
 	for i, share in best.shares do
-		table.insert(out.say, things[i].path .. (share < 0 and " is in the middle (CanQuery is off, so how much of it is free is not known)" or string.format(" %d %% in view", math.round(share * 100))))
+		say(share < 0 and "%s is in the middle (CanQuery is off, so how much of it is free is not known)" or "%s %d %% in view", things[i].path, math.round(share * 100))
 	end
 	return best.eye, middle
 end
@@ -253,7 +250,7 @@ local ok, wrong = pcall(function()
 	elseif first then
 		hold(aim(OF))
 	elseif not me and blind() then
-		table.insert(out.say, "its own camera shows nothing, so this is the whole place")
+		say("its own camera shows nothing, so this is the whole place")
 		hold(aim({ "Workspace" }))
 	end
 end)
