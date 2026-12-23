@@ -26,7 +26,7 @@ Jobs come from standard input, a file, or the call: kit do Town.rbxl '--@ tree'.
 --@ server until <Luau>  waits until this is true (an error is a not yet), then runs the code under it; FAIL after max. client too
 --@ key W 2s  holds a key. --@ type hello world  writes into the focused box. --@ wait 3s
 --@ click "Buy"  the button with these words, or a path (PlayerGui.Shop.Buy); scrolls to it, waits for the game's answer. --@ hover: the same
---@ shot [name] [of=Workspace.A,Workspace.B] [to=file.png]  a picture of what the player sees, or of the place if no game runs. of= aims at these things (Character: the player) without menus, or cuts a piece out of the screen (of=PlayerGui.Shop)
+--@ shot [name] [of=Workspace.A,Workspace.B] [to=file.png]  a picture of what the player sees, or of the place if no game runs. of= aims at these things (Character: the player) without menus, or cuts a piece out of the screen (of=PlayerGui.Shop). With to= it is full size, 1920x1080
 --@ noerrors  fails if the game logs an error (they are listed anyway)
 --@ save [out.rbxl]  keeps what the edit parts changed, in the place file or another one
 --@ keep  the game stays up to 2 minutes for a call that must look first: kit do j812 '--@ click "Next"'. Later, kit plays j812 again first

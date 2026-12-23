@@ -36,6 +36,8 @@ const PASSED: u64 = 120_000;
 /// for its Studio: a new one is not there sooner. So long (s) that Studio goes on while others wait for a window.
 const SOON: u64 = 30_000;
 const IN_A_ROW: u64 = 60;
+/// Is memory short, a free Studio waits so long before it goes. Mostly some comes back, and a new Studio takes more of it, and longer.
+const SHORT: Duration = Duration::from_secs(10);
 /// The reason in the answer of `kit stop`.
 pub const STOPPED: &str = "stopped";
 const NEW_KIT: &str = "a new kit takes over";
@@ -119,13 +121,17 @@ impl State {
         self.one_player(w)
             && self.open().iter().filter(before).count() < self.seats.values().filter(its).count()
     }
-    /// The next job for a Studio with a window that has played one. `long`: it has gone on for a while, and gives way to others.
-    fn same_again(&self, id: usize, long: bool) -> Option<Wait> {
-        let place = &self.seats.get(&id).filter(|s| s.again && !s.place.is_empty())?.place;
-        let open = self.open();
-        let fits = |w: &&Wait| w.place == *place && self.one_player(w);
-        let others = || open.iter().any(|w| self.has_window(w) && !fits(&w));
-        open.iter().find(fits).filter(|_| !(long && others())).cloned()
+    /// The next job for a Studio with a window that has played one. `long`: it has gone on for a while, and gives way to others. An error: none,
+    /// or (`true`) one for which there is no memory just now.
+    fn same_again(&mut self, id: usize, long: bool, memory: (f64, f64)) -> Result<Wait, bool> {
+        let me = self.seats.get(&id).filter(|s| s.again && !s.place.is_empty()).ok_or(false)?;
+        let (same, others): (Vec<_>, Vec<_>) = (self.open().into_iter())
+            .filter(|w| self.has_window(w))
+            .partition(|w| self.one_player(w) && w.place == me.place);
+        if same.is_empty() || long && !others.is_empty() {
+            return Err(false);
+        }
+        self.pick(Some(id), memory).ok_or(true)
     }
     fn needs(&self, w: &Wait) -> f64 {
         let Some((_, Some((place, world, players, picture)))) = self.jobs.get(&w.n) else {
@@ -161,8 +167,9 @@ impl State {
             with(0.0).is_err() && with(idle).is_ok()
         })
     }
-    /// The job for this Studio, or for a new one: that is for those who find no empty one, and for a window. A job that finds no room is
-    /// passed by those that do; but one that would fit beside nobody and has waited long enough is passed no more.
+    /// The job for this Studio, or for a new one: that is for those who find no empty one, and for a window. One with a window takes only
+    /// those that want its place, too. A job that finds no room is passed by those that do; but one that would fit beside nobody and has
+    /// waited long enough is passed no more.
     fn pick(&mut self, id: Option<usize>, (free, promise): (f64, f64)) -> Option<Wait> {
         let empty = self.seats.values().filter(|s| s.job.is_none() && s.held.is_none()).count();
         let more = self.open().iter().filter(|w| !self.has_window(w)).count() > empty;
@@ -175,10 +182,13 @@ impl State {
             let first = || self.open().iter().filter(before).count() < there;
             !here && there > 0 && now_ms().saturating_sub(w.sent) < 1000 && first()
         };
-        let ours = |w: &&Wait| {
-            let window = self.has_window(w);
-            !self.taken(w)
-                && (window && !self.soon(w) || !window && (id.is_some() || more) && !ready(w))
+        let me = id.and_then(|id| self.seats.get(&id));
+        let at_window = me.filter(|s| s.again);
+        let ours = |w: &&Wait| match (at_window, self.has_window(w)) {
+            _ if self.taken(w) => false,
+            (Some(me), _) => self.one_player(w) && w.place == me.place,
+            (None, true) => !self.soon(w),
+            (None, false) => (id.is_some() || more) && !ready(w),
         };
         let mut open: Vec<Wait> = self.waiting().filter(ours).cloned().collect();
         if open.is_empty() {
@@ -189,11 +199,12 @@ impl State {
             place: s.place.clone(),
             chat: s.job.as_ref().map(|j| j.chat.clone()),
         };
-        let me = id.and_then(|id| self.seats.get(&id));
         let (desk_of_me, holds) = me.map_or((Desk::default(), 0.0), |s| (desk(s), s.gb));
         let others = || self.seats.iter().filter(|(k, _)| Some(**k) != id).map(|(_, s)| s);
         let desks: Vec<Desk> = others().map(desk).collect();
         let at_work = self.at_work(id);
+        // Beside a new one the idle ones take a job each, and at once: the memory for that is spoken for
+        let idle: Vec<f64> = others().filter(|s| id.is_none() && s.idle()).map(|s| s.gb).collect();
         let theirs: f64 = at_work.iter().map(|(holds, _)| holds).sum();
         let all_ours: f64 = self.seats.values().map(|s| s.gb).sum(); // for a window the empty ones go, too: `in_the_way`
         let served = |chat: &str| self.served.get(chat).copied().unwrap_or(0);
@@ -203,9 +214,11 @@ impl State {
         {
             let w = open.remove(i);
             let needs = self.needs(&w);
-            let not_here = id.is_some() && self.has_window(&w);
+            let not_here = id.is_some() && at_window.is_none() && self.has_window(&w);
             let holds = if not_here { 0.0 } else { holds };
-            match line::room(free, promise, floor, &at_work, holds, needs) {
+            let idle = idle.iter().filter(|_| !self.has_window(&w)).map(|gb| (*gb, needs));
+            let beside: Vec<_> = at_work.iter().copied().chain(idle).collect();
+            match line::room(free, promise, floor, &beside, holds, needs) {
                 Err(why) if desk_of_me.held.is_none() => {
                     let gone = if self.has_window(&w) { all_ours } else { theirs };
                     let (free, promise) = (free + gone, promise + gone);
@@ -507,7 +520,7 @@ impl Hub {
             }
         };
         self.state().trouble = None;
-        seat.set(|s| s.studio = Some(studio.program.clone()));
+        seat.set(|s| (s.studio, s.since) = (Some(studio.program.clone()), now_ms()));
         let _ = match its {
             Some(job) => seat.at_the_window(&mut studio, job),
             None => seat.work(&mut studio),
@@ -723,8 +736,9 @@ impl Chair<'_> {
             let need = !st.open().is_empty();
             // An empty Studio is a guess at the next call. The PC gets short of memory: all of them go but one, then the last.
             let spare = held.is_none() && st.seats.values().filter(|s| s.idle()).count() > 1;
-            let floor = if spare { st.floor() } else { line::FLOOR_OF_ONE.min(st.floor()) };
-            let goes = st.closed.is_some() || win::memory().0 < floor || free.elapsed() > EMPTY;
+            let (memory, least) = (win::memory().0, line::FLOOR_OF_ONE.min(st.floor()));
+            let short = spare && memory < st.floor() && free.elapsed() > SHORT;
+            let goes = st.closed.is_some() || memory < least || short || free.elapsed() > EMPTY;
             if held.is_none()
                 && last.is_none()
                 && st.ahead(Some(self.id), win::memory()).is_some()
@@ -767,10 +781,17 @@ impl Chair<'_> {
         let began = Instant::now();
         loop {
             self.one(studio, &job)?;
-            let long = began.elapsed().as_secs() > IN_A_ROW;
-            let room = win::memory().0 >= line::FLOOR_OF_ONE;
-            let next = self.take(|st| st.same_again(self.id, long).filter(|_| room));
-            let Some(next) = next else { return Ok(()) };
+            self.is("ready");
+            let (long, played) = (began.elapsed().as_secs() > IN_A_ROW, Instant::now());
+            let next = loop {
+                let mut short = false;
+                let pick = |st: &mut State| st.same_again(self.id, long, win::memory());
+                match self.take(|st| pick(st).inspect_err(|e| short = *e).ok()) {
+                    Some(next) => break next,
+                    None if short && played.elapsed() < SHORT => sleep(Duration::from_millis(50)),
+                    None => return Ok(()),
+                }
+            };
             self.is("opens");
             let (quiet, parts) = self.for_window(&next)?;
             window::again(studio, &quiet, &parts)?;
@@ -784,7 +805,8 @@ impl Chair<'_> {
         let (before, own) = self.hub.parts(&c);
         let (quiet, _) = self.hub.quiet(&job.path(&c.copy))?;
         let parts = [before, own].concat();
-        let again = window::game(&parts).0 == 1 && !parts.iter().any(|p| p.kind == Kind::Edit);
+        let changes = |p: &Part| matches!(p.kind, Kind::Edit | Kind::Studio { .. });
+        let again = window::game(&parts).0 == 1 && !parts.iter().any(changes);
         self.set(|s| s.again = again);
         Ok((quiet, parts))
     }
@@ -1103,6 +1125,20 @@ mod tests {
         assert_eq!(st.pick(Some(1), memory).map(|w| w.n), Some(2), "it can take only one of them");
     }
 
+    /// Red when a second Studio starts in the memory that an idle one takes next: it would find no room for a job, and go again.
+    #[test]
+    fn a_new_studio_leaves_the_idle_one_its_memory() {
+        let mut st = waiting(&["edit", "edit"]);
+        st.seats.insert(1, Seat { state: "empty", gb: 0.4, ..Seat::default() });
+        assert!(st.pick(Some(1), (3.5, 40.0)).is_some());
+        let new = [7.1, 7.3].map(|free| st.pick(None, (free, 40.0)).is_some());
+        assert_eq!(
+            new,
+            [false, true],
+            "0.4 more for the idle one, 0.8 for the new one, 6 stay free"
+        );
+    }
+
     #[test]
     fn a_job_too_big_is_passed_but_not_for_ever() {
         let mut st = waiting(&["edit", "window", "edit"]);
@@ -1127,7 +1163,7 @@ mod tests {
         st.jobs.values_mut().for_each(|j| j.0.place = "Town 5".into());
         st.jobs.get_mut(&4).unwrap().0.place = "Other 7".into();
         let new = |st: &mut State| st.pick(None, (20.0, 40.0)).map(|w| w.n);
-        let next = |st: &State, long| st.same_again(1, long).map(|w| w.n);
+        let next = |st: &mut State, long| st.same_again(1, long, (20.0, 40.0)).ok().map(|w| w.n);
         let (job, since) = (st.pick(None, (20.0, 40.0)), now_ms());
         assert_eq!(job.as_ref().map(|w| w.n), Some(1));
         st.seats.insert(1, Seat { state: "plays", job, since, again: true, ..Seat::default() });
@@ -1135,12 +1171,21 @@ mod tests {
         assert_eq!(new(&mut st), Some(3));
         st.jobs.remove(&3);
         assert_eq!(new(&mut st), Some(4));
-        assert_eq!(next(&st, false), None, "it still plays, or left something behind");
+        assert_eq!(next(&mut st, false), None, "it still plays, or left something behind");
         st.seats.get_mut(&1).unwrap().place = "Town 5".into();
-        assert_eq!(next(&st, false), Some(2));
-        assert_eq!(next(&st, true), None, "job 4 has waited while it went on and on");
+        assert_eq!(next(&mut st, false), Some(2));
+        assert_eq!(next(&mut st, true), None, "job 4 has waited while it went on and on");
         st.jobs.remove(&4);
-        assert_eq!(next(&st, true), Some(2));
+        assert_eq!(next(&mut st, true), Some(2));
+        st.jobs.get_mut(&5).unwrap().0.chat = "another".into();
+        st.served.insert(String::new(), 1);
+        assert_eq!(next(&mut st, false), Some(5), "each chat in its turn");
+        let gb = |st: &mut State, free| st.same_again(1, false, (free, 40.0)) != Err(true);
+        st.seats.get_mut(&1).unwrap().gb = 4.0;
+        assert!(gb(&mut st, 3.1) && !gb(&mut st, 2.9), "alone it leaves 3 GB free");
+        st.seats.insert(2, Seat { state: "starts", ..Seat::default() });
+        assert!(gb(&mut st, 6.1) && !gb(&mut st, 5.9), "beside another one 6");
+        st.seats.remove(&2);
         assert_eq!(new(&mut st), Some(5), "one more waits: a second Studio");
         st.jobs.remove(&5);
         assert_eq!(new(&mut st), None);
@@ -1148,10 +1193,14 @@ mod tests {
         assert_eq!(new(&mut st), Some(2), "job 1 takes long");
         st.seats.get_mut(&1).unwrap().since = now_ms();
         st.seats.get_mut(&1).unwrap().again = false; // job 1 changes the place, or has two players
-        assert_eq!((next(&st, false), new(&mut st)), (None, Some(2)));
+        assert_eq!((next(&mut st, false), new(&mut st)), (None, Some(2)));
         st.seats.get_mut(&1).unwrap().again = true;
         st.jobs.get_mut(&2).unwrap().1.as_mut().unwrap().2 = 2;
-        assert_eq!((next(&st, false), new(&mut st)), (None, Some(2)), "two players need their own");
+        assert_eq!(
+            (next(&mut st, false), new(&mut st)),
+            (None, Some(2)),
+            "two players need their own"
+        );
     }
 
     #[test]

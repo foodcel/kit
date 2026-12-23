@@ -17,18 +17,21 @@ type Ask<'a> = &'a dyn Fn(&str, Value, bool) -> Result<Value, String>;
 /// find the camera held and the menus off.
 const BACK: &str = "if _G.kit_back then _G.kit_back() end";
 
-/// A model pays for pixels, not for bytes, and at this width text of 12 points can still be read (F108). A piece cut out keeps its size.
-const WIDE: f64 = 1280.0;
+/// A model pays for pixels, not for bytes, and at this width text of 12 points can still be read (F108). A piece cut out keeps its size, and
+/// so does a picture with a file name of its own: that one is for others, a thumbnail say. Studio's are 1920 x 1080 (F230).
+pub const WIDE: f64 = 1280.0;
 
 /// Under this mean brightness there is nothing to see: not drawn yet, or the game fades in (F109, F231).
 const DARK: u32 = 4;
 
-/// One picture into the file `to`; gives the line for the answer. `raw`: a file of the job's own, where Studio's picture lies until it is cut.
+/// One picture into the file `to`, not wider than `most`; gives the line for the answer. `raw`: a file of the job's own, where Studio's
+/// picture lies until it is cut.
 pub fn take(
     studio: &Studio,
     game: bool,
     of: &[String],
     raw: &Path,
+    most: f64,
     to: &Path,
 ) -> Result<String, String> {
     let back = Cell::new(None);
@@ -39,14 +42,21 @@ pub fn take(
         back.set(Some(studio.send(tool, args)?));
         Ok(Value::Null)
     };
-    let said = shoot(&ask, game, of, raw, to);
+    let said = shoot(&ask, game, of, raw, most, to);
     if let Some(mut trip) = back.take() {
         let _ = trip.wait(Duration::from_secs(10)); // a Studio that is silent here is found at the next step
     }
     said
 }
 
-fn shoot(ask: Ask, game: bool, of: &[String], raw: &Path, to: &Path) -> Result<String, String> {
+fn shoot(
+    ask: Ask,
+    game: bool,
+    of: &[String],
+    raw: &Path,
+    most: f64,
+    to: &Path,
+) -> Result<String, String> {
     let (mut began, mut long) = (None, 0);
     loop {
         let (plan, sent, still) = look(ask, game, of)?;
@@ -55,13 +65,13 @@ fn shoot(ask: Ask, game: bool, of: &[String], raw: &Path, to: &Path) -> Result<S
         // for 1 s once there is something to see, 3 while there is nothing. The same when a menu moved while Studio took it.
         let (first, since) = *began.get_or_insert_with(|| (plan["first"] == true, Instant::now()));
         std::fs::write(raw, &sent).map_err(|e| format!("{}: {e}", raw.display()))?;
-        let made = win::picture(raw, serde_json::from_value(plan["piece"].clone()).ok(), WIDE, to);
+        let made = win::picture(raw, serde_json::from_value(plan["piece"].clone()).ok(), most, to);
         let _ = std::fs::remove_file(raw);
         let (wide, high, bright) = made?;
         let dark = bright < DARK;
         let drawn = !first || !dark && sent.len().abs_diff(long) < long / 50;
-        let most = Duration::from_secs(if first && dark { 3 } else { 1 });
-        if still && drawn || since.elapsed() > most {
+        let patience = Duration::from_secs(if first && dark { 3 } else { 1 });
+        if still && drawn || since.elapsed() > patience {
             let mut said = format!("{wide} x {high}{}", plan["say"].as_str().unwrap_or_default());
             if dark {
                 said += &format!("; nearly black (brightness {bright} of 255)");
@@ -183,14 +193,14 @@ mod tests {
         let count = Cell::new((0, 0));
         // The first one is taken twice; the piece moves during the second, so there is a third.
         let first = studio(&count, true, 2, |_| Ok(SENT.into()));
-        assert_eq!(shoot(&first, true, &[], &sent, &png).as_deref(), Ok("4 x 2; so"));
+        assert_eq!(shoot(&first, true, &[], &sent, WIDE, &png).as_deref(), Ok("4 x 2; so"));
         assert_eq!((count.get().1, std::fs::read(&mine).unwrap()), (3, b"mine".to_vec()));
         assert!(std::fs::read(&png).unwrap().starts_with(b"\x89PNG"));
 
         // Later ones: one that stands still goes out at once, however long its file is.
         count.set((0, 0));
         let later = studio(&count, false, 1, |n| Ok(SENT.to_string() + &"AAAA".repeat(9 * n)));
-        assert_eq!(shoot(&later, true, &[], &sent, &png).as_deref(), Ok("4 x 2; so"));
+        assert_eq!(shoot(&later, true, &[], &sent, 2.0, &png).as_deref(), Ok("4 x 2; so"));
         assert_eq!(count.get().1, 2);
 
         std::fs::write(&sent, bytes(SENT).unwrap()).unwrap();
@@ -206,7 +216,7 @@ mod tests {
     fn a_picture_that_failed_is_the_answer() {
         let count = Cell::new((0, 0));
         let gone = studio(&count, false, 9, |_| Err("Studio is gone".into()));
-        let said = shoot(&gone, true, &[], Path::new("no"), Path::new("no"));
+        let said = shoot(&gone, true, &[], Path::new("no"), WIDE, Path::new("no"));
         assert_eq!((said, count.get()), (Err("Studio is gone".into()), (1, 1)));
     }
 }

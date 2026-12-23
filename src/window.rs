@@ -5,10 +5,11 @@
 use crate::folder::Home;
 use crate::input;
 use crate::job::{Kind, Part};
-use crate::link::SILENT;
+use crate::link::{self, SILENT};
 use crate::log::{Line, Log};
 use crate::studio::{self, Heard, MOST_GB, Studio};
 use crate::win;
+use serde_json::json;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -67,10 +68,10 @@ fn silent(studio: &mut Studio) -> Result<(), String> {
 }
 
 /// Gone with this Studio. Studio draws a phone in its real inches on this PC's screen and rounds, 844 x 390 became 843 x 388.
-/// Only at the density of the screen itself a point stays a point, in the game and in the picture (F263). Nothing names that density: on this
-/// PC it is 110, on another one it is looked for once.
+/// Only at the density of the screen itself a point stays a point, in the game and in the picture (F263). Nothing names that density, so it is
+/// looked for once: 110 first, as on the PC where this was made.
 fn phone(studio: &Studio, w: u32, h: u32) -> Result<(), String> {
-    static DENSITY: AtomicU32 = AtomicU32::new(110);
+    static DENSITY: AtomicU32 = AtomicU32::new(0);
     // Without a device the game sees no touch. The window follows each order a moment later, on a full PC a second later (F322)
     const SET: &str = r#"
 local s, pick = game:GetService("StudioDeviceSimulatorService"), nil
@@ -81,26 +82,35 @@ local function becomes(w, h, patience)
 end
 for _, d in s:GetDeviceListAsync() do pick = pick or string.find(string.lower(d), "iphone") and d end
 s:SetDeviceAsync(pick or error("it knows no iPhone", 0))
-s:SetOrientationAsync(Enum.ScreenOrientation.LandscapeRight)
-s:SetResolutionAsync(499, 491) -- two primes: exact at the right density only
-s:SetPixelDensityAsync(DENSITY)
-if not becomes(499, 491, 5) then
-    for density = 72, 400 do DENSITY = density s:SetPixelDensityAsync(density) if becomes(499, 491, 0.2) then break end end
+if DENSITY == 0 then
+    s:SetOrientationAsync(Enum.ScreenOrientation.LandscapeRight)
+    s:SetResolutionAsync(499, 491) -- two primes: exact at the right density only
+    for i = 71, 400 do
+        DENSITY = if i == 71 then 110 else i
+        s:SetPixelDensityAsync(DENSITY)
+        if becomes(499, 491, if i == 71 then 5 else 0.2) then break end
+    end
 end
+s:SetPixelDensityAsync(DENSITY)
 s:SetOrientationAsync(if W < H then Enum.ScreenOrientation.Portrait else Enum.ScreenOrientation.LandscapeRight)
 s:SetResolutionAsync(math.max(W, H), math.min(W, H)) -- as it lies on its side, also when it stands upright
 return if becomes(W, H, 10) then `42 {DENSITY}` else `the screen is {workspace.CurrentCamera.ViewportSize}`"#;
-    let code = format!("local W, H, DENSITY = {w}, {h}, {}{SET}", DENSITY.load(Ordering::Relaxed));
     // How it is held Studio writes down at once, for all Studios of this user, and reads only at its start (F314)
     let (key, held) = (r"Software\Roblox\RobloxStudio", "rbxEmulationDeviceOrientationMode");
-    let said = win::keeps(key, held, || studio.luau("Edit", &code, Duration::from_secs(60)));
-    let density = said.and_then(|said| {
-        let right = said.trim().strip_prefix("42 ").and_then(|density| density.parse().ok());
-        right.ok_or(said)
+    let done = win::keeps(key, held, || {
+        let known = DENSITY.load(Ordering::Relaxed);
+        let code = format!("local W, H, DENSITY = {w}, {h}, {known}{SET}");
+        let args = json!({"datamodel_type": "Edit", "code": code, "timeout": 900});
+        // On another screen the search takes a minute and burns nothing, and `Studio::luau` calls that hung
+        let limit = Duration::from_secs(if known == 0 { 120 } else { 30 });
+        let said = link::text(&studio.send("execute_luau", args)?.wait(limit)?);
+        let density = said.trim().strip_prefix("42 ").and_then(|density| density.parse().ok());
+        DENSITY.store(density.ok_or(said)?, Ordering::Relaxed);
+        Ok(())
     });
-    let no = |e| format!("Studio's device simulator does not give a screen of {w}x{h}: {e}");
-    DENSITY.store(density.map_err(no)?, Ordering::Relaxed);
-    Ok(())
+    done.map_err(|e: String| {
+        format!("Studio's device simulator does not give a screen of {w}x{h}: {e}")
+    })
 }
 
 /// What the player's own script does for a part. With more players he takes the picture, too.
@@ -169,7 +179,7 @@ impl Players {
 
     /// The picture that a player has just taken, as a file of ours; gives the line for the answer. `raw`: where it is safe until then, as any
     /// game that starts on this PC empties Studio's folder for them (F313). A lost one is Studio's fault: the hub plays the job again.
-    pub fn picture(&self, player: u8, raw: &Path, to: &Path) -> Result<String, String> {
+    pub fn picture(&self, player: u8, raw: &Path, wide: f64, to: &Path) -> Result<String, String> {
         let pid = self.pids.get(&format!("Player{player}")).ok_or("nobody has this name")?;
         let whole = |f: &PathBuf| fs::read(f).is_ok_and(|b| b.ends_with(b"IEND\xAE\x42\x60\x82"));
         for _ in 0..1000 {
@@ -178,7 +188,7 @@ impl Players {
             if file.is_some_and(|f| {
                 fs::rename(&f, raw).or_else(|_| fs::copy(&f, raw).map(drop)).is_ok()
             }) {
-                let made = win::picture(raw, None, 1280.0, to); // as wide as those of shot.rs (F108)
+                let made = win::picture(raw, None, wide, to);
                 let _ = fs::remove_file(raw);
                 return made.map(|(wide, high, _)| format!("{wide} x {high}"));
             }

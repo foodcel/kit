@@ -198,6 +198,9 @@ if SIDE == "Edit" then
 		end
 		was.before = #was.all()
 		shared.KIT = was
+		-- The editor turns its camera to `Focus` one frame after a part has set it, and keeps only the position: so `Focus` goes along (F323)
+		local camera = workspace.CurrentCamera
+		camera:GetPropertyChangedSignal("CFrame"):Connect(function() camera.Focus = camera.CFrame * CFrame.new(0, 0, -10) end)
 	end
 	local function refused(why) return HttpService:JSONEncode({ fail = why }) end
 	-- With the server alone `IsClient` says yes, `loadstring` works and a script with RunContext Server stays still. What can be put right is
