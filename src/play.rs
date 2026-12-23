@@ -511,9 +511,10 @@ impl<'a> Play<'a> {
         };
         let said = file.parent().map_or(Ok(()), fs::create_dir_all);
         said.map_err(|e| format!("{}: {e}", file.display()))?;
+        let raw = self.job.path("picture.raw");
         let said = match &self.players {
-            Some(players) => players.picture(self.part(n).player, &file),
-            None => crate::shot::take(self.studio, game, of, &self.job.path("picture.raw"), &file),
+            Some(players) => players.picture(self.part(n).player, &raw, &file),
+            None => crate::shot::take(self.studio, game, of, &raw, &file),
         };
         said.map(|said| (said, vec![file]))
     }

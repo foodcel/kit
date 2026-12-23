@@ -5,6 +5,7 @@
 use crate::folder::Home;
 use crate::input;
 use crate::job::{Kind, Part, starts};
+use crate::link::SILENT;
 use crate::log::{Line, Log};
 use crate::studio::{self, Heard, MOST_GB, Studio};
 use crate::win;
@@ -152,19 +153,23 @@ impl Players {
         Ok(Players { pids: pids?, since, part: since })
     }
 
-    /// The picture that a player has just taken, as a file of ours; gives the line for the answer.
-    pub fn picture(&self, player: u8, to: &Path) -> Result<String, String> {
+    /// The picture that a player has just taken, as a file of ours; gives the line for the answer. `raw`: where it is safe until then, as any
+    /// game that starts on this PC empties Studio's folder for them (F311). A lost one is Studio's fault: the hub plays the job again.
+    pub fn picture(&self, player: u8, raw: &Path, to: &Path) -> Result<String, String> {
         let pid = self.pids.get(&format!("Player{player}")).ok_or("nobody has this name")?;
         let whole = |f: &PathBuf| fs::read(f).is_ok_and(|b| b.ends_with(b"IEND\xAE\x42\x60\x82"));
-        for _ in 0..200 {
-            if let Some(file) = pictures(*pid, self.part).into_iter().find(whole) {
-                let made = win::picture(&file, None, 1280.0, to); // as wide as those of shot.rs (F108)
-                let _ = fs::remove_file(file);
+        for _ in 0..1000 {
+            let file = pictures(*pid, self.part).into_iter().find(whole);
+            if file.is_some_and(|f| fs::rename(f, raw).is_ok()) {
+                let made = win::picture(raw, None, 1280.0, to); // as wide as those of shot.rs (F108)
+                let _ = fs::remove_file(raw);
                 return made.map(|(wide, high, _)| format!("{wide} x {high}"));
             }
-            std::thread::sleep(Duration::from_millis(50));
+            std::thread::sleep(Duration::from_millis(10));
         }
-        Err(format!("the picture of player {player} did not come onto the disk within 10 s"))
+        Err(format!(
+            "{SILENT}: the picture of player {player} did not come onto the disk within 10 s"
+        ))
     }
 }
 
