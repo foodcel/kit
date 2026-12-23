@@ -211,12 +211,14 @@ dependencies = [
 name = "kit"
 version = "1.0.0"
 dependencies = [
+ "lz4_flex",
  "rbx_binary",
  "rbx_dom_weak",
  "rbx_reflection_database",
  "rbx_xml",
  "serde_json",
  "windows-sys 0.61.2",
+ "zstd",
 ]
 
 [[package]]
