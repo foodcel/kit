@@ -6,11 +6,13 @@ description = "Jobs in Roblox Studio for many agents at once: one command, one a
 
 # The whole list. No new line here without the lead.
 [dependencies]
+lz4_flex = "0.13"
 rbx_binary = "3"
 rbx_dom_weak = "4"
 rbx_reflection_database = "3"
 rbx_xml = "3"
 serde_json = { version = "1", features = ["preserve_order"] }
+zstd = "0.13"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
