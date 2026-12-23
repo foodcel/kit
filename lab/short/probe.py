@@ -5,7 +5,7 @@ import raw, flags
 from link import Job, Link, K, free, w
 from turn import turn
 SCRATCH = 'C:/tmp/kit-new/short/'
-PLACES = {'small': raw.HERE + 'saved.rbxl', 'big': SCRATCH + 'plain.rbxl'}      # big = our own plain place of 19 MB (plain.luau). Never the owner's map: Studio would upload texture packs of it
+PLACES = {'small': raw.HERE + 'saved.rbxl', 'big': SCRATCH + 'real-harmless.rbxl', 'plain': SCRATCH + 'plain.rbxl'}      # big = the owner's map after lab/fit/nopbr.py: Studio uploads texture packs of the original. Never in git
 now = time.perf_counter
 
 class Call:
