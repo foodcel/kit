@@ -18,11 +18,11 @@ def now():
     try: said = json.load(open(home + '/now.json', encoding='utf8'))
     except (OSError, ValueError): said = {'at': 0}
     return said if said['at'] / 1000 > began else {'studios': [], 'pid': 0, 'trouble': 'no hub'}
+def ask(*words): return subprocess.run([mine, *words], cwd=work, env={**os.environ, 'KIT_HOME': home}, stdin=subprocess.DEVNULL, capture_output=True, creationflags=0x08004000).stdout.decode('utf8', 'replace').strip()
 def kit(file):
-    "(seconds, answer) of one call; WAIT means: the same call once more"
-    t = time.time(); out = 'WAIT'
-    while re.match(r'(j\d+ )?WAIT', out):
-        out = subprocess.run([mine, 'do', 'place.rbxl', open(file, encoding='utf8').read()], cwd=work, env={**os.environ, 'KIT_HOME': home}, stdin=subprocess.DEVNULL, capture_output=True, creationflags=0x08004000).stdout.decode('utf8', 'replace').strip()
+    "(seconds, answer) of one call; what still plays after 50 s is asked for again"
+    t = time.time(); out = more = ask('do', 'place.rbxl', open(file, encoding='utf8').read())
+    while jobs := sorted(set(re.findall(r'\b(j\d+) WAIT\b', more))): more = ask('wait', *jobs); out += '\n' + more
     return time.time() - t, out
 def ready():
     end = time.time() + 40; time.sleep(1.2)  # now.json is written once a second
