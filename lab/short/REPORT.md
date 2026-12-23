@@ -57,5 +57,5 @@ server alone (`players=0`) has no game to come up and none to close.
   owner's 19 MB map itself 2 to 3 times before the ban: 1,128 lines "Failed to upload TexturePack" in the log. The lead knows.
 
 ## How to run it
-- `lab/short/real.py play::real small a.luau b.luau`: job texts through kit's own code. `bench.py a small 10`: old against new.
+- `lab/short/real.py small a.luau b.luau`: job texts through kit's own code. `bench.py a small 10`: old against new.
 - `night.py 8 00:20 alone`: everything, the most important kinds first; it ends by itself at the hour named, and writes `C:/tmp/kit-new/short/night.out`.
