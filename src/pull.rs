@@ -73,10 +73,10 @@ pub fn pull(home: &Home, project: &Path, place: &Path, job: &Path) -> Result<Pul
     let program = &find_rojo(project)?;
     let Used { root, paths, .. } = &Used::by(project)?;
     let inside = project.strip_prefix(root).expect("the root is above");
-    copy(paths, root, &clean, bytes)?;
+    copy(paths, root, &clean, fs::copy)?;
 
     let way_back = |place: &Path, copy_to: &Path| -> Result<Vec<String>, String> {
-        copy(paths, &clean, copy_to, bytes)?;
+        copy(paths, &clean, copy_to, fs::copy)?;
         let tidy = copy_to.with_extension("rbxl");
         let unsure = place::list("tidy", &[place, &base, &tidy])?;
         let done = rojo(program, "syncback", &copy_to.join(inside), "-yi", &tidy);
@@ -95,12 +95,12 @@ pub fn pull(home: &Home, project: &Path, place: &Path, job: &Path) -> Result<Pul
 
     let (writes, [json, mut left]) = sort(&clean, &a, &b, root, place)?;
     // Links are enough: Rojo only reads here.
-    copy(paths, &clean, &after, link)?;
+    copy(paths, &clean, &after, fs::hard_link)?;
     for w in &writes {
         let file = after.join(w.to.strip_prefix(root).expect("it was made of the root"));
         let _ = fs::remove_file(&file); // the link, before something else takes its name
         if let Some(new) = &w.new {
-            put(new, &file, link)?;
+            put(new, &file, fs::hard_link)?;
         }
     }
     let is_gone = |dir: &&PathBuf| a.join(dir).is_dir() && !b.join(dir).exists();
@@ -394,17 +394,10 @@ fn list(root: &Path) -> Result<BTreeSet<PathBuf>, String> {
     Ok(all)
 }
 
-type How = fn(&Path, &Path) -> io::Result<()>;
+/// `fs::copy`, or `fs::hard_link` where nobody writes into the copy.
+type How<T> = fn(PathBuf, PathBuf) -> io::Result<T>;
 
-fn bytes(from: &Path, to: &Path) -> io::Result<()> {
-    fs::copy(from, to).map(drop)
-}
-
-fn link(from: &Path, to: &Path) -> io::Result<()> {
-    fs::hard_link(from, to)
-}
-
-fn copy(paths: &BTreeSet<PathBuf>, from: &Path, to: &Path, how: How) -> Result<(), String> {
+fn copy<T>(paths: &BTreeSet<PathBuf>, from: &Path, to: &Path, how: How<T>) -> Result<(), String> {
     for path in paths {
         let (from, to) = (from.join(path), to.join(path));
         if from.is_dir() {
@@ -416,10 +409,10 @@ fn copy(paths: &BTreeSet<PathBuf>, from: &Path, to: &Path, how: How) -> Result<(
     Ok(())
 }
 
-fn put(from: &Path, to: &Path, how: How) -> Result<(), String> {
+fn put<T>(from: &Path, to: &Path, how: How<T>) -> Result<(), String> {
     let folder = to.parent().expect("a file is in a folder");
     fs::create_dir_all(folder).map_err(failed("make", folder))?;
-    how(from, to).map_err(failed("copy", from))
+    how(from.into(), to.into()).map(drop).map_err(failed("copy", from))
 }
 
 // ---- Rojo
