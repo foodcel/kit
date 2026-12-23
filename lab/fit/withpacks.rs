@@ -1,12 +1,15 @@
 //! Writes the texture packs Studio already made into a place that names none, so that Studio finds nothing left to make.
 //! Called by `withpacks.py`: cargo run --release --example withpacks -- <original> <out> <places saved by Studio, with packs> ...
-//! A surface without a known pack becomes an empty Configuration: Studio must not get a single one to work on.
+//! The owner allows ten new files at most. So ten surfaces stay, no more, and Studio can make ten at most even if we are wrong: some keep
+//! their maps and get their known pack, some are emptied as `quiet` in place.rs does it. All others become an empty Configuration.
 
 use rbx_dom_weak::types::{ContentType, Variant};
 use rbx_dom_weak::{Instance, WeakDom};
 use std::collections::HashMap;
 
 const PACK: &str = "TexturePackContent";
+const WITH_PACK: usize = 7;
+const EMPTIED: usize = 3;
 
 fn read(file: &str) -> WeakDom {
     let file = std::fs::File::open(file).expect(file);
@@ -56,15 +59,19 @@ fn main() {
         .filter(|i| i.class == "SurfaceAppearance" || i.class == "MaterialVariant")
         .map(|i| i.referent())
         .collect();
-    let mut without = 0;
+    let (mut with_pack, mut emptied) = (0, 0);
     for r in &all {
         let s = dom.get_by_ref_mut(*r).expect("just listed");
         match known.get(&maps(s)) {
-            Some(pack) if s.class == "SurfaceAppearance" => {
+            Some(pack) if s.class == "SurfaceAppearance" && with_pack < WITH_PACK => {
                 s.properties.insert(PACK.into(), pack.clone());
+                with_pack += 1;
+            }
+            Some(_) if s.class == "SurfaceAppearance" && emptied < EMPTIED => {
+                s.properties.retain(|name, _| !name.as_str().ends_with("Content"));
+                emptied += 1;
             }
             _ => {
-                without += 1;
                 s.class = "Configuration".into();
                 s.properties.clear();
             }
@@ -74,8 +81,8 @@ fn main() {
     let roots = dom.root().children().to_vec();
     rbx_binary::to_writer(std::io::BufWriter::new(out), &dom, &roots).expect("written");
     println!(
-        "{} surfaces: {} got a known pack, {without} had none and are cleaned",
+        "{} surfaces: {with_pack} keep their maps and got a known pack, {emptied} are emptied, {} are gone",
         all.len(),
-        all.len() - without
+        all.len() - with_pack - emptied
     );
 }
