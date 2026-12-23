@@ -270,7 +270,10 @@ impl Program {
 const GB: f64 = (1u64 << 30) as f64;
 
 #[cfg(not(windows))]
-pub struct Program(std::sync::Mutex<std::process::Child>, pub u32);
+pub struct Program {
+    child: std::sync::Mutex<std::process::Child>,
+    pub pid: u32,
+}
 #[cfg(not(windows))]
 impl Program {
     pub fn start(exe: &Path, args: &[&str], cwd: &Path, _gb: f64) -> io::Result<Program> {
@@ -279,16 +282,19 @@ impl Program {
             .current_dir(cwd)
             .spawn()?;
         let pid = child.id();
-        Ok(Program(child.into(), pid))
+        Ok(Program {
+            child: child.into(),
+            pid,
+        })
     }
     pub fn ends_with_us(&self) -> io::Result<()> {
         Ok(())
     }
     pub fn lives(&self) -> bool {
-        matches!(self.0.lock().unwrap().try_wait(), Ok(None))
+        matches!(self.child.lock().unwrap().try_wait(), Ok(None))
     }
     pub fn end(&self) {
-        let mut child = self.0.lock().unwrap();
+        let mut child = self.child.lock().unwrap();
         let _ = child.kill();
         let _ = child.wait();
     }

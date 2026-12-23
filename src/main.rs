@@ -8,6 +8,7 @@ mod job;
 mod link;
 mod log;
 mod save;
+mod studio;
 mod win;
 
 fn main() {
