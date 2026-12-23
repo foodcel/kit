@@ -253,15 +253,17 @@ impl Studio {
     /// Ends the game, if there is one.
     pub fn stop(&mut self) -> Result<(), String> {
         if self.plays() {
-            // Tried once only: whoever can not stop closes the place, and that ends the game, too
+            // A game that has only just begun can not be stopped yet (F90). One whose player was thrown out takes 60 s to end, also by
+            // closing the place (F301): a new Studio is there sooner
+            let said = self.again(secs(20), &["hasn't finished yet"], |s| {
+                let trip = s.send("start_stop_play", json!({"is_start": false}))?;
+                s.over(trip, Line::Stopped)
+            });
+            self.hangs |= said.as_ref().is_err_and(|e| e.contains("hasn't finished yet"));
             if let Some(p) = &mut self.place {
                 p.plays = false;
             }
-            // A game that has only just begun can not be stopped yet (F90), one whose player is gone never says that it can
-            self.again(secs(20), &["hasn't finished yet"], |s| {
-                let trip = s.send("start_stop_play", json!({"is_start": false}))?;
-                s.over(trip, Line::Stopped)
-            })?;
+            said?;
         }
         Ok(())
     }
@@ -310,13 +312,13 @@ impl Studio {
 
     /// Back to an empty Studio. Refused while a game still starts, so it is asked again. An error: this Studio is of no use any more.
     pub fn close(&mut self) -> Result<(), String> {
-        if self.hangs {
-            return Err("Studio hangs".into());
-        }
         if self.has_window() {
             return Err("a Studio with a window keeps its place for life: end it".into()); // F265
         }
-        let _ = self.stop(); // closing ends the game, too, but takes longer to say that it can not yet
+        // Closing ends the game, too, but takes longer to say that it can not yet: so whatever else the stop says, the place closes
+        if self.hangs || self.stop().is_err() && self.hangs {
+            return Err("Studio hangs".into());
+        }
         let Some(place) = self.place.take() else {
             return Ok(());
         };

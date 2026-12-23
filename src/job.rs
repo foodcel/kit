@@ -133,6 +133,7 @@ studio|tool mcp||--@ studio tool {\"name\": \"value\"}";
 const VALUED: &str = "max player players size of to";
 
 /// All jobs of a text. An error has a line for each mistake: where, what stands there, what is right.
+#[cfg(test)]
 pub fn read(text: &str) -> Result<Vec<Job>, String> {
     read_on(&[], text)
 }

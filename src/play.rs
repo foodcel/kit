@@ -101,6 +101,7 @@ impl Studio {
         let (asked, ended, saved, players) = (None, vec![], None, None);
         let mut play = Play { studio: self, job, text, ear, alone, asked, ended, saved, players };
         let end = play.run(parts);
+        play.studio.program.part.lock().unwrap_or_else(|e| e.into_inner()).clear();
         let _ = fs::write(job.path("prints.txt"), &play.ear.said);
         let (verdict, why) = match end {
             Ok(()) => (Verdict::Ok, String::new()),
@@ -172,6 +173,7 @@ impl Play<'_> {
                 _ => {
                     self.edit(parts, &mut trip)?;
                     let began = Instant::now();
+                    self.shows(parts, n);
                     let said = self.outside(n, part, false)?;
                     self.over(n, part, said, began)?;
                 }
@@ -455,6 +457,7 @@ impl Play<'_> {
                     )));
                 }
                 let Some(began) = began else {
+                    self.shows(parts, *n);
                     let now = Instant::now();
                     began = Some(now);
                     if let Some(players) = &mut self.players {
@@ -635,6 +638,18 @@ impl Play<'_> {
         self.note(n, part, some(prints), Some(error), files, ms)
     }
 
+    /// Its line as the agent wrote it.
+    fn what(&self, part: &Part) -> String {
+        let line = self.text.get(part.line.wrapping_sub(1)).map_or("", |l| l);
+        line.trim_start_matches(['-', '@', ' ']).trim().into()
+    }
+
+    /// For the owner's board: which part is running.
+    fn shows(&self, parts: &[Part], n: usize) {
+        let part = format!("{n} of {}: {}", parts.len(), self.what(&parts[n - 1]));
+        *self.studio.program.part.lock().unwrap_or_else(|e| e.into_inner()) = part;
+    }
+
     fn note(
         &mut self,
         n: usize,
@@ -644,12 +659,7 @@ impl Play<'_> {
         files: Vec<PathBuf>,
         ms: u64,
     ) -> Result<(), Stop> {
-        let what = self
-            .text
-            .get(part.line.wrapping_sub(1))
-            .map_or("", |l| l.trim_start_matches(['-', '@', ' ']))
-            .trim()
-            .to_string();
+        let what = self.what(part);
         self.ended.push(Ended { n, line: part.line, what, ms, value, error: error.clone(), files });
         match error {
             Some(e) if !part.go_on => Err(Stop::Over(Verdict::Fail, format!("part {n}, {e}"))),
@@ -931,10 +941,14 @@ mod real {
     #[ignore = "starts a real Studio"]
     fn jobs() {
         let home = Home::open().unwrap();
-        let place = PathBuf::from(std::env::var_os("KIT_PLACE").unwrap());
+        let mut place = PathBuf::from(std::env::var_os("KIT_PLACE").unwrap());
         let mut studio = Studio::start(&home).unwrap();
         let (mut held, mut opened) = (false, Ok(()));
         for (n, file) in (1..).zip(std::env::var("KIT_JOBS").unwrap().split(';')) {
+            if file.ends_with(".rbxl") {
+                place = file.into(); // for the jobs behind it
+                continue;
+            }
             let job = Folder { dir: home.dir.join("jobs").join(format!("try{n}")), n };
             let _ = fs::remove_dir_all(&job.dir);
             fs::create_dir_all(&job.dir).unwrap();
