@@ -123,6 +123,20 @@ The board is a Cloudroom plugin (`board/`). It never talks to the hub: it reads 
 - `jobs/812/call.json` for the title and chat of a job that runs or waits; `jobs/812/asks`: `{"what":"publish|draft|cloud", "place":123456, "say":"...", "file":"fingerprint"}`.
 - It writes `jobs/812/yes` or `jobs/812/no` (the owner's answer, counts once, for exactly that file) and `pause` (no new job starts, running ones end, empty Studios go).
 
+## Known and left
+
+Found by the reviews, judged, and left on purpose: rare, harmless or not worth their lines. Each may come back when it hurts.
+
+- A picture: a camera that a game has set to `Scriptable` may come back as `Custom`. The repair is in, not yet tried in a real Studio.
+- Something the game prints can look like a line of Studio's log, and a job's code can destroy or imitate our scripts. The job harms only its own answer.
+- `RenderSettings.QualityLevel` belongs to the whole Studio: a job that sets it changes the pictures of the next one there.
+- Every start of a Studio with a window leaves one handle open; while a Studio starts, the folder of logs is read ten times a second.
+- The same call sent again while its answer is unread copies the place (or builds the project) before it finds its old job.
+- Half a line in `days/` after a power cut takes the next line with it. Job folders are not flushed to the disk: a power cut can take the last seconds.
+- When Roblox's own limit is reached (429), each job waits for itself.
+
+Ideas for later, each measured once: a job that only reads the file answered without Studio (66 ms small, 242 ms at 19 MB); a game that already runs when the next call comes; two starts at once while the login is young.
+
 ## Open, being measured now
 
 - Where does it stop: how many Studios, and is it memory, processor or the one link? (`lab/fit`)
