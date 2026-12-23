@@ -1,9 +1,6 @@
-//! The few jobs that need a Studio with a window, on a desktop nobody sees: a phone's screen, more players.
-//! The hub asks `needed`, then `start` (in place of `Studio::start` and `open`), plays the job as in any other Studio, and ends it.
-//!
-//! Such a Studio takes one place in its life (F265), so it goes with the job. A test with more players runs in
-//! copies of Studio that the link does not reach (F98): the job travels in the place, and its words come out of the logs of the copies.
-//! Only a player's picture needs us: his copy lays it into a folder of Roblox.
+//! The few jobs that need a Studio with a window, on a desktop nobody sees: a phone's screen, more players. It takes one place in its life
+//! (F265), so it goes with the job. More players run in copies of Studio that the link does not reach (F98): the job travels in the place,
+//! its words come out of the logs of the copies, and a player's picture out of a folder of Roblox.
 
 use crate::folder::Home;
 use crate::input;
@@ -33,21 +30,15 @@ pub fn needed(parts: &[Part]) -> bool {
 pub fn misfit(parts: &[Part]) -> Option<(usize, &'static str)> {
     let (players, size) = game(parts);
     let why = |p: &Part| match &p.kind {
-        Kind::Game { .. } if size.is_some() => {
-            Some("`players=` with `size=`. Right: a job for each")
-        }
+        Kind::Game { .. } if size.is_some() => Some("`players=` and `size=` need a job each"),
         Kind::Keep => Some("`keep` with more players. Right: all parts in this job"),
         Kind::Studio { .. } => Some("Studio's tools do not reach a game with more players"),
-        Kind::Shot { of, .. } if !of.is_empty() => {
-            Some("`of=` with more players: aim in a client part")
-        }
+        Kind::Shot { of, .. } if !of.is_empty() => Some("more players: aim in a client part"),
         _ => None,
     };
     let mut game = parts.iter().skip_while(|p| players < 2 || !starts(&p.kind));
     game.find_map(|p| Some((p.line, why(p)?)))
 }
-
-// ------------------------------------------------------------------------------------------------ one Studio with a window
 
 /// Silent, a copy of `from` open, the phone's screen set: ready for `play`.
 pub fn start(home: &Home, from: &Path, parts: &[Part]) -> Result<Studio, String> {
@@ -74,8 +65,7 @@ fn silent(studio: &mut Studio) -> Result<(), String> {
         }
         studio.wait(Duration::from_millis(100), None, |_| None::<()>)?; // hears of its end
     }
-    Err("the Studio with a window can not be switched silent, and nobody wants to hear its games"
-        .into())
+    Err("the Studio with a window can not be switched silent".into())
 }
 
 /// Only for this Studio, and gone with it. The picture shrinks to fit Studio's window (F263): how it is scaled is a setting of all Studios
@@ -88,14 +78,11 @@ for _, d in s:GetDeviceListAsync() do pick = pick or string.find(string.lower(d)
 s:SetDeviceAsync(pick or error("it knows no iPhone", 0))
 s:SetOrientationAsync(if W < H then Enum.ScreenOrientation.Portrait else Enum.ScreenOrientation.LandscapeRight)
 s:SetResolutionAsync(math.max(W, H), math.min(W, H)) -- as it lies on its side, also when it stands upright
-local began, v = os.clock(), nil
-repeat task.wait() v = workspace.CurrentCamera.ViewportSize until (v - Vector2.new(W, H)).Magnitude < 4 or os.clock() - began > 10
-return if (v - Vector2.new(W, H)).Magnitude < 4 then 42 else `the screen is {v}`"#; // 844 x 390 becomes 843 x 388
+local v for _ = 1, 600 do task.wait() v = workspace.CurrentCamera.ViewportSize if (v - Vector2.new(W, H)).Magnitude < 4 then return 42 end end
+return `the screen is {v}`"#; // 844 x 390 becomes 843 x 388
     edit(studio, &format!("local W, H = {w}, {h}{SET}"))
         .map_err(|e| format!("Studio's device simulator does not give a screen of {w}x{h}: {e}"))
 }
-
-// ------------------------------------------------------------------------------------------------ more players
 
 /// What the player's own script does for a part. With more players he takes the picture, too.
 pub fn code(part: &Part, players: u8) -> Option<String> {
@@ -112,7 +99,7 @@ pub fn hello(side: &str, name: &str) -> String {
     (if side == "Server" { "print(\"NAME|hello|\") " } else { PLAYER }).replace("NAME", name)
 }
 
-/// The programs of one test by the player's name; the server's has none.
+/// By the player's name; the server's has none.
 type Pids = HashMap<String, u32>;
 pub struct Players {
     pids: Pids,
@@ -283,13 +270,10 @@ mod real;
 mod tests {
     use super::*;
 
-    fn parts(text: &str) -> Vec<Part> {
-        crate::job::read(text).unwrap().remove(0).parts
-    }
-
     /// Red when a job that needs a window gets none, or when a part that can not work starts four Studios first.
     #[test]
     fn which_jobs_need_a_window_and_which_can_not_work() {
+        let parts = |text: &str| crate::job::read(text).unwrap().remove(0).parts;
         let need = |text: &str| needed(&parts(text));
         assert!(!need("--@ shot light") && !need("--@ game web") && !need("--@ game players=0"));
         assert!(need("--@ game size=9x9") && need("--@ game players=2"));
