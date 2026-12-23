@@ -38,6 +38,8 @@ pub struct Call {
     pub what: String,
     pub nth_place: usize,
     pub nth_job: usize,
+    /// How many jobs the whole call has: they share the room of its answer.
+    pub jobs: usize,
     /// The whole text as it was sent, so that every line number is the agent's own.
     pub text: String,
     /// The place file; `None` for a project and for `blank`.
@@ -461,7 +463,7 @@ impl Call {
     fn to_json(&self, n: u32) -> Value {
         let save = |w: &Write| json!({"to": w.to, "old": w.old, "new": w.new});
         let saves: Vec<Value> = self.saves.iter().map(save).collect();
-        json!({"job": n, "chat": self.chat, "cwd": self.cwd, "what": self.what, "nth_place": self.nth_place, "nth_job": self.nth_job,
+        json!({"job": n, "chat": self.chat, "cwd": self.cwd, "what": self.what, "nth_place": self.nth_place, "nth_job": self.nth_job, "jobs": self.jobs,
                "place": self.place, "copy": self.copy, "saves": saves, "title": self.title, "after": self.after, "sent": self.sent})
     }
 
@@ -478,6 +480,7 @@ impl Call {
             what: word("what")?,
             nth_place: v["nth_place"].as_u64()? as usize,
             nth_job: v["nth_job"].as_u64()? as usize,
+            jobs: v["jobs"].as_u64().unwrap_or(1) as usize,
             text,
             place: v["place"].as_str().map(PathBuf::from),
             copy: word("copy")?,

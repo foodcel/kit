@@ -128,7 +128,7 @@ pub struct Shown {
 
 /// Letters for a whole call, its jobs share them: more than that an agent cuts away itself, and not where we would (F195). Two of four
 /// fresh agents had to ask again when a job alone got no more than 2,000.
-const ALL: usize = 8000;
+pub const ALL: usize = 8000;
 
 /// The whole answer to a call. `note` stands under line 1: "your same call from 10:31", for instance.
 pub fn text(jobs: &[Shown], note: &str) -> String {
