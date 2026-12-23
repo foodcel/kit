@@ -109,7 +109,7 @@ impl Home {
         fs::write(job.path("job.luau"), &call.text)?;
         fs::write(job.path("call.json"), call.to_json(job.n).to_string())?;
         let key = self.dir.join("same").join(call.key());
-        let patience = Instant::now() + Duration::from_secs(2);
+        let (mut since, mut last) = (Instant::now(), None);
         loop {
             // A link to call.json is there at once, whole, and only if nobody was quicker.
             match fs::hard_link(job.path("call.json"), &key) {
@@ -117,10 +117,15 @@ impl Home {
                     self.promise(job)?;
                     return Ok(Made::New(job.clone()));
                 }
-                Err(e) if e.kind() != ErrorKind::AlreadyExists => return Err(e),
+                // Windows also says no for a moment, while another program looks at the file.
+                Err(e) if since.elapsed() > Duration::from_secs(4) => return Err(e),
                 Err(_) => {}
             }
-            let n = number_in(&key);
+            let there = fs::read(&key).ok();
+            let n = there.as_ref().and_then(|b| number_in(b));
+            if there != last {
+                (since, last) = (Instant::now(), there.clone());
+            }
             if let Some(old) = n.and_then(|n| self.job(n)) {
                 if !old.has("answer.json") {
                     self.promise(&old)?; // that call may have died just before
@@ -130,8 +135,10 @@ impl Home {
                 let older = !same(&call.copy) && !same(&call.saved());
                 return Ok(Made::Same { job: old, older });
             }
-            if n.is_some() || Instant::now() > patience {
-                self.take_key(&key, &self.dir.join("dead"), n); // its folder went after three days, or nobody can read it
+            if let Some(dead) = there
+                && (n.is_some() || since.elapsed() > Duration::from_secs(2))
+            {
+                self.take_key(&key, &self.dir.join("dead"), &dead); // its folder went after three days, or it is half a file
             }
             std::thread::sleep(Duration::from_millis(1)); // read in this very moment: ours goes in now
         }
@@ -143,15 +150,15 @@ impl Home {
 
     /// The answer of this job has been printed: the same call from now on is a new job.
     pub fn read(&self, job: &Folder) {
-        let Ok(call) = job.call() else { return };
+        let (Ok(call), Ok(its)) = (job.call(), fs::read(job.path("call.json"))) else { return };
         let key = self.dir.join("same").join(call.key());
-        self.take_key(&key, &job.path("read"), Some(job.n));
+        self.take_key(&key, &job.path("read"), &its);
     }
 
-    /// Takes a key out of `same/` if it is still that of job `n`. One after the other, else a slow one takes the key that a quick one has just made.
-    fn take_key(&self, key: &Path, to: &Path, n: Option<u32>) {
+    /// Takes a key out of `same/` if it is still the one with these bytes. One after the other, else a slow one takes the key that a quick one has just made.
+    fn take_key(&self, key: &Path, to: &Path, its: &[u8]) {
         let Ok(lock) = fs::File::create(self.dir.join("same.lock")) else { return };
-        if lock.lock().is_ok() && number_in(key) == n {
+        if lock.lock().is_ok() && fs::read(key).is_ok_and(|b| b == its) {
             let _ = fs::rename(key, to);
         }
     }
@@ -196,7 +203,7 @@ impl Home {
     pub fn new_folder(&self) -> Result<Folder, String> {
         let (jobs, last) = (self.dir.join("jobs"), self.dir.join("last"));
         let hint = fs::read_to_string(&last).ok().and_then(|t| t.parse::<u32>().ok());
-        let mut n = hint.unwrap_or_else(|| self.highest()) + 1;
+        let (mut n, mut refused) = (hint.unwrap_or_else(|| self.highest()) + 1, 0);
         loop {
             let dir = jobs.join(n.to_string());
             match fs::create_dir(&dir) {
@@ -205,6 +212,8 @@ impl Home {
                     return Ok(Folder { dir, n });
                 }
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => n += 1,
+                // Somebody takes the folder of this number away in this moment: the next one.
+                Err(_) if refused < 100 => (n, refused) = (n + 1, refused + 1),
                 Err(e) => return Err(format!("{} can not be made: {e}", dir.display())),
             }
         }
@@ -245,9 +254,9 @@ impl Home {
             }
         }
         for key in fs::read_dir(self.dir.join("same")).into_iter().flatten().flatten() {
-            let n = number_in(&key.path());
-            if n.is_none_or(|n| self.job(n).is_none()) {
-                self.take_key(&key.path(), &self.dir.join("dead"), n);
+            let Ok(there) = fs::read(key.path()) else { continue };
+            if number_in(&there).is_none_or(|n| self.job(n).is_none()) {
+                self.take_key(&key.path(), &self.dir.join("dead"), &there);
             }
         }
         for copy in fs::read_dir(self.dir.join("copies")).into_iter().flatten().flatten() {
@@ -433,8 +442,8 @@ impl Call {
     }
 }
 
-fn number_in(file: &Path) -> Option<u32> {
-    let v: Value = serde_json::from_slice(&fs::read(file).ok()?).ok()?;
+fn number_in(key: &[u8]) -> Option<u32> {
+    let v: Value = serde_json::from_slice(key).ok()?;
     v["job"].as_u64()?.try_into().ok()
 }
 

@@ -15,18 +15,7 @@ outside = ServerStorage
 lua Edit local c=workspace.CurrentCamera local a,b,d=c.CFrame:ToOrientation() return string.format("%s %s | %.3f %.3f %.3f | fov %.0f | %s | menu %s",c.CameraType.Name,tostring(c.CFrame.Position),a,b,d,c.FieldOfView,tostring(c.CameraSubject),tostring((game.Players.LocalPlayer and game.Players.LocalPlayer.PlayerGui or game.StarterGui).Shop.Enabled))
 game gfirst =
 lua Client local c=workspace.CurrentCamera local a,b,d=c.CFrame:ToOrientation() return string.format("%s %s | %.3f %.3f %.3f | fov %.0f | %s | menu %s",c.CameraType.Name,tostring(c.CFrame.Position),a,b,d,c.FieldOfView,tostring(c.CameraSubject),tostring((game.Players.LocalPlayer and game.Players.LocalPlayer.PlayerGui or game.StarterGui).Shop.Enabled))
-# Who changes the camera's type around a picture, and in which frame, with and without an aim.
-lua Client local c=workspace.CurrentCamera _G.n,_G.log=0,{} game:GetService("RunService").Heartbeat:Connect(function() _G.n+=1 end) c:GetPropertyChangedSignal("CameraType"):Connect(function() table.insert(_G.log,_G.n.." "..c.CameraType.Name.." "..string.sub(string.gsub(debug.traceback(),"%s+"," "),1,120)) end) return c.CameraType.Name
-game plain1 =
-lua Client task.wait(.5) local r=table.concat(_G.log," | ") _G.log={} return workspace.CurrentCamera.CameraType.Name.." at frame ".._G.n..": "..r
-game aimed1 = Workspace.House
-lua Client task.wait(.5) local r=table.concat(_G.log," | ") _G.log={} return workspace.CurrentCamera.CameraType.Name.." at frame ".._G.n..": "..r
-lua Client local c=workspace.CurrentCamera c.CameraType="Scriptable" c.CFrame=CFrame.new(1,30,60)*CFrame.Angles(-.3,.2,.1) c.FieldOfView=50 task.wait(.3) _G.log={} return tostring(c.CFrame)
-game plain2 =
-lua Client task.wait(.5) local r=table.concat(_G.log," | ") _G.log={} return workspace.CurrentCamera.CameraType.Name.." at frame ".._G.n..": "..r.." | "..tostring(workspace.CurrentCamera.CFrame)
-game aimed2 = Workspace.House
-lua Client task.wait(.5) local r=table.concat(_G.log," | ") _G.log={} return workspace.CurrentCamera.CameraType.Name.." at frame ".._G.n..": "..r.." | "..tostring(workspace.CurrentCamera.CFrame)
-lua Client local c=workspace.CurrentCamera c.CameraType="Custom" c.FieldOfView=70 task.wait(.5) return c.CameraType.Name
+# No line here can set CameraType: Studio takes it back at the end of the trip. outside.luau does, as a script of the game.
 game gchest = Workspace.House.Chest
 game gme = Character
 lua Client local c=workspace.CurrentCamera local a,b,d=c.CFrame:ToOrientation() return string.format("%s %s | %.3f %.3f %.3f | fov %.0f | %s | menu %s",c.CameraType.Name,tostring(c.CFrame.Position),a,b,d,c.FieldOfView,tostring(c.CameraSubject),tostring((game.Players.LocalPlayer and game.Players.LocalPlayer.PlayerGui or game.StarterGui).Shop.Enabled))
@@ -34,9 +23,6 @@ lua Client local c=workspace.CurrentCamera local R=game:GetService("RunService")
 game gmenu = PlayerGui.Shop
 game gbuy = PlayerGui.Shop.Window.Buy
 game ghidden = PlayerGui.Shop.Settings
-lua Client local c=workspace.CurrentCamera c.CameraType="Scriptable" c.CFrame=CFrame.new(1,30,60)*CFrame.Angles(-.3,.2,.1) c.FieldOfView=50 task.wait(.3) local c=workspace.CurrentCamera local a,b,d=c.CFrame:ToOrientation() return string.format("%s %s | %.3f %.3f %.3f | fov %.0f | %s | menu %s",c.CameraType.Name,tostring(c.CFrame.Position),a,b,d,c.FieldOfView,tostring(c.CameraSubject),tostring((game.Players.LocalPlayer and game.Players.LocalPlayer.PlayerGui or game.StarterGui).Shop.Enabled))
-game gscripted = Workspace.House
-lua Client local c=workspace.CurrentCamera local a,b,d=c.CFrame:ToOrientation() return string.format("%s %s | %.3f %.3f %.3f | fov %.0f | %s | menu %s",c.CameraType.Name,tostring(c.CFrame.Position),a,b,d,c.FieldOfView,tostring(c.CameraSubject),tostring((game.Players.LocalPlayer and game.Players.LocalPlayer.PlayerGui or game.StarterGui).Shop.Enabled))
 lua Client _G.t=0 game:GetService("RunService"):BindToRenderStep("own",2000,function() _G.t+=.01 workspace.CurrentCamera.CFrame=CFrame.new(0,80,0)*CFrame.Angles(-1.2,_G.t,0) end) return 1
 game gown = Workspace.Sign
 lua Client local c=workspace.CurrentCamera local a,b,d=c.CFrame:ToOrientation() return string.format("%s %s | %.3f %.3f %.3f | fov %.0f | %s | menu %s",c.CameraType.Name,tostring(c.CFrame.Position),a,b,d,c.FieldOfView,tostring(c.CameraSubject),tostring((game.Players.LocalPlayer and game.Players.LocalPlayer.PlayerGui or game.StarterGui).Shop.Enabled))
