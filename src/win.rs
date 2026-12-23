@@ -1,5 +1,7 @@
 //! Every call to Windows, one small function each, with a stand-in for other systems so that the rest builds and passes its tests there.
 
+#[cfg(windows)]
+use std::ffi::c_void;
 use std::fs::File;
 use std::io::{self, ErrorKind};
 #[cfg(windows)]
@@ -15,7 +17,7 @@ use windows_sys::Win32::{
     System::{JobObjects::*, ProcessStatus::*, StationsAndDesktops::*, Threading::*},
 };
 #[cfg(windows)]
-use windows_sys::core::BOOL;
+use windows_sys::core::{BOOL, GUID};
 
 /// Opens a file for reading so that nobody can write into it, replace it or take it away meanwhile. An error while a writer has it.
 #[cfg(windows)]
@@ -238,13 +240,19 @@ impl Program {
                 lpDesktop: desktop.as_mut_ptr(),
                 ..std::mem::zeroed()
             };
+            // All desktops share one mouse pointer, and a game would hold the owner's (F169). So Studio gets our window station without the
+            // right to change it (0x10), and takes this one because the name of its desktop has no station in front.
+            let (us, mut station) = (GetCurrentProcess(), null_mut());
+            let rights = 0xF037F & !0x10;
+            check(DuplicateHandle(us, GetProcessWindowStation(), us, &mut station, rights, 1, 0))?;
+            let _station = OwnedHandle::from_raw_handle(station);
             let mut made = std::mem::zeroed();
             check(CreateProcessW(
                 wide(exe).as_ptr(),
                 line.as_mut_ptr(),
                 null(),
                 null(),
-                0,
+                1,
                 CREATE_SUSPENDED | CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS,
                 null(),
                 wide(cwd).as_ptr(),
@@ -296,6 +304,15 @@ impl Program {
         }
     }
 
+    /// Itself and all it has started that still lives.
+    pub fn pids(&self) -> Vec<u32> {
+        let mut list = [0usize; 65]; // how many, then each
+        let (kind, size) = (JobObjectBasicProcessIdList, size_of_val(&list) as u32);
+        let (group, to) = (self.group.as_raw_handle(), list.as_mut_ptr().cast());
+        unsafe { QueryInformationJobObject(group, kind, to, size, null_mut()) };
+        list[1..].iter().map(|pid| *pid as u32).take_while(|pid| *pid != 0).collect()
+    }
+
     /// Memory that nobody else can have meanwhile.
     pub fn gb(&self) -> f64 {
         let mut m: PROCESS_MEMORY_COUNTERS_EX = unsafe { std::mem::zeroed() };
@@ -345,6 +362,9 @@ impl Program {
         let mut child = self.child.lock().unwrap();
         let _ = child.kill();
         let _ = child.wait();
+    }
+    pub fn pids(&self) -> Vec<u32> {
+        vec![self.pid]
     }
     pub fn gb(&self) -> f64 {
         0.0
@@ -451,4 +471,214 @@ pub fn end(pid: u32) {
 #[cfg(not(windows))]
 pub fn end(pid: u32) {
     let _ = std::process::Command::new("kill").arg(pid.to_string()).status();
+}
+
+/// The program a thread belongs to.
+#[cfg(windows)]
+pub fn program_of(thread: u32) -> Option<u32> {
+    unsafe {
+        let h = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, 0, thread);
+        (!h.is_null())
+            .then(|| GetProcessIdOfThread(OwnedHandle::from_raw_handle(h).as_raw_handle()))
+    }
+}
+#[cfg(not(windows))]
+pub fn program_of(_: u32) -> Option<u32> {
+    None
+}
+
+// windows-sys has these behind three more features; Cargo.toml is not ours to change
+#[cfg(windows)]
+type Each = unsafe extern "system" fn(HWND, LPARAM) -> BOOL;
+#[cfg(windows)]
+#[link(name = "user32", kind = "raw-dylib")]
+unsafe extern "system" {
+    fn EnumDesktopWindows(desk: HANDLE, each: Each, to: LPARAM) -> BOOL;
+    fn EnumChildWindows(of: HWND, each: Each, to: LPARAM) -> BOOL;
+    fn GetWindowThreadProcessId(window: HWND, pid: *mut u32) -> u32;
+    fn GetWindowRect(window: HWND, to: *mut RECT) -> BOOL;
+    fn IsWindowVisible(window: HWND) -> BOOL;
+    fn PostMessageW(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> BOOL;
+    fn MapVirtualKeyW(key: u32, how: u32) -> u32;
+}
+#[cfg(windows)]
+#[link(name = "ole32", kind = "raw-dylib")]
+unsafe extern "system" {
+    fn CoInitializeEx(none: *const c_void, how: u32) -> i32;
+    fn CoCreateInstance(
+        class: &GUID,
+        outer: *const c_void,
+        where_: u32,
+        as_: &GUID,
+        to: *mut *mut c_void,
+    ) -> i32;
+}
+
+/// A window message: its number, its two values, and how long to wait behind it.
+pub type Message = (u32, usize, isize, Duration);
+
+/// Sends messages to the game's picture in a program on our desktop: to the child window that is exactly as big, the innermost for `nth` 0,
+/// the next one out for 1. From a thread that stands on another desktop nothing arrives, and nothing complains (F257).
+#[cfg(windows)]
+pub fn post(pid: u32, size: (i32, i32), nth: usize, messages: &[Message]) -> io::Result<()> {
+    struct Look {
+        pid: u32,
+        size: (i32, i32),
+        found: Vec<HWND>,
+    }
+    unsafe extern "system" fn child(h: HWND, look: LPARAM) -> BOOL {
+        let mut r = RECT::default();
+        unsafe {
+            let look = &mut *(look as *mut Look);
+            GetWindowRect(h, &mut r);
+            if IsWindowVisible(h) != 0 && (r.right - r.left, r.bottom - r.top) == look.size {
+                look.found.push(h);
+            }
+        }
+        1
+    }
+    unsafe extern "system" fn top(h: HWND, look: LPARAM) -> BOOL {
+        let mut pid = 0;
+        unsafe {
+            GetWindowThreadProcessId(h, &mut pid);
+            if pid == (*(look as *const Look)).pid {
+                EnumChildWindows(h, child, look);
+            }
+        }
+        1
+    }
+    let there = |desk: usize| unsafe {
+        check(SetThreadDesktop(desk as HANDLE))?;
+        let mut look = Look { pid, size, found: vec![] };
+        EnumDesktopWindows(desk as HANDLE, top, &raw mut look as LPARAM);
+        let h = *look.found.iter().rev().cycle().nth(nth).ok_or(ErrorKind::NotFound)?;
+        for (message, w, l, wait) in messages {
+            check(PostMessageW(h, *message, *w, *l))?;
+            std::thread::sleep(*wait);
+        }
+        Ok(())
+    };
+    unsafe {
+        let desk = OpenDesktopW(wide("kit".as_ref()).as_ptr(), 0, 0, 0x1FF);
+        check((!desk.is_null()).into())?;
+        let at = desk as usize;
+        let sent = std::thread::scope(|s| s.spawn(move || there(at)).join().unwrap());
+        CloseDesktop(desk);
+        sent
+    }
+}
+#[cfg(not(windows))]
+pub fn post(_: u32, _: (i32, i32), _: usize, _: &[Message]) -> io::Result<()> {
+    Err(ErrorKind::Unsupported.into())
+}
+
+/// Where a key sits on the keyboard, from its number in Windows.
+#[cfg(windows)]
+pub fn scan_code(key: usize) -> usize {
+    unsafe { MapVirtualKeyW(key as u32, 0) as usize }
+}
+#[cfg(not(windows))]
+pub fn scan_code(_: usize) -> usize {
+    0
+}
+
+/// An object of Windows' sound service: a table of functions that take whole words.
+#[cfg(windows)]
+struct Com(*mut c_void);
+#[cfg(windows)]
+impl Com {
+    /// Function `n` of its table. All of them take fewer than these four words; Windows does not look at the others.
+    unsafe fn call(&self, n: usize, w: [usize; 4]) -> bool {
+        type F = unsafe extern "system" fn(*mut c_void, usize, usize, usize, usize) -> i32;
+        unsafe { (*(*(self.0 as *const *const F)).add(n))(self.0, w[0], w[1], w[2], w[3]) >= 0 }
+    }
+    /// The object that function `n` hands out; its place is the word behind `w`.
+    unsafe fn get(&self, n: usize, w: &[usize]) -> Option<Com> {
+        let (mut out, mut all) = (null_mut::<c_void>(), [0; 4]);
+        all[..w.len()].copy_from_slice(w);
+        all[w.len()] = &raw mut out as usize;
+        (unsafe { self.call(n, all) } && !out.is_null()).then_some(Com(out))
+    }
+    unsafe fn number(&self, n: usize) -> u32 {
+        let mut out = 0u32;
+        unsafe { self.call(n, [&raw mut out as usize, 0, 0, 0]) };
+        out
+    }
+}
+#[cfg(windows)]
+impl Drop for Com {
+    fn drop(&mut self) {
+        unsafe { self.call(2, [0; 4]) };
+    }
+}
+
+/// Switches a program's sound off in Windows' own mixer. Windows keeps that for its path: every later Studio from our folder, a player's
+/// copy too, is silent from its first second, and the owner's keeps its sound (F264). `false`: it has no switch there yet.
+#[cfg(windows)]
+pub fn silence(pid: u32) -> bool {
+    const DEVICES: GUID = GUID::from_u128(0xBCDE0395_E52F_467C_8E3D_C4579291692E);
+    const LIST: GUID = GUID::from_u128(0xA95664D2_9614_4F35_A746_DE8DB63617E6);
+    const SESSIONS: GUID = GUID::from_u128(0x77AA99A0_1BD6_484F_8BC7_2C654C9A9B6F);
+    const SESSION: GUID = GUID::from_u128(0xBFB7FF88_7239_4FC9_8FA2_07C950BE9C6D);
+    const VOLUME: GUID = GUID::from_u128(0x87CE5498_68D6_44E5_9215_6DA47EF883D8);
+    let id = |g: &'static GUID| &raw const *g as usize;
+    let mut list = null_mut();
+    let off = |device: Com| unsafe {
+        let sessions = device.get(3, &[id(&SESSIONS), 23, 0])?.get(5, &[])?;
+        let one = |n| {
+            let session = sessions.get(4, &[n])?.get(0, &[id(&SESSION)])?;
+            let ours = session.number(14) == pid;
+            Some(ours && session.get(0, &[id(&VOLUME)])?.call(5, [1, 0, 0, 0]))
+        };
+        Some((0..sessions.number(3) as usize).filter_map(one).filter(|off| *off).count())
+    };
+    unsafe {
+        CoInitializeEx(null(), 0);
+        if CoCreateInstance(&DEVICES, null(), 23, &LIST, &mut list) < 0 {
+            return false;
+        }
+        let Some(devices) = Com(list).get(3, &[0, 1]) else {
+            return false;
+        };
+        let all = devices.number(3) as usize;
+        // A PC without a loudspeaker is silent
+        all == 0 || (0..all).filter_map(|n| off(devices.get(4, &[n])?)).sum::<usize>() > 0
+    }
+}
+#[cfg(not(windows))]
+pub fn silence(_: u32) -> bool {
+    true
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[link(name = "user32", kind = "raw-dylib")]
+    unsafe extern "system" {
+        fn GetDoubleClickTime() -> u32;
+        fn SetDoubleClickTime(ms: u32) -> BOOL;
+    }
+
+    /// Red when a Studio could hold the owner's mouse (F169). This test starts itself like a Studio, and there asks Windows to set the time
+    /// of a double click to what it is: that needs the same right as holding the pointer, and changes nothing.
+    #[test]
+    fn a_program_of_ours_can_not_hold_the_mouse() {
+        if std::env::args().any(|a| a == "as-studio") {
+            let may = unsafe { SetDoubleClickTime(GetDoubleClickTime()) };
+            return std::fs::write("may", may.to_string()).unwrap();
+        }
+        let dir = std::env::temp_dir().join(format!("kit-test-mouse-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let me = "win::tests::a_program_of_ours_can_not_hold_the_mouse";
+        let exe = std::env::current_exe().unwrap();
+        let program = Program::start(&exe, &["--exact", me, "as-studio"], &dir, 1.0).unwrap();
+        assert!(program.pids().contains(&program.pid));
+        while program.lives() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(std::fs::read_to_string(dir.join("may")).unwrap(), "0");
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(program_of(unsafe { GetCurrentThreadId() }), Some(std::process::id()));
+    }
 }

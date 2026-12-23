@@ -13,6 +13,7 @@ use crate::job::{Kind, Part};
 use crate::link::Trip;
 use crate::log::Line;
 use crate::studio::{Heard, Studio};
+use crate::window::{self, Players};
 use serde_json::{Value, json};
 use std::fs;
 use std::hash::{BuildHasher, Hasher, RandomState};
@@ -50,6 +51,8 @@ struct Play<'a> {
     ear: Ear,
     ended: Vec<Ended>,
     saved: Option<PathBuf>,
+    /// In a game with more than one, once it runs.
+    players: Option<Players>,
 }
 
 /// What the game has said so far.
@@ -87,8 +90,8 @@ impl Studio {
         };
         let text = text.lines().map(String::from).collect();
         let shift = INSIDE.matches('\n').count();
-        let mut play =
-            Play { studio: self, job, text, name, shift, ear, ended: vec![], saved: None };
+        let (ended, saved, players) = (vec![], None, None);
+        let mut play = Play { studio: self, job, text, name, shift, ear, ended, saved, players };
         let end = play.run(parts);
         let _ = fs::write(job.path("prints.txt"), &play.ear.said);
         let (verdict, why) = match end {
@@ -106,7 +109,7 @@ impl Studio {
 }
 
 /// These start the game. What stands behind the first of them belongs to the game, too.
-fn starts(kind: &Kind) -> bool {
+pub fn starts(kind: &Kind) -> bool {
     use Kind::*;
     matches!(
         kind,
@@ -131,6 +134,9 @@ fn of_the_hub(kind: &Kind) -> bool {
 
 impl Play<'_> {
     fn run(&mut self, parts: &[Part]) -> Result<(), Stop> {
+        if let Some((line, why)) = window::misfit(parts) {
+            return Err(Stop::Over(Verdict::Bad, format!("line {line}: {why}")));
+        }
         let all: Vec<(usize, &Part)> = (1..).zip(parts).collect();
         let on = self.studio.plays();
         let silent = all.iter().find(|(_, p)| p.kind == Kind::NoErrors).copied();
@@ -150,7 +156,11 @@ impl Play<'_> {
             );
             return Err(Stop::Over(Verdict::Bad, why));
         }
-        let scripts = if plays { self.scripts(parts, &in_game)? } else { vec![] };
+        let scripts = if plays {
+            Self::scripts(&self.name, self.text.len(), parts, &in_game)?
+        } else {
+            vec![]
+        };
         let check = Some(self.spelling(parts));
         let edits = before.iter().any(|n| parts[n - 1].kind == Kind::Edit);
         let save = edits
@@ -301,29 +311,38 @@ impl Play<'_> {
     // ------------------------------------------------------------------------------------------------ the game
 
     /// The two scripts: our half, then each part on the line it has in the agent's text, then the start.
-    fn scripts(&self, parts: &[Part], in_game: &[usize]) -> Result<Vec<[String; 3]>, Stop> {
+    /// `lines`: so many has the agent's text.
+    fn scripts(
+        name: &str,
+        lines: usize,
+        parts: &[Part],
+        in_game: &[usize],
+    ) -> Result<Vec<[String; 3]>, Stop> {
+        let count = window::players(parts);
+        let inside = if count > 1 { window::for_more(INSIDE, count) } else { INSIDE.into() };
         let list = in_game.iter().map(|n| {
             let p = &parts[n - 1];
             let (kind, seconds) = match &p.kind {
                 Kind::Server { .. } => ("server", 0.0),
                 Kind::Client { .. } => ("client", 0.0),
                 Kind::Wait { time } => ("wait", time.as_secs_f64()),
+                _ if count > 1 => ("server", 0.0), // no trip reaches this game: it asks for a hand itself
                 _ => ("out", 0.0),
             };
             // A menu game brings the character only when "Play" was clicked, so nothing but these waits for one
             let stand = matches!(p.kind, Kind::Client { .. } | Kind::Key { .. })
                 || p.code.contains("Character");
-            let (max, go_on) = (p.max.as_secs_f64(), p.go_on);
+            let (max, go_on, player) = (p.max.as_secs_f64(), p.go_on, p.player);
             format!(
-                "{{n={n},kind=\"{kind}\",max={max},seconds={seconds},stand={stand},try={go_on}}}"
+                "{{n={n},kind=\"{kind}\",max={max},seconds={seconds},stand={stand},try={go_on},player={player}}}"
             )
         });
         let (list, keep) = (join(list), keeps(parts));
         let mut both = vec![];
         for side in ["Server", "Client"] {
             let before = format!(
-                "local KIT = (function(SIDE, N, PARTS, KEEP) {INSIDE} end)(\"{side}\", \"{}\", {{{list}}}, {keep}) local R, print = KIT.R, KIT.print ",
-                self.name
+                "local KIT = (function(SIDE, N, PARTS, KEEP) {inside} end)(\"{side}\", \"{}\", {{{list}}}, {keep}) KIT.log = print local R, print = KIT.R, KIT.print ",
+                name
             );
             let (mut after, mut line) = (String::new(), 0);
             for n in in_game {
@@ -332,9 +351,17 @@ impl Play<'_> {
                     (Kind::Server { until }, "Server") | (Kind::Client { until }, "Client") => {
                         until
                     }
+                    (Kind::Client { .. } | Kind::Wait { .. }, _) | (_, "Client") => continue,
+                    _ if count > 1 => {
+                        after += &"\n".repeat(p.line.saturating_sub(line));
+                        after += &format!("KIT.F[{n}] = function() {} end ", window::hand(*n, p));
+                        line = after.matches('\n').count();
+                        continue;
+                    }
                     _ => continue,
                 };
-                after += &"\n".repeat(p.line - line);
+                // Two parts may stand on one line
+                after += &"\n".repeat(p.line.saturating_sub(line));
                 if let Some(u) = until {
                     after += &format!("KIT.UNTIL[{n}] = function() return ({u}");
                 }
@@ -342,6 +369,11 @@ impl Play<'_> {
                 after +=
                     &format!("KIT.F[{n}] = function() {}\nend ", p.code.trim_end_matches('\n'));
                 line = after.matches('\n').count();
+            }
+            if count > 1 {
+                // Behind the agent's last line, else an error of ours would carry a number of his
+                after += &"\n".repeat((lines + 2).saturating_sub(after.matches('\n').count()));
+                after += &window::tail(side, name);
             }
             after += "\nKIT.go()";
             if before.len() + after.len() > 190_000 {
@@ -388,7 +420,11 @@ impl Play<'_> {
     }
 
     fn game(&mut self, parts: &[Part], in_game: &[usize], on: bool) -> Result<(), Stop> {
-        let mut asked = if on { None } else { Some(self.studio.start_game()?) };
+        let count = window::players(parts);
+        let mut asked = if on || count > 1 { None } else { Some(self.studio.start_game()?) };
+        if count > 1 {
+            self.players = Some(Players::start(self.studio, &self.name, count)?);
+        }
         // A small game speaks after 1 to 3 s or never (F85), a big map takes longer
         let mb = self.studio.file().and_then(|f| f.metadata().ok()).map_or(0, |m| m.len() >> 20);
         let mut limit = Duration::from_secs(15 + mb);
@@ -399,6 +435,7 @@ impl Play<'_> {
         let mut began = Instant::now();
         for (at, n) in in_game.iter().enumerate() {
             let part = &parts[n - 1];
+            let mut files = vec![];
             loop {
                 let Some(got) = self.next(limit, asked.as_mut())? else {
                     return Err(self.silent(now.map(|n| &parts[n - 1])));
@@ -419,6 +456,11 @@ impl Play<'_> {
                 if word == "nobody" {
                     return Err(Stop::Dead("no player came into the game within 30 s".into()));
                 }
+                if let Some(players) = self.players.as_ref().filter(|_| word == "there") {
+                    let picture = self.job.path(&format!("shot{n}.png"));
+                    files.extend(players.act(part, &text, &picture)?);
+                    continue;
+                }
                 if m != *n || (word == "begins") == now.is_some() {
                     return Err(Stop::Dead(format!(
                         "the game speaks of part {m} ({word}) in the middle of part {n}"
@@ -428,10 +470,11 @@ impl Play<'_> {
                     now = Some(*n);
                     began = Instant::now();
                     limit = part.max + Duration::from_secs(20);
-                    let mine = !matches!(
-                        part.kind,
-                        Kind::Server { .. } | Kind::Client { .. } | Kind::Wait { .. }
-                    );
+                    let mine = count == 1
+                        && !matches!(
+                            part.kind,
+                            Kind::Server { .. } | Kind::Client { .. } | Kind::Wait { .. }
+                        );
                     if mine {
                         let said = self.outside(*n, part, true)?;
                         self.over(*n, part, said, began)?;
@@ -447,6 +490,7 @@ impl Play<'_> {
                     continue;
                 }
                 self.ended(*n, part, word == "good", &text, began.elapsed().as_millis() as u64)?;
+                self.ended.last_mut().unwrap().files = files;
                 break;
             }
             now = None;
@@ -456,7 +500,9 @@ impl Play<'_> {
 
     /// `noerrors` alone: the game runs, and nobody asks it anything. Its first 3 seconds are heard.
     fn quiet_seconds(&mut self, _limit: Duration) -> Result<(), Stop> {
-        self.in_game("Client", "return 42")?;
+        if self.players.is_none() {
+            self.in_game("Client", "return 42")?;
+        }
         while self.next(Duration::from_secs(3), None)?.is_some() {}
         Ok(())
     }
@@ -699,7 +745,7 @@ fn join(all: impl Iterator<Item = String>) -> String {
 }
 
 /// A text as Luau writes it.
-fn quoted(text: &str) -> String {
+pub fn quoted(text: &str) -> String {
     let mut out = String::from("\"");
     for c in text.chars() {
         match c {
@@ -776,6 +822,30 @@ mod tests {
             (format!("{OURS} function run"), None)
         );
         assert_eq!(words("TestService.KITabClient:215").0, OURS);
+    }
+
+    /// Red when a click for player 2 stands on another line than in the agent's text, or when our own lines count as his.
+    #[test]
+    fn a_game_with_more_players_asks_for_a_hand() {
+        let text = "--@ job a\n--@ game players=2\n--@ client player=2\nlocal a = 1\nreturn a\n--@ click \"Buy\" player=2 --@ shot --@ key W 1s\n--@ server\nreturn 5\n--@ wait 1s\n--@ job b\n--@ server\n--@ game";
+        let parts = &crate::job::read(text).unwrap()[0].parts;
+        let Ok(both) = Play::scripts("KITab", text.lines().count(), parts, &[2, 3, 4, 5, 6, 7])
+        else {
+            panic!("they are not too long")
+        };
+        let line = |side: usize, what: &str| {
+            let at = both[side][2].find(what).unwrap_or_else(|| panic!("{what}"));
+            both[side][2][..at].matches('\n').count()
+        };
+        assert_eq!(line(0, "KIT.hand(3, {kind=\"click\", player=2, words=\"Buy\""), 6);
+        assert_eq!(line(0, "KIT.hand(4, {kind=\"picture\", player=1,"), 6, "three on one line");
+        assert_eq!(line(0, "KIT.hand(5, {kind=\"key\", player=1, key=\"W\", hold=1"), 6);
+        assert_eq!((line(1, "local a = 1"), line(0, "return 5")), (4, 8));
+        assert!(!both[1][2].contains("KIT.hand("), "only the server asks");
+        for (side, ours) in [(0, "KIT.log(\"KITab|hello|"), (1, "KIT.log(\"KITab|hello|")] {
+            assert!(line(side, ours) > text.lines().count() + 1);
+        }
+        assert!(both[0][1].contains("{n=3,kind=\"server\",") && both[0][1].contains("player=2}"));
     }
 }
 

@@ -13,6 +13,7 @@ mod play;
 mod save;
 mod studio;
 mod win;
+mod window;
 
 fn main() {
     print!("{}", include_str!("../PAGE.md"));
