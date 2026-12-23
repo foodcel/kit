@@ -12,7 +12,12 @@ if 'exe' not in opt:  # built first, at low priority, so that nobody holds the d
     opt['exe'] = next(d['executable'] for d in map(json.loads, out.splitlines()) if d.get('executable'))
 os.makedirs(work, exist_ok=True); os.makedirs(home, exist_ok=True); mine = f'{work}/kit-{os.getpid()}.exe'; shutil.copy(opt['exe'], mine); shutil.copy(source, work + '/place.rbxl')
 if os.path.exists(home + '/pause'): os.remove(home + '/pause')
-now = lambda: json.load(open(home + '/now.json', encoding='utf8'))
+began = time.time()
+def now():
+    "the hub's board; one that an earlier hub has left behind says nothing, and its number may be somebody else's by now"
+    try: said = json.load(open(home + '/now.json', encoding='utf8'))
+    except (OSError, ValueError): said = {'at': 0}
+    return said if said['at'] / 1000 > began else {'studios': [], 'pid': 0, 'trouble': 'no hub'}
 def kit(file):
     "(seconds, answer) of one call; WAIT means: the same call once more"
     t = time.time(); out = 'WAIT'
@@ -36,7 +41,7 @@ with turn(gb=2.4 if place == 'big' else 1.8, minutes=5 if 'alone' in args else 6
         open(home + '/pause', 'w').close(); end = time.time() + 60
         while time.time() < end and now()['studios']: time.sleep(.2)
         left = now(); print('at the end:', len(left['studios']), 'Studios,', left['trouble'])
-        if not left['studios']:
+        if left['pid'] and not left['studios']:
             # The hub's link helper outlives it, so that nobody loses his link. Here we can look: it goes unless it owns the port of the PC (F254)
             rows = subprocess.run(['powershell', '-NoProfile', '-Command', "Get-CimInstance Win32_Process -Filter \"Name='StudioMCP.exe'\" | % { \"$($_.ProcessId)|$($_.ParentProcessId)\" }"], capture_output=True, text=True).stdout
             os.kill(left['pid'], 9)
