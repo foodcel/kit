@@ -1,6 +1,6 @@
 -- The guard: code sees only what is proven to be the same in Studio. Everything else is an error, and an error means: ask Studio.
 -- Code cannot catch the error (no pcall, no coroutine), so a refusal can never turn into an answer.
--- guard(R, game, names) = the world for the code. names = every member name Studio knows, one per line (names.txt, written by `compare.py api`).
+-- guard(R, game, names) = the world for the code. names = every member name Studio knows, one per line (names.txt, from Roblox's public API dump of the current Studio; deprecated names are in it too).
 local function set(s) local t = {} for w in s:gmatch("%S+") do t[w] = true end return t end
 local ROOTS = set "Workspace Lighting ReplicatedFirst ReplicatedStorage ServerScriptService ServerStorage StarterGui StarterPack StarterPlayer SoundService Teams"
 local NEEDS = {Workspace = {"Terrain", "Camera"}, StarterPlayer = {"StarterPlayerScripts", "StarterCharacterScripts"}}      -- Studio adds these to a file without them
@@ -93,9 +93,13 @@ return function(R, dom, names)
 			if check then check(a[1]) end return wrap(i[name](i, table.unpack(a, 1, n)))
 		end
 	end
-	for _, n in {"GetChildren", "GetDescendants", "GetFullName", "GetAttributes", "GetTags"} do method(n, "") end
+	for _, n in {"GetChildren", "GetFullName", "GetAttributes", "GetTags"} do method(n, "") end
 	for _, n in {"GetAttribute", "HasTag", "FindFirstAncestor"} do method(n, "s") end
 	for _, n in {"IsA", "FindFirstChildOfClass", "FindFirstAncestorOfClass", "FindFirstAncestorWhichIsA"} do method(n, "s", class) end
+	function methods.GetDescendants(self, ...)      -- Lune walks a tree in another order than Studio, so the walk is ours: a child, then all below it
+		local o = {} if kind[self] ~= "Instance" or raw[self] == dom or select("#", ...) > 0 then refuse("GetDescendants") end
+		local function walk(i) for _, c in i:GetChildren() do table.insert(o, object(c)) walk(c) end end walk(raw[self]) return o
+	end
 	method("FindFirstChild", "sb") method("FindFirstChildWhichIsA", "sb", class) method("IsDescendantOf", "i") method("IsAncestorOf", "i")
 
 	local function numbers(make, max) return function(...) local n = select("#", ...) if n > max then refuse("numbers") end for _, v in {...} do if type(v) ~= "number" then refuse("numbers") end end return wrap(make(...)) end end
