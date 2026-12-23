@@ -38,29 +38,35 @@ pub fn take(
 fn shoot(ask: Ask, game: bool, of: &[String], raw: &Path, to: &Path) -> Result<String, String> {
     let (mut began, mut long) = (None, 0);
     loop {
-        let (plan, sent) = look(ask, game, of)?;
+        let (plan, sent, still) = look(ask, game, of)?;
         // The first one of a place or a game takes 1.0 to 2.8 s, the renderer starts (F230), and can be black or half drawn; later ones are
         // right at once. So the first is taken anew until two files are nearly as long, because a clock or a menu that moves may differ:
-        // for 1 s once there is something to see, 3 while there is nothing.
-        let again = began.is_some() || plan["first"] == true;
+        // for 1 s once there is something to see, 3 while there is nothing. The same when a menu moved while Studio took it.
+        let again = began.is_some() || plan["first"] == true || !still;
         let since = began.get_or_insert_with(Instant::now).elapsed();
         std::fs::write(raw, &sent).map_err(|e| format!("{}: {e}", raw.display()))?;
         let made = win::picture(raw, serde_json::from_value(plan["piece"].clone()).ok(), WIDE, to);
         let _ = std::fs::remove_file(raw);
         let (wide, high, bright) = made?;
         let dark = bright < DARK;
-        let alike = !dark && sent.len().abs_diff(long) < long / 50;
+        let alike = still && !dark && sent.len().abs_diff(long) < long / 50;
         if !again || alike || since > Duration::from_secs(if dark { 3 } else { 1 }) {
-            let more = plan["say"].as_str().unwrap_or_default();
-            let black = format!("; nearly black (brightness {bright} of 255)");
-            return Ok(format!("{wide} x {high}{more}{}", if dark { &black } else { "" }));
+            let mut said = format!("{wide} x {high}{}", plan["say"].as_str().unwrap_or_default());
+            if dark {
+                said += &format!("; nearly black (brightness {bright} of 255)");
+            }
+            if !still {
+                said += "; it moves, so this may be cut beside it";
+            }
+            return Ok(said);
         }
         long = sent.len();
     }
 }
 
-/// Aims and takes one, whether it is drawn or not. Aims anew each time, because things in a game move.
-fn look(ask: Ask, game: bool, of: &[String]) -> Result<(Value, Vec<u8>), String> {
+/// Aims and takes one, whether it is drawn or not. Aims anew each time, because things in a game move. `true`: a piece of the screen still
+/// stands where it was cut (the first picture alone takes a second or two).
+fn look(ask: Ask, game: bool, of: &[String]) -> Result<(Value, Vec<u8>, bool), String> {
     let world = if game { "Client" } else { "Edit" };
     let plan = aim(ask, world, of)?;
     if let Some(wrong) = plan["error"].as_str() {
@@ -71,12 +77,17 @@ fn look(ask: Ask, game: bool, of: &[String]) -> Result<(Value, Vec<u8>), String>
     }
     let answer =
         ask("screen_capture", json!({ "datamodel_type": world, "capture_id": "kit" }), true);
-    ask("execute_luau", json!({ "datamodel_type": world, "code": BACK }), false)?;
+    let mut still = true;
+    if plan["piece"].is_null() {
+        ask("execute_luau", json!({ "datamodel_type": world, "code": BACK }), false)?;
+    } else {
+        still = aim(ask, world, of)?["piece"] == plan["piece"];
+    }
     let answer = answer?;
     let parts = answer["content"].as_array().into_iter().flatten();
     let sent = parts.filter_map(|c| c["data"].as_str()).next();
     let sent = sent.ok_or_else(|| format!("Studio sent no picture: {answer}"))?;
-    Ok((plan, bytes(sent)?))
+    Ok((plan, bytes(sent)?, still))
 }
 
 fn aim(ask: Ask, world: &str, of: &[String]) -> Result<Value, String> {
@@ -126,8 +137,8 @@ mod tests {
         assert!(bytes("Error: no view").is_err());
     }
 
-    /// Studio's picture is 8 x 2, black on the left and white on the right; the menu stands left at the first try and right at the second.
-    /// Red when the second one is cut where the menu was before, when a piece is shrunk or the whole is not, when a name in .png does not
+    /// Studio's picture is 8 x 2, black on the left and white on the right; the menu fills it, and shrinks to the right half
+    /// while the second one is taken. Red when the first or the second is kept, when a file is cut by an older rectangle, when a piece is shrunk or the whole is not, when a name in .png does not
     /// give a PNG, or when a file of the agent beside the picture is lost.
     #[cfg(windows)]
     #[test]
@@ -140,10 +151,11 @@ mod tests {
         std::fs::write(&mine, "mine").unwrap();
         let tries = std::cell::Cell::new(0);
         let ask = |tool: &str, _: Value, wait: bool| {
-            let plan = json!({ "first": tries.get() == 0, "piece": [tries.get() as f64 / 2.0, 0.0, 0.5, 1.0], "say": "; so" });
+            let left = if tries.get() < 2 { 0.0 } else { 0.5 };
+            let plan = json!({ "first": tries.get() == 0, "piece": [left, 0.0, 1.0 - left, 1.0], "say": "; so" });
             Ok(match tool {
                 "screen_capture" => {
-                    tries.set(1);
+                    tries.set(tries.get() + 1);
                     json!({ "content": [{ "data": SENT }] })
                 }
                 _ if wait => json!({ "content": [{ "text": plan.to_string() }] }),

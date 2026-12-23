@@ -77,11 +77,13 @@ return #workspace:GetDescendants()
 --@ shot sign of=Workspace.Sign
 --@ shot posts of=Workspace.Post[1],Workspace.Post[2]
 --@ shot car of="Workspace.Car v2.5"
+--@ shot dots of=Workspace.House["Front Door"]
+--@ shot wheel of="Workspace.Car v2.5.Wheel[3]"
 --@ shot typo of=Workspace.Hause.Chest try
 --@ shot nosize of=Workspace.Empty try
 --@ shot gfirst
 --@ shot gchest of=Workspace.House.Chest
---@ shot gme of=Character
+--@ shot gwindow of=PlayerGui.Shop.Window
 --@ shot gmenu of=PlayerGui.Shop
 --@ shot gbuy of=PlayerGui.Shop.Window.Buy
 --@ shot ghidden of=PlayerGui.Shop.Settings try

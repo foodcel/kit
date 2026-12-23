@@ -7,7 +7,8 @@
 
 use crate::answer::{Answer, Verdict};
 use crate::win;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::fmt::Display;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Seek, Write as _};
@@ -28,8 +29,10 @@ pub struct Folder {
 }
 
 /// What a call says about one of its jobs. Goes into `call.json`, the text into `job.luau`.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Call {
+    /// The job's number.
+    pub job: u32,
     /// Who asks: the chat's number, or whatever names the shell.
     pub chat: String,
     /// The folder the call was made in: relative paths in the text start there.
@@ -42,6 +45,7 @@ pub struct Call {
     /// How many jobs the whole call has: they share the room of its answer.
     pub jobs: usize,
     /// The whole text as it was sent, so that every line number is the agent's own.
+    #[serde(skip)]
     pub text: String,
     /// The place file; `None` for a project and for `blank`.
     pub place: Option<PathBuf>,
@@ -57,7 +61,7 @@ pub struct Call {
 }
 
 /// A file the job changes at its end. `old` and `new` are names in the job's folder, or whole paths.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Write {
     pub to: PathBuf,
     /// The copy of what must still lie at `to`. `None`: there was nothing, and there must be nothing.
@@ -148,7 +152,8 @@ impl Home {
 
     fn put(&self, call: &Call, job: &Folder) -> io::Result<Made> {
         fs::write(job.path("job.luau"), &call.text)?;
-        fs::write(job.path("call.json"), call.to_json(job.n).to_string())?;
+        let own = Call { job: job.n, ..call.clone() };
+        fs::write(job.path("call.json"), serde_json::to_string(&own)?)?;
         let key = self.dir.join("same").join(call.key());
         let (read, began) = (key.with_extension("read"), Duration::from_millis(call.sent));
         let its = |key: &Path| match fs::read(key) {
@@ -380,12 +385,11 @@ impl Folder {
 
     pub fn call(&self) -> Result<Call, String> {
         let read = || {
-            let v: Value = serde_json::from_slice(&read_ours(&self.path("call.json"))?)?;
+            let call = serde_json::from_slice(&read_ours(&self.path("call.json"))?)?;
             let text = String::from_utf8(read_ours(&self.path("job.luau"))?);
-            let call = Call::from_json(&v, text.map_err(io::Error::other)?);
-            call.ok_or(io::Error::other("call.json lacks a field"))
+            Ok(Call { text: text.map_err(io::Error::other)?, ..call })
         };
-        read().map_err(at(&self.dir))
+        read().map_err(at::<io::Error>(&self.dir))
     }
 
     /// Before the first part runs: one letter more.
@@ -464,37 +468,6 @@ impl Call {
             }
         }
         format!("{h:016x}")
-    }
-
-    fn to_json(&self, n: u32) -> Value {
-        let save = |w: &Write| json!({"to": w.to, "old": w.old, "new": w.new});
-        let saves: Vec<Value> = self.saves.iter().map(save).collect();
-        json!({"job": n, "chat": self.chat, "cwd": self.cwd, "what": self.what, "nth_place": self.nth_place, "nth_job": self.nth_job, "jobs": self.jobs,
-               "place": self.place, "copy": self.copy, "saves": saves, "title": self.title, "after": self.after, "sent": self.sent})
-    }
-
-    fn from_json(v: &Value, text: String) -> Option<Call> {
-        let word = |k: &str| Some(v[k].as_str()?.to_string());
-        let mut saves = Vec::new();
-        for w in v["saves"].as_array()? {
-            let path = |k: &str| w[k].as_str().map(PathBuf::from);
-            saves.push(Write { to: path("to")?, old: path("old"), new: path("new") });
-        }
-        Some(Call {
-            chat: word("chat")?,
-            cwd: word("cwd")?.into(),
-            what: word("what")?,
-            nth_place: v["nth_place"].as_u64()? as usize,
-            nth_job: v["nth_job"].as_u64()? as usize,
-            jobs: v["jobs"].as_u64().unwrap_or(1) as usize,
-            text,
-            place: v["place"].as_str().map(PathBuf::from),
-            copy: word("copy")?,
-            saves,
-            title: word("title")?,
-            after: v["after"].as_u64().map(|n| n as u32),
-            sent: v["sent"].as_u64()?,
-        })
     }
 }
 
@@ -575,7 +548,7 @@ pub mod tests {
     fn the_same_call_finds_its_job_until_the_answer_is_read() {
         let h = home("same");
         let job = new(make(&h, &call(0), "old"));
-        assert_eq!(job.call().unwrap(), call(0));
+        assert_eq!(job.call().unwrap(), Call { job: job.n, ..call(0) });
         assert!(new(make(&h, &call(1), "old")).n > job.n, "another job of the same text");
         let again = |sent: u64, place: &str| match make(&h, &Call { sent, ..call(0) }, place) {
             Made::Same { job, older } => (job.n, older),
