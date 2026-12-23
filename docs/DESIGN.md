@@ -91,7 +91,8 @@ kit do Town.rbxl job.luau
 | `log.rs` | reads Studio's log: signed in, place open, prints, errors, our values; and what must never stand there | 200 |
 | `play.rs`, `play.luau` | plays one job in one Studio | 600 + 400 |
 | `save.rs` | the new file goes to its place, never over somebody else's work | 150 |
-| `shot.rs`, `picture.rs` | pictures: aim, wait until drawn; cut, shrink, one sheet for a call with several | 250 |
+| `shot.rs`, `shot.luau` | pictures: aim, wait until drawn; `picture` in `win.rs` cuts and shrinks | 250 |
+| `input.rs`, `input.luau` | clicks, keys, typing: how a player finds and uses what is on the screen | 350 |
 | `window.rs` | the few jobs that need a window: true light, a phone's screen, more players | 450 |
 | `place.rs`, `pull.rs` | place files and projects, without Studio | 600 |
 | `cloud.rs` | publish, code on Roblox's servers | 350 |
@@ -116,14 +117,14 @@ kit do Town.rbxl job.luau
 | | |
 |---|---|
 | Two Studios renew the shared login at once and the whole PC is signed out | one start at a time on the PC, the next only when every young Studio has signed in; nobody is ended in the middle of a sign-in, so a Studio gets "end with the hub" only after it (F20 to F24) |
-| Somebody else's Studio is used or ended | ours run from our own folder. A new number on the link's list is ours only if it is the only new empty one and list and port agree (F250, F251) |
+| Somebody else's Studio is used or ended | ours run from our own folder. Which number on the link is ours nothing says (F250), so each new one gets twenty harmless questions at once: only the asked Studio's own log counts twenty (F300) |
 | Everybody's link is cut | the link helper is not in the job object, and is ended only when no Studio hangs on it (F254, F266) |
 | Somebody's save is overwritten, or a save is half done | `save.rs`: one Windows transaction holds the target, compares it with the job's own copy, writes the new bytes over it and makes `answer.json`: all or nothing. 480 kills beside a second program that saved all the time: nothing gone. Look, then rename lost 11 of his 563 saves; no lock helps, Studio and Rojo do not take ours |
 | kit's own parts end up in a saved file | the file is saved before the parts are planted |
 | An edit is lost behind a polite "saved" (F114, F115) | a folder is made and destroyed before each save, and the file must have changed when the edits changed something |
 | Studio uploads assets to the owner's account by itself (at least 252 in one night, F271, F283) | Studio gets a quiet copy: the maps of every surface are emptied and travel with it as an attribute, and come back into the file before a save (`quiet`, `put_back` in `place.rs`, on raw chunks, so all else stays byte for byte). Once the owner's test has shown that a known pack keeps Studio quiet, such surfaces stay as they are. Studio's log shows only the refused tries, never the ones that succeed, so a line there is an alarm, not the guard |
 | A copy reaches the web or live data | the web switch is off in the copy (F240), saved data is out of reach (F241) |
-| An answer about the wrong place or an old try | every line of ours in the log carries the job's number and try; the place holds as many things as the file says (F2, F128) |
+| An answer about the wrong place or an old try | every line of ours in the log carries a random word of this try; each trip names the number the place got when it opened; a file that is missing (F2) or damaged is found by our own reader before Studio sees it |
 | The account's name gets into a job's folder | only what games print is copied from Studio's log, never the log itself (F27) |
 
 ## What the board reads and writes
