@@ -1,0 +1,79 @@
+# The booking desk: every program of this build that starts a Studio asks here first, so that all of them together leave 6 GB free.
+#   from turn import turn
+#   with turn(gb=3, minutes=5, who='short'): ...        waits for its place, then holds the booking until the block or the process ends
+#   with turn(gb=3, minutes=2, who='short', alone=True): ...        for a run that measures time: nobody else of this build has a Studio meanwhile
+# One without a window: 1 GB idle, 1.6 in a game, 2.1 with a picture. With a window 4. Two players 6.
+# `python -I turn.py` shows who holds what.
+import contextlib, ctypes, json, os, sys, time
+from ctypes import wintypes as w
+K = ctypes.WinDLL('kernel32', use_last_error=True); PS = ctypes.WinDLL('psapi')
+FILE = 'C:/tmp/kit-new/turns.json'; FLOOR = 6.0          # GB that stay free for everybody else: the owner's rule
+K.CreateMutexW.restype = K.OpenProcess.restype = K.CreateToolhelp32Snapshot.restype = w.HANDLE
+class PE(ctypes.Structure): _fields_ = [('n', w.DWORD), ('u', w.DWORD), ('pid', w.DWORD), ('heap', ctypes.c_size_t), ('m', w.DWORD), ('t', w.DWORD), ('ppid', w.DWORD), ('pri', ctypes.c_long), ('f', w.DWORD), ('exe', w.WCHAR * 260)]
+class PMC(ctypes.Structure): _fields_ = [('cb', w.DWORD), ('pf', w.DWORD)] + [(n, ctypes.c_size_t) for n in ('pws', 'ws', 'qpp', 'qp', 'qnp', 'qn', 'pfu', 'ppfu', 'priv')]
+class MS(ctypes.Structure): _fields_ = [('l', w.DWORD), ('load', w.DWORD)] + [(n, ctypes.c_ulonglong) for n in ('tp', 'ap', 'tpf', 'apf', 'tv', 'av', 'x')]
+MUTEX = K.CreateMutexW(None, False, 'Local\\kit-new-turn')
+
+def free():
+    m = MS(); m.l = ctypes.sizeof(m); K.GlobalMemoryStatusEx(ctypes.byref(m)); return m.ap / 2**30, m.apf / 2**30
+def born(pid):
+    "the moment a program started, 0 if it has ended: a number alone is no identity, Windows gives it away again"
+    h = K.OpenProcess(0x101000, False, pid)
+    if not h: return 0
+    t = [w.FILETIME() for _ in range(4)]; ok = K.GetProcessTimes(w.HANDLE(h), *[ctypes.byref(x) for x in t]); lives = K.WaitForSingleObject(w.HANDLE(h), 0) == 0x102
+    K.CloseHandle(w.HANDLE(h)); return (t[0].dwHighDateTime << 32 | t[0].dwLowDateTime) if ok and lives else 0
+def tree():
+    s = w.HANDLE(K.CreateToolhelp32Snapshot(2, 0)); e = PE(); e.n = ctypes.sizeof(e); kids = {}; ok = K.Process32FirstW(s, ctypes.byref(e))
+    while ok: kids.setdefault(e.ppid, []).append((e.pid, e.exe)); ok = K.Process32NextW(s, ctypes.byref(e))
+    K.CloseHandle(s); return kids
+def used(pid, kids):
+    "GB the program and all it started hold now"
+    todo, gb = [pid], 0.0
+    while todo:
+        p = todo.pop(); todo += [c for c, _ in kids.get(p, [])]
+        h = K.OpenProcess(0x1000, False, p)
+        if h:
+            m = PMC(); m.cb = ctypes.sizeof(m)
+            if PS.GetProcessMemoryInfo(w.HANDLE(h), ctypes.byref(m), m.cb): gb += m.priv / 2**30
+            K.CloseHandle(w.HANDLE(h))
+    return gb
+def desk(change):
+    "change(rows) under the lock; rows of dead programs are gone first"
+    if K.WaitForSingleObject(w.HANDLE(MUTEX), 30000) not in (0, 0x80): raise TimeoutError('the booking desk is held for 30 s')
+    try:
+        os.makedirs(os.path.dirname(FILE), exist_ok=True)
+        try: rows = json.load(open(FILE, encoding='utf8'))
+        except (OSError, ValueError): rows = []
+        rows = [r for r in rows if born(r['pid']) == r['born']]
+        out = change(rows); json.dump(rows, open(FILE, 'w', encoding='utf8'), indent=1); return out
+    finally: K.ReleaseMutex(w.HANDLE(MUTEX))
+
+@contextlib.contextmanager
+def turn(gb, minutes, who, alone=False, wait_minutes=60, quiet=False):
+    "alone: no other program of this build has a Studio meanwhile, for a run that measures time; 5 minutes at most"
+    assert not alone or minutes <= 5, 'alone for 5 minutes at most'
+    assert gb <= 2.6 or minutes <= 15, 'several Studios open for more than 15 minutes need the owner\'s word'
+    me = os.getpid(); row = {'pid': me, 'born': born(me), 'who': who, 'gb': gb, 'since': time.time(), 'until': 0, 'in': False, 'alone': alone}; t0 = said = time.time()
+    def ask(rows):
+        mine = next((r for r in rows if r['pid'] == me and r['since'] == row['since']), None)
+        if not mine: rows.append(row); mine = row
+        ahead = [r for r in rows if not r['in'] and r['since'] < mine['since']]
+        kids = tree(); promised = sum(max(0, r['gb'] - used(r['pid'], kids)) for r in rows if r['in'])
+        ram, commit = free(); room = min(ram, commit - 4) - FLOOR - promised
+        # first come, first served; a small one may pass as long as the first has waited under 3 minutes
+        inside = [r for r in rows if r['in']]; clash = alone and inside or any(r['alone'] for r in inside)
+        if not clash and gb <= room and (not ahead or gb <= 2.6 and not alone and time.time() - min(r['since'] for r in ahead) < 180):
+            mine.update(**{'in': True, 'until': time.time() + minutes * 60}); return True, room, ahead
+        return False, room, ahead
+    while True:
+        ok, room, ahead = desk(ask)
+        if ok: break
+        if time.time() - t0 > wait_minutes * 60: desk(lambda rows: rows.__setitem__(slice(None), [r for r in rows if r['since'] != row['since']])); raise TimeoutError(f'no room for {gb} GB in {wait_minutes} minutes')
+        if not quiet and time.time() - said > 30: said = time.time(); print(f'   waits for {gb} GB: {room:.1f} GB to give, {len(ahead)} ahead', flush=True)
+        time.sleep(1)
+    try: yield
+    finally: desk(lambda rows: rows.__setitem__(slice(None), [r for r in rows if not (r['pid'] == me and r['since'] == row['since'])]))
+
+if __name__ == '__main__':
+    kids = tree(); ram, commit = free(); print(f'free {ram:.1f} GB, commit left {commit:.1f} GB, floor {FLOOR} GB')
+    for r in desk(lambda rows: list(rows)): print(f"{r['who']}: pid {r['pid']}, {r['gb']} GB booked, {used(r['pid'], kids):.1f} used, " + (f"{(r['until'] - time.time()) / 60:.1f} min left{', alone' if r['alone'] else ''}" if r['in'] else f"waits {time.time() - r['since']:.0f} s"))
