@@ -57,6 +57,12 @@ impl Log {
         text.lines().filter_map(|l| self.read(l)).collect()
     }
 
+    /// Also the line that is only half written yet belongs to what was before.
+    pub fn cut(&mut self) {
+        self.rest.clear();
+        self.said = false;
+    }
+
     fn read(&mut self, l: &str) -> Option<Line> {
         if !is_head(l) {
             return self.said.then(|| Line::More(l.into()));
