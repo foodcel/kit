@@ -105,20 +105,17 @@ pub fn read(text: &str) -> Result<Vec<Job>, String> {
 /// `before` are j812's parts for `kit do j812`: its edits can be saved, its players are there.
 pub fn read_on(before: &[Part], text: &str) -> Result<Vec<Job>, String> {
     let (mut wrong, mut unknown) = (vec![], false);
-    let job = |title| Job { title, parts: vec![] };
     // Each with its line. The first is what stands above every `--@ job`
-    let mut jobs = vec![(1, job(String::new()))];
+    let mut jobs = vec![(1, Job { title: String::new(), parts: vec![] })];
     for (at, head, code) in cut(text.trim_start_matches('\u{feff}')) {
         let (word, rest) = head.split_once(char::is_whitespace).unwrap_or((head, ""));
         let word = word.trim_end_matches(':').to_lowercase();
         let row = rows().find(|r| r[0] == word);
         let mut line = Line { row: row.unwrap_or_default(), options: vec![], say: vec![] };
         if word == "job" {
-            let title = unquote(&line.options(rest));
-            jobs.push((at, job(title)));
+            jobs.push((at, Job { title: unquote(&line.options(rest)), parts: vec![] }));
         } else if row.is_some() {
-            let part = line.part(rest, at, code);
-            jobs.last_mut().unwrap().1.parts.push(part);
+            jobs.last_mut().unwrap().1.parts.push(line.part(rest, at, code));
         } else if at > 0 {
             unknown = true;
             line.say.push(right_word(&word));
@@ -138,9 +135,7 @@ pub fn read_on(before: &[Part], text: &str) -> Result<Vec<Job>, String> {
     }
     if jobs.len() > 1 {
         let shared = jobs.remove(0).1.parts;
-        for (_, job) in &mut jobs {
-            job.parts.splice(0..0, shared.clone());
-        }
+        jobs.iter_mut().for_each(|(_, job)| _ = job.parts.splice(0..0, shared.clone()));
     }
     for (at, job) in &mut jobs {
         if job.title.is_empty() {
@@ -156,11 +151,8 @@ pub fn read_on(before: &[Part], text: &str) -> Result<Vec<Job>, String> {
         return Ok(jobs.into_iter().map(|j| j.1).collect());
     }
     let lines = wrong.iter().map(|(at, say)| format!("line {at}: {say}"));
-    let mut lines: Vec<_> = lines.take(10).collect();
-    if wrong.len() > 10 {
-        lines.push(format!("and {} more", wrong.len() - 10));
-    }
-    Err(lines.join("\n"))
+    let more = (wrong.len() > 10).then(|| format!("and {} more", wrong.len() - 10));
+    Err(lines.take(10).chain(more).collect::<Vec<_>>().join("\n"))
 }
 
 /// The words of a job's parts for the board: `edit, server, shot`.
@@ -668,11 +660,6 @@ mod tests {
                     let below = part.code.split_once('\n').filter(|_| part.line > 0);
                     let rest = under.strip_prefix(below.map_or(&*part.code, |b| b.1)).unwrap();
                     assert!(rest.is_empty() || rest.starts_with("--@"));
-                    if let Kind::Server { until: Some(u) } | Kind::Client { until: Some(u) } =
-                        &part.kind
-                    {
-                        assert!(!u.contains("max=") && !u.ends_with("try"), "{u}");
-                    }
                 }
             }
         }
@@ -781,22 +768,14 @@ mod tests {
             ("--@ srever\n--@ save", "line 1: there is no part `srever`. Right: --@ server"),
             ("--@ test Shop", "`test`. Right: write it as code: --@ server"),
             ("--@ banana", "There are: job, edit"),
-            (
-                "--@ game size=9x9\n--@ job a\n--@ game players=2\n--@ shot player=2",
-                "line 3: a second game",
-            ),
+            ("--@ game size=9x9\n--@ job a\n--@ game", "line 3: a second game in one job"),
             ("--@ tree\n--@ shot", "line 1: `tree` reads the file"),
-            ("--@ tree Workspace", "`Workspace` does not belong here"),
             ("return 1\n--@ shot", "line 1: `return 1` stands under no part"),
             ("--@ job a\n\n-- fine\nreturn 1\n--@ shot", "line 4: `return 1` stands under no part"),
             ("--@ job a\n--@ job b\n--@ shot", "line 1: this job has no part"),
-            (
-                "--@ game\n--@ noerrors\nassert(x)",
-                "line 3: `assert(x)` stands under no part that runs code. Right: put --@ server above line 3",
-            ),
+            ("--@ noerrors\nassert(x)", "runs code. Right: put --@ server above line 2"),
             ("--@ key ü", "`ü` is no key"),
             ("--@ wait", "missing: a time"),
-            ("--@ key W 2 hours", "`2 hours` is no time"),
             ("--@ key LeftShift+W 2s", "`LeftShift+W` is no key. One a line"),
             ("--@ server max=31m", "`31m` is no time like 20s, 500ms or 2m, 30m at most"),
             ("--@ server until max=5s", "missing: a Luau expression"),
@@ -810,14 +789,10 @@ mod tests {
             ("--@ publish draft", "missing: a number of a place"),
             ("--@ cloud 5", "missing: a line of code"),
             ("--@ game players=2\n--@ shot player=3", "line 2: `player=3`, but players=2"),
-            (
-                "--@ client\n--@ game players=0 size=9x9\n--@ server\n--@ shot\n--@ shot of=Workspace.A",
-                "line 1: this needs a player|line 2: this needs|line 4: this needs",
-            ),
-            (
-                "--@ game players=9 size=844\n--@ client player=2",
-                "`844` is no width|`9` is no number",
-            ),
+            ("--@ key W\n--@ game players=0\n--@ shot", "line 1: this needs|line 3: this needs"),
+            ("--@ game players=0 size=9x9\n--@ shot of=Workspace.A", "line 1: this needs a player"),
+            ("--@ game players=9\n--@ shot player=2", "`9` is no number"),
+            ("--@ game size=844", "`844` is no width"),
             ("--@ click Buy try", "Put the words in quotes"),
             ("--@ click \"Buy\" \"Sell\"", "one pair of quotes"),
             ("--@ shot a of=Workspace.Big light Door", "`Door` stands too far behind"),

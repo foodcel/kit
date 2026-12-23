@@ -929,7 +929,8 @@ fn own_parts(call: &Call, before: &[Part]) -> Result<Vec<Part>, String> {
 pub fn levels(home: &Home, call: &Call) -> Result<Vec<Vec<Part>>, String> {
     let Some(n) = call.after else { return Ok(vec![]) };
     let old = home.job(n).ok_or(format!("j{n} is gone: jobs stay three days"))?;
-    let (ran, its) = (old.answer().ok_or(format!("j{n} has no answer yet"))?.parts, old.call()?);
+    let (ran, its) =
+        (old.answer().ok_or(format!("j{n} has not ended yet: kit wait j{n}"))?.parts, old.call()?);
     let mut all = levels(home, &its)?;
     let mut own = own_parts(&its, &all.concat())?;
     for (k, p) in own.iter_mut().enumerate() {

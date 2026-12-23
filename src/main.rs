@@ -290,8 +290,7 @@ fn plan(home: &Home, call: Call, job: &Job) -> Result<Plan, String> {
     // What a `save` without a name goes to, and the copy of what must still lie there.
     let mut own: Option<(PathBuf, PathBuf)> = None;
     if let Some(n) = call.after {
-        let old = job_of(home, n)?;
-        old.answer().ok_or(format!("j{n} has not ended yet: kit wait j{n}"))?;
+        let old = job_of(home, n)?; // it has ended: `levels` has looked
         let was = old.call()?;
         let copy = old.path(&was.copy);
         // The file has to be as that job left it, or the last one before it that saved there.

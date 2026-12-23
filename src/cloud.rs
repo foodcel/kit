@@ -603,11 +603,9 @@ mod tests {
         input.read_exact(&mut body).unwrap();
         assert!(head.contains(&format!("x-api-key: {KEY}\r\n")), "{head}");
         seen.lock().unwrap().push(format!("{head}{}", String::from_utf8_lossy(&body)));
-        let rule = {
-            let mut rules = rules.lock().unwrap();
-            let found = rules.iter().position(|r| head.starts_with(r.0));
-            found.map(|i| rules.remove(i).1)
-        };
+        let mut rules = rules.lock().unwrap();
+        let rule = rules.iter().position(|r| head.starts_with(r.0)).map(|n| rules.remove(n).1);
+        drop(rules);
         let mut versions = vec![json!({"path": "assets/7/versions/40", "published": true})];
         for upload in seen.lock().unwrap().iter().filter(|r| r.starts_with("PATCH")) {
             let path = format!("assets/7/versions/{}", 40 + versions.len());
@@ -616,6 +614,7 @@ mod tests {
         }
         let newest = (39 + versions.len()).to_string();
         let task = "universes/5/places/7/versions/41/luau-execution-sessions/s/tasks/t";
+        let prints = json!([{"messages": ["one", "two\nlines"]}]);
         let boom = json!({"message": "TaskScript:12: boom"});
         let usual = [
             ("/assets/7", json!({"path": "operations/o1"})),
@@ -623,10 +622,7 @@ mod tests {
             ("/versions", json!({ "assetVersions": versions })),
             ("/universe", json!({"universeId": 5})),
             ("-tasks", json!({"path": task, "state": "QUEUED"})),
-            (
-                "/logs",
-                json!({"luauExecutionSessionTaskLogs": [{"messages": ["one", "two\nlines"]}]}),
-            ),
+            ("/logs", json!({ "luauExecutionSessionTaskLogs": prints })),
             ("/tasks/t", json!({"path": task, "state": "FAILED", "error": boom})),
         ];
         let path = head.split(' ').nth(1).unwrap();
@@ -670,10 +666,9 @@ mod tests {
 
     #[test]
     fn cloud_brings_back_everything_with_the_agents_line() {
-        let done =
-            "200 OK\r\n\r\n{\"state\":\"COMPLETE\",\"output\":{\"results\":[5,{\"a\":[1]}]}}";
+        let done = "200 OK\r\n\r\n{\"state\":\"COMPLETE\",\"output\":{\"results\":[5,{\"a\":1}]}}";
         let fake = Fake::new("cloud", &[("GET /cloud", done)]);
-        let said = "ran in version 41\none\ntwo\nlines\n5\n{\"a\":[1]}";
+        let said = "ran in version 41\none\ntwo\nlines\n5\n{\"a\":1}";
         assert_eq!(fake.with_yes(1, CLOUD).unwrap().unwrap(), said);
         assert_eq!(fake.with_yes(2, CLOUD).unwrap().unwrap_err(), "TaskScript:12: boom");
         // `error('boom')` is line 12 for the agent; it must be line 12 of what Roblox gets.
