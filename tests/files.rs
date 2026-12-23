@@ -404,6 +404,10 @@ fn a_job_keeps_all_it_says_and_no_more() {
     // Nobody is asked for his yes to a job that fails.
     has(&project.job("--@ publish 123\n--@ pull two.rbxl dry"), &["FAIL", "no file for these"]);
 
+    // The second one would write over the first, and nobody would know.
+    let two = "--@ job a\n--@ shot to=a.png\n--@ job b\n--@ shot to=A.png";
+    has(&project.job(two), &["BAD", "line 4: two pictures"]);
+
     {
         use std::os::windows::fs::OpenOptionsExt;
         let held =
