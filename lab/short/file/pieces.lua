@@ -97,7 +97,7 @@ local t = {} for _, p in game:GetService("CollectionService"):GetTagged("Coin") 
 --# search the sources
 local r = {} for _, s in game.ServerScriptService:GetDescendants() do if s:IsA("LuaSourceContainer") then for n, l in s.Source:split("\n") do if l:find("TODO") then table.insert(r, s:GetFullName() .. ":" .. n) end end end end return r
 --# length of all sources
-local n, h = 0, 0 for _, r in {game.ReplicatedStorage, game.ServerScriptService, game.StarterPlayer} do for _, s in r:GetDescendants() do if s:IsA("LuaSourceContainer") then n += #s.Source for i = 1, #s.Source, 97 do h = (h * 31 + s.Source:byte(i)) % 2 ^ 32 end end end end return n, h
+local n, h = 0, 0 for _, r in {game.ReplicatedStorage, game.ServerScriptService, game.StarterPlayer} do for _, s in r:GetDescendants() do if s:IsA("LuaSourceContainer") then local x = s.Source n += #x for i = 1, #x, 97 do h = (h * 31 + x:byte(i)) % 2 ^ 32 end end end end return n, h
 --# scripts that are off
 local t = {} for _, s in game.ServerScriptService:GetDescendants() do if s:IsA("BaseScript") then t[s.Name] = {s.Enabled, s.Disabled, s.RunContext} end end return t
 --# line ends

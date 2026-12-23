@@ -25,7 +25,7 @@ for i, code in job.pieces or {} do
 end
 if job.print then
 	local g = R.deserializePlace(bytes) local db, memo = R.getReflectionDatabase(), {}
-	local function props(c) if not memo[c] then local t, k = {}, c while k do local x = db:GetClass(k) if not x then break end for p in x.Properties do table.insert(t, p) end k = x.Superclass end memo[c] = t end return memo[c] end
+	local function props(c) if not memo[c] then local t, k = {}, c while k do local x = db:GetClass(k) if not x then break end for p in x.Properties do table.insert(t, p) end k = if x.Superclass ~= k then x.Superclass else nil end memo[c] = t end return memo[c] end
 	local env = plain(g) out.print, out.detail = load(printSource, env, "=print", true)()(props, load(showSource, env, "=show", true)(), true)
 	out.isa = {} for _, d in g:GetDescendants() do if not out.isa[d.ClassName] then local t = {} for _, c in db:GetClassNames() do if d:IsA(c) then table.insert(t, c) end end table.sort(t) out.isa[d.ClassName] = table.concat(t, " ") end end
 	out.enums = {} for _, e in db:GetEnumNames() do for n, v in db:GetEnum(e).Items do out.enums["Enum." .. e .. "." .. n] = v end end

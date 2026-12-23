@@ -1,19 +1,22 @@
 # Runs every piece of code in both worlds, Lune on the file and Studio's Edit world on a copy of it, and counts same / refused / lies.
 # usage: compare.py [pieces|attack] [studio]      studio = ask Studio again (one turn, about 20 s); else its last answers are used
 import sys, os, json, re, shutil, subprocess, time
-HERE = os.path.dirname(os.path.abspath(__file__)).replace('\\', '/') + '/'; TMP = 'C:/tmp/kit-new/short-file/'; MAPS = ('rich', 'real7')
+HERE = os.path.dirname(os.path.abspath(__file__)).replace('\\', '/') + '/'; TMP = 'C:/tmp/kit-new/short-file/'; MAPS = ('rich', 'bare')      # never the real map: Studio uploads texture packs of its surfaces by itself
 read = lambda p: open(p, encoding='utf8', newline='').read()
 def pieces(f): return [(n.strip(), c) for n, c in re.findall(r'^--# (.*?)\r?\n(.*?)(?=^--# |\Z)', read(HERE + f + '.lua').replace('\r\n', '\n'), re.S | re.M)]
 def lune(place, **job):
     j, o = TMP + f'job-{os.getpid()}.json', TMP + f'out-{os.getpid()}.json'
     with open(j, 'w', encoding='utf8') as f: json.dump({'here': HERE, **job}, f)
-    r = subprocess.run(['lune', 'run', HERE + 'file.luau', '--', place, j, o], capture_output=True, text=True, encoding='utf8')
+    r = subprocess.run(['lune', 'run', HERE + 'file.luau', '--', place, j, o], capture_output=True, text=True, encoding='utf8', timeout=50)
     if r.returncode: raise OSError(r.stderr[-800:])
     d = json.loads(read(o)); os.remove(j); os.remove(o); return d
 def studio(jobs):
     "jobs: [(place, codes, print?, api?)] in one Studio; gives one answer each"
     sys.path[:0] = [os.path.dirname(HERE[:-1])]
     from probe import Warm, turn
+    for place, *_ in jobs:
+        n = lune(place, mode='plain', pieces=['local n = 0 for _, d in game:GetDescendants() do if d.ClassName == "SurfaceAppearance" or d.ClassName == "MaterialVariant" then n += 1 end end return n'])['values'][0]
+        if n != '0': raise SystemExit(f'{place}: {n} surfaces: not in a Studio, it could upload texture packs')
     out = []; long = lambda s: '[=====[\n' + s + ']=====]'
     with turn(gb=1.8, minutes=2, who='short-file'), Warm('file', minutes=2) as S:
         for n, (place, codes, pr, api) in enumerate(jobs):
