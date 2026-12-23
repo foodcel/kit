@@ -419,11 +419,12 @@ fn wait(home: &Home, jobs: Vec<Folder>, mut shown: Vec<Shown>, note: &str) -> Do
             trouble = wake(home, None).err().map_or(String::new(), |e| format!("; {e}"));
             look = Instant::now() + Duration::from_secs(1);
         }
-        std::thread::sleep(Duration::from_millis(if start.elapsed().as_secs() < 2 {
-            5
-        } else {
-            25
-        }));
+        let pause = match start.elapsed().as_secs() {
+            0..2 => 5,
+            _ if open.len() < 20 => 10,
+            _ => 25,
+        };
+        std::thread::sleep(Duration::from_millis(pause));
     }
     let now = fs::read(home.dir.join("now.json"))
         .ok()

@@ -32,7 +32,10 @@ pub fn open_unwritten(path: &Path) -> io::Result<File> {
 #[cfg(windows)]
 pub fn changed(path: &Path) -> io::Result<SystemTime> {
     use std::os::windows::fs::OpenOptionsExt;
-    let file = std::fs::OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES).open(path)?;
+    changed_at(&std::fs::OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES).open(path)?)
+}
+#[cfg(windows)]
+fn changed_at(file: &File) -> io::Result<SystemTime> {
     let mut info: FILE_BASIC_INFO = unsafe { std::mem::zeroed() };
     let (to, size) = ((&raw mut info).cast(), size_of::<FILE_BASIC_INFO>() as u32);
     check(unsafe { GetFileInformationByHandleEx(file.as_raw_handle(), FileBasicInfo, to, size) })?;
@@ -41,9 +44,38 @@ pub fn changed(path: &Path) -> io::Result<SystemTime> {
 }
 #[cfg(not(windows))]
 pub fn changed(path: &Path) -> io::Result<SystemTime> {
+    changed_at(&File::open(path)?)
+}
+#[cfg(not(windows))]
+fn changed_at(file: &File) -> io::Result<SystemTime> {
     use std::os::unix::fs::MetadataExt;
-    let meta = std::fs::metadata(path)?;
+    let meta = file.metadata()?;
     Ok(SystemTime::UNIX_EPOCH + Duration::new(meta.ctime() as u64, meta.ctime_nsec() as u32))
+}
+
+/// Which file this is: its drive and its number there. All its names and handles have the same one. `None`: this drive has no numbers.
+#[cfg(windows)]
+pub fn number(file: &File) -> Option<(u64, u64)> {
+    let mut m: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    check(unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut m) }).ok()?;
+    let n = u64::from(m.nFileIndexHigh) << 32 | u64::from(m.nFileIndexLow);
+    (n != 0 && n != u64::MAX).then_some((m.dwVolumeSerialNumber.into(), n))
+}
+#[cfg(not(windows))]
+pub fn number(file: &File) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    file.metadata().ok().map(|m| (m.dev(), m.ino()))
+}
+
+/// The same stamp: the same file with the same bytes (F156). `None`: changed less than a second ago, or this drive can not say.
+/// Only for a file that nobody can write into right now.
+pub fn stamp(file: &File) -> Option<String> {
+    let at = changed_at(file).ok()?;
+    let old = at.elapsed().is_ok_and(|age| age > Duration::from_secs(1));
+    let known = old && at > SystemTime::UNIX_EPOCH;
+    let ((drive, n), size) = (number(file)?, file.metadata().ok()?.len());
+    let at = at.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_nanos();
+    known.then(|| format!("{drive:x}-{n:x}-{size:x}-{at:x}"))
 }
 
 /// A path as Windows wants it: 16-bit letters and a zero.

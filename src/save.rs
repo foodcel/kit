@@ -8,7 +8,7 @@
 //! The undo is the `old` copy in the job's folder: we write only onto exactly these bytes.
 
 use crate::answer::{Answer, Verdict};
-use crate::folder::{Folder, Home, Write, alike, same_bytes};
+use crate::folder::{Folder, Home, Write, alike, copied, same_bytes};
 use crate::win::{self, Transaction};
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Seek, Write as _};
@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 pub fn commit(home: &Home, job: &Folder, files: &[Write], good: &Answer) -> io::Result<()> {
     let end = Instant::now() + Duration::from_secs(5);
     let why = loop {
-        match once(job, files, good) {
+        match once(home, job, files, good) {
             Ok(None) => return Ok(()),
             Ok(Some(w)) => {
                 let by = who(home, job, w).map_or("somebody else".into(), |n| format!("j{n}"));
@@ -49,6 +49,7 @@ pub fn read_only(file: &Path) -> bool {
 
 /// `Some`: this target is not what the job began with. An error comes with the file it is about.
 fn once<'a>(
+    home: &Home,
     job: &'a Folder,
     files: &'a [Write],
     good: &Answer,
@@ -70,7 +71,7 @@ fn once<'a>(
         // From here on nobody else can write there.
         if let Some(old) = &w.old {
             let old = File::open(job.dir.join(old)).map_err(own)?;
-            if !same_bytes(&f, &old).map_err(at)? {
+            if !copied(home, &old, &f) && !same_bytes(&f, &old).map_err(at)? {
                 return Ok(Some(w));
             }
         }
