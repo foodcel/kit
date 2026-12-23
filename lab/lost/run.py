@@ -92,8 +92,8 @@ class Studio(Job):
             if there and now-t>limit:
                 if ours: return False,f'still running after {limit} s'
                 if r is None: raise Gone(f'part {n} gave no sign for {limit} s: Luau that never waits?')
-            # any other text: the game or the place is not there yet, or the link has lost it for a moment. We read no words in it (F39), we ask again
-            if not ours and now-good>(limit+15 if r is None else 15): raise Gone(f'part {n}'+(f': {r[:120]}' if r else f' gave no sign for {limit} s: Luau that never waits?'))
+            # any other text: the game or the place is not there yet (5 s and more when Roblox refuses Studio's own Assistant, 429), or the link has lost it for a moment. We read no words in it (F39), we ask again
+            if not ours and now-good>(limit+15 if r is None else 40): raise Gone(f'part {n}'+(f': {r[:120]}' if r else f' gave no sign for {limit} s: Luau that never waits?'))
             if not ours and r!='early': s.find()
             if r!='still': time.sleep(.02)
     def saved(s):
