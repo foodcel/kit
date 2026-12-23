@@ -388,7 +388,6 @@ impl Studio {
     }
 }
 
-/// The empty Studios on the link, all of the PC. A place that is open has a number of its own.
 /// Which of the new numbers has the Studio that writes this log? Nothing says it (F250), and those of strangers must not be harmed: one that
 /// is told to open a file that does not exist loses its number (F297). So each gets many small questions at once. The log of the asked
 /// one has them all within a millisecond, any other only what goes to everybody: one message for each list that somebody asks for (F299).
@@ -415,6 +414,7 @@ fn whose(link: &Link, log: &mut Log, others: &[String]) -> Result<Option<String>
     Ok(None)
 }
 
+/// The empty Studios on the link, all of the PC. A place that is open has a number of its own.
 fn numbers(link: &Link) -> Result<Vec<String>, String> {
     let text = link::text(&link.send("list_roblox_studios", json!({}))?.wait(secs(20))?);
     if text.contains("No Roblox Studio instances") {
