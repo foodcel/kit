@@ -800,11 +800,12 @@ impl Chair<'_> {
     }
 }
 
-/// Does Roblox take a connection?
+/// Does Roblox take connections? All three have to: `apis` answered while a Studio waited 21 s for each of the other two, and could not start.
 fn roblox_answers() -> bool {
-    let to = std::env::var("KIT_ROBLOX").unwrap_or("apis.roblox.com:443".into());
+    let names = "apis.roblox.com:443 www.roblox.com:443 auth.roblox.com:443";
+    let names = std::env::var("KIT_ROBLOX").unwrap_or(names.into());
     let takes = |a| TcpStream::connect_timeout(&a, Duration::from_secs(3)).is_ok();
-    to.to_socket_addrs().is_ok_and(|all| all.take(2).any(takes))
+    names.split(' ').all(|n| n.to_socket_addrs().is_ok_and(|all| all.take(2).any(takes)))
 }
 
 /// Written down for the answer of a job that fails three times. While Roblox is away it is no fault of the job, and costs it no try.
