@@ -67,7 +67,7 @@ the hub: one process for each home                                              
                       memory (line::room) and processor (line::pays) for it
   7  Chair::work      each Studio has a thread of its own, and it takes the next job itself (take, State::pick, line::next). One letter
                       more in `tries` (begin); three stand there already: BROKEN
-a Studio: it belongs to nobody, only a job that needs a window gets one of its own           play.rs, studio.rs
+a Studio: it belongs to nobody; one with a window plays its job and those at the same place  play.rs, studio.rs
   8  Studio::open     a copy of the copy; or the place that lies open, when it is the same and no job has changed anything in it
   9  Play::run        the `edit` parts in one trip (edit); the save (save); then our two scripts, with the agent's code in them (scripts)
  10  Play::game       the game starts and goes through its parts by itself. We read their answers in Studio's log (listen, hear). A picture
@@ -96,6 +96,7 @@ A slip in the Luau itself is found by Studio, in the first trip of step 9: also 
 - **A new kit:** the hub runs from a copy of the exe, so installing never meets a file in use. The hub looks at that exe once a second: is it another one, it ends its jobs, goes, and starts the new one itself if jobs still wait.
 - **Who is next** (`line.rs`): the chat with the fewest running jobs, then the one served longest ago; of its jobs one whose place lies open here, then the oldest. A job without room is passed by smaller ones, for two minutes. One Studio starts at a time.
 - **Memory** (the owner's rule): one single job may run as long as 3 GB stay free, a second one needs 6 GB. What a job will take counts before it begins.
+- **A Studio with a window** keeps its place for life (F265). When its job has changed nothing it plays those that want the same place on another screen, for a minute while others wait for a window. While its job is younger than 30 s, the next one at the same place waits for it: a new Studio is not there sooner. Four screens of one place in one call, PC 100 % full: 151.7 s with four Studios before, 38.2 s with two now (23 Dec).
 - **An empty Studio** goes after ten minutes, sooner when less than 6 GB are free (all but one) or 3 GB (the last). And when a job with a window finds room only without it. A held game stays two minutes; when others wait, as long as its job took, but at least 30 s.
 
 ## The files

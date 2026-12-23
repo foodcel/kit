@@ -53,7 +53,7 @@ with turn.turn(gb=4,minutes=5,who='window'):
         say('its windows',[x[:2]+x[3:] for x in tops(pid)][:4],'Edit sees',lua(VIEW))
         if len(sys.argv)<2:
             code=re.search(r'const SET: &str = r#"(.*?)"#',open(os.path.join(HERE,'../../src/window.rs'),encoding='utf8').read(),re.S)[1]; NOW='local s=game:GetService("StudioDeviceSimulatorService") local v=workspace.CurrentCamera.ViewportSize return `{v.X}x{v.Y} density {s:GetPixelDensityAsync()} resolution {s:GetResolutionAsync()}`'
-            for W,H in [(2796,1290)]+PHONES+[(1080,1920),(2400,1200)]: t=time.time(); a=lua(f'local W, H = {W}, {H}{code}'); say(f'window.rs {W}x{H}: {a} in {time.time()-t:.2f} s; edit',lua(NOW),'picture',pic('Edit'))
+            for W,H in [(2796,1290)]+PHONES+[(1080,1920),(2400,1200)]: t=time.time(); a=lua(f'local W, H, DENSITY = {W}, {H}, 110{code}'); say(f'window.rs {W}x{H}: {a} in {time.time()-t:.2f} s; edit',lua(NOW),'picture',pic('Edit'))
             PHONES=[]
         exact={}
         for W,H in PHONES:

@@ -156,7 +156,7 @@ impl Studio {
     /// no edit parts (F288); else a copy of `from` is opened. A missing file would open as an empty place (F2), so the copy is made here.
     pub fn open(&mut self, from: &Path) -> Result<(), String> {
         let same = |p: &Place| !p.changed && alike(from, &p.file).unwrap_or(false);
-        let same = self.place.as_ref().is_some_and(same);
+        let same = !self.hangs && self.place.as_ref().is_some_and(same);
         if same && (self.place.as_ref().is_some_and(|p| !p.used) || self.tidy() == Ok(true)) {
             return Ok(());
         }

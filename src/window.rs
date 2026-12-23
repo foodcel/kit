@@ -1,6 +1,6 @@
 //! The few jobs that need a Studio with a window, on a desktop nobody sees: a phone's screen, more players. It takes one place in its life
-//! (F265), so it goes with the job. More players run in copies of Studio that the link does not reach (F98): the job travels in the place,
-//! its words come out of the logs of the copies, and a player's picture out of a folder of Roblox.
+//! (F265), so it goes with the job, or with the last one that wants the same place. More players run in copies of Studio that the link does not
+//! reach (F98): the job travels in the place, its words come out of the logs of the copies, and a player's picture out of a folder of Roblox.
 
 use crate::folder::Home;
 use crate::input;
@@ -12,6 +12,7 @@ use crate::win;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 /// How many players, and the screen's size when it is not Studio's own.
@@ -29,13 +30,23 @@ pub fn needed(parts: &[Part]) -> bool {
 
 /// Silent, a copy of `from` open, the phone's screen set: ready for `play`.
 pub fn start(home: &Home, from: &Path, parts: &[Part]) -> Result<Studio, String> {
-    let (players, size) = game(parts);
+    let players = game(parts).0;
     let gb = MOST_GB + 5.0 * f64::from(players.max(1) - 1); // two and the server took 10.2 at the peak (F256)
     let mut studio = Studio::launch(home, true, gb)?;
     std::thread::sleep(Duration::from_millis(300)); // it refuses right after our questions, and each refusal brings the next one (F294)
     let ready = studio.open(from).and_then(|()| silent(&mut studio));
-    let ready = ready.and_then(|()| size.map_or(Ok(()), |(w, h)| phone(&studio, w, h)));
+    let ready = ready.and_then(|()| screen(&studio, parts));
     ready.inspect_err(|_| studio.end()).map(|()| studio)
+}
+
+/// The same place once more, as it was, on the screen of these parts. An error: it is not as it was, and another it does not take (F265).
+pub fn again(studio: &mut Studio, from: &Path, parts: &[Part]) -> Result<(), String> {
+    studio.open(from)?;
+    screen(studio, parts)
+}
+
+fn screen(studio: &Studio, parts: &[Part]) -> Result<(), String> {
+    game(parts).1.map_or(Ok(()), |(w, h)| phone(studio, w, h))
 }
 
 /// Luau of our own in Edit. It says 42 when all went well, else what did not.
@@ -56,25 +67,40 @@ fn silent(studio: &mut Studio) -> Result<(), String> {
 }
 
 /// Gone with this Studio. Studio draws a phone in its real inches on this PC's screen and rounds, 844 x 390 became 843 x 388.
-/// Only at the density of the screen itself a point stays a point, in the game and in the picture (F263).
+/// Only at the density of the screen itself a point stays a point, in the game and in the picture (F263). Nothing names that density: on this
+/// PC it is 110, on another one it is looked for once.
 fn phone(studio: &Studio, w: u32, h: u32) -> Result<(), String> {
-    // Without a device the game sees no touch
+    static DENSITY: AtomicU32 = AtomicU32::new(110);
+    // Without a device the game sees no touch. The window follows each order a moment later, on a full PC a second later (F322)
     const SET: &str = r#"
 local s, pick = game:GetService("StudioDeviceSimulatorService"), nil
+local function becomes(w, h, patience)
+    local began, right = os.clock(), nil
+    repeat task.wait() right = workspace.CurrentCamera.ViewportSize == Vector2.new(w, h) until right or os.clock() - began > patience
+    return right
+end
 for _, d in s:GetDeviceListAsync() do pick = pick or string.find(string.lower(d), "iphone") and d end
 s:SetDeviceAsync(pick or error("it knows no iPhone", 0))
 s:SetOrientationAsync(Enum.ScreenOrientation.LandscapeRight)
 s:SetResolutionAsync(499, 491) -- two primes: exact at the right density only
-for density = 72, 400 do s:SetPixelDensityAsync(density) if workspace.CurrentCamera.ViewportSize == Vector2.new(499, 491) then break end end
+s:SetPixelDensityAsync(DENSITY)
+if not becomes(499, 491, 5) then
+    for density = 72, 400 do DENSITY = density s:SetPixelDensityAsync(density) if becomes(499, 491, 0.2) then break end end
+end
 s:SetOrientationAsync(if W < H then Enum.ScreenOrientation.Portrait else Enum.ScreenOrientation.LandscapeRight)
 s:SetResolutionAsync(math.max(W, H), math.min(W, H)) -- as it lies on its side, also when it stands upright
-local began, v = os.clock(), nil
-while os.clock() - began < 10 do task.wait() v = workspace.CurrentCamera.ViewportSize if v == Vector2.new(W, H) then return 42 end end
-return `the screen is {v}`"#;
+return if becomes(W, H, 10) then `42 {DENSITY}` else `the screen is {workspace.CurrentCamera.ViewportSize}`"#;
+    let code = format!("local W, H, DENSITY = {w}, {h}, {}{SET}", DENSITY.load(Ordering::Relaxed));
     // How it is held Studio writes down at once, for all Studios of this user, and reads only at its start (F314)
     let (key, held) = (r"Software\Roblox\RobloxStudio", "rbxEmulationDeviceOrientationMode");
-    win::keeps(key, held, || edit(studio, &format!("local W, H = {w}, {h}{SET}")))
-        .map_err(|e| format!("Studio's device simulator does not give a screen of {w}x{h}: {e}"))
+    let said = win::keeps(key, held, || studio.luau("Edit", &code, Duration::from_secs(60)));
+    let density = said.and_then(|said| {
+        let right = said.trim().strip_prefix("42 ").and_then(|density| density.parse().ok());
+        right.ok_or(said)
+    });
+    let no = |e| format!("Studio's device simulator does not give a screen of {w}x{h}: {e}");
+    DENSITY.store(density.map_err(no)?, Ordering::Relaxed);
+    Ok(())
 }
 
 /// What the player's own script does for a part. With more players he takes the picture, too.

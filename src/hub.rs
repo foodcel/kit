@@ -32,6 +32,10 @@ const HELD: Duration = Duration::from_secs(120);
 const HELD_IN_NEED: Duration = Duration::from_secs(30);
 /// A job that found no room for so long is not passed any more by smaller ones.
 const PASSED: u64 = 120_000;
+/// Two jobs may want a window at the same place, a phone's screen and a tablet's. While the first is younger than this (ms), the second waits
+/// for its Studio: a new one is not there sooner. So long (s) that Studio goes on while others wait for a window.
+const SOON: u64 = 30_000;
+const IN_A_ROW: u64 = 60;
 /// The reason in the answer of `kit stop`.
 pub const STOPPED: &str = "stopped";
 const NEW_KIT: &str = "a new kit takes over";
@@ -97,9 +101,31 @@ impl State {
         let its = |w: &Wait| w.after.is_some() && self.seats.values().any(|s| s.held == w.after);
         self.waiting().filter(|w| !self.taken(w) && !its(w)).cloned().collect()
     }
-    /// It needs a Studio with a window: one of its own, that comes and goes with it.
+    /// It needs a Studio with a window. That one keeps its place for life (F265), so it plays only jobs that want the same.
     fn has_window(&self, w: &Wait) -> bool {
         matches!(self.jobs.get(&w.n), Some((_, Some((_, "window", ..)))))
+    }
+    /// More players are copies of Studio, and all of them go with their job.
+    fn one_player(&self, w: &Wait) -> bool {
+        matches!(self.jobs.get(&w.n), Some((_, Some((_, "window", 1, _)))))
+    }
+    /// A Studio with a window plays a job at the same place, and takes this one next. Each keeps one waiting; for more, another may start.
+    fn soon(&self, w: &Wait) -> bool {
+        let its = |s: &&Seat| {
+            let same = s.again && s.job.as_ref().is_some_and(|j| j.place == w.place);
+            same && now_ms().saturating_sub(s.since) < SOON
+        };
+        let before = |o: &&Wait| o.n < w.n && o.place == w.place && self.one_player(o);
+        self.one_player(w)
+            && self.open().iter().filter(before).count() < self.seats.values().filter(its).count()
+    }
+    /// The next job for a Studio with a window that has played one. `long`: it has gone on for a while, and gives way to others.
+    fn same_again(&self, id: usize, long: bool) -> Option<Wait> {
+        let place = &self.seats.get(&id).filter(|s| s.again && !s.place.is_empty())?.place;
+        let open = self.open();
+        let fits = |w: &&Wait| w.place == *place && self.one_player(w);
+        let others = || open.iter().any(|w| self.has_window(w) && !fits(&w));
+        open.iter().find(fits).filter(|_| !(long && others())).cloned()
     }
     fn needs(&self, w: &Wait) -> f64 {
         let Some((_, Some((place, world, players, picture)))) = self.jobs.get(&w.n) else {
@@ -129,7 +155,7 @@ impl State {
     fn in_the_way(&self, (free, promise): (f64, f64)) -> bool {
         let idle: f64 = self.seats.values().filter(|s| s.idle()).map(|s| s.gb).sum();
         let at_work = self.at_work(None);
-        self.open().iter().filter(|w| self.has_window(w)).any(|w| {
+        self.open().iter().filter(|w| self.has_window(w) && !self.soon(w)).any(|w| {
             let (floor, needs) = (self.floor(), self.needs(w));
             let with = |gb| line::room(free + gb, promise + gb, floor, &at_work, 0.0, needs);
             with(0.0).is_err() && with(idle).is_ok()
@@ -150,7 +176,9 @@ impl State {
             !here && there > 0 && now_ms().saturating_sub(w.sent) < 1000 && first()
         };
         let ours = |w: &&Wait| {
-            !self.taken(w) && (self.has_window(w) || (id.is_some() || more) && !ready(w))
+            let window = self.has_window(w);
+            !self.taken(w)
+                && (window && !self.soon(w) || !window && (id.is_some() || more) && !ready(w))
         };
         let mut open: Vec<Wait> = self.waiting().filter(ours).cloned().collect();
         if open.is_empty() {
@@ -207,6 +235,8 @@ struct Seat {
     held: Option<u32>,
     /// `Wait::place` of what lies open there, unchanged.
     place: String,
+    /// It has a window, and its job will leave the place as it is, for the next one.
+    again: bool,
     studio: Option<Arc<Program>>,
     needs: f64,
     gb: f64,
@@ -448,7 +478,7 @@ impl Hub {
         (before, own)
     }
 
-    /// The thread of one Studio, from its start to its end. One with a window comes with the place of its job open, and goes with the job (F265).
+    /// The thread of one Studio, from its start to its end. One with a window comes with the place of its job open (F265).
     fn seat(&self, id: usize) {
         let seat = Chair { hub: self, id }; // whatever happens below, its job is free again and the seat is gone
         // Started without Roblox it hangs for a minute, and signs in at some moment after that. So we look first.
@@ -460,11 +490,9 @@ impl Hub {
         let started = match &its {
             None if n.is_some() => return,
             None => Studio::start(&self.home),
-            Some(job) => job.call().and_then(|c| {
-                let (before, own) = self.parts(&c);
-                let (quiet, _) = self.quiet(&job.path(&c.copy))?;
-                window::start(&self.home, &quiet, &[before, own].concat())
-            }),
+            Some(job) => seat
+                .for_window(job)
+                .and_then(|(quiet, parts)| window::start(&self.home, &quiet, &parts)),
         };
         let mut studio = match started {
             Ok(studio) => studio,
@@ -481,7 +509,7 @@ impl Hub {
         self.state().trouble = None;
         seat.set(|s| s.studio = Some(studio.program.clone()));
         let _ = match its {
-            Some(job) => seat.one(&mut studio, &job).map(drop),
+            Some(job) => seat.at_the_window(&mut studio, job),
             None => seat.work(&mut studio),
         }; // why it is of no more use stands in the job it was playing
         seat.is("ends");
@@ -676,7 +704,7 @@ impl Chair<'_> {
         self.is("empty");
         loop {
             self.set(|s| s.held = held);
-            if let Some(job) = self.take() {
+            if let Some(job) = self.take(|st| st.pick(Some(self.id), win::memory())) {
                 free = Instant::now();
                 if let Some((call, on)) = self.one(studio, &job)? {
                     held = on.then_some(job.n);
@@ -734,13 +762,40 @@ impl Chair<'_> {
         }
     }
 
+    /// Its job, then those that want the same place, too. Each of them saves the start of a Studio.
+    fn at_the_window(&self, studio: &mut Studio, mut job: Folder) -> Result<(), String> {
+        let began = Instant::now();
+        loop {
+            self.one(studio, &job)?;
+            let long = began.elapsed().as_secs() > IN_A_ROW;
+            let room = win::memory().0 >= line::FLOOR_OF_ONE;
+            let next = self.take(|st| st.same_again(self.id, long).filter(|_| room));
+            let Some(next) = next else { return Ok(()) };
+            self.is("opens");
+            let (quiet, parts) = self.for_window(&next)?;
+            window::again(studio, &quiet, &parts)?;
+            job = next;
+        }
+    }
+
+    /// The file that Studio shall open for this job, and all parts that will run there.
+    fn for_window(&self, job: &Folder) -> Result<(PathBuf, Vec<Part>), String> {
+        let c = job.call()?;
+        let (before, own) = self.hub.parts(&c);
+        let (quiet, _) = self.hub.quiet(&job.path(&c.copy))?;
+        let parts = [before, own].concat();
+        let again = window::game(&parts).0 == 1 && !parts.iter().any(|p| p.kind == Kind::Edit);
+        self.set(|s| s.again = again);
+        Ok((quiet, parts))
+    }
+
     /// The next job for this Studio; from here on it is ours alone.
-    fn take(&self) -> Option<Folder> {
+    fn take(&self, pick: impl FnOnce(&mut State) -> Option<Wait>) -> Option<Folder> {
         let mut st = self.hub.state();
         if st.closed.is_some() {
             return None;
         }
-        let w = st.pick(Some(self.id), win::memory())?;
+        let w = pick(&mut st)?;
         // The list is some milliseconds old: it may have got its answer since.
         let Some(job) = self.hub.home.waits(w.n) else {
             st.jobs.remove(&w.n);
@@ -1063,6 +1118,40 @@ mod tests {
         st.jobs.remove(&1);
         assert_eq!(new(&mut st, memory), Some(2));
         assert_eq!(new(&mut st, (4.5, 40.0)), Some(3), "it fits not even alone: it stops nobody");
+    }
+
+    /// Red when each screen starts a Studio of its own, when one that plays a changed place is waited for, or when others never get their turn.
+    #[test]
+    fn a_studio_with_a_window_goes_on_with_the_same_place() {
+        let mut st = waiting(&["window", "window", "edit", "window", "window"]);
+        st.jobs.values_mut().for_each(|j| j.0.place = "Town 5".into());
+        st.jobs.get_mut(&4).unwrap().0.place = "Other 7".into();
+        let new = |st: &mut State| st.pick(None, (20.0, 40.0)).map(|w| w.n);
+        let next = |st: &State, long| st.same_again(1, long).map(|w| w.n);
+        let (job, since) = (st.pick(None, (20.0, 40.0)), now_ms());
+        assert_eq!(job.as_ref().map(|w| w.n), Some(1));
+        st.seats.insert(1, Seat { state: "plays", job, since, again: true, ..Seat::default() });
+        // Job 2 waits for the Studio of job 1
+        assert_eq!(new(&mut st), Some(3));
+        st.jobs.remove(&3);
+        assert_eq!(new(&mut st), Some(4));
+        assert_eq!(next(&st, false), None, "it still plays, or left something behind");
+        st.seats.get_mut(&1).unwrap().place = "Town 5".into();
+        assert_eq!(next(&st, false), Some(2));
+        assert_eq!(next(&st, true), None, "job 4 has waited while it went on and on");
+        st.jobs.remove(&4);
+        assert_eq!(next(&st, true), Some(2));
+        assert_eq!(new(&mut st), Some(5), "one more waits: a second Studio");
+        st.jobs.remove(&5);
+        assert_eq!(new(&mut st), None);
+        st.seats.get_mut(&1).unwrap().since -= SOON + 1;
+        assert_eq!(new(&mut st), Some(2), "job 1 takes long");
+        st.seats.get_mut(&1).unwrap().since = now_ms();
+        st.seats.get_mut(&1).unwrap().again = false; // job 1 changes the place, or has two players
+        assert_eq!((next(&st, false), new(&mut st)), (None, Some(2)));
+        st.seats.get_mut(&1).unwrap().again = true;
+        st.jobs.get_mut(&2).unwrap().1.as_mut().unwrap().2 = 2;
+        assert_eq!((next(&st, false), new(&mut st)), (None, Some(2)), "two players need their own");
     }
 
     #[test]
