@@ -43,7 +43,8 @@ local function show(v, seen)
 	seen[v] = true
 	local out, count = {}, 0
 	for _ in next, v do count += 1 end
-	local list = count > 0 and count == rawlen(v)
+	local list = count > 0
+	for i = 1, count do list = list and rawget(v, i) ~= nil end
 	for i = 1, if list then count else 0 do
 		if left <= 0 then break end
 		out[i] = show(rawget(v, i), seen)
