@@ -241,8 +241,7 @@ fn keep_case(dom: &mut WeakDom, base: &HashMap<String, Vec<(Ref, String)>>) {
 pub fn binary_of(dom: &WeakDom, path: &Path) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     let done = rbx_binary::to_writer(&mut bytes, dom, dom.root().children());
-    done.map_err(|e| format!("{} cannot be written again: {e}", path.display()))?;
-    Ok(bytes)
+    done.map(|()| bytes).map_err(|e| format!("{} cannot be written again: {e}", path.display()))
 }
 
 pub fn write_file(out: &Path, bytes: &[u8]) -> Result<(), String> {

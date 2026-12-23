@@ -95,11 +95,8 @@ impl<'a> Surfaces<'a> {
                 continue;
             }
             let ours = places.get(&class);
-            let wanted = match name.as_str() {
-                ATTRIBUTES => back || !found.all.is_empty(),
-                _ => ours.is_some() && (is_map(&name) || is_pack(&name)),
-            };
-            if !wanted {
+            let shows = ours.is_some() && (is_map(&name) || is_pack(&name));
+            if !shows && (name != ATTRIBUTES || found.all.is_empty() && !back) {
                 continue;
             }
             let data = unpack(chunk)?;
@@ -215,8 +212,8 @@ fn attributes(bytes: &[u8]) -> Result<Attributes, String> {
 
 fn put_attributes(all: Attributes) -> Result<Vec<u8>, String> {
     let mut bytes = vec![];
-    all.to_writer(&mut bytes).map_err(|e| format!("the attributes of a surface: {e}"))?;
-    Ok(bytes)
+    let done = all.to_writer(&mut bytes).map(|()| bytes);
+    done.map_err(|e| format!("the attributes of a surface: {e}"))
 }
 
 /// The place Studio may see. A surface that names the pack of its maps stays as it is, and one whose pack is known from
@@ -243,20 +240,18 @@ fn quiet(bytes: &[u8], packs: &mut Packs, trust: bool) -> Result<(Vec<u8>, usize
             continue; // nothing to make a pack of
         }
         let old = surface.list(|name| name != ATTRIBUTES);
-        if Some(surface.class) == trusted {
-            match (old.get(PACK_NOW), packs.get(&maps)) {
-                (Some(pack), _) if maps_of[pack] == maps => continue,
-                (None, Some(known)) => {
-                    surface.says.insert(PACK_NOW.into(), known.clone().into());
-                    changed += 1;
-                    continue;
-                }
-                _ => {}
+        let trusted = Some(surface.class) == trusted;
+        match (old.get(PACK_NOW), packs.get(&maps)) {
+            (Some(pack), _) if trusted && maps_of[pack] == maps => continue,
+            (None, Some(known)) if trusted => {
+                surface.says.insert(PACK_NOW.into(), known.clone().into());
+            }
+            _ => {
+                let own = surface.says.remove(ATTRIBUTES).unwrap_or_default();
+                let own = attributes(&own)?.with(NOTE, json!(old).to_string());
+                surface.says = [(ATTRIBUTES.into(), put_attributes(own)?)].into();
             }
         }
-        let own = surface.says.remove(ATTRIBUTES).unwrap_or_default();
-        let own = attributes(&own)?.with(NOTE, json!(old).to_string());
-        surface.says = [(ATTRIBUTES.into(), put_attributes(own)?)].into();
         changed += 1;
     }
     Ok((place.write(), changed))

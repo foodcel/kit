@@ -41,8 +41,7 @@ pub fn build(home: &Home, project: &Path, out: &Path) -> Result<Vec<String>, Str
     if fs::hard_link(kept.join(&name), out).is_err() {
         rojo(program, "build", project, "-o", out)?;
         // Two saves within 60 ms may bear one time (F156), and somebody may have saved while Rojo was reading.
-        let age = newest.elapsed().unwrap_or_default();
-        let settled = age > Duration::from_millis(60);
+        let settled = newest.elapsed().unwrap_or_default() > Duration::from_millis(60);
         if settled && Used::by(project)?.key(program)?.0 == key {
             keep(&kept, &name, out);
         }
@@ -195,8 +194,8 @@ fn sort(root: &Path, a: &Path, b: &Path, place: &Path) -> Result<(Pulled, Vec<St
         if changed > made {
             let [changed, made] =
                 [changed, made].map(|t| t.elapsed().unwrap_or_default().as_secs());
-            let studio = new.map(|_| format!("lies in {}", shown(&copy)));
-            let studio = studio.unwrap_or("has no such file".into());
+            let studio =
+                new.map_or("has no such file".into(), |_| format!("lies in {}", shown(&copy)));
             // Saved over an older place it keeps that one's birth, and nothing says when it was built.
             out.left.push(format!(
                 "{name}: not written: changed {changed} s ago, the place was made {made} s ago. \
@@ -448,9 +447,6 @@ fn put(from: &Path, to: &Path, link: bool) -> Result<(), String> {
 
 /// The program itself: the stub that Rokit puts in front of it is slow.
 fn find_rojo(project: &Path) -> Result<PathBuf, String> {
-    if let Some(path) = env::var_os("KIT_ROJO") {
-        return Ok(path.into());
-    }
     let mut pins =
         project.ancestors().filter_map(|d| fs::read_to_string(d.join("rokit.toml")).ok());
     let pinned = pins.find_map(|text| {

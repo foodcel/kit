@@ -44,8 +44,7 @@ pub fn tree(file: &Path, dir: &Path, room: usize) -> Result<String, String> {
     }
     let line = |i: &&Instance| {
         let round = |v: [f32; 3]| v.map(|n| (f64::from(n) * 100.0).round() / 100.0);
-        let get = |name| i.properties.get(&ustr(name)).or_else(|| default_of(&i.class, name));
-        let at = match (get("CFrame"), get("Size")) {
+        let at = match (get(i, "CFrame"), get(i, "Size")) {
             (Some(Variant::CFrame(c)), Some(Variant::Vector3(s))) => {
                 let at = round([c.position.x, c.position.y, c.position.z]);
                 format!(" at {at:?} size {:?}", round([s.x, s.y, s.z]))
@@ -62,8 +61,7 @@ pub fn tree(file: &Path, dir: &Path, room: usize) -> Result<String, String> {
     let mut code: Vec<(String, &str)> = vec![];
     for i in &things {
         let Some(source) = source(i) else { continue };
-        let context =
-            i.properties.get(&ustr("RunContext")).map(|v| short("Script", "RunContext", v));
+        let context = get(i, "RunContext").map(|v| short("Script", "RunContext", v));
         let kind = match i.class.as_str() {
             "ModuleScript" => "",
             "Script" if context.as_deref() != Some("Client") => ".server",
@@ -104,6 +102,11 @@ pub fn tree(file: &Path, dir: &Path, room: usize) -> Result<String, String> {
     Ok(out)
 }
 
+/// What the file says, or what it leaves out because it is at its default.
+fn get<'a>(i: &'a Instance, name: &str) -> Option<&'a Variant> {
+    i.properties.get(&ustr(name)).or_else(|| default_of(&i.class, name))
+}
+
 fn source(i: &Instance) -> Option<&str> {
     let is = matches!(i.class.as_str(), "Script" | "LocalScript" | "ModuleScript");
     let text = i.properties.get(&ustr("Source"));
@@ -128,7 +131,7 @@ impl Tree<'_> {
         let mut above =
             db.classes.get(i.class.as_str()).into_iter().flat_map(|c| db.superclasses_iter(c));
         let kind = above.find(|c| matches!(c.name, "GuiBase2d" | "ValueBase")).map(|c| c.name);
-        let get = |name| i.properties.get(&ustr(name)).or_else(|| default_of(&i.class, name));
+        let get = |name| get(i, name);
         let is = |name, value| get(name) == Some(&Variant::Bool(value));
         let show = |name: &str, value: &Variant| match value {
             Variant::Ref(r) => {

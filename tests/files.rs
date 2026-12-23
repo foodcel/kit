@@ -12,6 +12,9 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
+/// In somebody's home.
+const ROJO: &str = ".rokit/tool-storage/rojo-rbx/rojo/7.7.1/rojo";
+
 const PROJECT: &str = r#"{
   // the owner's own note, "quoted" and with { brackets
   "name": "small",
@@ -76,6 +79,11 @@ fn set(dom: &mut WeakDom, path: &str, name: &str, value: impl Into<Variant>) {
     let r = find(dom, path);
     let item = dom.get_by_ref_mut(r).unwrap();
     item.properties.insert(ustr(name), value.into());
+}
+
+fn rename(dom: &mut WeakDom, path: &str, name: &str) {
+    let r = find(dom, path);
+    dom.get_by_ref_mut(r).unwrap().name = name.into();
 }
 
 fn write(dom: &mut WeakDom, path: &str, source: &str) {
@@ -166,8 +174,8 @@ impl Project {
     fn kit(&self, op: &str, paths: &[&Path]) -> Result<Value, String> {
         let mut run = Command::new(env!("CARGO_BIN_EXE_kit"));
         run.args(["_file", op]).args(paths).env("KIT_HOME", self.at("home"));
-        if self.at("rojo").exists() {
-            run.env("KIT_ROJO", self.at("rojo"));
+        if self.at(ROJO).exists() {
+            run.env("HOME", &self.0); // a stand-in for Rojo lies there
         }
         let answer: Value =
             serde_json::from_slice(&run.output().unwrap().stdout).expect("one JSON line");
@@ -270,8 +278,7 @@ fn each_edit_comes_home_or_is_named() {
         ("deleted, new, renamed, moved", |d| {
             d.destroy(find(d, "ReplicatedStorage.A"));
             d.insert(find(d, "ReplicatedStorage.Tools"), module("ByHand", "return 42\n"));
-            let saw = find(d, "ReplicatedStorage.Tools.Saw");
-            d.get_by_ref_mut(saw).unwrap().name = "Drill".into();
+            rename(d, "ReplicatedStorage.Tools.Saw", "Drill");
             d.transfer_within(find(d, "ReplicatedStorage.Tools.Axe"), find(d, "ServerScriptService"));
         }, &["new outside/Axe.luau", "gone small/src/shared/A.luau", "gone small/src/shared/Tools/Axe.luau",
             "new small/src/shared/Tools/ByHand.luau", "new small/src/shared/Tools/Drill.luau",
@@ -290,13 +297,10 @@ fn each_edit_comes_home_or_is_named() {
         }, &["changed small/maps/Map.rbxm"], &[], &[]),
         // To Windows `a.luau` and `A.luau` are one file: a script renamed like that was deleted.
         ("renamed in case only", |d| {
-            for (path, name) in [("ReplicatedStorage.A", "a"), ("ReplicatedStorage.Tools", "tools")] {
-                let r = find(d, path);
-                d.get_by_ref_mut(r).unwrap().name = name.into();
-            }
+            rename(d, "ReplicatedStorage.A", "a");
+            rename(d, "ReplicatedStorage.Tools", "tools");
             write(d, "ReplicatedStorage.a", "return 'new'\n");
-        }, &["changed small/src/shared/A.luau"], &[],
-            &["ReplicatedStorage.a: renamed in upper and lower case only, was \"A\"",
+        }, &["changed small/src/shared/A.luau"], &[], &["ReplicatedStorage.a: renamed in upper and lower case only, was \"A\"",
             "ReplicatedStorage.tools: renamed in upper and lower case only, was \"Tools\""]),
         // The last two are what Studio writes by itself, but here the project says something else.
         ("values in JSON files", |d| {
@@ -380,20 +384,17 @@ fn check(name: &str, hand: Hand, files: Names, folders: Names, left: Names) {
 #[test]
 fn a_job_keeps_all_it_says_and_no_more() {
     let project = Project::new("job");
-    let edited = |name: &str, source: &str, empty: bool| {
+    for name in ["one", "two", "three"] {
         let place = project.edited(|d| {
-            write(d, "ReplicatedStorage.A", source);
-            if empty {
-                d.destroy(find(d, "ReplicatedStorage.Empty"));
-            } else {
+            write(d, "ReplicatedStorage.A", &format!("return '{name}'\n"));
+            if name == "two" {
                 d.insert(d.root_ref(), new("Teams", "Teams").with_child(new("Team", "Reds")));
+            } else {
+                d.destroy(find(d, "ReplicatedStorage.Empty"));
             }
         });
-        fs::rename(place, project.at(name)).unwrap();
-    };
-    edited("one.rbxl", "return 'one'\n", true);
-    edited("two.rbxl", "return 'two'\n", false);
-    edited("three.rbxl", "return 'three'\n", true);
+        fs::rename(place, project.at(&format!("{name}.rbxl"))).unwrap();
+    }
 
     has(&project.job("--@ save out.rbxl\n--@ pull two.rbxl dry"), &["FAIL", "no file for these"]);
     assert!(!project.at("out.rbxl").exists(), "a job that failed has saved");
@@ -466,14 +467,13 @@ fn what_rojo_cannot_do_is_said() {
 fn a_build_is_not_done_twice() {
     use std::os::unix::fs::PermissionsExt;
     let project = Project::new("twice");
-    let real = ".rokit/tool-storage/rojo-rbx/rojo/7.7.1/rojo";
-    let real = env::home_dir().unwrap().join(real);
-    let real = env::var_os("KIT_ROJO").map_or(real, PathBuf::from);
-    let [rojo, ran, late, out] = ["rojo", "ran", "late", "out.rbxl"].map(|n| project.at(n));
+    let real = env::home_dir().unwrap().join(ROJO);
+    let [rojo, ran, late, out] = [ROJO, "ran", "late", "out.rbxl"].map(|n| project.at(n));
     let file = project.path("src/shared/A.luau");
     // While `late` is there, somebody saves it over A right after Rojo has read A.
     let [r, n, l, f] = [&real, &ran, &late, &file].map(|p| p.display());
     let script = format!("#!/bin/sh\n{r} \"$@\"\necho >{n}\n[ ! -e {l} ] || mv {l} {f}\n");
+    fs::create_dir_all(rojo.parent().unwrap()).unwrap();
     fs::write(&rojo, script).unwrap();
     fs::set_permissions(&rojo, fs::Permissions::from_mode(0o755)).unwrap();
     // Does Rojo run, and is this text in the place?
@@ -483,8 +483,7 @@ fn a_build_is_not_done_twice() {
         project.build(&out).unwrap();
         let dom = load(&out);
         let a = dom.get_by_ref(find(&dom, "ReplicatedStorage.A")).unwrap();
-        let source = Variant::String(text.to_owned());
-        assert_eq!(a.properties[&ustr("Source")], source);
+        assert_eq!(a.properties[&ustr("Source")], Variant::String(text.to_owned()));
         ran.exists()
     };
     let old = "local a = 1\nreturn a\n";
@@ -539,9 +538,8 @@ fn diff_says_who_is_who() {
     assert_eq!(project.diff(label("Label"), label("")), wanted);
 
     // A file that says nothing about its light opens at 1 (F70): an edit or not, it is named.
-    let dark = new("Lighting", "Lighting").with_property("ClockTime", 9.0f32);
-    let light = new("Lighting", "Lighting").with_property("ClockTime", 9.0f32);
-    let lines = project.diff(vec![dark], vec![light.with_property("Brightness", 1.0f32)]);
+    let sky = || new("Lighting", "Lighting").with_property("ClockTime", 9.0f32);
+    let lines = project.diff(vec![sky()], vec![sky().with_property("Brightness", 1.0f32)]);
     has(&lines.join("\n"), &["Lighting.Brightness 1.0"]);
 
     // The part is another one, at the same path.
