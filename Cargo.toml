@@ -11,6 +11,7 @@ rbx_binary = "3"
 rbx_dom_weak = "4"
 rbx_reflection_database = "3"
 rbx_xml = "3"
+serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 zstd = "0.13"
 
@@ -22,13 +23,13 @@ windows-sys = { version = "0.61", features = [
     "Win32_NetworkManagement_IpHelper",
     "Win32_Security",
     "Win32_Storage_FileSystem",
-    "Win32_System_Console",
+    "Win32_System_Com",
     "Win32_System_JobObjects",
-    "Win32_System_Pipes",
     "Win32_System_ProcessStatus",
     "Win32_System_StationsAndDesktops",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
 ] }
 
 [[example]]

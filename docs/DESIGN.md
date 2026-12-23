@@ -93,7 +93,7 @@ kit do Town.rbxl job.luau
 | `save.rs` | the new file goes to its place, never over somebody else's work | 150 |
 | `shot.rs`, `shot.luau` | pictures: aim, wait until drawn; `picture` in `win.rs` cuts and shrinks | 250 |
 | `input.rs`, `input.luau` | clicks, keys, typing: how a player finds and uses what is on the screen | 350 |
-| `window.rs` | the few jobs that need a window: true light, a phone's screen, more players | 450 |
+| `window.rs` | the few jobs that need a window: a phone's screen, more players | 450 |
 | `place.rs`, `pull.rs`, `tree.rs`, `surfaces.rs` | place files and projects, without Studio | 600 |
 | `cloud.rs` | publish, code on Roblox's servers | 350 |
 | `win.rs` | every call to Windows | 450 |
@@ -146,6 +146,8 @@ Found by the reviews, judged, and left on purpose: rare, harmless or not worth t
 - Something the game prints can look like a line of Studio's log, and a job's code can destroy or imitate our scripts. The job harms only its own answer.
 - `RenderSettings.QualityLevel` belongs to the whole Studio: a job that sets it changes the pictures of the next one there.
 - Every start of a Studio with a window leaves one handle open; while a Studio starts, the folder of logs is read ten times a second.
+- A Studio with a window writes our copy into the owner's list of recent files, one without never. kit deletes the copy, and Studio drops the line when it writes that list again.
+- `size=390x844` stands upright only if the game allows it (`StarterGui.ScreenOrientation`); else Roblox turns the screen, and the picture's own size in the answer says so.
 - The same call sent again while its answer is unread copies the place (or builds the project) before it finds its old job.
 - Half a line in `days/` after a kill in the middle of it takes the next line with it. A power cut may take files that Windows had not yet written; only `once` is flushed, and the save goes through Windows' own journal.
 - After a refused save kit looks for the job that wrote the file among the last 1,000 numbers only.

@@ -5,7 +5,7 @@
 //! later, after a kill or after the owner's yes, goes on behind it. What `cloud.rs` had begun and not ended, it says itself.
 
 use crate::answer::{Answer, Ended, Verdict};
-use crate::folder::{Call, Folder, Home, Write};
+use crate::folder::{Call, Folder, Home, Write, at};
 use crate::job::{Kind, Part};
 use crate::{answer, cloud, place, pull, save};
 use std::fs;
@@ -24,7 +24,7 @@ pub fn note(job: &Folder, so_far: &Answer) -> Result<(), String> {
     let (new, file) = (job.path("played.new"), job.path("played.json"));
     fs::write(&new, so_far.to_json().to_string())
         .and_then(|()| fs::rename(&new, &file))
-        .map_err(|e| format!("{}: {e}", file.display()))
+        .map_err(at(&file))
 }
 
 /// Ends the job. `edits`: a part has changed the place. `false`: it waits for the owner's yes; ask again when his word lies there.
@@ -64,39 +64,32 @@ pub fn finish(
         }
         let began = Instant::now();
         let done = match &part.kind {
-            Kind::Diff { other } => {
-                let all = place::list("diff", &[&job.path(place), &call.cwd.join(other)]);
-                all.map(|l| if l.is_empty() { "no difference".into() } else { l.join("\n") })
-            }
+            Kind::Diff { other } => place::list("diff", &[&job.path(place), &call.cwd.join(other)])
+                .map(|l| if l.is_empty() { "no difference".into() } else { l.join("\n") }),
             Kind::Tree => tree(home, job, call),
             Kind::Pull { place: from, dry } => {
                 // A folder for each: the files of the one before wait there for the end of the job.
                 let dir = job.path(&format!("pull{n}"));
-                match pull::pull(home, &call.cwd.join(&call.what), &call.cwd.join(from), &dir) {
-                    Err(e) => Err(e),
-                    Ok(p) => {
-                        let mut say = p.writes.iter().map(word).chain(p.notes).collect::<Vec<_>>();
-                        if say.is_empty() {
-                            say.push("nothing to take back".into());
-                        }
-                        if !p.left.is_empty() {
-                            // No `save`. But what has a home in the project goes there all the same, and the answer says what has none.
-                            files.clear();
-                            a.verdict = Verdict::Fail;
-                            let n = p.left.len();
-                            a.why = format!(
-                                "line {}: {n} edits have no file to go to, see below",
-                                part.line
-                            );
-                            say.push(format!("no file for these:\n{}", p.left.join("\n")));
-                        }
-                        if !dry {
-                            files.extend(p.writes);
-                            emptied.extend(p.emptied);
-                        }
-                        Ok(say.join("\n"))
+                let done = pull::pull(home, &call.cwd.join(&call.what), &call.cwd.join(from), &dir);
+                done.map(|p| {
+                    let mut say = p.writes.iter().map(word).chain(p.notes).collect::<Vec<_>>();
+                    if say.is_empty() {
+                        say.push("nothing to take back".into());
                     }
-                }
+                    if !p.left.is_empty() {
+                        // No `save`. But what has a home in the project goes there all the same, and the answer says what has none.
+                        files.clear();
+                        a.verdict = Verdict::Fail;
+                        let (n, line) = (p.left.len(), part.line);
+                        a.why = format!("line {line}: {n} edits have no file to go to, see below");
+                        say.push(format!("no file for these:\n{}", p.left.join("\n")));
+                    }
+                    if !dry {
+                        files.extend(p.writes);
+                        emptied.extend(p.emptied);
+                    }
+                    say.join("\n")
+                })
             }
             _ => match cloud::send(&home.dir, &job.dir, part, place, &values(&a, n)) {
                 Ok(None) => return Ok(false),
@@ -133,11 +126,11 @@ pub fn finish(
         }
     }
     if !files.is_empty() && job.has(&saved) {
-        cloud::written_by_studio(&home.dir, &job.path(&saved))
-            .map_err(|e| format!("{saved}: {e}"))?;
+        let saved = job.path(&saved);
+        cloud::written_by_studio(&home.dir, &saved).map_err(at(&saved))?;
     }
     if files.is_empty() { job.end(&a).map(drop) } else { save::commit(home, job, &files, &a) }
-        .map_err(|e| format!("{}: {e}", job.dir.display()))?;
+        .map_err(at(&job.dir))?;
     // A refused save has another reason in its answer: then all lies as before.
     let done = job.answer().is_some_and(|now| now.why == a.why);
     for dir in emptied.iter().filter(|_| done) {
@@ -190,13 +183,11 @@ pub fn so_far(job: &Folder) -> Result<Option<Answer>, String> {
     let file = job.path("played.json");
     let bytes = match fs::read(&file) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-        other => other.map_err(|e| format!("{}: {e}", file.display()))?,
+        other => other.map_err(at(&file))?,
     };
     let answer = serde_json::from_slice(&bytes).ok().and_then(|v| Answer::from_json(&v));
-    answer.map(Some).ok_or(format!(
-        "{} can not be read, so nobody knows what this job has done",
-        file.display()
-    ))
+    let why = "can not be read, so nobody knows what this job has done";
+    answer.map(Some).ok_or(format!("{} {why}", file.display()))
 }
 
 /// Is somebody asked, and has not said yes or no?

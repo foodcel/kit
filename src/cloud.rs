@@ -4,6 +4,7 @@
 //! The one idea: what changes a live game happens once or not at all. `once` is written before the request leaves. From
 //! then on `open` stays true until Roblox has surely refused, and while it is true an error says "may have", never "not".
 
+use crate::folder::append;
 use crate::job::{Kind, Part};
 use crate::{place, win};
 use rbx_dom_weak::{WeakDom, types::SharedString};
@@ -65,9 +66,8 @@ pub fn send(home: &Path, job: &Path, part: &Part, file: &str, r: &[String]) -> S
 
 /// This place, which Studio has written, is about to leave its job for a file of the agent.
 pub fn written_by_studio(home: &Path, place: &Path) -> std::io::Result<()> {
-    let line = format!("{}\n", SharedString::new(fs::read(place)?).hash());
-    let mut list = OpenOptions::new().create(true).append(true).open(home.join(BY_STUDIO))?;
-    list.write_all(line.as_bytes())
+    let print = SharedString::new(fs::read(place)?).hash();
+    append(&home.join(BY_STUDIO), &format!("{print}\n"))
 }
 
 /// Empty if there is none. A quote or a line break in it would become an option of its own for curl.

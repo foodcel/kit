@@ -216,6 +216,7 @@ dependencies = [
  "rbx_dom_weak",
  "rbx_reflection_database",
  "rbx_xml",
+ "serde",
  "serde_json",
  "windows-sys 0.61.2",
  "zstd",

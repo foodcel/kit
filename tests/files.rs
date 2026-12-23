@@ -888,7 +888,8 @@ fn a_bad_file_ends_in_one_sentence() {
         ("x.rbxl", b"PK\x03\x04", ".rbx archive"),
         ("x.rbxl", b"<html>", "no Roblox file"),
         ("x.rbxl", &good[..good.len() / 2], "is damaged"),
-        ("x.rbxl", &huge, "takes more than 3 GB"),
+        // Only Windows holds the child to 3 GB. On Linux it gets the memory, and falls over what it reads.
+        ("x.rbxl", &huge, if cfg!(windows) { "takes more than 3 GB" } else { "reader crash" }),
     ];
     for (name, bytes, wanted) in table {
         let path = project.0.join(name);

@@ -90,7 +90,7 @@ impl Sizes {
         match self.0.get(&sort) {
             Some(last) => last.iter().copied().fold(0.0, f64::max),
             None if world == "window" => 4.0 + 1.7 * players.saturating_sub(1) as f64,
-            None if picture => 2.1,
+            None if picture => 2.2, // the big map with the better light (F307)
             None if world == "game" && players == 0 => 1.0,
             None if world == "game" => 1.5,
             None => 0.8,
@@ -239,7 +239,7 @@ mod tests {
         }
         sizes.learn(&json!({"place": "Town.rbxl", "world": "game"}));
         assert_eq!(sizes.need("Town.rbxl", "game", 1, false), 1.2, "9 GB is long ago");
-        assert_eq!(sizes.need("Town.rbxl", "game", 1, true), 2.1);
+        assert_eq!(sizes.need("Town.rbxl", "game", 1, true), 2.2);
         assert_eq!(sizes.need("Other.rbxl", "edit", 1, false), 0.8);
     }
 

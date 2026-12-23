@@ -4,10 +4,12 @@
 //! The one idea of the text: agents cut answers with `head` and `tail` (F195), so line 1 holds every verdict and the last
 //! line says it again. Long things are cut here, by us, with the name of the file that holds them whole.
 
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::path::PathBuf;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
 pub enum Verdict {
     /// Every part passed, and what was to be saved is saved.
     #[default]
@@ -23,7 +25,7 @@ pub enum Verdict {
     Broken,
 }
 
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Answer {
     pub verdict: Verdict,
     /// One sentence. Empty only for a plain OK.
@@ -38,7 +40,7 @@ pub struct Answer {
 }
 
 /// One part that came to its end.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Ended {
     /// `R[n]`, from 1.
     pub n: usize,
@@ -74,35 +76,12 @@ impl Answer {
     }
 
     pub fn to_json(&self) -> Value {
-        let part = |p: &Ended| json!({"n": p.n, "line": p.line, "what": p.what, "ms": p.ms, "value": p.value, "error": p.error, "files": p.files});
-        json!({"verdict": self.verdict.word(), "why": self.why, "ms": self.ms, "parts": self.parts.iter().map(part).collect::<Vec<_>>(),
-               "errors": self.errors, "warnings": self.warnings, "noise": self.noise})
+        serde_json::to_value(self).unwrap_or_default()
     }
 
     /// `None` when a field is missing: then the file is not one of ours.
     pub fn from_json(v: &Value) -> Option<Answer> {
-        let word = |v: &Value| v.as_str().map(String::from);
-        let words = |v: &Value| Some(v.as_array()?.iter().filter_map(word).collect::<Vec<_>>());
-        let part = |p: &Value| {
-            Some(Ended {
-                n: p["n"].as_u64()? as usize,
-                line: p["line"].as_u64()? as usize,
-                what: word(&p["what"])?,
-                ms: p["ms"].as_u64()?,
-                value: word(&p["value"]),
-                error: word(&p["error"]),
-                files: words(&p["files"])?.into_iter().map(PathBuf::from).collect(),
-            })
-        };
-        Some(Answer {
-            verdict: VERDICTS.iter().find(|k| v["verdict"] == k.1)?.0,
-            why: word(&v["why"])?,
-            ms: v["ms"].as_u64()?,
-            parts: v["parts"].as_array()?.iter().map(part).collect::<Option<_>>()?,
-            errors: words(&v["errors"])?,
-            warnings: v["warnings"].as_u64()? as u32,
-            noise: v["noise"].as_u64()? as u32,
-        })
+        Answer::deserialize(v).ok()
     }
 }
 
@@ -195,6 +174,7 @@ fn cut(text: &str, most: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn answer(verdict: Verdict, why: &str) -> Answer {
         let shot = json!({"n": 1, "line": 2, "what": "shot", "ms": 5, "value": "[1,2]", "error": null, "files": ["a.jpg"]});

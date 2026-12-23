@@ -21,11 +21,15 @@ mod shot;
 mod studio;
 mod surfaces;
 mod tree;
+#[cfg(windows)]
+mod win;
+#[cfg(not(windows))]
+#[path = "linux.rs"]
 mod win;
 mod window;
 
 use answer::{Answer, Shown, Verdict};
-use folder::{Call, Folder, Home, Made, Write, alike, now_ms};
+use folder::{Call, Folder, Home, Made, Write, alike, at, now_ms};
 use job::{Job, Kind};
 use serde_json::{Value, json};
 use std::fs::{self, File};
@@ -171,7 +175,7 @@ fn ask(args: &[String]) -> Done {
 fn lay(home: &Home, from: &Path, to: &Path) -> Result<Vec<String>, String> {
     if from == "blank" {
         let done = fs::write(to, include_bytes!("blank.rbxl"));
-        return done.map(|()| vec![]).map_err(|e| format!("{}: {e}", to.display()));
+        return done.map(|()| vec![]).map_err(at(to));
     }
     if from.is_dir() {
         return pull::build(home, from, to);
@@ -316,7 +320,7 @@ fn plan(home: &Home, call: Call, job: &Job) -> Result<Plan, String> {
         let place = if blank { "blank".into() } else { call.cwd.join(&call.what) };
         call.copy = "place.rbxl".into();
         if !blank && !place.is_dir() {
-            File::open(&place).map_err(|e| format!("{}: {e}", place.display()))?;
+            File::open(&place).map_err(at(&place))?;
             call.copy = format!("place.{}", ending(&place));
             own = Some((place.clone(), call.copy.clone().into()));
             call.place = Some(place.clone());
@@ -483,14 +487,14 @@ fn wake(home: &Home, source: Option<&Path>) -> Result<(), String> {
     let me = std::env::current_exe().map_err(|e| format!("kit does not find itself: {e}"))?;
     let source = source.unwrap_or(&me);
     // It runs from a copy, so that installing a new kit never meets a file in use.
-    let m = fs::metadata(source).map_err(|e| format!("{}: {e}", source.display()))?;
-    let at = m.modified().unwrap_or(UNIX_EPOCH);
-    let at = at.duration_since(UNIX_EPOCH).unwrap_or_default();
-    let exe = home.dir.join(format!("kit-{}-{}.exe", at.as_millis(), m.len()));
+    let m = fs::metadata(source).map_err(at(source))?;
+    let made = m.modified().unwrap_or(UNIX_EPOCH);
+    let made = made.duration_since(UNIX_EPOCH).unwrap_or_default();
+    let exe = home.dir.join(format!("kit-{}-{}.exe", made.as_millis(), m.len()));
     if !exe.exists() {
         let new = exe.with_extension("new");
         let copied = fs::copy(source, &new).and_then(|_| fs::rename(&new, &exe));
-        copied.map_err(|e| format!("{}: {e}", exe.display()))?;
+        copied.map_err(at(&exe))?;
     }
     unsafe { std::env::set_var("KIT_HOME", &home.dir) }; // Windows allows it at any time; the hub gets it from us
     win::start_alone(&exe, &["hub", &source.display().to_string()], &home.dir)
@@ -509,12 +513,12 @@ fn stop(home: &Home, jobs: Vec<Folder>) -> Done {
         // The mark first, then the look at what may have gone out: a job that is about to send looks for the mark after it has made its own.
         // The first answer stands: a job that saves in this very moment is not stopped, and says so.
         if !j.has("answer.json") {
-            j.mark("stop", "").map_err(|e| format!("{}: {e}", j.dir.display()))?;
+            j.mark("stop", "").map_err(at(&j.dir))?;
             let why =
                 j.once().map_or(hub::STOPPED.into(), |once| format!("{}. {once}", hub::STOPPED));
             match j.end(&Answer::short(Verdict::Fail, why)) {
                 Err(e) if win::is_held(&e) => continue, // it saves, and that takes long: its own answer comes
-                other => other.map_err(|e| format!("{}: {e}", j.dir.display()))?,
+                other => other.map_err(at(&j.dir))?,
             };
         }
         home.off_the_line(j.n);
