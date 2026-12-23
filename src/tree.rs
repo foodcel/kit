@@ -222,14 +222,12 @@ impl Tree<'_> {
         let sum: i64 = count.values().sum();
         let mut all: Vec<_> = count.iter().map(|((quiet, class), n)| (quiet, n, class)).collect();
         all.sort();
-        let more = if all.len() > 8 { ", and more classes" } else { "" };
-        let all: Vec<_> =
-            all.iter().take(8).map(|(_, n, class)| format!("{} {class}", -**n)).collect();
-        if sum == 0 {
-            String::new()
-        } else {
-            format!(": {} things ({}{more})", -sum, all.join(", "))
+        if all.is_empty() {
+            return String::new();
         }
+        let more = if all.len() > 8 { ", and more classes" } else { "" };
+        let first = all.iter().take(8).map(|(_, n, class)| format!("{} {class}", -**n));
+        format!(": {} things ({}{more})", -sum, first.collect::<Vec<_>>().join(", "))
     }
 
     /// The tree to read. What speaks is opened first, level by level; the names of the rest get half of the room.
@@ -267,25 +265,24 @@ fn print(open: &HashMap<Ref, Vec<Row>>, of: Ref, depth: usize) -> String {
     open.get(&of).into_iter().flatten().map(line).collect()
 }
 
+/// `Block60` is `Block` and 60.
+type Name = (String, Option<u64>);
+
 /// `Floor, Shop, Block1 to Block60, Wall x4`. `silent`: gaps in the numbers do not count, and ten of these are enough.
 fn names(all: &[&Instance], silent: bool) -> String {
     let cut = |i: &&Instance| {
         let text = i.name.trim_end_matches(|c: char| c.is_ascii_digit());
-        let number = i.name[text.len()..].parse::<u64>().ok();
-        match number.filter(|n| n.to_string() == i.name[text.len()..]) {
-            Some(n) => (text.to_owned(), Some(n)),
-            None => (i.name.clone(), None),
-        }
+        let digits = &i.name[text.len()..];
+        // `07` and what is longer than a number belong to the text.
+        let number = digits.parse::<u64>().ok().filter(|n| n.to_string() == digits);
+        (number.map_or(&*i.name, |_| text).to_owned(), number)
     };
-    let mut names: Vec<_> = all.iter().map(cut).collect();
+    let mut names: Vec<Name> = all.iter().map(cut).collect();
     names.sort();
-    let word = |(text, n): &(String, Option<u64>)| {
-        one_line(text) + &n.map_or(String::new(), |n| n.to_string())
-    };
-    let next = |a: &(String, Option<u64>), b: &(String, Option<u64>)| {
-        a.0 == b.0 && (silent || a.1 == b.1 || a.1.map(|n| n + 1) == b.1)
-    };
-    let piece = |run: &[(String, Option<u64>)]| match (&run[0], &run[run.len() - 1]) {
+    let word = |(text, n): &Name| one_line(text) + &n.map_or(String::new(), |n| n.to_string());
+    let next =
+        |a: &Name, b: &Name| a.0 == b.0 && (silent || a.1 == b.1 || a.1.map(|n| n + 1) == b.1);
+    let piece = |run: &[Name]| match (&run[0], &run[run.len() - 1]) {
         (a, b) if a == b && run.len() > 1 => format!("{} x{}", word(a), run.len()),
         (a, b) if run.len() > 2 => format!("{} to {}", word(a), word(b)),
         _ => run.iter().map(word).collect::<Vec<_>>().join(", "),

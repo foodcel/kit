@@ -53,11 +53,7 @@ pub fn answer(op: &str, paths: &[&Path]) -> Result<Value, String> {
         ("only_studio", [path]) => read(path).map(|dom| json!(crate::cloud::only_studio(&dom))),
         ("quiet", [path, out, packs]) => surfaces::write_quiet(path, out, packs).map(|n| json!(n)),
         ("put_back", [path, shown, out]) => {
-            let mut bytes = bytes_of(path)?;
-            // XML with surfaces is never saved: `hub.rs` says no before.
-            if bytes.starts_with(b"<roblox!") {
-                bytes = surfaces::put_back(&bytes, &bytes_of(shown)?)?;
-            }
+            let bytes = surfaces::put_back(bytes_of(path)?, &bytes_of(shown)?)?;
             write_file(out, &bytes).map(|()| Value::Null)
         }
         _ => Err(format!("_file does not know `{op}` like that")),
@@ -103,9 +99,10 @@ fn service<'a>(dom: &'a WeakDom, class: &str) -> Option<&'a Instance> {
     all.find(|i| i.class == class)
 }
 
-fn has_tag(class: &str, tag: &str) -> bool {
+/// Can only Roblox itself make one?
+fn is_fixed(class: &str) -> bool {
     let class = rbx_reflection_database::get_bundled().classes.get(class);
-    class.is_some_and(|c| c.tags.iter().any(|t| format!("{t:?}") == tag))
+    class.is_some_and(|c| c.tags.iter().any(|t| format!("{t:?}") == "NotCreatable"))
 }
 
 pub fn default_of(class: &str, name: &str) -> Option<&'static Variant> {
@@ -211,7 +208,7 @@ fn write_tidy(base: &Path, place: &Path, a: &Path, b: &Path) -> Result<BTreeSet<
     keep_case(&mut dom, &names);
     let mut bytes = binary_of(&dom, place)?;
     if stored(&dom).iter().any(|(_, name)| is_pack(name)) {
-        bytes = surfaces::put_back(&bytes, &bytes_of(a)?)?; // no old pack beside a new map
+        bytes = surfaces::put_back(bytes, &bytes_of(a)?)?; // no old pack beside a new map
     }
     write_file(b, &bytes).map(|()| unsure)
 }
@@ -326,16 +323,14 @@ pub fn unpack(chunk: &[u8]) -> Result<Cow<'_, [u8]>, String> {
 }
 
 /// INST: number of the class, its name, a sign, how many. PROP: number of the class, name of the property, kind, values.
-pub fn head(data: &[u8]) -> Result<(usize, &str, &[u8]), String> {
+pub fn head(data: &[u8]) -> Result<(usize, String, &[u8]), String> {
     let (name, rest) = text(data.get(4..).ok_or(TORN)?)?;
+    let name = String::from_utf8_lossy(name);
     // No name in 742 places has another sign. Studio opens a file with a broken one, and all of that class is gone.
-    if name.iter().any(|b| !b.is_ascii_alphanumeric() && *b != b'_') {
-        return Err(format!(
-            "this place is damaged: {:?} is no name",
-            String::from_utf8_lossy(name)
-        ));
+    if !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return Err(format!("this place is damaged: {name:?} is no name"));
     }
-    Ok((number(data, 0)?, str::from_utf8(name).map_err(|_| TORN)?, rest))
+    Ok((number(data, 0)?, name.into(), rest))
 }
 
 /// The number of the class and the name, of an INST or a PROP. They stand first, and packing leaves the first bytes nearly as
@@ -358,7 +353,7 @@ pub fn peek(chunk: &[u8]) -> Result<(usize, String), String> {
         }
         [] => data.into(),
     };
-    let named = |data: &[u8]| head(data).map(|(class, name, _)| (class, name.to_owned()));
+    let named = |data: &[u8]| head(data).map(|(class, name, _)| (class, name));
     named(&start).or_else(|_| named(&unpack(chunk)?))
 }
 
@@ -414,8 +409,7 @@ fn says(i: &Instance) -> BTreeMap<Cow<'_, str>, &Variant> {
                 all.extend(own.map(|(k, v)| (format!("attribute {k}").into(), v)));
             }
             Variant::Tags(t) => {
-                let all_tags = t.iter().map(|t| format!("tag {t}").into());
-                all.extend(all_tags.map(|t| (t, &Variant::Bool(true))));
+                all.extend(t.iter().map(|t| (format!("tag {t}").into(), &Variant::Bool(true))));
             }
             _ if is_default(&i.class, name, value) => {}
             _ => _ = all.insert(name.as_str().into(), value),
@@ -498,7 +492,7 @@ impl<'a> Side<'a> {
     fn lone(&self, word: &str, r: Ref, out: &mut Vec<String>) {
         let (i, path) = (item(self.dom, r), self.path(r));
         let fixed = match self.dom.get_by_ref(i.parent()).map_or("", |p| &p.class) {
-            "StarterPlayer" | "TextChatService" => has_tag(&i.class, "NotCreatable"),
+            "StarterPlayer" | "TextChatService" => is_fixed(&i.class),
             _ => i.class == "Terrain" || i.parent() == self.dom.root_ref(),
         };
         if !fixed {
@@ -532,11 +526,9 @@ fn compare(old_file: &Path, new_file: &Path, all: bool) -> Result<Vec<String>, S
     let names = x.keys().chain(y.keys()).filter(|name| x.get(*name) != y.get(*name));
     let cannot = |name| format!("{name}: differs, but kit cannot read it: look at it in Studio");
     let mut out: Vec<String> = names.collect::<BTreeSet<_>>().into_iter().map(cannot).collect();
-    let unsure = [tidy(&mut old, &in_new), tidy(&mut new, &in_old)];
-    let own = |what: &String| {
-        format!("{what}: only one of them says so. Studio writes that by itself, too")
-    };
-    out.extend(unsure.iter().flatten().filter(|_| all).map(own));
+    let unsure = [tidy(&mut old, &in_new), tidy(&mut new, &in_old)].into_iter().flatten();
+    let own = "only one of them says so. Studio writes that by itself, too";
+    out.extend(unsure.filter(|_| all).map(|what| format!("{what}: {own}")));
     let (a, b) = (Side::new(&old), Side::new(&new));
     let (mut pairs, mut next) = (vec![(old.root_ref(), new.root_ref())], 0);
     while let Some(&(old, new)) = pairs.get(next) {
@@ -576,8 +568,11 @@ fn pair(a: &Side, b: &Side, old: Ref, new: Ref, pairs: &mut Vec<(Ref, Ref)>) -> 
     let mut left = item(a.dom, old).children().to_vec();
     let mut right = item(b.dom, new).children().to_vec();
     for step in 0..4 {
+        if left.is_empty() || right.is_empty() {
+            break;
+        }
         let mut free: HashMap<u64, VecDeque<Ref>> = HashMap::new();
-        for &r in right.iter().filter(|_| !left.is_empty()) {
+        for &r in &right {
             free.entry(key(b, r, step)).or_default().push_back(r);
         }
         left.retain(|&l| {
@@ -585,10 +580,8 @@ fn pair(a: &Side, b: &Side, old: Ref, new: Ref, pairs: &mut Vec<(Ref, Ref)>) -> 
             pairs.extend(twin.map(|r| (l, r)));
             twin.is_none()
         });
-        if !free.is_empty() {
-            let rest: HashSet<Ref> = free.into_values().flatten().collect();
-            right.retain(|r| rest.contains(r));
-        }
+        let rest: HashSet<Ref> = free.into_values().flatten().collect();
+        right.retain(|r| rest.contains(r));
     }
     [left, right]
 }

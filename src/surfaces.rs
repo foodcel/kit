@@ -272,8 +272,11 @@ fn id(uri: &str) -> &str {
 /// What Studio saved of a place, with its maps in it again; `shown` is the file it had opened. An error means: do not save.
 /// Who edits a map leaves the old pack beside it, and the game may show the old picture: so a pack stays only beside maps it
 /// stood beside in `shown`. Studio makes a new one when somebody opens the place there.
-pub fn put_back(bytes: &[u8], shown: &[u8]) -> Result<Vec<u8>, String> {
-    let (mut place, shown) = (restored(bytes)?, restored(shown)?);
+pub fn put_back(bytes: Vec<u8>, shown: &[u8]) -> Result<Vec<u8>, String> {
+    if !bytes.starts_with(b"<roblox!") {
+        return Ok(bytes); // XML with surfaces is never saved: `hub.rs` says no before
+    }
+    let (mut place, shown) = (restored(&bytes)?, restored(shown)?);
     let pair = |maps: &str, pack: &str| (maps.to_owned(), id(pack).to_owned());
     let mut before = HashSet::new();
     for surface in &shown.all {
@@ -375,10 +378,9 @@ mod tests {
         for (class, there) in [("Part", false), ("SurfaceAppearance", true)] {
             let child = InstanceBuilder::new(class).with_property("Anchored", true);
             let dom = WeakDom::new(InstanceBuilder::new("DataModel").with_child(child));
-            let all = dom.root().children();
-            let (mut binary, mut xml) = (vec![], vec![]);
-            rbx_binary::to_writer(&mut binary, &dom, all).unwrap();
-            rbx_xml::to_writer_default(&mut xml, &dom, all).unwrap();
+            let binary = binary_of(&dom, &file).unwrap();
+            let mut xml = vec![];
+            rbx_xml::to_writer_default(&mut xml, &dom, dom.root().children()).unwrap();
             assert_eq!((says(&binary), says(&xml)), (there, there), "{class}");
             assert!(says(&binary[..binary.len() - 9]), "a damaged one goes to the child");
             // Studio opens such a file without a word, and those things are gone.
