@@ -303,12 +303,15 @@ impl Program {
         unsafe { QueryInformationJobObject(group, kind, (&raw mut *to).cast(), size, null_mut()) };
     }
 
-    /// Memory that nobody else can have meanwhile.
+    /// GB of memory that nobody else can have meanwhile, of all its programs (F136). What they only reserve is a third more.
     pub fn gb(&self) -> f64 {
-        let mut m = PROCESS_MEMORY_COUNTERS_EX::default();
-        let size = size_of_val(&m) as u32;
-        unsafe { K32GetProcessMemoryInfo(self.process.as_raw_handle(), (&raw mut m).cast(), size) };
-        m.PrivateUsage as f64 / GB
+        let one = |pid: u32| {
+            let mut m = PROCESS_MEMORY_COUNTERS_EX2::default();
+            let (h, size) = (process(pid, PROCESS_QUERY_LIMITED_INFORMATION)?, size_of_val(&m));
+            unsafe { K32GetProcessMemoryInfo(h.as_raw_handle(), (&raw mut m).cast(), size as u32) };
+            Some(m.PrivateWorkingSetSize)
+        };
+        self.pids().into_iter().filter_map(one).sum::<usize>() as f64 / GB
     }
 }
 

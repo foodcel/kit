@@ -144,7 +144,7 @@ The board is a Cloudroom plugin (`board/`). It never talks to the hub: it reads 
 Found by the reviews, judged, and left on purpose: rare, harmless or not worth their lines. Each may come back when it hurts.
 
 - Something the game prints can look like a line of Studio's log, and a job's code can destroy or imitate our scripts. The job harms only its own answer.
-- `RenderSettings.QualityLevel` belongs to the whole Studio: a job that sets it changes the pictures of the next one there.
+- `settings()` and `UserSettings()` are the owner's own (F227), so the agent's code does not get them. A game's own scripts still can change what a player's settings hold, as when the owner plays the game himself.
 - Every start of a Studio with a window leaves one handle open; while a Studio starts, the folder of logs is read ten times a second.
 - A Studio with a window writes our copy into the owner's list of recent files, one without never. kit deletes the copy, and Studio drops the line when it writes that list again.
 - `size=390x844` stands upright only if the game allows it (`StarterGui.ScreenOrientation`); else Roblox turns the screen, and the picture's own size in the answer says so.

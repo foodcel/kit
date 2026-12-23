@@ -34,7 +34,7 @@ Jobs come from standard input, a file, or the call: kit do Town.rbxl '--@ tree'.
 --@ diff other.rbxl  what differs between the two
 --@ pull edited.rbxl [dry]  takes Studio edits back into the project's files; dry only names them
 --@ publish 123456 [draft]  sends the place live to that place id (draft: only saved there). --@ cloud 123456  code on a server of Roblox, with that game's real saved data. Both wait for the owner's yes on his board
---@ studio <tool> {json}  any other tool of Studio's own agent link
+--@ studio insert_asset {"assetId": 123}  a tool of Studio's own agent link that stays inside the copy; a wrong name lists them all
 --@ game [players=2] [size=844x390] [web]  more players, a phone's screen, or the web (a copy reaches neither web nor saved data). players=0: the server alone
 
 The first line that needs the game (a wait too, a shot not) starts it and waits until its players are in; edit stands above it. save and publish come last, only if every part passed.

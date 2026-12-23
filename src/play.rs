@@ -299,7 +299,7 @@ impl<'a> Play<'a> {
         for side in ["Server", "Client"].into_iter().filter(|s| !self.alone || *s == "Server") {
             let hello = if count > 1 { window::hello(side, &self.ear.name) } else { String::new() };
             let mut before = format!(
-                "{hello}local KIT = require(script:WaitForChild(\"Ours\"))(\"{side}\", \"{}\", {{{list}}}, {keep}, {}, {}, script) local R, onscreen = KIT.R, KIT.INPUT.onscreen ",
+                "{hello}local KIT = require(script:WaitForChild(\"Ours\"))(\"{side}\", \"{}\", {{{list}}}, {keep}, {}, {}, script) local R, onscreen, settings, UserSettings = KIT.R, KIT.INPUT.onscreen, KIT.owners, KIT.owners ",
                 self.ear.name, start, count
             );
             // A click or a key is ours, so it stands on our side of the agent's line 1

@@ -91,7 +91,12 @@ tree|list ls outline contents explorer dump read source sources scripts hierarch
 pull|sync|dry|--@ pull edited.rbxl dry
 publish|upload deploy|draft|--@ publish 123456 draft
 cloud|||--@ cloud 123456, its code on the lines under it
-studio|tool mcp||--@ studio tool {\"name\": \"value\"}";
+studio|tool mcp||--@ studio insert_asset {\"assetId\": 123}";
+/// The tools of Studio's link that stay inside our copy. Of the others some are kit's own work, and some upload to the owner's account, ask
+/// Roblox with his login or open his live places. One that Roblox adds is refused until somebody has looked at it.
+const INSIDE: &str = "insert_asset search_asset search_game_tree inspect_instance script_search script_grep script_read multi_edit \
+character_navigation user_keyboard_input user_mouse_input screen_capture video_capture get_console_output get_studio_state \
+get_best_practices list_roblox_skills get_roblox_skill";
 
 #[cfg(test)]
 pub fn read(text: &str) -> Result<Vec<Job>, String> {
@@ -345,6 +350,9 @@ impl Line {
                 let tool = unquote(tool.trim());
                 let args = args.filter(|_| !tool.is_empty() && !tool.contains(' '));
                 let args = self.need(args, &text, "name of a tool with JSON");
+                if !tool.is_empty() && !INSIDE.split(' ').any(|t| t == tool) {
+                    self.say(format!("`{tool}` could reach out of this copy, and code stands under edit, server or client. Tools that stay inside: {INSIDE}"));
+                }
                 Kind::Studio { tool, args }
             }
             "server" => Kind::Server { until },
@@ -727,8 +735,9 @@ mod tests {
         let front = ["Workspace.House[\"Front Door\"]"];
         shot("shot of=Workspace.House[\"Front Door\"] to=a.png", "", &front, Some("a.png"));
         is("type  a = b, \"c\"", Kind::Type { text: "a = b, \"c\"".into() });
-        let studio = Kind::Studio { tool: "find".into(), args: serde_json::json!({"a": "max=1"}) };
-        is("studio find {\"a\": \"max=1\"} max=5s", studio);
+        let studio =
+            Kind::Studio { tool: "multi_edit".into(), args: serde_json::json!({"a": "max=1"}) };
+        is("studio multi_edit {\"a\": \"max=1\"} max=5s", studio);
         is("save My Town.rbxl", Kind::Save { to: Some("My Town.rbxl".into()) });
         is("pull edited.rbxl dry", Kind::Pull { place: "edited.rbxl".into(), dry: true });
     }
@@ -788,7 +797,8 @@ mod tests {
             ("--@ click \"Buy\" \"Sell\"", "one pair of quotes"),
             ("--@ shot a of=Workspace.Big try Door", "`Door` stands too far behind"),
             ("--@ shot of=Door light=no", "`Door` is no path|`light=no`"),
-            ("--@ studio find {a}", "is no name of a tool with JSON"),
+            ("--@ studio multi_edit {a}", "is no name of a tool with JSON"),
+            ("--@ studio open_place {\"place_id\": 1}", "`open_place` could reach out"),
         ] {
             let said = read(text).expect_err(text);
             println!("{text}\n    {}\n", said.replace('\n', "\n    "));
