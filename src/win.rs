@@ -424,17 +424,21 @@ impl Program {
     }
 }
 
-/// Only one Studio of the whole PC starts at a time, whoever starts it (F20). Windows gives the lock back when its holder dies.
-pub struct StartLock(#[cfg(windows)] HANDLE);
+/// One at a time on the whole PC, whoever it is. Windows gives a lock back when its holder dies.
+pub struct Lock(#[cfg(windows)] HANDLE);
+/// A Studio starts (F20).
+pub const START: &str = "Local\\kit-lab-one-start";
+/// A new Studio looks for its number on the link.
+pub const WHOSE: &str = "Local\\kit-whose-number";
 
-impl StartLock {
+impl Lock {
     #[cfg(windows)]
-    pub fn take(limit: Duration) -> io::Result<StartLock> {
+    pub fn take(name: &str, limit: Duration) -> io::Result<Lock> {
         unsafe {
-            let h = CreateMutexW(null(), 0, wide("Local\\kit-lab-one-start".as_ref()).as_ptr());
+            let h = CreateMutexW(null(), 0, wide(name.as_ref()).as_ptr());
             check((!h.is_null()).into())?;
             match WaitForSingleObject(h, limit.as_millis() as u32) {
-                WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(StartLock(h)),
+                WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(Lock(h)),
                 _ => {
                     CloseHandle(h);
                     Err(io::ErrorKind::TimedOut.into())
@@ -443,12 +447,12 @@ impl StartLock {
         }
     }
     #[cfg(not(windows))]
-    pub fn take(_: Duration) -> io::Result<StartLock> {
-        Ok(StartLock())
+    pub fn take(_: &str, _: Duration) -> io::Result<Lock> {
+        Ok(Lock())
     }
 }
 #[cfg(windows)]
-impl Drop for StartLock {
+impl Drop for Lock {
     fn drop(&mut self) {
         unsafe {
             ReleaseMutex(self.0);
