@@ -18,8 +18,8 @@ class Job:
         if K.WaitForSingleObject(raw.ONE,180000) not in (0,0x80): raise TimeoutError('another start holds the lock since 3 minutes')
         try:
             ids,pids=link.settled(t); me=s.start(['--headless'],name).pid; new,procs=link.settled(t,me)
-            fresh=[x for x in new if x not in ids]
-            if len(fresh)!=1 or procs-pids!={me} or not new[fresh[0]]: raise OSError(f'{len(fresh)} new on the list, {len(procs-pids)} new processes: not sure which is mine, so nothing is opened. Try again')
+            fresh=[x for x in new if x not in ids and new[x]]; came=set(procs)-set(pids)      # somebody else's Studio may open a place meanwhile: that number is not empty
+            if len(fresh)!=1 or came!={me}: raise OSError(f'{len(fresh)} new empty ones on the list, {len(came)} new processes: not sure which is mine, so nothing is opened. Try again')
             return fresh[0]
         finally: K.ReleaseMutex(raw.ONE)
     def window(s,link,place,name,t=60):
@@ -79,7 +79,12 @@ def tcp():
     "Windows' own table of connections: (state, port here, port there, process)"
     n=w.DWORD(0); T=ctypes.WinDLL('iphlpapi').GetExtendedTcpTable; T(None,ctypes.byref(n),False,2,5,0); b=(w.DWORD*(n.value//4+600))(); n.value=ctypes.sizeof(b); T(b,ctypes.byref(n),False,2,5,0)
     for i in range(b[0]): st,_,lp,_,rp,pid=b[1+i*6:7+i*6]; yield st,(lp&255)<<8|lp>>8&255,(rp&255)<<8|rp>>8&255,pid
-def on_port(): "process numbers of the Studios connected to the link's port"; return {pid for st,_,rp,pid in tcp() if st==5 and rp==PORT and exe_of(pid)=='robloxstudiobeta.exe'}
+def on_port():
+    "{Studio connected to the link's port: its connections}. One for each number on the link's list: an empty Studio with a place open has two, itself and the place"
+    c={}
+    for st,_,rp,pid in tcp():
+        if st==5 and rp==PORT and exe_of(pid)=='robloxstudiobeta.exe': c[pid]=c.get(pid,0)+1
+    return c
 def owner(): "the helper that owns the port: all Studios of the PC go through it, also those of others (F254)"; return next((pid for st,lp,_,pid in tcp() if st==2 and lp==PORT),0)
 def any_studio(): return 'RobloxStudioBeta' in subprocess.run(['tasklist','/fi','imagename eq RobloxStudioBeta.exe','/fo','csv','/nh'],capture_output=True,text=True,creationflags=0x08000000).stdout
 def exe_of(pid):
@@ -114,14 +119,14 @@ class Link:
         except ValueError: raise OSError('the list of Studios failed: '+t[:200])      # never take a failed list for an empty one
         return d.get('studios',d) if isinstance(d,dict) else d
     def settled(s,t,me=None):
-        "list and port when they agree twice in a row: as many numbers as Studio processes, `me` among them. {number: empty and without a window}, {process}"
+        "list and port when they agree twice in a row: as many numbers as connections, `me` among them. {number: empty and without a window}, {process: connections}"
         end=time.time()+t; last=None
         while time.time()<end:
             now={x['id']:bool(x.get('headless')) and 'not open' in json.dumps(x).lower() for x in s.studios()},on_port()
             # a fresh helper can say "none" for seconds while Studios are open (F28): believe it only when no Studio runs at all
-            if now==last and len(now[0])==len(now[1]) and (me is None or me in now[1]) and (now[0] or time.time()-s.born>10 or not any_studio()): return now
+            if now==last and len(now[0])==sum(now[1].values()) and (me is None or me in now[1]) and (now[0] or time.time()-s.born>10 or not any_studio()): return now
             last=now; time.sleep(.2)
-        raise OSError(f'list ({len(now[0])}) and port ({len(now[1])}) do not agree: not sure whose Studio is whose')
+        raise OSError(f'list ({len(now[0])}) and port ({sum(now[1].values())}) do not agree: not sure whose Studio is whose')
     def end(s,minutes=5):
         "end your own Studios first. Owns this helper the port, every other Studio of the PC hangs on it and would lose its link for seconds (F266): so it waits for them"
         end=time.time()+minutes*60; told=False
