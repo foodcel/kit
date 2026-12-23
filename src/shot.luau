@@ -181,7 +181,7 @@ local function aim(list)
 		local root, own = parts(thing(path), path)
 		local it = { path = path, only = RaycastParams.new() }
 		it.only.FilterType, it.only.FilterDescendantsInstances = Enum.RaycastFilterType.Include, own
-		if #list == 1 then frame = root:GetPivot().Rotation end
+		if #list == 1 and root:IsA("PVInstance") then frame = root:GetPivot().Rotation end -- a Folder has no front
 		it.middle, it.corners = around(own, frame)
 		for _, d in root:IsA("BasePart") and root:GetChildren() or {} do -- a sign: seen from its front. Not one that lies on the floor
 			local face = (d:IsA("Decal") or d:IsA("SurfaceGui")) and root.CFrame:VectorToWorldSpace(Vector3.fromNormalId(d.Face))
