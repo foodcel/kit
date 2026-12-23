@@ -18,7 +18,7 @@ EOF
 
 1. Windows 11, and Roblox Studio, opened once and signed in.
 2. `cargo install --path .` (Rust from rustup.rs).
-3. `kit do blank '--@ edit return 1 + 1'`. The first call takes about half a minute: kit makes its own copy of Studio's folder. The next ones take seconds.
+3. `kit do blank '--@ shot to=hello.png'` makes a picture of an empty place. The first call takes about half a minute: kit makes its own copy of Studio's folder. The next ones take seconds.
 
 A project folder needs Rojo from Rokit, in the version the project names. There is nothing to configure. `KIT_HOME` gives kit another folder of its own (the usual one is `%LOCALAPPDATA%/kit-jobs`), and so a second kit beside the first: that is how it is tested.
 
