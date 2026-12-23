@@ -18,7 +18,7 @@ EOF
 
 1. Windows 11, and Roblox Studio, opened once and signed in.
 2. `cargo install --path .` (Rust from rustup.rs).
-3. `kit do blank '--@ shot to=hello.png'` makes a picture of an empty place. The first call takes about half a minute: kit makes its own copy of Studio's folder. The next ones take seconds.
+3. `kit do blank '--@ shot to=hello.png'` makes a picture of an empty place. The first call ever takes about 15 seconds: kit makes its own copy of Studio's folder and starts a Studio. The next ones take seconds.
 
 A project folder needs Rojo from Rokit, in the version the project names. There is nothing to configure. `KIT_HOME` gives kit another folder of its own (the usual one is `%LOCALAPPDATA%/kit-jobs`), and so a second kit beside the first: that is how it is tested.
 
@@ -41,6 +41,7 @@ In this order; each file says in its first lines what it does and the one idea b
 | `shot.rs`, `input.rs` with their `.luau` | pictures; clicks, keys, text |
 | `finish.rs`, `save.rs` | the end of a job: files go to their places, all or nothing |
 | `place.rs`, `pull.rs`, `tree.rs`, `surfaces.rs` | place files and projects, without Studio |
+| `window.rs` | the few jobs that need a window: a phone's screen, more players |
 | `cloud.rs` | publish, code on Roblox's servers, only after the owner's yes |
 | `answer.rs`, `win.rs` | the text an agent reads; every call to Windows |
 

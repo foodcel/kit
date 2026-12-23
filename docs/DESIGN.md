@@ -122,9 +122,9 @@ kit do Town.rbxl job.luau
 | Somebody's save is overwritten, or a save is half done | `save.rs`: one Windows transaction holds the target, compares it with the job's own copy, writes the new bytes over it and makes `answer.json`: all or nothing. 480 kills beside a second program that saved all the time: nothing gone. Look, then rename lost 11 of his 563 saves; no lock helps, Studio and Rojo do not take ours |
 | kit's own parts end up in a saved file | the file is saved before the parts are planted |
 | An edit is lost behind a polite "saved" (F114, F115) | a folder is made and destroyed before each save, and the file must have changed when the edits changed something |
-| Studio uploads assets to the owner's account by itself (at least 252 in one night, F271, F283) | Studio gets a quiet copy: the maps of every surface are emptied and travel with it as an attribute, and come back into the file before a save (`quiet`, `put_back` in `place.rs`, on raw chunks, so all else stays byte for byte). Once the owner's test has shown that a known pack keeps Studio quiet, such surfaces stay as they are. Studio's log shows only the refused tries, never the ones that succeed, so a line there is an alarm, not the guard |
+| Studio uploads assets to the owner's account by itself (at least 252 in one night, F271, F283) | Studio gets a quiet copy: the maps of every surface are emptied and travel with it as an attribute, and come back into the file before a save (`quiet`, `put_back` in `place.rs`, on raw chunks, so all else stays byte for byte). A surface that names the known pack of its maps stays as it is: Studio is quiet about it (the owner's one open of the big map, 23 Dec: ten surfaces, 60 s, no upload, nothing refused). Studio's log shows only the refused tries, never the ones that succeed, so a line there is an alarm, not the guard |
 | A copy reaches the web or live data | the web switch is off in the copy (F240), saved data is out of reach (F241) |
-| An answer about the wrong place or an old try | every line of ours in the log carries a random word of this try; each trip names the number the place got when it opened; a file that is missing (F2) or damaged is found by our own reader before Studio sees it |
+| An answer about the wrong place or an old try | every line of ours in the log carries a random word of this try; each trip names the number the place got when it opened; a file that is missing (F2), or damaged in its frame, a class or a name (F302), is found by our own reader before Studio sees it |
 | The account's name gets into a job's folder | only what games print is copied from Studio's log, never the log itself (F27) |
 
 ## What the board reads and writes
@@ -154,12 +154,12 @@ Found by the reviews, judged, and left on purpose: rare, harmless or not worth t
 - A surface with maps that an agent's own edit part makes is shown to Studio. Whether Studio uploads a pack of it at once nobody has measured: that would make assets on the owner's account.
 - An `.rbxlx` (XML) with such surfaces can be played, not saved: the answer says "save it as .rbxl once".
 - `pull`: a map somebody cleared on purpose comes back; a package that updates itself on opening can bring its maps along; a stale copy of a place looks fresh, so the answer names every file it changed, and the old texts stay in the job's folder.
+- 16 damaged bytes in the plain numbers of a property open with wrong numbers, in Studio and here (F302).
 
-Ideas for later, each measured once: a job that only reads the file answered without Studio (66 ms small, 242 ms at 19 MB); a game that already runs when the next call comes; two starts at once while the login is young.
+Ideas for later, each measured once: a game that already runs when the next call comes; two starts at once while the login is young.
 
 ## Open, being measured now
 
 - Where does it stop: how many Studios, and is it memory, processor or the one link? (`lab/fit`)
-- Does Studio stay quiet when a surface names its known pack? One open of a real map, only after the owner's yes. (`lab/fit/withpacks.py`)
 - What sets off Roblox's refusals of the assistant service, and can a place be used before that call has ended? (`lab/short`)
 - Everything together under random kills, with real Studios, at night. (`lab/lost/night.py`)
