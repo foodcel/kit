@@ -57,9 +57,11 @@ impl<'a> Surfaces<'a> {
         let chunks = chunks(bytes)?;
         let (count, columns) = (BTreeMap::new(), BTreeMap::new());
         let mut found = Surfaces { bytes, chunks, count, trusted: None, columns };
-        for chunk in found.chunks.iter().filter(|c| is(c, b"INST") || is(c, b"PROP")) {
+        for chunk in
+            found.chunks.iter().filter(|c| c.starts_with(b"INST") || c.starts_with(b"PROP"))
+        {
             let (class, name) = peek(chunk)?;
-            if is(chunk, b"INST") && SURFACES.contains(&name.as_str()) {
+            if chunk.starts_with(b"INST") && SURFACES.contains(&name.as_str()) {
                 found.count.insert(class, number(head(&unpack(chunk)?)?.2, 1)?);
                 found.trusted = found.trusted.or((name == TRUSTED).then_some(class));
             }
@@ -67,7 +69,7 @@ impl<'a> Surfaces<'a> {
         if found.count.is_empty() && !back {
             return Ok(None);
         }
-        for (at, chunk) in found.chunks.iter().enumerate().filter(|(_, c)| is(c, b"PROP")) {
+        for (at, chunk) in found.chunks.iter().enumerate().filter(|(_, c)| c.starts_with(b"PROP")) {
             let (class, name) = peek(chunk)?;
             let count = found.count.get(&class);
             if name != ATTRIBUTES && (count.is_none() || !is_map(&name) && !is_pack(&name)) {
@@ -126,7 +128,7 @@ impl<'a> Surfaces<'a> {
         let new = new.into_iter().map(chunk).collect::<Vec<_>>().concat();
         let mut out = self.bytes[..32].to_vec();
         for (at, chunk) in self.chunks.iter().enumerate() {
-            if is(chunk, b"PRNT") {
+            if chunk.starts_with(b"PRNT") {
                 out.extend(&new);
             }
             out.extend(old.get(&Some(at)).map_or(*chunk, |c| c));
@@ -330,8 +332,9 @@ pub fn any(path: &Path) -> bool {
         }
         _ => true, // a damaged one may ask for gigabytes
     };
-    chunks(&bytes)
-        .map_or(true, |all| all.iter().filter(|c| is(c, b"INST") || is(c, b"PROP")).any(named))
+    chunks(&bytes).map_or(true, |all| {
+        all.iter().filter(|c| c.starts_with(b"INST") || c.starts_with(b"PROP")).any(named)
+    })
 }
 
 /// The child's side: writes `out` only if there is something to hide, or if the place is XML. Answers how many.
