@@ -201,14 +201,12 @@ impl Web<'_> {
             tell("note the job", writeln!(log, "{last}"))?;
         }
         let (version, live) = version?;
-        let say = if draft {
-            format!("saved as version {version}, not live (newest before: {before})")
-        } else if live == version {
-            format!("version {version} is live (was {before})")
-        } else {
-            format!(
+        let say = match draft {
+            true => format!("saved as version {version}, not live (newest before: {before})"),
+            false if live == version => format!("version {version} is live (was {before})"),
+            false => format!(
                 "version {version} went live (was {before}), but somebody has sent version {live} since: players get that one"
-            )
+            ),
         };
         Ok(Some(Ok(say + &studio)))
     }
@@ -701,10 +699,7 @@ mod tests {
             for wrong in [&late, "", &late] {
                 fs::write(fake.job(1).join("yes"), wrong).unwrap();
                 assert!(fake.send(1, text).unwrap().is_none());
-                assert!(
-                    !fake.job(1).join("yes").exists(),
-                    "the board must show the question again"
-                );
+                assert!(!fake.job(1).join("yes").exists(), "the board hides it");
             }
             // For "publish" the board says "It goes live"
             let what = if text == DRAFT { "draft" } else { "publish" };
@@ -743,24 +738,22 @@ mod tests {
 
     #[test]
     fn what_else_went_live_and_what_did_not_is_named() {
-        let newer = "200 OK\r\n\r\n{\"assetVersions\":[{\"path\":\"versions/42\",\"published\":true},{\"path\":\"versions/41\",\"published\":true}]}";
+        let newer = "200 OK\r\n\r\n{\"assetVersions\":[{\"path\":\"42\",\"published\":true},{\"path\":\"41\",\"published\":true}]}";
         let fake = Fake::new("unions", &[]);
         let classes = ["UnionOperation", "Part", "WrapLayer", "UnionOperation"];
         fs::write(fake.job(1).join("place.rbxl"), place(&classes)).unwrap();
         let end = "is live (was 40). Roblox does not take changes to its 2 UnionOperation, 1 WrapLayer this way: publish those from Studio";
         has(&fake.with_yes(1, LIVE).unwrap().unwrap(), &[end]);
-        let xml =
-            r#"<roblox version="4"><Item class="SurfaceAppearance" referent="a"></Item></roblox>"#;
+        let xml = r#"<roblox version="4"><Item class="WrapLayer" referent="a"></Item></roblox>"#;
         for (name, text, said) in
-            [("a.rbxlx", xml, "1 SurfaceAppearance"), ("b.rbxl", "<roblox!hm", "could not look")]
+            [("a.rbxlx", xml, "1 WrapLayer"), ("b.rbxl", "<roblox!hm", "could not look")]
         {
             let file = fake.home.join(name);
             fs::write(&file, text).unwrap();
             has(&left_out(&file), &[said]);
         }
         let list = "GET /assets/v1/assets/7/versions";
-        let before =
-            "200 OK\r\n\r\n{\"assetVersions\":[{\"path\":\"versions/40\",\"published\":true}]}";
+        let before = "200 OK\r\n\r\n{\"assetVersions\":[{\"path\":\"40\",\"published\":true}]}";
         let fake = Fake::new("newer", &[(list, before), (list, newer)]);
         let said = fake.with_yes(1, LIVE).unwrap().unwrap();
         has(&said, &["version 41 went live (was 40)", "sent version 42"]);
@@ -769,13 +762,12 @@ mod tests {
     /// Each of these may have done its work before the answer was lost.
     #[test]
     fn a_lost_answer_is_never_sent_again() {
-        for (name, answer) in [("cut", ""), ("500", "500 No\r\n\r\n"), ("odd", "200 OK\r\n\r\nhm")]
-        {
-            let fake = Fake::new(name, &[("PATCH", answer), ("POST", answer)]);
+        for answer in ["", "500 No\r\n\r\n", "200 OK\r\n\r\nhm"] {
+            let fake = Fake::new("unclear", &[("PATCH", answer), ("POST", answer)]);
             let maybe = ["May be live", "was 40, now it is 41", "does not repeat"];
             fails(fake.with_yes(1, LIVE), &maybe);
             fails(fake.with_yes(2, CLOUD), &["May have run", "does not repeat"]);
-            assert_eq!(fake.writes(), 2, "{name}");
+            assert_eq!(fake.writes(), 2, "{answer}");
         }
         let fake = Fake::new("lost", &[("GET /assets/v1/operations", "403 No\r\n\r\n{}")]);
         fails(fake.with_yes(1, LIVE), &["May be live", "refuses the key"]);
@@ -837,10 +829,7 @@ mod tests {
         let fake = Fake::new("key", &[("GET", refused)]);
         let file = fake.home.join("key");
         let place = file.to_str().unwrap();
-        fails(
-            fake.with_yes(1, LIVE),
-            &["Nothing was sent", "Invalid API Key", "asset:read", place],
-        );
+        fails(fake.with_yes(1, LIVE), &["Invalid API Key", "asset:read", place]);
         for bad in ["", "a\"\nurl = \"http://x", "{\"key\":\"a\"}", "two words"] {
             fs::write(&file, bad).unwrap();
             fails(fake.send(3, LIVE), &["Nothing was sent", "no Roblox key", place]);

@@ -566,12 +566,8 @@ mod tests {
             self.0.make(&p.call, &job).unwrap();
             self.0.read(&job);
             let ok = Answer::short(Verdict::Ok, "");
-            if p.call.saves.is_empty() {
-                job.end(&ok).unwrap();
-            } else {
-                fs::write(job.path(&p.call.saved()), format!("saved by j{}", job.n)).unwrap();
-                save::commit(&self.0, &job, &p.call.saves, &ok).unwrap();
-            }
+            fs::write(job.path(&p.call.saved()), format!("saved by j{}", job.n)).unwrap();
+            save::commit(&self.0, &job, &p.call.saves, &ok).unwrap();
             assert!(job.answer().unwrap().verdict == Verdict::Ok, "{}", job.answer().unwrap().why);
         }
         fn write(&self, name: &str, text: &str) {

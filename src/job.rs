@@ -515,13 +515,12 @@ fn path(text: &str) -> Option<String> {
     for front in ["game.", "players.", "localplayer."] {
         path = path.strip_prefix(front).unwrap_or(path);
     }
-    let roots =
-        [("workspace", "Workspace"), ("playergui", "PlayerGui"), ("startergui", "PlayerGui")];
-    let (rest, root) = roots.iter().find_map(|(r, root)| Some((path.strip_prefix(r)?, root)))?;
-    let rest = &text[text.len() - rest.len()..];
+    let mut roots = ["Workspace", "PlayerGui", "StarterGui"].into_iter();
+    let root = roots.find(|r| path.starts_with(&r.to_lowercase()))?;
+    let rest = &text[text.len() - path.len() + root.len()..];
     let whole =
-        rest.is_empty() || rest.starts_with('.') && !rest.split('.').skip(1).any(str::is_empty);
-    whole.then(|| format!("{root}{rest}"))
+        rest.is_empty() || rest.starts_with('.') && !rest[1..].split('.').any(str::is_empty);
+    whole.then(|| root.replace("Starter", "Player") + rest)
 }
 
 /// The limits are those of Studio's own Device Simulator.
@@ -646,13 +645,8 @@ mod tests {
             let quoted = page.lines().filter_map(|l| l.strip_prefix("kit do ")?.split_once('\''));
             let lines = quoted.filter_map(|(_, text)| text.strip_suffix('\''));
             for text in heredocs.chain(lines.filter(|l| l.starts_with("--@"))) {
-                let jobs = match read(text) {
-                    Ok(jobs) => jobs,
-                    Err(e) => {
-                        bad.push(format!("{name} {e}"));
-                        continue;
-                    }
-                };
+                let read = read(text).map_err(|e| bad.push(format!("{name} {e}")));
+                let Ok(jobs) = read else { continue };
                 good += 1;
                 // Not one letter of the code is lost, and every line number is the agent's
                 for part in jobs.iter().flat_map(|j| &j.parts) {
