@@ -123,7 +123,7 @@ impl Studio {
                 return Err("the new Studio has ended at once".into());
             }
             aside();
-            return Err("login: the new Studio has written no log for 30 s".into());
+            return Err("login: the new Studio has said nothing for 30 s: most likely Roblox does not answer this PC".into());
         };
         let mut studio = Studio {
             link,
@@ -539,10 +539,11 @@ fn aside(pid: u32, born: SystemTime, end: impl FnOnce() + Send + 'static) {
 }
 
 /// Is one of these Studios in the middle of its sign-in: a young one whose log has not the line, or that has no log yet?
+/// When Roblox does not answer, a Studio says its number only after 64 s, and signs in the second after (4 of 4 on 23 Dec).
 fn signs_in(studios: &[(u32, SystemTime)], logs: &[String]) -> bool {
     studios.iter().filter(|(_, born)| age(*born) < SIGN_IN).any(|(pid, born)| {
         let log = logs.iter().find(|l| is_of(l, *pid));
-        log.map_or(age(*born) < secs(15), |l| !l.contains(SIGNED_IN))
+        log.map_or(age(*born) < secs(90), |l| !l.contains(SIGNED_IN))
     })
 }
 
@@ -663,7 +664,8 @@ mod tests {
             &[signed.clone().replace("'7'", "'77'"), signs.clone()]
         ));
         assert!(signs_in(&[(7, ago(3))], &[]), "it is too young to have a log");
-        assert!(!signs_in(&[(7, ago(30))], &[]), "no log for so long: not one that signs in");
+        assert!(signs_in(&[(7, ago(64))], &[]), "Roblox does not answer it: it signs in later");
+        assert!(!signs_in(&[(7, ago(100))], &[]), "no log for so long: not one that signs in");
         assert!(!signs_in(&[(7, ago(3))], std::slice::from_ref(&signed)));
         assert!(!signs_in(&[(7, ago(16 * 60))], std::slice::from_ref(&signs)));
 
