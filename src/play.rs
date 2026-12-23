@@ -14,7 +14,7 @@ use crate::input;
 use crate::job::{Kind, Part, starts};
 use crate::link::{SILENT, Trip};
 use crate::log::Line;
-use crate::studio::{Heard, Studio};
+use crate::studio::{Heard, Studio, secs};
 use crate::window::{self, Players};
 use serde_json::{Value, json};
 use std::fs;
@@ -156,8 +156,7 @@ impl Play<'_> {
             in_game.extend(silent.as_ref().or(game).map(|(n, _)| *n));
         }
         let plays = first < all.len() || silent.is_some();
-        let scripts = if plays { self.scripts(parts, &in_game)? } else { vec![] };
-        let check = Some(self.spelling(parts)).filter(|code| !code.is_empty());
+        let mut scripts = if plays { self.scripts(parts, &in_game)? } else { vec![] };
         let edits = before.iter().any(|n| parts[n - 1].kind == Kind::Edit);
         let save = edits
             && parts.iter().any(|p| {
@@ -165,17 +164,15 @@ impl Play<'_> {
             });
 
         // 1. the place, in as few trips as its pictures allow. The first one looks at the spelling of everything
-        let mut trip = Edit { check, edits: vec![], save: false, scripts: vec![] };
+        let mut trip = Edit { check: spelling(parts), ..Edit::default() };
         for n in before {
             let part = &parts[n - 1];
             match &part.kind {
                 Kind::Edit => trip.edits.push((n, part)),
                 _ => {
                     self.edit(parts, &mut trip)?;
-                    let began = Instant::now();
                     self.shows(parts, n);
-                    let said = self.outside(n, part, false)?;
-                    self.over(n, part, said, began)?;
+                    self.outside(n, part, false, Instant::now())?;
                 }
             }
         }
@@ -184,24 +181,19 @@ impl Play<'_> {
             self.edit(parts, &mut trip)?;
             self.save()?;
         }
-        if on {
-            self.edit(parts, &mut trip)?;
-            self.plant_in_game(&scripts)?;
-        } else {
-            trip.scripts = scripts;
-            self.edit(parts, &mut trip)?;
+        if !on {
+            trip.scripts = std::mem::take(&mut scripts);
         }
+        self.edit(parts, &mut trip)?;
+        self.plant_in_game(&scripts)?; // it holds some only when the game runs already
         // 2. the game
         if plays {
             self.game(parts, &in_game, on)?;
         }
         if let Some((n, part)) = silent {
-            let began = Instant::now();
-            let said = match self.ear.errors.first() {
-                Some(e) => Err(format!("the game has logged an error: {e}")),
-                None => Ok(String::new()),
-            };
-            self.over(n, part, said.map(|s| (s, vec![])), began)?;
+            let error =
+                self.ear.errors.first().map(|e| format!("the game has logged an error: {e}"));
+            self.note(n, part, "", error, vec![], Instant::now())?;
         }
         Ok(())
     }
@@ -211,17 +203,14 @@ impl Play<'_> {
     /// Sends what has gathered, if there is something. Afterwards the trip is empty.
     fn edit(&mut self, parts: &[Part], trip: &mut Edit) -> Result<(), Stop> {
         let Edit { check, edits, save, scripts } = std::mem::take(trip);
-        if check.is_none() && edits.is_empty() && !save && scripts.is_empty() {
+        if check.is_empty() && edits.is_empty() && !save && scripts.is_empty() {
             return Ok(());
         }
         let list = edits.iter().map(|(n, p)| {
             let (max, line, go_on) = (p.max.as_secs_f64(), p.line, p.go_on);
             format!("{{n={n},max={max},line={line},try={go_on},code={}}}", quoted(&p.code))
         });
-        let check = check
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(line, code)| format!("{{{line},{}}}", quoted(&code)));
+        let check = check.iter().map(|(line, code)| format!("{{{line},{}}}", quoted(code)));
         let plant = scripts.iter().map(|[side, before, after]| {
             format!("{{\"{side}\",{},{}}}", quoted(before), quoted(after))
         });
@@ -249,7 +238,7 @@ impl Play<'_> {
             return Ok(());
         }
         while trip.is_some() {
-            match self.next(Duration::from_secs(30), trip.as_mut())? {
+            match self.next(secs(30), trip.as_mut())? {
                 Some(Got::Answer(v)) => self.answered(&mut trip, &v, true)?,
                 Some(Got::Word(..)) => {}
                 None => return Err(self.silent(None)),
@@ -258,27 +247,13 @@ impl Play<'_> {
         Ok(())
     }
 
-    /// All code of the job, each piece with the line it stands behind.
-    fn spelling(&self, parts: &[Part]) -> Vec<(usize, String)> {
-        let mut all = vec![];
-        for p in parts {
-            if let Kind::Server { until: Some(u) } | Kind::Client { until: Some(u) } = &p.kind {
-                all.push((p.line - 1, format!("return ({u}\n)")));
-            }
-            if matches!(p.kind, Kind::Edit | Kind::Server { .. } | Kind::Client { .. }) {
-                all.push((p.line.saturating_sub(1), p.code.clone()));
-            }
-        }
-        all
-    }
-
     /// The edited place goes into its private file, and from there into the job's folder. `Saved` alone proves nothing (F115).
     fn save(&mut self) -> Result<(), Stop> {
         let file = self.studio.file().ok_or("no place is open".to_string())?.to_path_buf();
         let stamp = || {
             fs::metadata(&file)
                 .and_then(|m| m.modified())
-                .map_err(|e| Stop::Dead(format!("{}: {e}", file.display())))
+                .map_err(|e| format!("{}: {e}", file.display()))
         };
         let before = stamp()?;
         let said = crate::link::text(&self.studio.tool("save_place", json!({}))?);
@@ -286,7 +261,7 @@ impl Play<'_> {
             return Err(Stop::Dead(format!("Studio did not save the place: {said}")));
         }
         let to = self.job.path("saved").with_extension(file.extension().unwrap_or_default());
-        fs::copy(&file, &to).map_err(|e| Stop::Dead(format!("{}: {e}", to.display())))?;
+        fs::copy(&file, &to).map_err(|e| format!("{}: {e}", to.display()))?;
         self.saved = Some(to);
         Ok(())
     }
@@ -310,10 +285,7 @@ impl Play<'_> {
             };
             // Only these wait for the character, and what the player sees comes with it (a menu game says that it spawns nobody by itself)
             let needs = ["Character", "Humanoid", "PlayerGui", "Backpack", "CurrentCamera", "onscreen"];
-            let until = match &p.kind {
-                Kind::Server { until: Some(u) } | Kind::Client { until: Some(u) } => u.as_str(),
-                _ => "",
-            };
+            let until = until(p).unwrap_or_default();
             let stand = matches!(p.kind, Kind::Shot { .. } | Kind::Click { .. } | Kind::Type { .. } | Kind::Key { .. })
                 || needs.iter().any(|w| p.code.contains(w) || until.contains(w));
             let (max, go_on) = (p.max.as_secs_f64(), p.go_on);
@@ -341,16 +313,14 @@ impl Play<'_> {
             let (mut after, mut line) = (String::new(), 0);
             for n in in_game {
                 let p = &parts[n - 1];
-                let until = match (&p.kind, side) {
-                    (Kind::Server { until }, "Server") | (Kind::Client { until }, "Client") => {
-                        until
-                    }
+                match (&p.kind, side) {
+                    (Kind::Server { .. }, "Server") | (Kind::Client { .. }, "Client") => {}
                     _ => continue,
-                };
+                }
                 after += &"\n".repeat(p.line.saturating_sub(1).saturating_sub(line));
                 after += &format!("do local print = KIT.printer({n}) ");
                 let mut code = p.code.trim_end_matches('\n');
-                if let Some(u) = until {
+                if let Some(u) = until(p) {
                     after += &format!("KIT.UNTIL[{n}] = function() return ({u}\n) end ");
                     code = code.strip_prefix('\n').unwrap_or(code);
                 }
@@ -389,19 +359,11 @@ impl Play<'_> {
 
     /// A trip into the running game. The link reaches it a second after its first script has run; until then it refuses and does nothing.
     fn in_game(&mut self, world: &str, code: &str) -> Result<(), Stop> {
-        let end = Instant::now() + Duration::from_secs(30);
-        loop {
-            match self.studio.luau(world, code, Duration::from_secs(30)) {
-                Ok(t) if t.trim() == "42" => return Ok(()),
-                Ok(e) | Err(e)
-                    if !(e.contains("not available") || e.contains("not connected"))
-                        || Instant::now() > end =>
-                {
-                    return Err(Stop::Dead(format!("the running game answers: {e}")));
-                }
-                _ => std::thread::sleep(Duration::from_millis(10)),
-            }
-        }
+        let said = self.studio.again(secs(30), &["not available", "not connected"], |s| {
+            let said = s.luau(world, code, secs(30))?;
+            if said.trim() == "42" { Ok(()) } else { Err(said) }
+        });
+        Ok(said.map_err(|e| format!("the running game answers: {e}"))?)
     }
 
     /// Seconds until the player must be in. A small game speaks after 1 to 3 s or never (F85), a big map takes longer.
@@ -432,7 +394,7 @@ impl Play<'_> {
         edit: bool,
         first: u64,
     ) -> Result<(), Stop> {
-        let mut limit = Duration::from_secs(first + 5);
+        let mut limit = secs(first + 5);
         for (at, n) in list.iter().enumerate() {
             let part = &parts[n - 1];
             let mut began = None;
@@ -466,12 +428,11 @@ impl Play<'_> {
                     // Studio itself says when `max` is over; the server gives the player's side 10 s more
                     let client =
                         input::code(part).is_some() || matches!(part.kind, Kind::Client { .. });
-                    limit = part.max + Duration::from_secs(if client { 15 } else { 5 });
+                    limit = part.max + secs(if client { 15 } else { 5 });
                     if self.players.is_none()
                         && matches!(part.kind, Kind::Shot { .. } | Kind::Studio { .. })
                     {
-                        let said = self.outside(*n, part, !self.alone)?;
-                        self.over(*n, part, said, now)?;
+                        self.outside(*n, part, !self.alone, now)?;
                         if at + 1 < list.len() {
                             let (world, home) = match self.alone {
                                 true => ("Edit", "ServerScriptService"),
@@ -488,15 +449,13 @@ impl Play<'_> {
                     continue;
                 };
                 if word == "good" && matches!(part.kind, Kind::Shot { .. }) {
-                    let said = self.outside(*n, part, false)?; // the player has taken it, now we fetch it
-                    self.over(*n, part, said, began)?;
+                    self.outside(*n, part, false, began)?; // the player has taken it, now we fetch it
                 } else if part.kind != Kind::NoErrors {
-                    let ms = began.elapsed().as_millis() as u64;
-                    self.ended(*n, part, word == "good", &text, ms)?;
+                    self.ended(*n, part, word == "good", &text, began)?;
                 }
                 break;
             }
-            limit = Duration::from_secs(CHARACTER + 5);
+            limit = secs(CHARACTER + 5);
         }
         Ok(())
     }
@@ -524,13 +483,8 @@ impl Play<'_> {
         Ok(())
     }
 
-    /// A part that comes from outside the game. `Err(Ok)`: it failed for a reason of the job's own.
-    fn outside(
-        &mut self,
-        n: usize,
-        part: &Part,
-        game: bool,
-    ) -> Result<Result<(String, Vec<PathBuf>), String>, Stop> {
+    /// A part that comes from outside the game.
+    fn outside(&mut self, n: usize, part: &Part, game: bool, began: Instant) -> Result<(), Stop> {
         if game {
             self.in_game("Client", "return 42")?;
         }
@@ -551,11 +505,12 @@ impl Play<'_> {
         };
         // No answer at all is Studio's fault first: the hub plays the job again, and only then it is the job's
         match said {
+            Ok((text, files)) => self.note(n, part, &text, None, files, began),
             Err(e) if e.starts_with(SILENT) => Err(match self.silent(Some(part)) {
                 Stop::Dead(_) => Stop::Dead(format!("line {}: {e}", part.line)),
                 over => over,
             }),
-            said => Ok(said),
+            Err(e) => self.note(n, part, "", Some(e), vec![], began),
         }
     }
 
@@ -582,20 +537,6 @@ impl Play<'_> {
 
     // ------------------------------------------------------------------------------------------------ what comes back
 
-    fn over(
-        &mut self,
-        n: usize,
-        part: &Part,
-        said: Result<(String, Vec<PathBuf>), String>,
-        began: Instant,
-    ) -> Result<(), Stop> {
-        let (value, error, files) = match said {
-            Ok((text, files)) => (Some(text).filter(|t| !t.is_empty()), None, files),
-            Err(e) => (None, Some(e), vec![]),
-        };
-        self.note(n, part, value, error, files, began.elapsed().as_millis() as u64)
-    }
-
     /// What `run` in play.luau says of a part: its text, or `prints NUL error NUL where`.
     fn ended(
         &mut self,
@@ -603,15 +544,14 @@ impl Play<'_> {
         part: &Part,
         good: bool,
         text: &str,
-        ms: u64,
+        began: Instant,
     ) -> Result<(), Stop> {
-        let some = |t: &str| Some(t.to_string()).filter(|t| !t.is_empty());
         if good {
-            return self.note(n, part, some(&self.ear.words(text).0), None, vec![], ms);
+            return self.note(n, part, &self.ear.words(text).0, None, vec![], began);
         }
         let mut cut = text.splitn(3, '\0');
-        let (prints, error, way) =
-            (cut.next().unwrap_or(""), cut.next().unwrap_or(text), cut.next().unwrap_or(""));
+        let mut field = |or| cut.next().unwrap_or(or);
+        let (prints, error, way) = (field(""), field(text), field(""));
         // Code of the job runs for ever over there, so this Studio is good for nothing any more
         self.studio.hangs |= error.starts_with("the player's side does not answer");
         let prints = &self.ear.words(prints).0;
@@ -644,7 +584,7 @@ impl Play<'_> {
         let picture = (looks && self.studio.plays() && !self.studio.hangs)
             .then(|| self.picture(n, part.player, "failed", &[], true, None).ok());
         let files = picture.flatten().map_or(vec![], |(_, files)| files);
-        self.note(n, part, some(prints), Some(error), files, ms)
+        self.note(n, part, prints, Some(error), files, began)
     }
 
     /// Its line as the agent wrote it.
@@ -659,16 +599,18 @@ impl Play<'_> {
         *self.studio.program.part.lock().unwrap_or_else(|e| e.into_inner()) = part;
     }
 
+    /// Its line in the answer; an error ends the job, except with `go on`.
     fn note(
         &mut self,
         n: usize,
         part: &Part,
-        value: Option<String>,
+        value: &str,
         error: Option<String>,
         files: Vec<PathBuf>,
-        ms: u64,
+        began: Instant,
     ) -> Result<(), Stop> {
-        let what = self.what(part);
+        let (what, ms) = (self.what(part), began.elapsed().as_millis() as u64);
+        let value = Some(value.to_string()).filter(|v| !v.is_empty());
         self.ended.push(Ended { n, line: part.line, what, ms, value, error: error.clone(), files });
         match error {
             Some(e) if !part.go_on => Err(Stop::Over(Verdict::Fail, format!("part {n}, {e}"))),
@@ -700,7 +642,7 @@ impl Play<'_> {
     /// Nothing comes any more. Does Studio still answer? If not, code runs for ever in it: the job's, or something of Studio itself. Only
     /// when it happens a second time, in another Studio, it is the job's.
     fn silent(&mut self, part: Option<&Part>) -> Stop {
-        if self.studio.luau("Edit", "return 42", Duration::from_secs(5)).is_ok() {
+        if self.studio.luau("Edit", "return 42", secs(5)).is_ok() {
             return Stop::Dead("the game has not said a word more".into());
         }
         self.studio.hangs = true;
@@ -724,7 +666,8 @@ const CHARACTER: u64 = 5;
 /// One trip into Edit.
 #[derive(Default)]
 struct Edit<'a> {
-    check: Option<Vec<(usize, String)>>,
+    /// All code of the job, each piece with the line it stands behind.
+    check: Vec<(usize, String)>,
     edits: Vec<(usize, &'a Part)>,
     save: bool,
     scripts: Vec<[String; 3]>,
@@ -839,32 +782,39 @@ fn unescaped(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// The condition a part waits for.
+fn until(part: &Part) -> Option<&str> {
+    match &part.kind {
+        Kind::Server { until } | Kind::Client { until } => until.as_deref(),
+        _ => None,
+    }
+}
+
+fn spelling(parts: &[Part]) -> Vec<(usize, String)> {
+    let mut all = vec![];
+    for p in parts {
+        all.extend(until(p).map(|u| (p.line - 1, format!("return ({u}\n)"))));
+        if matches!(p.kind, Kind::Edit | Kind::Server { .. } | Kind::Client { .. }) {
+            all.push((p.line.saturating_sub(1), p.code.clone()));
+        }
+    }
+    all
+}
+
 /// Does later code ask for what a part gave back?
 fn keeps(parts: &[Part]) -> bool {
     let asks =
         |code: &str| code.split(|c: char| !c.is_alphanumeric() && c != '_').any(|word| word == "R");
-    let until = |p: &Part| matches!(&p.kind, Kind::Server { until: Some(u) } | Kind::Client { until: Some(u) } if asks(u));
-    parts.iter().any(|p| asks(&p.code) || until(p))
+    parts.iter().any(|p| asks(&p.code) || until(p).is_some_and(asks))
 }
 
 fn join(all: impl Iterator<Item = String>) -> String {
     all.collect::<Vec<_>>().join(",")
 }
 
-/// A text as Luau writes it.
+/// A text as Luau writes it: the same as Rust does, down to `\\u{7f}`.
 pub fn quoted(text: &str) -> String {
-    let mut out = String::from("\"");
-    for c in text.chars() {
-        match c {
-            '"' => out += "\\\"",
-            '\\' => out += "\\\\",
-            '\n' => out += "\\n",
-            '\r' => out += "\\r",
-            '\0' => out += "\\0",
-            c => out.push(c),
-        }
-    }
-    out + "\""
+    format!("{text:?}")
 }
 
 #[cfg(test)]
@@ -936,74 +886,5 @@ mod tests {
             ear.hear(line);
         }
         assert_eq!(ear.errors, ["Shop:1: wrong:\nthe price is missing"]);
-    }
-}
-
-/// With a real Studio: `python -I lab/short/real.py play::real <place> <job files>`.
-#[cfg(test)]
-mod real {
-    use super::*;
-    use crate::answer::{Shown, text};
-    use crate::folder::Home;
-
-    #[test]
-    #[ignore = "starts a real Studio"]
-    fn jobs() {
-        let home = Home::open().unwrap();
-        let mut place = PathBuf::from(std::env::var_os("KIT_PLACE").unwrap());
-        let mut studio = Studio::start(&home).unwrap();
-        let (mut held, mut opened) = (false, Ok(()));
-        for (n, file) in (1..).zip(std::env::var("KIT_JOBS").unwrap().split(';')) {
-            if file.ends_with(".rbxl") {
-                place = file.into(); // for the jobs behind it
-                continue;
-            }
-            let job = Folder { dir: home.dir.join("jobs").join(format!("try{n}")), n };
-            let _ = fs::remove_dir_all(&job.dir);
-            fs::create_dir_all(&job.dir).unwrap();
-            let words = fs::read_to_string(file).unwrap();
-            fs::write(job.path("job.luau"), &words).unwrap();
-            let list = match crate::job::read(&words) {
-                Ok(list) => list,
-                Err(e) => {
-                    println!("===== {file}\nBAD {e}");
-                    continue;
-                }
-            };
-            for one in list {
-                let copy = job.path("place").with_extension(place.extension().unwrap());
-                fs::copy(&place, &copy).unwrap();
-                let (cpu, began) = (studio.program.cpu(), Instant::now());
-                if !held {
-                    opened = studio.open(&copy);
-                }
-                let ready = began.elapsed().as_secs_f64();
-                job.begin().unwrap();
-                println!("===== {file}: {}", one.title);
-                let end = opened.clone().map_or_else(End::Dead, |()| studio.play(&job, &one.parts));
-                let dead = matches!(end, End::Dead(_));
-                held = matches!(end, End::Done { held: true, .. });
-                match end {
-                    End::Dead(why) => println!("DEAD {why}"),
-                    End::Done { answer, saved, held } => {
-                        let shown =
-                            Shown { n, title: one.title, answer, file: job.path("answer.json") };
-                        println!("{}saved {saved:?} held {held}", text(&[shown], ""));
-                    }
-                }
-                let all = began.elapsed().as_secs_f64();
-                println!(
-                    "ready after {ready:.2} s, over after {all:.2} s, {:.1} core-s, {:.2} GB, {} uploads",
-                    studio.program.cpu() - cpu,
-                    studio.program.gb(),
-                    studio.uploads
-                );
-                if dead || studio.hangs {
-                    studio.end();
-                    studio = Studio::start(&home).unwrap();
-                }
-            }
-        }
-        studio.end();
     }
 }

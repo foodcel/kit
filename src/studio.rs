@@ -220,7 +220,7 @@ impl Studio {
     }
 
     /// Asks again while Studio refuses for a reason that passes: a refused trip has done nothing.
-    fn again<T>(
+    pub fn again<T>(
         &mut self,
         limit: Duration,
         passing: &[&str],
