@@ -122,7 +122,7 @@ mod tests {
             let of: Vec<String> = serde_json::from_value(wish["of"].clone()).unwrap();
             let start = Instant::now();
             let got =
-                take(&ask, wish["game"] == true, &of, Path::new(wish["to"].as_str().unwrap()));
+                shoot(&ask, wish["game"] == true, &of, Path::new(wish["to"].as_str().unwrap()));
             say(json!({ "ms": start.elapsed().as_millis() as u64, "said": format!("{got:?}") }));
         }
     }
