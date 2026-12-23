@@ -12,12 +12,12 @@ SETS={
  'noup':{'FFlagTexturePackUploadUnpublished':'False'},
  # never tried, and not to be tried on a map with surfaces: if it fails, assets are made on the owner's account. Use nopbr.py
  'quiet':{'FFlagEnableTexturePackGeneratorOnClient2':'False','FFlagTexturePackUploadUnpublished':'False','FFlagTexturePackShadowUploadPropertySets':'False','FIntTexturePackShadowUploadPropertySetsHundredthPercent':'0','DFIntPropsetCreationAttempts':'0'},
- 'noskills':{'FFlagAssistantSkillsCloudSync':'False','FFlagAssistantUserSkills2':'False'},      # at every open the Assistant asks Roblox for the account's skills; refused (429) it retries 5 s before the place joins the link (late.py)
+ 'noskills':{'FFlagAssistantSkillsCloudSync':'False','FFlagAssistantUserSkills2':'False'},      # at every open the Assistant asks Roblox for the account's skills; refused (429) it retries 5 s before the place joins the link (late.py) ; no gain on top of norest
  'packlog':{'FLogTexturePackGenerator':'7','FLogTexturePackPropsetUploader':'7'},
  'tear':{'DFIntMiddleTeardownTimeoutSeconds':'1'},
  'throttle':{'FFlagStudioNoRenderThrottleWhileMcpActive':'False','FFlagStudioKeepDisplayAwakeWhileMcpActive':'False','DFIntStudioMcpRenderThrottleExemptionSeconds':'0','DFIntStudioMcpPlaytestRenderThrottleExemptionSeconds':'0','DFIntStudioMcpToolCallRenderThrottleExemptionSeconds':'0'},
- 'sleep0':{'FIntStudioStartPlayerSleepTimeMs':'0'},
- 'nosrv':{'FFlagDebugDontLoadServerCoreScriptsNoMatterWhat':'True'},
+ 'sleep0':{'FIntStudioStartPlayerSleepTimeMs':'0'},          # no gain
+ 'nosrv':{'FFlagDebugDontLoadServerCoreScriptsNoMatterWhat':'True'},          # no gain
  'notel':{'FFlagStudioMCPTelemetryEnabled':'False','DFIntHttpPointsReporterTimerInterval':'3600','DFIntAnalyticsDeferredEventIngestReportingIntervalSeconds':'3600'},
  'thr2':{'FIntTaskSchedulerAutoThreadLimit':'2','FIntTaskSchedulerThreadMin':'2'},
  'thr4':{'FIntTaskSchedulerAutoThreadLimit':'4'},

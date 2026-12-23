@@ -42,9 +42,9 @@ pub const ONE_RUNS: f64 = 3.0;
 /// The part of all processors that our Studios may burn together: above it one more only makes the others slower.
 pub const BUSY: f64 = 0.9;
 
-/// The most a Studio held in the last jobs of each sort, out of the lines in `days/`. A sort: the place, `world`, with a picture or not.
+/// The most a Studio held in the last jobs of each sort, out of the lines in `days/`. A sort: the place, `world`, players, with a picture or not.
 #[derive(Default)]
-pub struct Sizes(HashMap<(String, String, bool), Vec<f64>>);
+pub struct Sizes(HashMap<(String, String, u64, bool), Vec<f64>>);
 
 impl Sizes {
     /// One line of `days/`, oldest first. A job that never had a Studio has no `gb` and teaches nothing.
@@ -53,20 +53,23 @@ impl Sizes {
         let Some(gb) = line["gb"].as_f64().filter(|gb| *gb > 0.0) else {
             return;
         };
-        let picture = !word("picture").is_empty();
-        let last = self.0.entry((word("place"), word("world"), picture)).or_default();
+        let players = line["players"].as_u64().unwrap_or(1);
+        let sort = (word("place"), word("world"), players, !word("picture").is_empty());
+        let last = self.0.entry(sort).or_default();
         last.push(gb);
         if last.len() > 5 {
             last.remove(0);
         }
     }
 
-    /// GB to have ready for a job: the most of the last five of its sort. Never seen: what a 19 MB map needs (F62).
-    pub fn need(&self, place: &str, world: &str, picture: bool) -> f64 {
-        let sort = (place.to_string(), world.to_string(), picture);
+    /// GB to have ready for a job: the most of the last five of its sort. Never seen: what a 19 MB map needs (F62), and with a window
+    /// what one player needs and each one more (F101, F256, F262).
+    pub fn need(&self, place: &str, world: &str, players: u64, picture: bool) -> f64 {
+        let sort = (place.to_string(), world.to_string(), players, picture);
         match self.0.get(&sort) {
             Some(last) => last.iter().copied().fold(0.0, f64::max),
-            None if picture || world == "window" => 2.1,
+            None if world == "window" => 4.0 + 1.7 * players.saturating_sub(1) as f64,
+            None if picture => 2.1,
             None if world == "game" => 1.5,
             None => 0.8,
         }
@@ -92,7 +95,8 @@ pub fn room(free: f64, promise: f64, at_work: &[(f64, f64)], more: f64) -> Resul
 }
 
 /// Does one more Studio pay? `burnt`: processors that our `studios` keep busy now, out of `all`. Only ours count: with the PC 98 % full
-/// of other programs four Studios still finished 60 % more than two (lab/fit), because a job mostly waits.
+/// of other programs four Studios still finished 81 % more than two (one run each, lab/fit), because a job mostly waits.
+/// shortcut: beside programs that take every processor for hours only the memory stops us; look at what the last start brought when that hurts.
 pub fn pays(all: f64, burnt: f64, studios: usize) -> Result<(), String> {
     let one = burnt / studios.max(1) as f64;
     if burnt + one <= all * BUSY {
@@ -153,14 +157,22 @@ mod tests {
     #[test]
     fn a_place_teaches_what_its_jobs_need() {
         let mut sizes = Sizes::default();
-        assert_eq!(sizes.need("Town.rbxl", "game", false), 1.5);
+        assert_eq!(sizes.need("Town.rbxl", "game", 1, false), 1.5);
         for gb in [9.0, 1.0, 1.2, 1.1, 1.0, 0.9] {
             sizes.learn(&json!({"place": "Town.rbxl", "world": "game", "gb": gb}));
         }
         sizes.learn(&json!({"place": "Town.rbxl", "world": "game"}));
-        assert_eq!(sizes.need("Town.rbxl", "game", false), 1.2, "9 GB is long ago");
-        assert_eq!(sizes.need("Town.rbxl", "game", true), 2.1);
-        assert_eq!(sizes.need("Other.rbxl", "edit", false), 0.8);
+        assert_eq!(sizes.need("Town.rbxl", "game", 1, false), 1.2, "9 GB is long ago");
+        assert_eq!(sizes.need("Town.rbxl", "game", 1, true), 2.1);
+        assert_eq!(sizes.need("Other.rbxl", "edit", 1, false), 0.8);
+    }
+
+    #[test]
+    fn a_job_with_one_player_teaches_nothing_about_eight() {
+        let mut sizes = Sizes::default();
+        sizes.learn(&json!({"place": "Town.rbxl", "world": "window", "gb": 3.6}));
+        assert_eq!(sizes.need("Town.rbxl", "window", 1, false), 3.6);
+        assert!(sizes.need("Town.rbxl", "window", 8, false) > 15.0);
     }
 
     #[test]
