@@ -489,7 +489,8 @@ pub fn local() -> PathBuf {
 pub fn logs_since(since: SystemTime) -> impl Iterator<Item = PathBuf> {
     let files = fs::read_dir(local().join("Roblox").join("logs")).into_iter().flatten().flatten();
     let young = move |f: &PathBuf| f.metadata().and_then(|m| m.created()).is_ok_and(|t| t >= since);
-    files.map(|f| f.path()).filter(|f| f.to_string_lossy().contains("Studio")).filter(young)
+    let studios = files.filter(|f| f.file_name().to_string_lossy().contains("Studio"));
+    studios.map(|f| f.path()).filter(young)
 }
 
 pub fn head(path: &Path) -> String {

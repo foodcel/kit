@@ -120,8 +120,8 @@ impl Studio {
             return End::Dead(format!("kit's own code failed: {e}"));
         }
         let Ear { errors, warnings, noise, .. } = play.ear;
-        let ms = began.elapsed().as_millis() as u64;
-        let answer = Answer { verdict, why, ms, parts: play.ended, errors, warnings, noise };
+        let answer =
+            Answer { verdict, why, ms: ms(began), parts: play.ended, errors, warnings, noise };
         let good = verdict == Verdict::Ok;
         let held = good && parts.iter().any(|p| p.kind == Kind::Keep);
         End::Done { answer, saved: play.saved.filter(|_| good), held }
@@ -198,7 +198,7 @@ impl<'a> Play<'a> {
         if let Some((n, _)) = silent {
             let error =
                 self.ear.errors.first().map(|e| format!("the game has logged an error: {e}"));
-            self.note(n, "", error, vec![], Instant::now())?;
+            self.note(n, "", error, vec![], 0)?;
         }
         Ok(())
     }
@@ -415,7 +415,7 @@ impl<'a> Play<'a> {
             if word == "good" && matches!(part.kind, Kind::Shot { .. }) {
                 self.outside(*n, false, began)?; // the player has taken it, now we fetch it
             } else if part.kind != Kind::NoErrors {
-                self.ended(*n, word == "good", &text, began)?;
+                self.ended(*n, word == "good", &text, ms(began))?;
             }
         }
         Ok(())
@@ -435,13 +435,13 @@ impl<'a> Play<'a> {
                     self.answered(&v, edit)?;
                     continue;
                 }
+                Some(Got::Word(_, word, _)) if word == "nobody" => {
+                    format!("no player came into the game within {} s", self.start())
+                }
                 Some(Got::Word(m, word, text))
                     if m == n && (word == "begins") == runs.is_none() =>
                 {
                     return Ok((word, text));
-                }
-                Some(Got::Word(_, word, _)) if word == "nobody" => {
-                    format!("no player came into the game within {} s", self.start())
                 }
                 Some(Got::Word(m, word, _)) => {
                     format!("Studio speaks of part {m} ({word}) in the middle of part {n}")
@@ -495,12 +495,12 @@ impl<'a> Play<'a> {
         };
         // No answer at all is Studio's fault first: the hub plays the job again, and only then it is the job's
         match said {
-            Ok((text, files)) => self.note(n, &text, None, files, began),
+            Ok((text, files)) => self.note(n, &text, None, files, ms(began)),
             Err(e) if e.starts_with(SILENT) => Err(match self.silent(Some(part)) {
                 Stop::Dead(_) => Stop::Dead(format!("line {}: {e}", part.line)),
                 over => over,
             }),
-            Err(e) => self.note(n, "", Some(e), vec![], began),
+            Err(e) => self.note(n, "", Some(e), vec![], ms(began)),
         }
     }
 
@@ -525,10 +525,10 @@ impl<'a> Play<'a> {
     }
 
     /// What `run` in play.luau says of a part: its text, or `prints NUL error NUL where`.
-    fn ended(&mut self, n: usize, good: bool, text: &str, began: Instant) -> Result<(), Stop> {
+    fn ended(&mut self, n: usize, good: bool, text: &str, ms: u64) -> Result<(), Stop> {
         let part = self.part(n);
         if good {
-            return self.note(n, &self.ear.words(text).0, None, vec![], began);
+            return self.note(n, &self.ear.words(text).0, None, vec![], ms);
         }
         let mut cut = text.splitn(3, '\0');
         let mut field = |or| cut.next().unwrap_or(or);
@@ -565,7 +565,7 @@ impl<'a> Play<'a> {
         let picture = (looks && self.studio.plays() && !self.studio.hangs)
             .then(|| self.picture(n, true).ok());
         let files = picture.flatten().map_or(vec![], |(_, files)| files);
-        self.note(n, prints, Some(error), files, began)
+        self.note(n, prints, Some(error), files, ms)
     }
 
     fn what(&self, n: usize) -> String {
@@ -586,9 +586,9 @@ impl<'a> Play<'a> {
         value: &str,
         error: Option<String>,
         files: Vec<PathBuf>,
-        began: Instant,
+        ms: u64,
     ) -> Result<(), Stop> {
-        let (part, what, ms) = (self.part(n), self.what(n), began.elapsed().as_millis() as u64);
+        let (part, what) = (self.part(n), self.what(n));
         let value = Some(value.to_string()).filter(|v| !v.is_empty());
         self.ended.push(Ended { n, line: part.line, what, ms, value, error: error.clone(), files });
         match error {
@@ -749,11 +749,15 @@ fn unescaped(text: &str) -> String {
     let mut parts = text.split('%');
     let mut out = Vec::from(parts.next().unwrap_or_default());
     for part in parts {
-        let (hex, rest) = part.split_at_checked(2).unwrap_or(("", part));
-        out.push(u8::from_str_radix(hex, 16).unwrap_or(b'%'));
-        out.extend(rest.bytes());
+        let sign = part.get(..2).and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        out.push(sign.unwrap_or(b'%'));
+        out.extend(part.bytes().skip(if sign.is_some() { 2 } else { 0 }));
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+fn ms(since: Instant) -> u64 {
+    since.elapsed().as_millis() as u64
 }
 
 /// The condition a part waits for.

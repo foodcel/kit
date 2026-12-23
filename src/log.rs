@@ -91,10 +91,7 @@ fn line(l: &str) -> Option<Line> {
             let (file, id) = text.strip_prefix("Opened ")?.split_once(" in headless session ")?;
             Some(Line::Opened { file: file.into(), id: id.trim().into() })
         }
-        "FLog::CreatorOutput" | "FLog::CreatorWarning" | "FLog::CreatorError" => {
-            Some(said(kind, text))
-        }
-        _ => None,
+        _ => kind.starts_with("FLog::Creator").then(|| said(kind, text)),
     }
 }
 
@@ -109,13 +106,14 @@ fn said(kind: &str, text: &str) -> Line {
         "Loading Lua Ribbon",
     ];
     let bare = |word: &str| text.strip_prefix(word).unwrap_or(text).to_string();
-    let print = kind == "FLog::CreatorOutput";
+    if kind != "FLog::CreatorOutput" && text.contains("Failed to upload TexturePack") {
+        return Line::Upload;
+    }
     match kind {
-        _ if !print && text.contains("Failed to upload TexturePack") => Line::Upload,
         _ if OF_STUDIO.iter().any(|s| text.starts_with(s)) => Line::Noise,
-        _ if print => Line::Print(text.into()),
         "FLog::CreatorError" => Line::Error(bare("Error: ")),
-        _ => Line::Warning(bare("Warning: ")),
+        "FLog::CreatorWarning" => Line::Warning(bare("Warning: ")),
+        _ => Line::Print(text.into()),
     }
 }
 
