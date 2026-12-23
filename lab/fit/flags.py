@@ -19,6 +19,12 @@ SETS={
  'sleep0':{'FIntStudioStartPlayerSleepTimeMs':'0'},          # no gain
  'nosrv':{'FFlagDebugDontLoadServerCoreScriptsNoMatterWhat':'True'},          # no gain
  'notel':{'FFlagStudioMCPTelemetryEnabled':'False','DFIntHttpPointsReporterTimerInterval':'3600','DFIntAnalyticsDeferredEventIngestReportingIntervalSeconds':'3600'},
+ # what the start of a game does besides the game (lab/short/start.py, the numbers are there)
+ 'nohelp':{k:'False' for k in ('FFlagAssistantTestAutomation2','FFlagAssistantForceTestAutomation2','FFlagPlaytestSubagentBetaFeature','FFlagEnablePlaytestSubagent')},
+ 'plugcache':{'FFlagCachelessPluginLoading3':'False'},
+ 'nopre':{'FFlagStudioHeadlessPlaceDownloadsPreloadedImages':'False'},
+ 'noview':{'FFlagStudioHeadlessKeepScreenshotView':'False'},
+ 'nocore':{'FFlagStudioHeadlessPlaytestCoreScripts':'False'},          # only to know what Roblox's own menus cost: a game that calls SetCore would behave differently
  'thr2':{'FIntTaskSchedulerAutoThreadLimit':'2','FIntTaskSchedulerThreadMin':'2'},
  'thr4':{'FIntTaskSchedulerAutoThreadLimit':'4'},
 }
