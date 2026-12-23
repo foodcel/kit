@@ -29,7 +29,7 @@ The text comes from standard input, from a file, or stands in the call: kit do T
 --@ key W 2s                  holds a key         --@ type hello world      text into the focused box
 --@ click "Buy"               scrolls to the button with these words, clicks it, waits until the game has answered. Or by path: --@ click PlayerGui.Shop.Buy     --@ hover works the same
 --@ wait 3s
---@ shot [name] [of=Workspace.A,Workspace.B] [to=file.png] [light]     a picture. of= turns the camera to these things (the rest stays visible: destroy it in an edit part to see one thing alone), or cuts out a piece of the screen (of=PlayerGui.Shop); without it: what the player sees, or the place if no game runs. light: true light and shadow, 10 s longer
+--@ shot [name] [of=Workspace.A,Workspace.B] [to=file.png] [light]     a picture. of= turns the camera to these things, without menus (the rest stays visible: destroy it in an edit part to see one thing alone), or cuts out a piece of the screen (of=PlayerGui.Shop); without it: what the player sees, or the place if no game runs. light: true light and shadow, 10 s longer
 --@ noerrors                  the job fails if the game logs an error at any time (the answer lists errors anyway)
 --@ save [out.rbxl]           keeps what the edit parts changed, in the place file or in another one
 --@ keep                      the game stays for 2 minutes after the answer, for a next call that must look first: kit do j812 '--@ click "Next"'. Later than that, kit plays j812 once more and then your new parts. After you changed the file or project yourself, send a new job instead
