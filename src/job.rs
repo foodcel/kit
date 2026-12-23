@@ -367,10 +367,7 @@ impl Line {
             }
             "shot" => {
                 let (mut name, mut of, mut to) = (bare, self.take("of"), self.take("to"));
-                if !name.is_empty() && rest.find("of=") < rest.find(&name) && of.is_some() {
-                    let right = "a name stands before it, a path with a space in quotes";
-                    self.say(format!("`{name}` behind `of=`: {right}"));
-                } else if of.is_none() && name.contains('.') && path(&name).is_some() {
+                if of.is_none() && name.contains('.') && path(&name).is_some() {
                     of = Some(std::mem::take(&mut name)); // only its `of=` is missing
                 } else if to.is_none() && name.ends_with(".png") {
                     to = Some(std::mem::take(&mut name));
@@ -431,10 +428,23 @@ impl Line {
     /// row become one, except in quotes.
     fn options(&mut self, text: &str) -> String {
         let mut all = tokens(text);
+        let name = |t: &str| t.starts_with(char::is_uppercase) && !t.contains('='); // a `Street Light` is no option
         all.retain(|token| {
             let option = self.option(token);
-            self.options.extend(option.clone());
-            option.is_none()
+            let of = self.options.iter().position(|o| o.0 == "of" && self.row[0] == "shot");
+            let Some(of) = of.filter(|_| option.is_none() || name(token)) else {
+                self.options.extend(option.clone());
+                return option.is_none();
+            };
+            // `of=Workspace.Front Door`: a word behind a path belongs to it.
+            if of + 1 == self.options.len() {
+                self.options[of].1 += &format!(" {token}");
+            } else {
+                self.say(format!(
+                    "`{token}` stands too far behind: the name of a picture comes before `of=`"
+                ));
+            }
+            false
         });
         let rest = all.join(" ");
         let words = has("type click hover", self.row[0]) && unquote(&rest) == rest;
@@ -802,8 +812,12 @@ mod tests {
             shot("red one", &door, None, true)
         );
         assert_eq!(
-            one("--@ shot of=\"workspace.Door,Workspace.Big Door\" to=a.png").kind,
+            one("--@ shot of=workspace.Door,Workspace.Big Door to=a.png").kind,
             shot("", &door, Some("a.png"), false)
+        );
+        assert_eq!(
+            one("--@ shot lamp of=Workspace.Town.Street Light light").kind,
+            shot("lamp", &["Workspace.Town.Street Light"], None, true)
         );
         assert_eq!(one("--@ shot Workspace.Door").kind, shot("", &door[..1], None, false));
         assert_eq!(one("--@ shot a.png").kind, shot("", &[], Some("a.png"), false));
@@ -908,7 +922,7 @@ mod tests {
             ),
             ("--@ click Buy try", &["Put the words in quotes"]),
             ("--@ click \"Buy\" \"Sell\"", &["one pair of quotes"]),
-            ("--@ shot of=Workspace.Big Door", &["`Door` behind `of=`"]),
+            ("--@ shot a of=Workspace.Big light Door", &["`Door` stands too far behind"]),
             ("--@ shot of=Door light=no", &["`Door` is no path", "`light=no`"]),
             ("--@ studio find {a}", &["is no name of a tool with JSON"]),
         ] {

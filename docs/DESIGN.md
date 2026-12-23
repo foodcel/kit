@@ -130,7 +130,7 @@ kit do Town.rbxl job.luau
 The board is a Cloudroom plugin (`board/`). It never talks to the hub: it reads these files, and writes three empty ones.
 
 - `now.json`, once a second while the hub works, older than 10 s = nobody works:
-  `{"at":ms, "pid":1, "exe":"...", "studios":[{"pid":2, "state":"starts|empty|ready|plays|held|closes", "job":812, "part":"3 of 5: click Buy", "since":ms, "gb":1.2, "cpu":0.4, "window":false}], "waiting":[{"job":813, "why":"needs 1.3 GB, 0.4 to give"}], "trouble":[{"what":"login|link|studio|uploads|disk", "say":"one sentence", "since":ms}]}`
+  `{"at":ms, "pid":1, "exe":"...", "studios":[{"pid":2, "state":"starts|empty|ready|plays|held|closes", "job":812, "part":"3 of 5: click Buy", "since":ms, "gb":1.2, "cpu":0.4, "window":false}], "waiting":[{"job":813, "why":"needs 1.3 GB, 0.4 to give"}], "trouble":[{"what":"login|link|studio|uploads|disk|roblox", "say":"one sentence", "since":ms}]}`
 - `days/2026-12-23.jsonl`, one line for each finished job:
   `{"job":812, "chat":"thr_...", "cwd":"C:/Repos/X", "title":"...", "place":"Town.rbxl", "verdict":"OK|FAIL|BROKEN|STOPPED", "why":"...", "sent":ms, "began":ms, "ended":ms, "tries":1, "gb":1.3, "cpu_s":4.1, "world":"file|edit|game|window", "players":1, "saved":"path", "published":123456, "picture":"door.jpg"}`
 - `jobs/812/call.json` for the title and chat of a job that runs or waits; `jobs/812/asks`: `{"what":"publish|draft|cloud", "place":123456, "say":"...", "file":"fingerprint"}`.
@@ -144,7 +144,9 @@ Found by the reviews, judged, and left on purpose: rare, harmless or not worth t
 - `RenderSettings.QualityLevel` belongs to the whole Studio: a job that sets it changes the pictures of the next one there.
 - Every start of a Studio with a window leaves one handle open; while a Studio starts, the folder of logs is read ten times a second.
 - The same call sent again while its answer is unread copies the place (or builds the project) before it finds its old job.
-- Half a line in `days/` after a power cut takes the next line with it. Job folders are not flushed to the disk: a power cut can take the last seconds.
+- Half a line in `days/` after a kill in the middle of it takes the next line with it. A power cut may take files that Windows had not yet written; only `once` is flushed, and the save goes through Windows' own journal.
+- After a refused save kit looks for the job that wrote the file among the last 1,000 numbers only.
+- The link helper could end in the millisecond in which the owner's own Studio connects to it.
 - When Roblox's own limit is reached (429), each job waits for itself.
 - A surface with maps that an agent's own edit part makes is shown to Studio. Whether Studio uploads a pack of it at once nobody has measured: that would make assets on the owner's account.
 - An `.rbxlx` (XML) with such surfaces can be played, not saved: the answer says "save it as .rbxl once".
@@ -158,11 +160,3 @@ Ideas for later, each measured once: a job that only reads the file answered wit
 - Does Studio stay quiet when a surface names its known pack? One open of a real map, only after the owner's yes. (`lab/fit/withpacks.py`)
 - What sets off Roblox's refusals of the assistant service, and can a place be used before that call has ended? (`lab/short`)
 - Everything together under random kills, with real Studios, at night. (`lab/lost/night.py`)
-
-## Known and left
-
-- An unread answer is asked for again: the place was copied once for nothing.
-- Half a line in `days/` after a kill in the middle of it: the board and the sizes skip it.
-- After a refused save kit looks for the job that wrote the file among the last 1,000 numbers only.
-- A power cut may take files that Windows had not yet written to the disk. Only `once` is flushed; the save goes through Windows' own journal.
-- The link helper could end in the millisecond in which the owner's own Studio connects to it.
