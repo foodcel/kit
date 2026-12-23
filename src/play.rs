@@ -294,8 +294,8 @@ impl Play<'_> {
             let (kind, seconds) = match &p.kind {
                 Kind::Server { .. } => ("server", 0.0),
                 Kind::Client { .. } => ("client", 0.0),
-                Kind::Wait { time } => ("wait", time.as_secs_f64()),
                 _ if input::code(p).is_some() => ("client", 0.0),
+                Kind::Wait { time } => ("wait", time.as_secs_f64()),
                 _ => ("out", 0.0),
             };
             // A menu game brings the character only when "Play" was clicked, so nothing but these waits for one
@@ -310,10 +310,16 @@ impl Play<'_> {
         let (list, keep) = (join(list), keeps(parts));
         let mut both = vec![];
         for side in ["Server", "Client"] {
-            let before = format!(
+            let mut before = format!(
                 "local KIT = (function(SIDE, N, PARTS, KEEP) {INSIDE} end)(\"{side}\", \"{}\", {{{list}}}, {keep}) local R, print, onscreen = KIT.R, KIT.print, KIT.INPUT.onscreen ",
                 self.name
             );
+            // A click or a key is ours, so it stands on our side of the agent's line 1
+            for n in in_game.iter().filter(|_| side == "Client") {
+                if let Some(code) = input::code(&parts[n - 1]) {
+                    before += &format!("KIT.F[{n}] = function() {code} end ");
+                }
+            }
             let (mut after, mut line) = (String::new(), 0);
             for n in in_game {
                 let p = &parts[n - 1];
@@ -328,15 +334,11 @@ impl Play<'_> {
                     after += &format!("KIT.UNTIL[{n}] = function() return ({u}");
                 }
                 after += if until.is_some() { "\n) end " } else { "\n" };
-                after +=
-                    &format!("KIT.F[{n}] = function() {}\nend ", p.code.trim_end_matches('\n'));
+                // Without code no line of its own: the next part may stand on the very next one
+                let code = p.code.trim_end_matches('\n');
+                let end = if code.is_empty() { "end " } else { "\nend " };
+                after += &format!("KIT.F[{n}] = function() {code}{end}");
                 line = after.matches('\n').count();
-            }
-            // A click, a key: they have no lines of the agent's code
-            for n in in_game.iter().filter(|_| side == "Client") {
-                if let Some(code) = input::code(&parts[n - 1]) {
-                    after += &format!("KIT.F[{n}] = function() {code} end ");
-                }
             }
             after += "\nKIT.go()";
             if before.len() + after.len() > 190_000 {
@@ -423,15 +425,13 @@ impl Play<'_> {
                     now = Some(*n);
                     began = Instant::now();
                     // The game itself says when `max` is over. The player's side may first wait 5 s for the character, and 10 for its answer
-                    let acts = input::code(part).is_some();
-                    let client = acts || matches!(part.kind, Kind::Client { .. });
+                    let client =
+                        input::code(part).is_some() || matches!(part.kind, Kind::Client { .. });
                     let more = if client { 18 } else { 5 };
                     limit = part.max + Duration::from_secs(more);
-                    let mine = !matches!(
-                        part.kind,
-                        Kind::Server { .. } | Kind::Client { .. } | Kind::Wait { .. }
-                    );
-                    if mine && !acts {
+                    let mine =
+                        !client && !matches!(part.kind, Kind::Server { .. } | Kind::Wait { .. });
+                    if mine {
                         let said = self.outside(*n, part, true)?;
                         self.over(*n, part, said, began)?;
                         if at + 1 < in_game.len() {

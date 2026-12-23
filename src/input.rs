@@ -19,7 +19,41 @@ pub fn code(part: &Part) -> Option<String> {
             };
             format!("click(\"{how}\", {}, {hover}, {})", quoted(what), part.max.as_secs_f64())
         }
+        // The player's frames, not the server's
+        Kind::Wait { time } if part.measure => {
+            return Some(format!("task.wait({})", time.as_secs_f64()));
+        }
         _ => return None,
     };
     Some(format!("return KIT.INPUT.{call}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Red when words could end the text they stand in, and when a part that needs no player is taken for one of these.
+    #[test]
+    fn each_part_calls_its_own() {
+        let job = r#"--@ click Say "hi" \n now
+--@ hover PlayerGui.Shop.Buy max=9s
+--@ type a "b"
+--@ key W 2s
+--@ wait 3s measure
+--@ wait 3s
+--@ client
+return 1"#;
+        let parts = &crate::job::read(job).unwrap()[0].parts;
+        let calls: Vec<_> = parts.iter().map(|p| code(p).unwrap_or_default()).collect();
+        let right = [
+            r#"return KIT.INPUT.click("words", "Say \"hi\" \\n now", false, 30)"#,
+            r#"return KIT.INPUT.click("path", "PlayerGui.Shop.Buy", true, 9)"#,
+            r#"return KIT.INPUT.type("a \"b\"")"#,
+            r#"return KIT.INPUT.key("W", 2)"#,
+            "task.wait(3)",
+            "",
+            "",
+        ];
+        assert_eq!(calls, right);
+    }
 }
