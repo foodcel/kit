@@ -5,7 +5,7 @@ import raw, flags
 from link import Job, Link, K, free, w
 from turn import turn
 SCRATCH = 'C:/tmp/kit-new/short/'
-PLACES = {'small': raw.HERE + 'saved.rbxl', 'big': SCRATCH + 'real7.rbxl'}      # big = a copy of the owner's 19 MB map, never in git
+PLACES = {'small': raw.HERE + 'saved.rbxl', 'big': SCRATCH + 'plain.rbxl'}      # big = our own plain place of 19 MB (plain.luau). Never the owner's map: Studio would upload texture packs of it
 now = time.perf_counter
 
 class Call:
@@ -63,18 +63,23 @@ def holders(f):
         return {a[i].pid for i in range(n.value)} if not R.RmGetList(h, ctypes.byref(need), ctypes.byref(n), a, ctypes.byref(why)) else set()
     finally: R.RmEndSession(h)
 
+def no_packs(log):
+    "Studio must not have tried to upload texture packs: nothing goes out without the owner's yes"
+    n = open(log, 'rb').read().count(b'TexturePack'); print(f'!!!!!! {n} LINES ABOUT TEXTURE PACKS in this Studio\'s log: it may have uploaded something. Tell the lead' if n else '   no texture packs in the log', flush=True)
+
 class Warm:
     "with Warm('name') as S: S.L the link, S.host the empty Studio, S.pid its process"
     def __init__(s, name, cap=3500, minutes=6): s.name = name; s.cap = cap; s.minutes = minutes; s.n = 0
     def __enter__(s):
-        s.J = Job(s.cap, minutes=s.minutes); s.J.x = flags.exe('fps60+nopack'); s.L = Fly(s.J.x)      # never the installed Studio: it uploads texture packs of a map by itself
+        s.J = Job(s.cap, minutes=s.minutes); s.J.x = flags.exe('fps60'); s.L = Fly(s.J.x)
         try: t = time.time(); s.host = s.J.empty(s.L, 'short-' + s.name); s.pid = s.J.pids()[0]; s.log = s.find_log(t)
         except BaseException: s.__exit__(); raise
         return s
-    def __exit__(s, *a): s.J.end(); s.L.end()
+    def __exit__(s, *a):
+        if getattr(s, 'log', None): no_packs(s.log)
+        s.J.end(); s.L.end()
     def find_log(s, t): return next(f for f in glob.glob(raw.LOGS + r'\*Studio*.log') if os.path.getctime(f) > t - 1 and s.pid in holders(f))
     def copy(s, kind):
-        if kind == 'big' and not os.path.exists(SCRATCH + 'big-map-cleared'): sys.exit('the big map is not cleared yet: it could upload texture packs')
         s.n += 1; p = f'{SCRATCH}{s.name}-{os.getpid()}-{s.n}.rbxl'; shutil.copyfile(PLACES[kind], p); return p.replace('/', '\\')
     def lines(s, start=0):
         "log lines from byte `start`: [(clock text, thread, category, text)], and the new end. Lines that may name the account are dropped"

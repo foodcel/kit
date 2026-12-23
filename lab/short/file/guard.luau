@@ -19,9 +19,10 @@ local WRITE = {Name = function(v) return text(v) and #v <= 100 end, Source = tex
 
 return function(R, dom, names)
 	local kind, raw, seen, enums = {}, {}, {}, {}      -- our stand-in -> its type, the real thing; id -> stand-in
-	local known, db, methods = set(names), R.getReflectionDatabase(), {}
+	local known, db, methods, classes = set(names), R.getReflectionDatabase(), {}, {}
 	for class, s in READ do READ[class] = type(s) == "string" and set(s) or s end
 	local function refuse(why) error("not on the file: " .. tostring(why), 0) end
+	local function class(c) if classes[c] == nil then classes[c] = db:GetClass(c) ~= nil end if not classes[c] then refuse(c) end end
 	local function box(typ, thing, index, str, write, eq)
 		local p = newproxy(true) local m = getmetatable(p) kind[p], raw[p] = typ, thing
 		m.__index = index m.__newindex = write m.__tostring = str m.__eq = eq m.__metatable = "The metatable is locked" return p
@@ -36,28 +37,28 @@ return function(R, dom, names)
 	end
 	local function object(i)
 		local id = i:GetDebugId() if seen[id] then return seen[id] end
-		local class, top = i.ClassName, i.Parent == dom
+		local name, top = i.ClassName, i.Parent == dom
 		if i == dom then
 			seen[id] = box("Instance", i, function(_, k)
 				if k == "GetService" or k == "FindService" then return function(_, n) if not ROOTS[n] then refuse(n) end return object(dom:FindService(n) or refuse(n)) end end
-				if k == "ClassName" then return class elseif k == "Parent" then return nil end
+				if k == "ClassName" then return name elseif k == "Parent" then return nil end
 				if not ROOTS[k] then refuse(k) end return object(dom:FindFirstChildOfClass(k) or refuse(k))
 			end, function() refuse("the name of the game") end)
 			return seen[id]
 		end
-		if top and not ROOTS[class] or not db:GetClass(class) then refuse(class) end
-		for _, c in top and NEEDS[class] or {} do if not i:FindFirstChildOfClass(c) then refuse(class .. " without " .. c) end end
-		local read = READ[class] or {}
+		if top and not ROOTS[name] then refuse(name) end class(name)
+		for _, c in top and NEEDS[name] or {} do if not i:FindFirstChildOfClass(c) then refuse(name .. " without " .. c) end end
+		local read = READ[name] or {}
 		seen[id] = box("Instance", i, function(_, k)
 			if type(k) ~= "string" then refuse(k) end
 			if k == "ClassName" or k == "Name" then return i[k] elseif k == "Parent" then return wrap(i.Parent) end
 			if methods[k] and k ~= "same" then return methods[k] end
 			if k == "Position" and read.CFrame then return wrap(i.CFrame.Position) end
 			if read[k] then return wrap(i[k]) end
-			if known[k] then refuse(class .. "." .. k) end
+			if known[k] then refuse(name .. "." .. k) end
 			return wrap(i:FindFirstChild(k) or refuse(k))
 		end, function() return i.Name end, function(_, k, v)
-			if not (k == "Name" and not top or read[k]) or not WRITE[k] or not WRITE[k](v) then refuse("set " .. class .. "." .. tostring(k)) end i[k] = v
+			if not (k == "Name" and not top or read[k]) or not WRITE[k] or not WRITE[k](v) then refuse("set " .. name .. "." .. tostring(k)) end i[k] = v
 		end)
 		return seen[id]
 	end
@@ -87,7 +88,6 @@ return function(R, dom, names)
 			if check then check(a[1]) end return wrap(i[name](i, table.unpack(a, 1, n)))
 		end
 	end
-	local function class(c) if not db:GetClass(c) then refuse(c) end end
 	for _, n in {"GetChildren", "GetDescendants", "GetFullName", "GetAttributes", "GetTags"} do method(n, "") end
 	for _, n in {"GetAttribute", "HasTag", "FindFirstAncestor"} do method(n, "s") end
 	for _, n in {"IsA", "FindFirstChildOfClass", "FindFirstAncestorOfClass", "FindFirstAncestorWhichIsA"} do method(n, "s", class) end

@@ -3,8 +3,7 @@
 import sys, os; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from job import *
 kind = sys.argv[1]; big = 'big' in sys.argv; runs = next((int(x) for x in sys.argv[2:] if x.isdigit()), 10); alone = 'alone' in sys.argv
-PLACE = SCRATCH + 'real7.rbxl' if big else raw.HERE + 'saved.rbxl'
-if big and not os.path.exists(SCRATCH + 'big-map-cleared'): sys.exit('the big map is not cleared yet: it could upload texture packs')
+PLACE = SCRATCH + 'plain.rbxl' if big else raw.HERE + 'saved.rbxl'
 TEXT = open(f'{LAB}/short/jobs/{kind}.luau', encoding='utf8').read(); PARTS = parse(TEXT)
 def old(S):
     "(seconds to the answer, seconds until the Studio is free again)"

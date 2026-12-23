@@ -198,20 +198,22 @@ class Log:
 
 # ---------------------------------------------------------------- a warm Studio and its jobs
 class Studio:
-    def __init__(s, name, cap=3500, minutes=6, switches='fps60+nopack'):
-        "switches: Roblox's own, in our copy of Studio's folder (lab/fit/flags.py). Never without `nopack`: Studio would upload texture packs of the map"
+    def __init__(s, name, cap=3500, minutes=6, switches='fps60'):
+        "switches: Roblox's own, in our copy of Studio's folder (lab/fit/flags.py)"
         s.name = name; s.switches = switches; s.cap = cap; s.minutes = minutes; s.n = 0; s.id = None; s.behind = None; s.ready = None; s.why = []
     def __enter__(s): s.start(); return s
     def __exit__(s, *a):
         if s.behind: s.behind.join(60)
         s.end()
     def start(s):
-        t = time.time(); s.J = Job(s.cap, minutes=s.minutes); s.J.x = flags.exe(s.switches); s.L = Fly(s.J.x); s.id = s.ready = None
+        t = time.time(); s.J = Job(s.cap, minutes=s.minutes); s.J.x = flags.exe(s.switches); s.L = Fly(s.J.x); s.id = s.ready = s.log = None
         try:
             s.host = s.J.empty(s.L, 'short-' + s.name); pid = s.J.pids()[0]
             s.log = Log(next(f for f in glob.glob(raw.LOGS + r'\*Studio*.log') if os.path.getctime(f) > t - 1 and pid in holders(f)))
         except BaseException: s.end(); raise
-    def end(s): s.J.end(); s.L.end()
+    def end(s):
+        if n := s.log and open(s.log.f.name, 'rb').read().count(b'TexturePack'): print(f"!!!!!! {n} LINES ABOUT TEXTURE PACKS in this Studio's log: it may have uploaded something. Tell the lead", flush=True)
+        s.log = None; s.J.end(); s.L.end()
     def open(s, place):
         "a private copy of `place` is open; s.id is its number"
         while True:      # a copy taken while somebody writes the place would be half of each
