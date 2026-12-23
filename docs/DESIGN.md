@@ -113,6 +113,17 @@ kit do Town.rbxl job.luau
 | An answer about the wrong place or an old try | every line of ours in the log carries the job's number and try; the place holds as many things as the file says (F2, F128) |
 | The account's name gets into a job's folder | only what games print is copied from Studio's log, never the log itself (F27) |
 
+## What the board reads and writes
+
+The board is a Cloudroom plugin (`board/`). It never talks to the hub: it reads these files, and writes three empty ones.
+
+- `now.json`, once a second while the hub works, older than 10 s = nobody works:
+  `{"at":ms, "pid":1, "exe":"...", "studios":[{"pid":2, "state":"starts|empty|ready|plays|held|closes", "job":812, "part":"3 of 5: click Buy", "since":ms, "gb":1.2, "cpu":0.4, "window":false}], "waiting":[{"job":813, "why":"needs 1.3 GB, 0.4 to give"}], "trouble":[{"what":"login|link|studio|uploads|disk", "say":"one sentence", "since":ms}]}`
+- `days/2026-12-23.jsonl`, one line for each finished job:
+  `{"job":812, "chat":"thr_...", "cwd":"C:/Repos/X", "title":"...", "place":"Town.rbxl", "verdict":"OK|FAIL|BROKEN|STOPPED", "why":"...", "sent":ms, "began":ms, "ended":ms, "tries":1, "gb":1.3, "cpu_s":4.1, "world":"file|edit|game|window", "saved":"path", "published":123456, "picture":"door.jpg"}`
+- `jobs/812/call.json` for the title and chat of a job that runs or waits; `jobs/812/asks`: `{"what":"publish|cloud", "place":123456, "say":"...", "file":"fingerprint"}`.
+- It writes `jobs/812/yes` or `jobs/812/no` (the owner's answer, counts once, for exactly that file) and `pause` (no new job starts, running ones end, empty Studios go).
+
 ## Open, being measured now
 
 - Where does it stop: how many Studios, and is it memory, processor or the one link? What stops the uploads? (`lab/fit`)
