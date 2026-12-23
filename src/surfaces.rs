@@ -25,113 +25,133 @@ const ATTRIBUTES: &str = "AttributesSerialize";
 /// Maps -> pack, from every place that went through here. `<home>/packs.json`.
 type Packs = BTreeMap<String, String>;
 
-/// One property of all surfaces of one class.
-struct Column {
-    /// The chunk it stands in. A new one has none yet.
-    at: Option<usize>,
-    kind: u8,
-    values: Vec<Vec<u8>>,
+struct Surface {
+    /// The number of its class.
+    class: usize,
+    /// Its maps, packs and attributes by name, as they lie in the file. What is empty is not in here.
+    says: BTreeMap<String, Vec<u8>>,
 }
 
-/// The surfaces of a place with their maps, packs and attributes; everything else stays as it lies there.
+/// The surfaces of a place; everything else stays as it lies there.
 struct Surfaces<'a> {
     bytes: &'a [u8],
     chunks: Vec<&'a [u8]>,
-    count: BTreeMap<usize, usize>,
+    all: Vec<Surface>,
     trusted: Option<usize>,
-    columns: BTreeMap<(usize, String), Column>,
+    /// Class and name of each property that `says` holds, with its chunk and its kind of value. A new one has no chunk yet.
+    columns: BTreeMap<(usize, String), (Option<usize>, u8)>,
+}
+
+/// Both names of a map or a pack are one.
+fn plain(name: &str) -> &str {
+    name.trim_end_matches("Content")
 }
 
 fn is_map(name: &str) -> bool {
-    MAPS.contains(&name.trim_end_matches("Content"))
+    MAPS.contains(&plain(name))
 }
 
 pub fn is_pack(name: &str) -> bool {
-    name.trim_end_matches("Content") == PACK
+    plain(name) == PACK
+}
+
+impl Surface {
+    fn list(&self, which: fn(&str) -> bool) -> BTreeMap<String, String> {
+        let all = self.says.iter().filter(|(name, _)| which(name));
+        all.map(|(name, v)| (name.clone(), String::from_utf8_lossy(v).into())).collect()
+    }
+
+    /// Its maps as one text: what its pack is made of.
+    fn maps(&self) -> String {
+        let maps = self.list(is_map).into_iter();
+        let all = maps.map(|(name, uri)| format!("{}={}", plain(&name), id(&uri)));
+        all.collect::<Vec<_>>().join(",")
+    }
 }
 
 impl<'a> Surfaces<'a> {
-    /// `None`: there is none. The class list alone says so, nothing else is unpacked. `back`: this is what Studio saved, so
-    /// surfaces may hold a note, and all is looked at, for nothing else may.
-    fn find(bytes: &'a [u8], back: bool) -> Result<Option<Surfaces<'a>>, String> {
+    /// `back`: this is what Studio saved, so surfaces may hold a note, and all is looked at, for nothing else may. If not, a
+    /// place without surfaces is done with its class list, nothing else is unpacked.
+    fn find(bytes: &'a [u8], back: bool) -> Result<Surfaces<'a>, String> {
         let chunks = chunks(bytes)?;
-        let (count, columns) = (BTreeMap::new(), BTreeMap::new());
-        let mut found = Surfaces { bytes, chunks, count, trusted: None, columns };
-        for chunk in
-            found.chunks.iter().filter(|c| c.starts_with(b"INST") || c.starts_with(b"PROP"))
-        {
-            let (class, name) = peek(chunk)?;
-            if chunk.starts_with(b"INST") && SURFACES.contains(&name.as_str()) {
-                found.count.insert(class, number(head(&unpack(chunk)?)?.2, 1)?);
-                found.trusted = found.trusted.or((name == TRUSTED).then_some(class));
+        let mut found =
+            Surfaces { bytes, chunks, all: vec![], trusted: None, columns: BTreeMap::new() };
+        let mut places = HashMap::new(); // class -> where its surfaces stand in `all`
+        // All classes come before the first property.
+        for (at, chunk) in found.chunks.iter().enumerate() {
+            let is_class = chunk.starts_with(b"INST");
+            if !is_class && !chunk.starts_with(b"PROP") {
+                continue;
             }
-        }
-        if found.count.is_empty() && !back {
-            return Ok(None);
-        }
-        for (at, chunk) in found.chunks.iter().enumerate().filter(|(_, c)| c.starts_with(b"PROP")) {
             let (class, name) = peek(chunk)?;
-            let count = found.count.get(&class);
-            if name != ATTRIBUTES && (count.is_none() || !is_map(&name) && !is_pack(&name)) {
+            if is_class {
+                if SURFACES.contains(&name.as_str()) {
+                    let (from, count) = (found.all.len(), number(head(&unpack(chunk)?)?.2, 1)?);
+                    let new = || Surface { class, says: BTreeMap::new() };
+                    found.all.resize_with(from + count, new);
+                    places.insert(class, from..from + count);
+                    found.trusted = found.trusted.or((name == TRUSTED).then_some(class));
+                }
+                continue;
+            }
+            let ours = places.get(&class);
+            let wanted = match name.as_str() {
+                ATTRIBUTES => back || !found.all.is_empty(),
+                _ => ours.is_some() && (is_map(&name) || is_pack(&name)),
+            };
+            if !wanted {
                 continue;
             }
             let data = unpack(chunk)?;
             let (_, _, rest) = head(&data)?;
-            if name == ATTRIBUTES && noted(rest) && !(back && count.is_some()) {
+            if name == ATTRIBUTES && noted(rest) && !(back && ours.is_some()) {
                 return Err(format!(
                     "the attribute `{NOTE}` is kit's own, for its copies with surfaces: take the place itself and no copy, \
                     or take that attribute away"
                 ));
             }
-            if let Some(&count) = count {
+            if let Some(ours) = ours {
                 let (&kind, rest) = rest.split_first().ok_or(TORN)?;
-                let values =
-                    values(kind, rest, count).map_err(|e| format!("{name} of a surface: {e}"))?;
-                found.columns.insert((class, name), Column { at: Some(at), kind, values });
+                let values = values(kind, rest, ours.len());
+                let values = values.map_err(|e| format!("{name} of a surface: {e}"))?;
+                for (surface, value) in found.all[ours.clone()].iter_mut().zip(values) {
+                    if !value.is_empty() {
+                        surface.says.insert(name.clone(), value);
+                    }
+                }
+                found.columns.insert((class, name), (Some(at), kind));
             }
         }
-        Ok(Some(found))
+        Ok(found)
     }
 
-    /// Each surface: the number of its class and its own in there.
-    fn each(&self) -> Vec<(usize, usize)> {
-        self.count.iter().flat_map(|(class, n)| (0..*n).map(|i| (*class, i))).collect()
-    }
-
-    /// What of its properties is not empty, by name.
-    fn has(&self, class: usize, i: usize, which: fn(&str) -> bool) -> BTreeMap<String, String> {
-        let all = self.columns.range((class, String::new())..(class + 1, String::new()));
-        let all = all.filter(|((_, name), c)| which(name) && !c.values[i].is_empty());
-        all.map(|((_, name), c)| (name.clone(), String::from_utf8_lossy(&c.values[i]).into()))
-            .collect()
-    }
-
-    fn value(&mut self, class: usize, i: usize, name: &str) -> &mut Vec<u8> {
-        let kind = if name.ends_with("Content") { CONTENT } else { TEXT };
-        let count = self.count[&class];
-        let new = || Column { at: None, kind, values: vec![vec![]; count] };
-        &mut self.columns.entry((class, name.to_owned())).or_insert_with(new).values[i]
-    }
-
-    /// The same place with these columns. A new one stands before the list of parents, as all properties do.
-    fn write(self) -> Vec<u8> {
-        let chunk = |((class, name), c): (&(usize, String), &Column)| {
+    /// The same place with what the surfaces say now. A new property stands before the list of parents, as all do.
+    fn write(mut self) -> Vec<u8> {
+        for (class, name) in self.all.iter().flat_map(|s| s.says.keys().map(|n| (s.class, n))) {
+            let kind = if name.ends_with("Content") { CONTENT } else { TEXT };
+            self.columns.entry((class, name.clone())).or_insert((None, kind));
+        }
+        let (mut old, mut new) = (HashMap::new(), vec![]);
+        for ((class, name), (at, kind)) in &self.columns {
             let mut data = (*class as u32).to_le_bytes().to_vec();
             put_text(&mut data, name.as_bytes());
-            data.push(c.kind);
-            put_values(&mut data, c);
+            data.push(*kind);
+            let ours = self.all.iter().filter(|s| s.class == *class);
+            let values = ours.map(|s| s.says.get(name).map_or(&[][..], |v| v));
+            put_values(&mut data, *kind, &values.collect::<Vec<_>>());
             let len = (data.len() as u32).to_le_bytes();
-            [b"PROP\0\0\0\0", &len[..], &[0; 4], &data].concat()
-        };
-        let (old, new): (Vec<_>, Vec<_>) = self.columns.iter().partition(|(_, c)| c.at.is_some());
-        let old: HashMap<_, _> = old.into_iter().map(|c| (c.1.at, chunk(c))).collect();
-        let new = new.into_iter().map(chunk).collect::<Vec<_>>().concat();
+            let chunk = [b"PROP\0\0\0\0", &len[..], &[0; 4], &data].concat();
+            match at {
+                Some(at) => _ = old.insert(*at, chunk),
+                None => new.extend(chunk),
+            }
+        }
         let mut out = self.bytes[..32].to_vec();
         for (at, chunk) in self.chunks.iter().enumerate() {
             if chunk.starts_with(b"PRNT") {
                 out.extend(&new);
             }
-            out.extend(old.get(&Some(at)).map_or(*chunk, |c| c));
+            out.extend(old.get(&at).map_or(*chunk, |c| c));
         }
         out
     }
@@ -168,9 +188,8 @@ fn values(kind: u8, bytes: &[u8], count: usize) -> Result<Vec<Vec<u8>>, String> 
     if rest == end { Ok(all) } else { Err("it holds more than kit knows".into()) }
 }
 
-fn put_values(out: &mut Vec<u8>, column: &Column) {
-    let all = &column.values;
-    if column.kind == TEXT {
+fn put_values(out: &mut Vec<u8>, kind: u8, all: &[&[u8]]) {
+    if kind == TEXT {
         return all.iter().for_each(|v| put_text(out, v));
     }
     out.extend(vec![0; 3 * all.len()]);
@@ -202,47 +221,45 @@ fn put_attributes(all: Attributes) -> Result<Vec<u8>, String> {
 
 /// The place Studio may see. A surface that names the pack of its maps stays as it is, and one whose pack is known from
 /// another gets it. Of all others the maps and packs are empty and stand in a note among the attributes. And how many surfaces
-/// are other than before. `None`: none is.
-fn quiet(bytes: &[u8], packs: &mut Packs, trust: bool) -> Result<Option<(Vec<u8>, usize)>, String> {
-    let Some(mut all) = Surfaces::find(bytes, false)? else { return Ok(None) };
+/// are other than before.
+fn quiet(bytes: &[u8], packs: &mut Packs, trust: bool) -> Result<(Vec<u8>, usize), String> {
+    let mut place = Surfaces::find(bytes, false)?;
+    let old_name = |class| place.columns.contains_key(&(class, PACK.to_owned()));
+    let trusted = place.trusted.filter(|class| trust && !old_name(*class));
     // A pack belongs to the maps it was first seen with: who sets another map may leave the old pack beside it.
     let mut maps_of: HashMap<_, _> = packs.iter().map(|(k, p)| (p.clone(), k.clone())).collect();
-    let trusted =
-        all.trusted.filter(|c| trust && !all.columns.contains_key(&(*c, PACK.to_owned())));
-    for (class, i) in all.each().into_iter().filter(|(class, _)| Some(*class) == trusted) {
-        let (maps, mut pack) = (all.has(class, i, is_map), all.has(class, i, is_pack));
-        if let (false, Some(pack)) = (maps.is_empty(), pack.remove(PACK_NOW)) {
-            let maps = key(&maps);
-            if *maps_of.entry(pack.clone()).or_insert(maps.clone()) == maps {
-                packs.entry(maps).or_insert(pack);
-            }
+    for surface in place.all.iter().filter(|s| Some(s.class) == trusted) {
+        let maps = surface.maps();
+        if let (false, Some(pack)) = (maps.is_empty(), surface.list(is_pack).remove(PACK_NOW))
+            && *maps_of.entry(pack.clone()).or_insert(maps.clone()) == maps
+        {
+            packs.entry(maps).or_insert(pack);
         }
     }
     let mut changed = 0;
-    for (class, i) in all.each() {
-        let (maps, pack) = (all.has(class, i, is_map), all.has(class, i, is_pack));
-        let of = key(&maps);
+    for surface in &mut place.all {
+        let maps = surface.maps();
         if maps.is_empty() {
             continue; // nothing to make a pack of
         }
-        if Some(class) == trusted {
-            let named = pack.get(PACK_NOW);
-            if named.is_some_and(|pack| maps_of[pack] == of) {
-                continue;
-            }
-            if let (None, Some(known)) = (named, packs.get(&of)) {
-                *all.value(class, i, PACK_NOW) = known.clone().into();
-                changed += 1;
-                continue;
+        let old = surface.list(|name| name != ATTRIBUTES);
+        if Some(surface.class) == trusted {
+            match (old.get(PACK_NOW), packs.get(&maps)) {
+                (Some(pack), _) if maps_of[pack] == maps => continue,
+                (None, Some(known)) => {
+                    surface.says.insert(PACK_NOW.into(), known.clone().into());
+                    changed += 1;
+                    continue;
+                }
+                _ => {}
             }
         }
-        let old: BTreeMap<_, _> = maps.into_iter().chain(pack).collect();
-        old.keys().for_each(|name| all.value(class, i, name).clear());
-        let value = all.value(class, i, ATTRIBUTES);
-        *value = put_attributes(attributes(value)?.with(NOTE, json!(old).to_string()))?;
+        let own = surface.says.remove(ATTRIBUTES).unwrap_or_default();
+        let own = attributes(&own)?.with(NOTE, json!(old).to_string());
+        surface.says = [(ATTRIBUTES.into(), put_attributes(own)?)].into();
         changed += 1;
     }
-    Ok((changed > 0).then(|| (all.write(), changed)))
+    Ok((place.write(), changed))
 }
 
 /// The number of an asset, however the address is written; of a file of Studio's own the whole address.
@@ -252,70 +269,55 @@ fn id(uri: &str) -> &str {
     if number && !uri.contains('&') { last } else { uri }
 }
 
-/// The maps of a surface: what its pack is made of.
-fn key(maps: &BTreeMap<String, String>) -> String {
-    let all =
-        maps.iter().map(|(name, uri)| format!("{}={}", name.trim_end_matches("Content"), id(uri)));
-    all.collect::<Vec<_>>().join(",")
-}
-
-/// Each pack with the maps it stands beside.
-fn pairs(all: &Surfaces) -> HashSet<(String, String)> {
-    let of = |(class, i)| {
-        let maps = key(&all.has(class, i, is_map));
-        all.has(class, i, is_pack)
-            .into_values()
-            .map(move |pack| (maps.clone(), id(&pack).to_owned()))
-    };
-    all.each().into_iter().flat_map(of).collect()
-}
-
 /// What Studio saved of a place, with its maps in it again; `shown` is the file it had opened. An error means: do not save.
 /// Who edits a map leaves the old pack beside it, and the game may show the old picture: so a pack stays only beside maps it
 /// stood beside in `shown`. Studio makes a new one when somebody opens the place there.
 pub fn put_back(bytes: &[u8], shown: &[u8]) -> Result<Vec<u8>, String> {
-    let (mut all, before) = (restored(bytes)?, pairs(&restored(shown)?));
-    for (class, i) in all.each() {
-        let maps = key(&all.has(class, i, is_map));
-        for (name, pack) in all.has(class, i, is_pack) {
-            if !before.contains(&(maps.clone(), id(&pack).to_owned())) {
-                all.value(class, i, &name).clear();
+    let (mut place, shown) = (restored(bytes)?, restored(shown)?);
+    let pair = |maps: &str, pack: &str| (maps.to_owned(), id(pack).to_owned());
+    let mut before = HashSet::new();
+    for surface in &shown.all {
+        let maps = surface.maps();
+        before.extend(surface.list(is_pack).values().map(|pack| pair(&maps, pack)));
+    }
+    for surface in &mut place.all {
+        let maps = surface.maps();
+        for (name, pack) in surface.list(is_pack) {
+            if !before.contains(&pair(&maps, &pack)) {
+                surface.says.remove(&name);
             }
         }
     }
-    Ok(all.write())
+    Ok(place.write())
 }
 
 /// The surfaces with what their notes say. A map that was set anew meanwhile stays.
 fn restored(bytes: &[u8]) -> Result<Surfaces<'_>, String> {
-    let mut all = Surfaces::find(bytes, true)?.expect("it looked anyway");
-    for (class, i) in all.each() {
-        let value = all.columns.get(&(class, ATTRIBUTES.to_owned())).map(|c| &c.values[i]);
-        let Some(value) = value.filter(|v| noted(v)) else { continue };
-        let mut rest = attributes(value)?;
-        let old = match rest.remove(NOTE) {
+    let mut place = Surfaces::find(bytes, true)?;
+    for surface in &mut place.all {
+        let Some(own) = surface.says.get(ATTRIBUTES).filter(|v| noted(v)) else { continue };
+        let mut own = attributes(own)?;
+        let old = match own.remove(NOTE) {
             Some(Variant::BinaryString(text)) => serde_json::from_slice(text.as_ref()).ok(),
             _ => None,
         };
         let old: BTreeMap<String, String> = old.ok_or(format!(
             "the attribute `{NOTE}` of a surface was changed, so kit cannot put its maps back"
         ))?;
-        *all.value(class, i, ATTRIBUTES) = put_attributes(rest)?;
-        let new = all.has(class, i, is_map);
-        let set = |name: &str| new.keys().any(|n| n.trim_end_matches("Content") == name);
+        surface.says.insert(ATTRIBUTES.into(), put_attributes(own)?);
+        let new = surface.list(is_map);
         for (name, map) in old {
-            let short = name.trim_end_matches("Content");
-            if set(short) {
+            if new.keys().any(|n| plain(n) == plain(&name)) {
                 continue;
             }
             // Studio may have saved it under the newer name.
-            let other = format!("{short}Content");
-            let there = |name: &String| all.columns.contains_key(&(class, name.clone()));
-            let name = if !there(&name) && there(&other) { other } else { name };
-            *all.value(class, i, &name) = map.into();
+            let newer = format!("{}Content", plain(&name));
+            let there = |name: &str| place.columns.contains_key(&(surface.class, name.to_owned()));
+            let name = if !there(&name) && there(&newer) { newer } else { name };
+            surface.says.insert(name, map.into());
         }
     }
-    Ok(all)
+    Ok(place)
 }
 
 /// Could `quiet` have anything to hide, or a damaged name to refuse? Asked in the hub itself, for most places have no surfaces and a child costs 40 to 100 ms. In doubt yes.
@@ -348,18 +350,13 @@ pub fn write_quiet(path: &Path, out: &Path, packs: &Path) -> Result<usize, Strin
     let old = std::fs::read(packs).ok().and_then(|b| serde_json::from_slice::<Packs>(&b).ok());
     let mut known = old.clone().unwrap_or_default();
     // XML is never saved with surfaces (`hub.rs`), so none of its maps may be shown and edited.
-    let quiet = quiet(&bytes, &mut known, binary)?;
+    let (quiet, count) = quiet(&bytes, &mut known, binary)?;
     if !known.is_empty() && old.as_ref() != Some(&known) {
         let new = packs.with_extension(format!("{}", std::process::id()));
         let _ = std::fs::write(&new, json!(known).to_string());
         let _ = std::fs::rename(&new, packs);
     }
-    let (quiet, count) = match quiet {
-        None if binary => return Ok(0),
-        None => (bytes, 0),
-        Some(done) => done,
-    };
-    write_file(out, &quiet).map(|()| count)
+    if count == 0 && binary { Ok(0) } else { write_file(out, &quiet).map(|()| count) }
 }
 
 #[cfg(test)]
