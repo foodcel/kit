@@ -42,4 +42,3 @@ if __name__ == '__main__':
             tell(a) if name != 'flood' else print(a['word'], a.get('why', ''), len(a['parts']), 'answers, right:', [(p['value'][0], len(p['value'])) for p in a['parts']] == [x for k in range(20) for x in ((k, 2), (k, 1))], 'log lines', len(a['log']), a['line'][-1])
             S.behind.join() if S.behind else None
             if S.why: print('  close refused', len(S.why), 'times:', S.why[0]); S.why = []
-            if getattr(S, 'fault', None): print('  FAULT', S.fault); break

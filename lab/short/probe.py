@@ -1,7 +1,7 @@
 # What the measuring programs of this folder share: a warm Studio, calls that do not wait for each other, its log and its threads.
 import sys, os, time, json, threading, glob, re, ctypes, shutil, collections
-sys.path[:0] = [os.path.dirname(os.path.dirname(os.path.abspath(__file__)))]
-import raw
+LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); sys.path[:0] = [LAB, LAB + '/fit']
+import raw, flags
 from link import Job, Link, K, free, w
 from turn import turn
 SCRATCH = 'C:/tmp/kit-new/short/'
@@ -67,13 +67,14 @@ class Warm:
     "with Warm('name') as S: S.L the link, S.host the empty Studio, S.pid its process"
     def __init__(s, name, cap=3500, minutes=6): s.name = name; s.cap = cap; s.minutes = minutes; s.n = 0
     def __enter__(s):
-        s.J = Job(s.cap, minutes=s.minutes); s.L = Fly(s.J.x)
+        s.J = Job(s.cap, minutes=s.minutes); s.J.x = flags.exe('fps60+nopack'); s.L = Fly(s.J.x)      # never the installed Studio: it uploads texture packs of a map by itself
         try: t = time.time(); s.host = s.J.empty(s.L, 'short-' + s.name); s.pid = s.J.pids()[0]; s.log = s.find_log(t)
         except BaseException: s.__exit__(); raise
         return s
     def __exit__(s, *a): s.J.end(); s.L.end()
     def find_log(s, t): return next(f for f in glob.glob(raw.LOGS + r'\*Studio*.log') if os.path.getctime(f) > t - 1 and s.pid in holders(f))
     def copy(s, kind):
+        if kind == 'big' and not os.path.exists(SCRATCH + 'big-map-cleared'): sys.exit('the big map is not cleared yet: it could upload texture packs')
         s.n += 1; p = f'{SCRATCH}{s.name}-{os.getpid()}-{s.n}.rbxl'; shutil.copyfile(PLACES[kind], p); return p.replace('/', '\\')
     def lines(s, start=0):
         "log lines from byte `start`: [(clock text, thread, category, text)], and the new end. Lines that may name the account are dropped"
