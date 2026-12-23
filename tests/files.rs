@@ -568,6 +568,13 @@ fn diff_says_who_is_who() {
     let new_ones = vec![part("Other", 7.0), neon, glass, p(2.0)];
     assert_eq!(diff("names", old, new_ones), wanted);
 
+    // 250 new parts are one thing to know, not 250 lines.
+    let many = (1..=250).map(|n| part(&format!("Block{n}"), n as f32)).collect();
+    assert_eq!(
+        diff("many", vec![], many),
+        ["Workspace: 250 new Part: Block1, Block2 ... Block250"]
+    );
+
     // Empty is not the same as never set: that would be "Label".
     let label = |text: &str| vec![new("TextLabel", "L").with_property("Text", text.to_owned())];
     let wanted = ["Workspace.L: Text \"Label\" -> \"\""];

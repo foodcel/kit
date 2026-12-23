@@ -277,7 +277,11 @@ pub fn start_alone(exe: &Path, args: &[&str], cwd: &Path) -> io::Result<()> {
 }
 #[cfg(not(windows))]
 pub fn start_alone(exe: &Path, args: &[&str], cwd: &Path) -> io::Result<()> {
-    std::process::Command::new(exe).args(args).current_dir(cwd).spawn().map(drop)
+    use std::process::{Command, Stdio};
+    let mut alone = Command::new(exe);
+    // Whoever reads the caller's output would wait for this program, too (F147)
+    alone.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    alone.args(args).current_dir(cwd).spawn().map(drop)
 }
 
 /// A program without a window, behind everything else on the processor, that gets none of our handles: one of them can be the output of
@@ -503,6 +507,9 @@ impl Program {
     pub fn ends_with_us(&self) -> io::Result<()> {
         Ok(())
     }
+    pub fn outlives_us(&self) -> io::Result<()> {
+        Ok(())
+    }
     pub fn lives(&self) -> bool {
         matches!(self.child.lock().unwrap().try_wait(), Ok(None))
     }
@@ -549,9 +556,9 @@ impl Lock {
         Ok(Lock())
     }
 }
-#[cfg(windows)]
 impl Drop for Lock {
     fn drop(&mut self) {
+        #[cfg(windows)]
         unsafe {
             ReleaseMutex(self.0);
             CloseHandle(self.0);
