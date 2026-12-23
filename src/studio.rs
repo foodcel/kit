@@ -405,7 +405,7 @@ fn all_signed_in(limit: Duration) -> Result<(), String> {
 }
 
 /// Our own folder of the newest Studio on this PC: hard links, so it takes no space, and what runs from here is ours.
-fn folder(home: &Home) -> Result<PathBuf, String> {
+pub fn folder(home: &Home) -> Result<PathBuf, String> {
     let versions =
         fs::read_dir(local().join("Roblox").join("Versions")).into_iter().flatten().flatten();
     let age = |d: &fs::DirEntry| d.path().join(STUDIO).metadata().and_then(|m| m.modified()).ok();
