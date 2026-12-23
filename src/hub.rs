@@ -504,7 +504,7 @@ impl Hub {
             let file = job.path(&c.copy);
             let (place, mut st) = (lies(&c, &file), self.state());
             if !st.seats.values().any(|s| s.idle() && s.place == place) {
-                let needs = st.sizes.need(&sort(&c, &[]).0, "edit", 1, false);
+                let needs = st.sizes.need(&memory_key(&c, &[]).0, "edit", 1, false);
                 st.guess = Some(Guess { file, place, needs, since: now_ms() });
                 self.bell.notify_all();
             }

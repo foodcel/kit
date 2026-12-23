@@ -12,3 +12,7 @@ pub fn start(home: &Home, from: &Path, parts: &[Part]) -> Result<Studio, String>
     let mut studio = Studio::start(home)?;
     studio.open(from).map(|()| studio)
 }
+pub fn game(parts: &[Part]) -> (u8, Option<(u32, u32)>) {
+    let of = |p: &Part| if let Kind::Game { players, size, .. } = p.kind { Some((players, size)) } else { None };
+    parts.iter().find_map(of).unwrap_or((1, None))
+}

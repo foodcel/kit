@@ -821,7 +821,10 @@ mod tests {
             ("--@ game players=0 size=9x9\n--@ shot of=Workspace.A", "line 1: this needs a player"),
             ("--@ game players=9\n--@ shot player=2", "`9` is no number"),
             ("--@ game players=2 size=9x9", "line 1: `players=` and `size=`"),
-            ("--@ game players=2\n--@ shot of=Workspace.A\n--@ keep", "line 2: `of=`|line 3: `keep`"),
+            (
+                "--@ game players=2\n--@ shot of=Workspace.A\n--@ keep",
+                "line 2: `of=`|line 3: `keep`",
+            ),
             ("--@ server\n--@ game players=2\n--@ studio inspect_instance", "line 3: Studio's"),
             ("--@ game size=844", "`844` is no width"),
             ("--@ click Buy try", "Put the words in quotes"),

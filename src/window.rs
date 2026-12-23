@@ -271,7 +271,9 @@ mod tests {
         let need = |text: &str| needed(&crate::job::read(text).unwrap().remove(0).parts);
         assert!(!need("--@ game web") && !need("--@ game players=0"));
         assert!(need("--@ game size=9x9"));
-        assert!(need("--@ shot of=Workspace.A\n--@ game players=2\n--@ key W 1s player=2\n--@ shot"));
+        assert!(need(
+            "--@ shot of=Workspace.A\n--@ game players=2\n--@ key W 1s player=2\n--@ shot"
+        ));
     }
 
     /// Red when another test's server could pass for ours (F260), or a stranger's picture for our player's.
