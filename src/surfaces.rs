@@ -15,9 +15,16 @@ const SURFACES: [&str; 3] = ["SurfaceAppearance", "MaterialVariant", "TerrainDet
 /// Newer files put `Content` at the end of these names. The pack is made of the others.
 const MAPS: [&str; 5] = ["ColorMap", "EmissiveMask", "MetalnessMap", "NormalMap", "RoughnessMap"];
 const PACK: &str = "TexturePack";
+/// Off until the owner's test has shown that Studio makes nothing for a surface that names its pack. On: those keep their
+/// maps, and one whose pack another file told gets it.
+const TRUST_PACKS: bool = false;
 /// The attribute. Nobody else calls one like that: a place that holds it is a copy kit made for Studio.
 const NOTE: &str = "kit_maps_5e1b0c7d9a42";
 const ATTRIBUTES: &str = "AttributesSerialize";
+
+/// Maps -> pack, from every place that went through here. `<home>/packs.json`.
+type Packs = BTreeMap<String, String>;
+
 /// One property of all surfaces of one class.
 struct Column {
     /// The chunk it stands in. A new one has none yet.
@@ -191,22 +198,40 @@ fn put_attributes(all: Attributes) -> Result<Vec<u8>, String> {
 }
 
 /// The place Studio may see: the maps and packs of each surface are empty and stand in a note among its attributes. And how
-/// many surfaces that were. `None`: there is nothing to hide.
-fn quiet(bytes: &[u8]) -> Result<Option<(Vec<u8>, usize)>, String> {
+/// many surfaces are other than before. `None`: none is.
+fn quiet(bytes: &[u8], packs: &mut Packs) -> Result<Option<(Vec<u8>, usize)>, String> {
     let Some(mut all) = Surfaces::find(bytes, false)? else { return Ok(None) };
-    let mut quieted = 0;
+    let mut changed = 0;
     for (class, i) in all.each() {
-        let maps = all.has(class, i, is_map);
-        if maps.is_empty() {
-            continue; // nothing to make a pack of
+        let (maps, pack) = (all.has(class, i, is_map), all.has(class, i, is_pack));
+        if let (false, Some(pack)) = (maps.is_empty(), pack.values().next()) {
+            packs.insert(key(&maps), pack.clone());
         }
-        let old: BTreeMap<_, _> = maps.into_iter().chain(all.has(class, i, is_pack)).collect();
+    }
+    for (class, i) in all.each() {
+        let (maps, pack) = (all.has(class, i, is_map), all.has(class, i, is_pack));
+        if maps.is_empty() || TRUST_PACKS && !pack.is_empty() {
+            continue; // nothing to make a pack of, or it is made
+        }
+        changed += 1;
+        if let Some(known) = packs.get(&key(&maps)).filter(|_| TRUST_PACKS) {
+            *all.value(class, i, "TexturePackContent") = known.clone().into();
+            continue;
+        }
+        let old: BTreeMap<_, _> = maps.into_iter().chain(pack).collect();
         old.keys().for_each(|name| all.value(class, i, name).clear());
         let value = all.value(class, i, ATTRIBUTES);
         *value = put_attributes(attributes(value)?.with(NOTE, json!(old).to_string()))?;
-        quieted += 1;
     }
-    Ok((quieted > 0).then(|| (all.write(), quieted)))
+    Ok((changed > 0).then(|| (all.write(), changed)))
+}
+
+/// The numbers of its maps: what a pack is made of, however the address is written.
+fn key(maps: &BTreeMap<String, String>) -> String {
+    let id = |uri: &str| uri.chars().filter(char::is_ascii_digit).collect::<String>();
+    let all =
+        maps.iter().map(|(name, uri)| format!("{}={}", name.trim_end_matches("Content"), id(uri)));
+    all.collect::<Vec<_>>().join(",")
 }
 
 /// What Studio saved of a quiet place, with the maps in it again. A map that was set anew meanwhile stays, and then the
@@ -262,13 +287,22 @@ pub fn any(path: &Path) -> bool {
 }
 
 /// The child's side: writes `out` only if there is something to hide, or if the place is XML. Answers how many.
-pub fn write_quiet(path: &Path, out: &Path) -> Result<usize, String> {
+pub fn write_quiet(path: &Path, out: &Path, packs: &Path) -> Result<usize, String> {
     let mut bytes = bytes_of(path)?;
     let binary = bytes.starts_with(b"<roblox!");
     if !binary {
         bytes = binary_of(&read(path)?, path)?;
     }
-    let (quiet, count) = match quiet(&bytes)? {
+    // Only a help: a broken file of packs is as good as none.
+    let old = std::fs::read(packs).ok().and_then(|b| serde_json::from_slice::<Packs>(&b).ok());
+    let mut known = old.clone().unwrap_or_default();
+    let quiet = quiet(&bytes, &mut known)?;
+    if !known.is_empty() && old.as_ref() != Some(&known) {
+        let new = packs.with_extension(format!("{}", std::process::id()));
+        let _ = std::fs::write(&new, json!(known).to_string());
+        let _ = std::fs::rename(&new, packs);
+    }
+    let (quiet, count) = match quiet {
         None if binary => return Ok(0),
         None => (bytes, 0),
         Some(done) => done,

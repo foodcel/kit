@@ -16,7 +16,7 @@ use std::path::Path;
 
 /// Asks a child: `read file` (can it be read?), `diff old new` (a sentence for each item), `left old new` (the same for `pull`:
 /// what Studio writes by itself is no line), `tidy base place out out` (what it took for Studio's own without being sure), and
-/// `quiet file out`, `put_back file out` of `surfaces.rs`.
+/// `quiet file out packs`, `put_back file out` of `surfaces.rs`.
 pub fn ask(op: &str, paths: &[&Path]) -> Result<Value, String> {
     let exe = std::env::current_exe().map_err(|e| format!("kit cannot find its own exe: {e}"))?;
     let mut command = std::process::Command::new(exe);
@@ -48,7 +48,7 @@ pub fn answer(op: &str, paths: &[&Path]) -> Result<Value, String> {
         ("diff", [old, new]) => compare(old, new, true).map(|sentences| json!(sentences)),
         ("left", [old, new]) => compare(old, new, false).map(|sentences| json!(sentences)),
         ("tidy", [base, place, a, b]) => write_tidy(base, place, a, b).map(|unsure| json!(unsure)),
-        ("quiet", [path, out]) => surfaces::write_quiet(path, out).map(|n| json!(n)),
+        ("quiet", [path, out, packs]) => surfaces::write_quiet(path, out, packs).map(|n| json!(n)),
         ("put_back", [path, out]) => {
             let bytes = surfaces::put_back(&bytes_of(path)?)?;
             write_file(out, &bytes).map(|()| Value::Null)

@@ -48,6 +48,11 @@ pub fn build(home: &Home, project: &Path, out: &Path) -> Result<Vec<String>, Str
     Ok(used.notes)
 }
 
+/// When the youngest file of a project changed. One that was taken away shows nothing.
+pub fn newest(project: &Path) -> Result<SystemTime, String> {
+    Ok(Used::by(&full(project)?)?.key(&project.join("default.project.json"))?.1)
+}
+
 /// Keeps the last place of each of the last five projects. If that fails, the next build only takes longer.
 fn keep(kept: &Path, name: &str, out: &Path) {
     let _ = fs::create_dir_all(kept);
@@ -63,9 +68,10 @@ fn keep(kept: &Path, name: &str, out: &Path) {
     }
 }
 
-/// What takes the edits in `place` back into `project`. All copies lie in `job/pull`; `Write` points into it.
-pub fn pull(home: &Home, project: &Path, place: &Path, job: &Path) -> Result<Pulled, String> {
-    let (project, dir) = (&full(project)?, full(job)?.join("pull"));
+/// What takes the edits in `place` back into `project`. All copies lie in `dir`, `Write` points into it, and it is emptied
+/// first: each pull of a job has one of its own, or a second one takes away what the first is about to write.
+pub fn pull(home: &Home, project: &Path, place: &Path, dir: &Path) -> Result<Pulled, String> {
+    let (project, dir) = (&full(project)?, full(dir)?);
     let _ = fs::remove_dir_all(&dir); // from a try that died
     let [a, b, after, old] = ["a", "b", "after", "old"].map(|name| dir.join(name));
     fs::create_dir_all(&dir).map_err(failed("make", &dir))?;

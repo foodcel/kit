@@ -24,7 +24,7 @@ Draft 2, 23 Dec 2026, after the first attacks. `F12` = fact 12 in `FACTS.md`. Wh
   same/<key>                   chat, folder, text, which place and which job of the call: this was asked and its answer not read yet. The same call again finds its job here
   same.lock                    held for a moment by a call that finds a key there already
   last                         a hint where the next free number is
-  copies/<path>                the last copy made of each place: an unchanged file is linked, not written again
+  copies/<number, size, time>  one copy of each state of a place: the same state is linked, not read or written again
   open/                        the copies that lie open in our Studios
   jobs/812/                    made by the call; the number is the first free one that `create_dir` gives
     call.json                  chat, folder, which job of the text, the place's path, what it saves and onto which copy, when
@@ -73,6 +73,7 @@ kit do Town.rbxl job.luau
 - **The same call sent again** (F198: a shell dies, the agent repeats itself) finds its job through `same/` and prints that answer, until somebody has read it. Else an edit would go in twice: the second copy already holds the first one's save. Has the place changed since, and not by that job, line 1 says so. `BAD` leaves nothing behind.
 - **A new kit:** the hub runs from a copy of the exe, so installing never meets a file in use. The hub looks at that exe once a second: is it another one, it ends its jobs, goes, and starts the new one itself if jobs still wait.
 - **Who is next** (`line.rs`): the chat with the fewest running jobs, then the one served longest ago; of its jobs one whose place lies open here, then the oldest. A job without room is passed by smaller ones, for two minutes. One Studio starts at a time.
+- **Memory** (the owner's rule): one single job may run as long as 3 GB stay free, a second one needs 6 GB. What a job will take counts before it begins.
 - **An empty Studio** goes after ten minutes, sooner when less than 6 GB are free (all but one) or 3 GB (the last). A held game stays two minutes, 30 s when others wait.
 
 ## The files

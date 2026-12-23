@@ -1,8 +1,9 @@
 -- What runs inside Studio. kit sends it into Edit, and plants it as one script on the server and one on the client; it is the same
--- text, so a value looks the same wherever it comes from. `SIDE, N, PARTS, KEEP, START` stand before it, the agent's code behind it.
+-- text, so a value looks the same wherever it comes from. `SIDE, N, PARTS, KEEP, START, ALONE` stand before it, the agent's code behind it.
 --   Edit    checks the spelling of all parts, runs the edit parts, plants the two scripts: one trip
 --   Server  goes through the parts of the game in their order, and writes each answer into Studio's log
 --   Client  runs a part when the server asks for it
+-- ALONE (players=0): nobody joins. Edit itself then runs as the server, for a quarter of what a whole game costs.
 -- PARTS: { n = its number, kind = "edit|server|client|wait|out", max = seconds, stand = it needs a character, try = go on after an error, measure = frame times }
 local HttpService, Players = game:GetService("HttpService"), game:GetService("Players")
 local HOME = game:GetService("TestService") -- where our scripts live: games do not look there, and both sides run them there
@@ -165,16 +166,53 @@ if SIDE == "Edit" then
 	-- `_G` lives as long as the place: values for the next trip, and what `tidy` in studio.rs needs to use the place again.
 	local was = _G.KIT or { web = HttpService.HttpEnabled, ours = {} }
 	if not _G.KIT then
-		function was.count() -- only what a place file holds: Studio's own services change by themselves
-			local n = 0
+		function was.all() -- only what a place file holds: Studio's own services change by themselves
+			local all = {}
 			for _, s in string.split("Workspace Lighting MaterialService ReplicatedFirst ReplicatedStorage ServerScriptService ServerStorage SoundService StarterGui StarterPack StarterPlayer Teams TestService TextChatService", " ") do
 				local service = game:FindService(s)
-				n += if service then #service:GetDescendants() else 0
+				local these = if service then service:GetDescendants() else {}
+				table.move(these, 1, #these, #all + 1, all)
 			end
-			return n
+			return all
 		end
-		was.before = was.count()
+		was.before = #was.all()
 		_G.KIT = was
+	end
+	-- With the server alone `IsClient` says yes, `loadstring` works and a script with RunContext Server stays still. What can be put right is
+	-- put right just before the start, so a saved file keeps the owner's; what would notice the rest is refused.
+	-- shortcut: it reads the words, so a name put together out of pieces ("Is" .. "Client") passes
+	local function right(source)
+		if string.find(source, "IsClient", 1, true) then
+			source = string.gsub(source, ":%s*IsClient%s*%(%s*%)", ':IsA("")') -- no, as on every server, and on the same line
+			if string.find(source, "[%.:\"']%s*IsClient%f[^%w_]") then return source, "would take the player's road: it asks IsClient" end
+		end
+		return source, if string.find(source, "%f[%w_]loadstring%f[^%w_]") then "would find a loadstring that works, a game has none" else nil
+	end
+	local function notices(starts)
+		local still, who, why = {}, nil, nil
+		for _, p in PLANT do
+			p[3], why = right(p[3])
+			if why then who = "a server part of this job" break end
+		end
+		for _, s in if why then {} else was.all() do
+			if not s:IsA("LuaSourceContainer") or s:IsA("LocalScript") or table.find(was.ours, s) then continue end
+			local context = s:IsA("Script") and s.RunContext
+			if context == Enum.RunContext.Client then continue end
+			local source
+			source, why = right(s.Source)
+			if source ~= s.Source then table.insert(still, { s, "Source", source }) end
+			if context == Enum.RunContext.Server then
+				if s:IsDescendantOf(workspace) or s:FindFirstAncestorOfClass("ServerScriptService") or s:FindFirstAncestorOfClass("ServerStorage") then
+					table.insert(still, { s, "RunContext", Enum.RunContext.Legacy })
+				elseif s.Enabled then
+					why = "would not start: its RunContext is Server and it is not in ServerScriptService"
+				end
+			end
+			if why then who = safe(s:GetFullName()) break end
+		end
+		if why then return HttpService:JSONEncode({ alone = `with the server alone {who} {why}. Right: leave out players=0` }) end
+		for _, c in if starts then still else {} do c[1][c[2]] = c[3] end
+		return nil
 	end
 	local function plant(side, before, after)
 		local s, n, lines, room = Instance.new("Script"), 0, {}, 199000 - #before - #after -- a script takes 200,000 letters
@@ -199,8 +237,8 @@ if SIDE == "Edit" then
 			room -= #line
 			table.insert(lines, line)
 		end
-		s.Name, s.RunContext, s.Source = N .. side, Enum.RunContext[side], before .. table.concat(lines) .. after
-		s.Parent = HOME
+		s.Name, s.RunContext, s.Source = N .. side, Enum.RunContext[if ALONE then "Legacy" else side], before .. table.concat(lines) .. after
+		s.Parent = if ALONE then game:GetService("ServerScriptService") else HOME
 		table.insert(was.ours, s)
 	end
 	if was.n ~= N then was.n, was.R, was.packed = N, KIT.R, packed end
@@ -209,6 +247,8 @@ if SIDE == "Edit" then
 		local _, wrong = loadstring(string.rep("\n", c[1]) .. c[2], N)
 		if wrong then return HttpService:JSONEncode({ spelling = safe(wrong) }) end
 	end
+	local no = ALONE and notices(#PARTS == 0 and #PLANT > 0)
+	if no then return no end
 	for _, p in PARTS do
 		local code = loadstring("local R, print = ... " .. string.rep("\n", p.line - 1) .. p.code, N)
 		KIT.F[p.n] = function() return code(KIT.R, KIT.print) end
@@ -219,7 +259,10 @@ if SIDE == "Edit" then
 	end
 	if SAVE then Instance.new("Folder", workspace):Destroy() end -- else a change of attributes only is not written (F114)
 	if #PLANT > 0 then HttpService.HttpEnabled = WEB end -- a copy never reaches the web (F240); saved before, so the file keeps its own
+	no = ALONE and #PARTS > 0 and notices(#PLANT > 0) -- the edits may have brought such a script
+	if no then return no end
 	for _, p in PLANT do plant(table.unpack(p)) end
+	if ALONE and #PLANT > 0 then game:GetService("RunService"):Run() end
 	return "{}"
 end
 
@@ -247,7 +290,7 @@ function KIT.go()
 		return f()
 	end
 	local function player() return Players:GetPlayers()[1] end
-	if not wait(START, player) then return say(0, "nobody", "") end
+	if not ALONE and not wait(START, player) then return say(0, "nobody", "") end
 	local stands = Players.CharacterAutoLoads
 	for _, p in PARTS do
 		if p.stand and stands then -- a game may spawn nobody, for ever: that is asked for once

@@ -56,10 +56,10 @@ pub fn next(
     waiting.iter().position(|w| w.n == best.n)
 }
 
-/// Stays free for everybody else on the PC.
+/// GB that stay free for everybody else on the PC.
 pub const FLOOR: f64 = 6.0;
-/// With so much free one job runs all the same, so that the line never stands still.
-pub const ONE_RUNS: f64 = 3.0;
+/// What stays free when only one job runs, so that the line seldom stands still. Both numbers are the owner's (23 Dec 2026).
+pub const FLOOR_OF_ONE: f64 = 3.0;
 /// The part of all processors that our Studios may burn together: above it one more only makes the others slower.
 pub const BUSY: f64 = 0.9;
 
@@ -91,6 +91,7 @@ impl Sizes {
             Some(last) => last.iter().copied().fold(0.0, f64::max),
             None if world == "window" => 4.0 + 1.7 * players.saturating_sub(1) as f64,
             None if picture => 2.1,
+            None if world == "game" && players == 0 => 1.0,
             None if world == "game" => 1.5,
             None => 0.8,
         }
@@ -107,16 +108,15 @@ pub fn room(
     holds: f64,
     needs: f64,
 ) -> Result<(), String> {
-    let (free, more) = (free.min(promise), needs - holds);
+    let more = (needs - holds).max(0.0);
     let grow: f64 = at_work.iter().map(|(holds, needs)| (needs - holds).max(0.0)).sum();
-    let left = free - FLOOR - grow;
-    // What it holds already is as good as free: else a Studio would start, take 0.4 GB, and find no room for the job it came for.
-    let alone = at_work.is_empty() && free + holds >= ONE_RUNS.max(needs + 1.0);
-    if more <= 0.0 || left >= more || alone {
+    let floor = if at_work.is_empty() { FLOOR_OF_ONE } else { FLOOR };
+    let left = free.min(promise) - grow - floor;
+    if left >= more {
         return Ok(());
     }
     Err(format!(
-        "needs {more:.1} GB of memory, {:.1} to give; {} at work",
+        "needs {more:.1} GB of memory, {:.1} to give and {floor} stay free; {} at work",
         left.max(0.0),
         at_work.len()
     ))
@@ -214,19 +214,20 @@ mod tests {
     fn a_studio_that_only_starts_counts_with_what_it_will_need() {
         assert!(room(9.3, 40.0, &[(1.6, 1.6)], 0.0, 1.6).is_ok());
         let why = room(9.3, 40.0, &[(0.4, 2.4)], 0.0, 1.6).unwrap_err();
-        assert_eq!(why, "needs 1.6 GB of memory, 1.3 to give; 1 at work");
+        assert_eq!(why, "needs 1.6 GB of memory, 1.3 to give and 6 stay free; 1 at work");
         assert!(room(20.0, 7.0, &[(1.0, 1.0)], 0.0, 1.6).is_err(), "the promise runs out");
-        let warm = room(3.0, 40.0, &[(1.0, 1.0)], 1.0, 0.8);
-        assert!(warm.is_ok(), "a warm Studio that holds enough asks for nothing");
+        assert!(room(6.1, 40.0, &[(1.0, 1.0)], 1.0, 0.8).is_ok(), "a warm Studio asks for nothing");
     }
 
+    /// The owner's rule: one single job may run as long as 3 GB stay free, a second one needs 6 GB.
     #[test]
-    fn one_job_always_runs() {
-        assert!(room(3.2, 40.0, &[], 0.0, 1.6).is_ok());
-        assert!(room(3.2, 40.0, &[(1.0, 1.0)], 0.0, 1.6).is_err(), "the second waits for the 6 GB");
-        assert!(room(2.9, 40.0, &[], 0.0, 0.5).is_err());
-        assert!(room(3.2, 40.0, &[], 0.0, 3.0).is_err(), "it would take all there is");
-        assert!(room(2.8, 40.0, &[], 0.4, 1.5).is_ok(), "the Studio that has just started for it");
+    fn one_job_alone_leaves_3_gb_and_two_leave_6() {
+        assert!(room(4.7, 40.0, &[], 0.0, 1.6).is_ok());
+        assert!(room(4.5, 40.0, &[], 0.0, 1.6).is_err(), "2.9 GB would stay");
+        assert!(room(4.2, 40.0, &[], 0.5, 1.6).is_ok(), "its Studio holds a part of it already");
+        assert!(room(4.7, 40.0, &[(1.0, 1.0)], 0.0, 1.6).is_err());
+        assert!(room(5.9, 40.0, &[(1.0, 1.0)], 1.0, 0.8).is_err(), "not even a warm Studio");
+        assert!(room(7.7, 40.0, &[(1.0, 1.0)], 0.0, 1.6).is_ok());
     }
 
     #[test]

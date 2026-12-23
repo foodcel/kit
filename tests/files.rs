@@ -160,8 +160,8 @@ impl Project {
     }
 
     fn pull(&self, place: &Path) -> Result<Value, String> {
-        let job = self.0.join("job");
-        answer(&mut self.kit("pull", &[&self.path(""), place, &job]))
+        let dir = self.0.join("job/pull");
+        answer(&mut self.kit("pull", &[&self.path(""), place, &dir]))
     }
 
     /// Builds it, lets `hand` edit the place, and answers where the edited place is.
@@ -586,8 +586,9 @@ const NOTE: &str = "kit_maps_5e1b0c7d9a42";
 #[test]
 fn studio_sees_no_maps_and_all_come_back() {
     let project = Project::new("surfaces");
-    let [mine, quiet, saved, back] =
-        ["mine.rbxl", "quiet.rbxl", "saved.rbxl", "back.rbxl"].map(|n| project.0.join(n));
+    let [mine, quiet, saved, back, packs] =
+        ["mine.rbxl", "quiet.rbxl", "saved.rbxl", "back.rbxl", "packs.json"]
+            .map(|n| project.0.join(n));
     let uri = |n: u32| Content::from_uri(format!("rbxassetid://{n}"));
     let hand = BinaryString::from(b"hand".to_vec()); // so a text comes back (F127)
     // Looks like the note kit itself writes, and is none.
@@ -614,8 +615,12 @@ fn studio_sees_no_maps_and_all_come_back() {
         part("Trap", 1.0).with_property("Attributes", note.clone()),
     ];
     store(&place(vec![new("Workspace", "Workspace").with_children(surfaces)]), &mine);
-    let n = answer(&mut project.kit("quiet", &[&mine, &quiet])).unwrap();
+    let n = answer(&mut project.kit("quiet", &[&mine, &quiet, &packs])).unwrap();
     assert_eq!(n, 6, "all but the bare one");
+    let known = fs::read_to_string(&packs).unwrap();
+    let wanted =
+        [r#""ColorMap=3":"rbxassetid://4""#, r#""ColorMap=5,RoughnessMap=6":"rbxassetid://7""#];
+    assert_eq!(known, format!("{{{}}}", wanted.join(",")));
     let maps = |file: &Path| {
         let dom = load(file);
         let line = |i: &rbx_dom_weak::Instance| {
@@ -666,12 +671,12 @@ fn studio_sees_no_maps_and_all_come_back() {
     }
     // A copy made for Studio is no place to begin with.
     has(
-        &answer(&mut project.kit("quiet", &[&quiet, &back])).unwrap_err(),
+        &answer(&mut project.kit("quiet", &[&quiet, &back, &packs])).unwrap_err(),
         &["take the place itself"],
     );
     store(&place(vec![new("Workspace", "Workspace")]), &mine);
     let none = project.0.join("none.rbxl");
-    assert_eq!(answer(&mut project.kit("quiet", &[&mine, &none])).unwrap(), 0);
+    assert_eq!(answer(&mut project.kit("quiet", &[&mine, &none, &packs])).unwrap(), 0);
     assert!(!none.exists());
 }
 

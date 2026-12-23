@@ -33,7 +33,10 @@ pub fn open_unwritten(path: &Path) -> io::Result<File> {
 #[cfg(windows)]
 pub fn changed(path: &Path) -> io::Result<SystemTime> {
     use std::os::windows::fs::OpenOptionsExt;
-    let file = std::fs::OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES).open(path)?;
+    changed_at(&std::fs::OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES).open(path)?)
+}
+#[cfg(windows)]
+fn changed_at(file: &File) -> io::Result<SystemTime> {
     let mut info: FILE_BASIC_INFO = unsafe { std::mem::zeroed() };
     let (to, size) = ((&raw mut info).cast(), size_of::<FILE_BASIC_INFO>() as u32);
     check(unsafe { GetFileInformationByHandleEx(file.as_raw_handle(), FileBasicInfo, to, size) })?;
@@ -42,9 +45,38 @@ pub fn changed(path: &Path) -> io::Result<SystemTime> {
 }
 #[cfg(not(windows))]
 pub fn changed(path: &Path) -> io::Result<SystemTime> {
+    changed_at(&File::open(path)?)
+}
+#[cfg(not(windows))]
+fn changed_at(file: &File) -> io::Result<SystemTime> {
     use std::os::unix::fs::MetadataExt;
-    let meta = std::fs::metadata(path)?;
+    let meta = file.metadata()?;
     Ok(SystemTime::UNIX_EPOCH + Duration::new(meta.ctime() as u64, meta.ctime_nsec() as u32))
+}
+
+/// Which file this is: its drive and its number there. All its names and handles have the same one. `None`: this drive has no numbers.
+#[cfg(windows)]
+pub fn number(file: &File) -> Option<(u64, u64)> {
+    let mut m: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    check(unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut m) }).ok()?;
+    let n = u64::from(m.nFileIndexHigh) << 32 | u64::from(m.nFileIndexLow);
+    (n != 0 && n != u64::MAX).then_some((m.dwVolumeSerialNumber.into(), n))
+}
+#[cfg(not(windows))]
+pub fn number(file: &File) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    file.metadata().ok().map(|m| (m.dev(), m.ino()))
+}
+
+/// The same stamp: the same file with the same bytes (F156). `None`: changed less than a second ago, or this drive can not say.
+/// Only for a file that nobody can write into right now.
+pub fn stamp(file: &File) -> Option<String> {
+    let at = changed_at(file).ok()?;
+    let old = at.elapsed().is_ok_and(|age| age > Duration::from_secs(1));
+    let known = old && at > SystemTime::UNIX_EPOCH;
+    let ((drive, n), size) = (number(file)?, file.metadata().ok()?.len());
+    let at = at.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_nanos();
+    known.then(|| format!("{drive:x}-{n:x}-{size:x}-{at:x}"))
 }
 
 /// A path as Windows wants it: 16-bit letters and a zero.
@@ -257,22 +289,37 @@ fn create(
     }
     let mut line = wide(line.as_ref());
     unsafe {
-        let start = STARTUPINFOW {
-            cb: size_of::<STARTUPINFOW>() as u32,
-            lpDesktop: desktop,
-            ..std::mem::zeroed()
-        };
+        let mut start: STARTUPINFOEXW = std::mem::zeroed();
+        start.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+        start.StartupInfo.lpDesktop = desktop;
+        // All desktops share one mouse pointer, and a game would hold the owner's (F169). So Studio gets one handle after all, and that one
+        // alone: our window station without the right to change it (0x10). It takes it because the name of its desktop has no station in front.
+        let (us, mut station) = (GetCurrentProcess(), null_mut());
+        let (rights, studio) = (0xF037F & !0x10, !desktop.is_null());
+        let (mut room, mut size) = ([0usize; 16], size_of::<[usize; 16]>());
+        if studio {
+            check(DuplicateHandle(us, GetProcessWindowStation(), us, &mut station, rights, 1, 0))?;
+        }
+        let _station = studio.then(|| OwnedHandle::from_raw_handle(station));
+        if studio {
+            let list = room.as_mut_ptr().cast();
+            check(InitializeProcThreadAttributeList(list, 1, 0, &mut size))?;
+            let which = PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize;
+            let (what, long, none) = ((&raw const station).cast(), size_of::<HANDLE>(), null_mut());
+            check(UpdateProcThreadAttribute(list, 0, which, what, long, none, null()))?;
+            start.lpAttributeList = list;
+        }
         let mut made = std::mem::zeroed();
         check(CreateProcessW(
             wide(exe).as_ptr(),
             line.as_mut_ptr(),
             null(),
             null(),
-            0,
-            how | CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS,
+            studio.into(),
+            how | CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS | EXTENDED_STARTUPINFO_PRESENT,
             null(),
             wide(cwd).as_ptr(),
-            &start,
+            (&raw const start).cast(),
             &mut made,
         ))?;
         Ok(made)
@@ -432,17 +479,21 @@ impl Program {
     }
 }
 
-/// Only one Studio of the whole PC starts at a time, whoever starts it (F20). Windows gives the lock back when its holder dies.
-pub struct StartLock(#[cfg(windows)] HANDLE);
+/// One at a time on the whole PC, whoever it is. Windows gives a lock back when its holder dies.
+pub struct Lock(#[cfg(windows)] HANDLE);
+/// A Studio starts (F20).
+pub const START: &str = "Local\\kit-lab-one-start";
+/// A new Studio looks for its number on the link.
+pub const WHOSE: &str = "Local\\kit-whose-number";
 
-impl StartLock {
+impl Lock {
     #[cfg(windows)]
-    pub fn take(limit: Duration) -> io::Result<StartLock> {
+    pub fn take(name: &str, limit: Duration) -> io::Result<Lock> {
         unsafe {
-            let h = CreateMutexW(null(), 0, wide("Local\\kit-lab-one-start".as_ref()).as_ptr());
+            let h = CreateMutexW(null(), 0, wide(name.as_ref()).as_ptr());
             check((!h.is_null()).into())?;
             match WaitForSingleObject(h, limit.as_millis() as u32) {
-                WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(StartLock(h)),
+                WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(Lock(h)),
                 _ => {
                     CloseHandle(h);
                     Err(io::ErrorKind::TimedOut.into())
@@ -451,12 +502,12 @@ impl StartLock {
         }
     }
     #[cfg(not(windows))]
-    pub fn take(_: Duration) -> io::Result<StartLock> {
-        Ok(StartLock())
+    pub fn take(_: &str, _: Duration) -> io::Result<Lock> {
+        Ok(Lock())
     }
 }
 #[cfg(windows)]
-impl Drop for StartLock {
+impl Drop for Lock {
     fn drop(&mut self) {
         unsafe {
             ReleaseMutex(self.0);
@@ -533,6 +584,25 @@ pub fn born(pid: u32) -> Option<SystemTime> {
 #[cfg(not(windows))]
 pub fn born(pid: u32) -> Option<SystemTime> {
     std::fs::metadata(format!("/proc/{pid}")).ok()?.modified().ok()
+}
+
+/// The program that listens on this port of the PC.
+#[cfg(windows)]
+pub fn listener(port: u16) -> Option<u32> {
+    use windows_sys::Win32::NetworkManagement::IpHelper::*;
+    // How many, then six numbers for each: state, address, port, the other side's address and port, the program
+    let (mut all, mut bytes) = (vec![0u32; 1 << 16], 1 << 18);
+    let (table, ipv4) = (all.as_mut_ptr().cast(), 2);
+    let kind = TCP_TABLE_OWNER_PID_LISTENER;
+    if unsafe { GetExtendedTcpTable(table, &mut bytes, 0, ipv4, kind, 0) } != 0 {
+        return None;
+    }
+    let mut rows = all[1..].as_chunks::<6>().0.iter().take(all[0] as usize);
+    rows.find(|r| u16::from_be(r[2] as u16) == port).map(|r| r[5])
+}
+#[cfg(not(windows))]
+pub fn listener(_: u16) -> Option<u32> {
+    None
 }
 
 /// A program that nobody holds any more. While we have this, its number belongs to nobody else.
@@ -643,6 +713,16 @@ pub fn picture(_: &Path, _: Option<[f64; 4]>, _: f64, _: &Path) -> Result<(i32, 
 mod tests {
     use super::*;
 
+    /// Breaks: another program taken for the one that listens, so that a link helper goes on which the Studios of others hang.
+    #[test]
+    fn the_program_that_listens() {
+        let ours = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = ours.local_addr().unwrap().port();
+        assert_eq!(listener(port), Some(std::process::id()));
+        drop(ours);
+        assert_eq!(listener(port), None);
+    }
+
     /// Breaks: the output of another call given to the hub, so that whoever reads it waits until the hub goes.
     #[test]
     fn a_program_that_lives_on_holds_no_pipe_of_others() {
@@ -654,5 +734,42 @@ mod tests {
         let began = std::time::Instant::now();
         io::Read::read_to_end(&mut reader, &mut vec![]).unwrap();
         assert!(began.elapsed() < Duration::from_secs(2), "{:?}", began.elapsed());
+    }
+
+    #[link(name = "user32", kind = "raw-dylib")]
+    unsafe extern "system" {
+        fn GetDoubleClickTime() -> u32;
+        fn SetDoubleClickTime(ms: u32) -> BOOL;
+    }
+
+    /// Red when a Studio could hold the owner's mouse (F169). This test starts itself like a Studio, and there asks Windows to set the time
+    /// of a double click to what it is: that needs the same right as holding the pointer, and changes nothing. Red, too, when it would hold
+    /// a pipe that is open here just now: who reads from that waits until Studio ends.
+    #[test]
+    fn a_program_of_ours_holds_neither_the_mouse_nor_our_pipes() {
+        if std::env::args().any(|a| a == "as-studio") {
+            let may = unsafe { SetDoubleClickTime(GetDoubleClickTime()) };
+            let mut tries = 0..500;
+            while !Path::new("go").exists() && tries.next().is_some() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            return std::fs::write("said", format!("{may} {tries:?}")).unwrap();
+        }
+        let dir = std::env::temp_dir().join(format!("kit-test-mouse-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let me = "win::tests::a_program_of_ours_holds_neither_the_mouse_nor_our_pipes";
+        let exe = std::env::current_exe().unwrap();
+        let (mut reader, writer) = io::pipe().unwrap();
+        inherited(&writer).unwrap();
+        let program = Program::start(&exe, &["--exact", me, "as-studio"], &dir, 1.0).unwrap();
+        drop(writer);
+        io::copy(&mut reader, &mut io::sink()).unwrap();
+        std::fs::write(dir.join("go"), "").unwrap();
+        while program.lives() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let said = std::fs::read_to_string(dir.join("said")).unwrap();
+        assert!(said.starts_with("0 ") && said != "0 500..500", "mouse or pipe: {said}");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

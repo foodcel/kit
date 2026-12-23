@@ -701,14 +701,29 @@ mod tests {
         Duration::from_secs(n)
     }
 
-    /// The example of PAGE.md, and every heredoc and one-line call of twelve agents who knew one of its forms.
+    /// The example of PAGE.md, and every heredoc and one-line call of fifteen agents who knew one of its forms.
     /// Wrong are 9 times `test`, 4 times two games in one job, 2 times code under `noerrors`, once a remark in the text.
     #[test]
     fn what_agents_wrote() {
         let (mut good, mut bad) = (0, vec![]);
-        for name in
-            ["../../PAGE", "w1", "w2", "w3", "w4", "w5", "x1", "x2", "x3", "x4", "y1", "y2", "y3"]
-        {
+        for name in [
+            "../../PAGE",
+            "w1",
+            "w2",
+            "w3",
+            "w4",
+            "w5",
+            "x1",
+            "x2",
+            "x3",
+            "x4",
+            "y1",
+            "y2",
+            "y3",
+            "z1",
+            "z2",
+            "z3",
+        ] {
             let page = std::fs::read_to_string(format!("tests/texts/{name}.md"))
                 .unwrap()
                 .replace("\r\n", "\n");
@@ -746,7 +761,7 @@ mod tests {
         println!("{good} right, wrong:\n{}", bad.join("\n"));
         let count = |what: &str| bad.iter().filter(|b| b.contains(what)).count();
         let found = ["no part `test`", "a second game", "`assert(", "`why: "].map(count);
-        assert_eq!((found, bad.len(), good), ([9, 4, 2, 1], 16, 195));
+        assert_eq!((found, bad.len(), good), ([9, 4, 2, 1], 16, 249));
     }
 
     #[test]

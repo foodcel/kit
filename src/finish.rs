@@ -59,7 +59,8 @@ pub fn finish(
                 all.map(|l| if l.is_empty() { "no difference".into() } else { l.join("\n") })
             }
             Kind::Pull { place: from, dry } => {
-                match pull::pull(home, &call.cwd.join(&call.what), &call.cwd.join(from), &job.dir) {
+                let (project, from) = (call.cwd.join(&call.what), call.cwd.join(from));
+                match pull::pull(home, &project, &from, &job.path(&format!("pull{n}"))) {
                     Err(e) => Err(e),
                     Ok(p) => {
                         let mut say = p.writes.iter().map(word).chain(p.notes).collect::<Vec<_>>();
