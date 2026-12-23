@@ -6,13 +6,15 @@
 use crate::studio::Studio;
 use crate::win;
 use serde_json::{Value, json};
+use std::cell::Cell;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 /// One call to Studio's link: tool, arguments, whether we wait for it; its `result`.
 type Ask<'a> = &'a dyn Fn(&str, Value, bool) -> Result<Value, String>;
 
-/// Nobody waits for it (0.08 s): what comes next to this Studio comes after it.
+/// It takes 0.08 s, and we cut the picture meanwhile. But the job goes on only behind it: else its next part, or the saved file, would
+/// find the camera held and the menus off.
 const BACK: &str = "if _G.kit_back then _G.kit_back() end";
 
 /// A model pays for pixels, not for bytes, and at this width text of 12 points can still be read (F108). A piece cut out keeps its size.
@@ -29,10 +31,19 @@ pub fn take(
     raw: &Path,
     to: &Path,
 ) -> Result<String, String> {
+    let back = Cell::new(None);
     let ask = |tool: &str, args, wait| {
-        if wait { studio.tool(tool, args) } else { studio.send(tool, args).map(|_| Value::Null) }
+        if wait {
+            return studio.tool(tool, args);
+        }
+        back.set(Some(studio.send(tool, args)?));
+        Ok(Value::Null)
     };
-    shoot(&ask, game, of, raw, to)
+    let said = shoot(&ask, game, of, raw, to);
+    if let Some(mut trip) = back.take() {
+        let _ = trip.wait(Duration::from_secs(10)); // a Studio that is silent here is found at the next step
+    }
+    said
 }
 
 fn shoot(ask: Ask, game: bool, of: &[String], raw: &Path, to: &Path) -> Result<String, String> {
@@ -128,7 +139,6 @@ fn bytes(text: &str) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::Cell;
 
     #[test]
     fn base64_of_every_kind() {

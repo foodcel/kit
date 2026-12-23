@@ -84,14 +84,14 @@ local function look()
 end
 
 -- For the agent's own code: true, or false and why. So `assert(onscreen(x))` says it, too.
-local fresh = 60 -- so many in one part get a frame of their own; then all in one frame share it, or 500 things would take 8 s
+local fresh = 60 -- so many in a row get a frame of their own; then all in one frame share it, or 500 things would take 8 s
 function INPUT.onscreen(x)
 	if not ME then error("onscreen(x) stands in a client part: only the player has a screen", 2) end
 	if typeof(x) ~= "Instance" or not (x:IsA("GuiObject") or x:IsA("Model") or x:IsA("BasePart")) then
 		error(`onscreen(x) takes a gui object, a part or a model, not {if typeof(x) == "Instance" then x.ClassName else tostring(x)}`, 2)
 	end
-	fresh -= 1
-	if fresh >= 0 or looked ~= time() then look() end
+	fresh = if looked == time() then fresh - 1 else 60
+	if fresh > 0 then look() end
 	local why = unseen(x)
 	return why == nil, why and `{named(x)}: {why}`
 end
@@ -188,7 +188,9 @@ end
 
 local function by_path(text)
 	local far, root, rest = {}, string.match(text, "^(%w+)%.?(.*)$")
-	local x = follow(if root == "Workspace" then workspace elseif root == "Character" then ME.Character or workspace else ME.PlayerGui, rest, far)
+	local top = if root == "Workspace" then workspace elseif root == "Character" then ME.Character else ME.PlayerGui
+	if not top then return nil, `there is no {text}: the player has no character yet`, true end
+	local x = follow(top, rest, far)
 	if not x then
 		local there = {}
 		for _, c in far.from:GetChildren() do there[c.Name] = true end

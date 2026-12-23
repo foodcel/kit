@@ -725,16 +725,21 @@ mod tests {
         aside(9, ago(14 * 60), (), |_| true, |_| ());
         assert!(few_aside().is_ok(), "one hung Studio, or two, stop nobody");
         aside(6, SystemTime::now(), (), |_| false, |_| ());
-        std::thread::sleep(Duration::from_millis(200));
-        assert!(few_aside().is_ok(), "one that has ended by itself does not count");
+        let soon = || {
+            let passed = |_| {
+                std::thread::sleep(Duration::from_millis(50)); // on a full PC a thread may start late
+                few_aside().is_ok()
+            };
+            (0..200).any(passed)
+        };
+        assert!(soon(), "one that has ended by itself does not count");
         aside(7, SystemTime::now(), tell, |_| true, |tell| tell.send(()).unwrap());
         assert!(few_aside().unwrap_err().starts_with("login"));
         fs::write(logs.join("1_Studio_last.log"), signs.1).unwrap();
         assert!(ended.recv_timeout(Duration::from_millis(1500)).is_err(), "ended in its sign-in");
         fs::write(logs.join("1_Studio_last.log"), signed.1).unwrap();
         assert!(ended.recv_timeout(secs(5)).is_ok());
-        std::thread::sleep(Duration::from_millis(50));
-        assert!(few_aside().is_ok(), "one is through");
+        assert!(soon(), "one is through");
         let _ = fs::remove_dir_all(dir);
     }
 }

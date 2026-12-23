@@ -112,12 +112,12 @@ impl Players {
             std::thread::sleep(Duration::from_secs(1));
         }
         let file = studio::local().join("Roblox").join("server.rbxl");
-        give_back(&file); // what a killed run of ours has left (F261)
         // A young one is of somebody who does not know our lock, and his Studio still reads it
         let age = || file.metadata().ok()?.modified().ok()?.elapsed().ok();
         while age().is_some_and(|age| age < Duration::from_secs(20)) {
             std::thread::sleep(Duration::from_millis(200));
         }
+        give_back(&file); // what a killed run of ours has left (F261)
         let no = |e| format!("Windows does not keep the players alive: {e}");
         studio.program.outlives_us().map_err(no)?;
         // The owner's own file, from his last test, goes aside, with the second in its name. Nothing returns before it is back

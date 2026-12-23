@@ -110,13 +110,14 @@ impl State {
         let works = |k: usize, s: &Seat| Some(k) != me && (s.job.is_some() || s.state == "starts");
         self.seats.iter().filter(|(k, s)| works(**k, s)).map(|(_, s)| (s.gb, s.needs)).collect()
     }
-    /// GB for one more Studio that opens the guess: when nobody waits, none is idle, and all 6 GB stay free.
-    fn ahead(&self, (free, promise): (f64, f64)) -> Option<f64> {
-        let needs = self.guess.as_ref()?.needs;
-        let none = self.open().is_empty() && !self.seats.values().any(Seat::idle);
-        let all = free.min(promise) >= needs + line::FLOOR;
-        let room = || line::room(free, promise, &self.at_work(None), 0.0, needs).is_ok();
-        (none && all && room()).then_some(needs)
+    /// GB for the guess, in this Studio or in one more: when nobody waits, no other is idle, and all 6 GB stay free.
+    fn ahead(&self, id: Option<usize>, (free, promise): (f64, f64)) -> Option<f64> {
+        let (needs, me) = (self.guess.as_ref()?.needs, id.and_then(|id| self.seats.get(&id)));
+        let holds = me.map_or(0.0, |s| s.gb);
+        let none = me.is_some() || !self.seats.values().any(Seat::idle);
+        let all = free.min(promise) >= needs - holds + line::FLOOR;
+        let room = || line::room(free, promise, &self.at_work(id), holds, needs).is_ok();
+        (self.open().is_empty() && none && all && room()).then_some(needs)
     }
     /// A job with a window can not use an idle Studio. Does it find room only when the idle ones go?
     fn in_the_way(&self, (free, promise): (f64, f64)) -> bool {
@@ -132,10 +133,14 @@ impl State {
     fn pick(&mut self, id: Option<usize>, (free, promise): (f64, f64)) -> Option<Wait> {
         let empty = self.seats.values().filter(|s| s.job.is_none() && s.held.is_none()).count();
         let more = self.open().iter().filter(|w| !self.has_window(w)).count() > empty;
-        // It lies ready in an idle Studio: that one takes it. In a second it has, or it can not.
+        // It lies ready in another idle Studio, and not in this one: that one takes it. In a second it has, or it can not.
         let ready = |w: &Wait| {
-            let there = |(k, s): (&usize, &Seat)| Some(*k) != id && s.idle() && s.place == w.place;
-            now_ms().saturating_sub(w.sent) < 1000 && self.seats.iter().any(there)
+            let holds = |s: &Seat| s.place == w.place;
+            let here = id.and_then(|id| self.seats.get(&id)).is_some_and(holds);
+            let there = self.seats.values().filter(|s| s.idle() && holds(s)).count();
+            let before = |o: &&Wait| o.n < w.n && o.place == w.place && !self.has_window(o);
+            let first = || self.open().iter().filter(before).count() < there;
+            !here && there > 0 && now_ms().saturating_sub(w.sent) < 1000 && first()
         };
         let ours = |w: &&Wait| {
             !self.taken(w) && (self.has_window(w) || (id.is_some() || more) && !ready(w))
@@ -155,6 +160,7 @@ impl State {
         let desks: Vec<Desk> = others().map(desk).collect();
         let at_work = self.at_work(id);
         let theirs: f64 = at_work.iter().map(|(holds, _)| holds).sum();
+        let all_ours: f64 = self.seats.values().map(|s| s.gb).sum(); // for a window the empty ones go, too: `in_the_way`
         let served = |chat: &str| self.served.get(chat).copied().unwrap_or(0);
         let (mut full, mut found) = (String::new(), None);
         while found.is_none()
@@ -166,8 +172,8 @@ impl State {
             let holds = if not_here { 0.0 } else { holds };
             match line::room(free, promise, &at_work, holds, needs) {
                 Err(why) if desk_of_me.held.is_none() => {
-                    let beside_nobody =
-                        line::room(free + theirs, promise + theirs, &[], holds, needs);
+                    let gone = if self.has_window(&w) { all_ours } else { theirs };
+                    let beside_nobody = line::room(free + gone, promise + gone, &[], holds, needs);
                     let last = beside_nobody.is_ok() && now_ms().saturating_sub(w.sent) > PASSED;
                     if full.is_empty() || last {
                         full = why;
@@ -277,12 +283,15 @@ impl Hub {
         let known = || self.quiets.lock().unwrap_or_else(|e| e.into_inner());
         let all = known().clone();
         let same = |k: &&(PathBuf, Quiet)| k.1.0.exists() && alike(&k.0, place).unwrap_or(false);
-        let old = all.iter().rev().find(same);
+        let (old, out) = (all.iter().rev().find(same), place.with_extension("quiet.rbxl"));
         let quiet = match old {
             Some((old, (quiet, bare))) if old == quiet => (place.into(), *bare),
-            Some((_, quiet)) => quiet.clone(),
+            Some((_, (quiet, bare))) => {
+                // Under a name of its own: the job that made it may be swept away while this one plays
+                let own = out.exists() || fs::hard_link(quiet, &out).is_ok();
+                (if own { out } else { quiet.clone() }, *bare)
+            }
             None => {
-                let out = place.with_extension("quiet.rbxl");
                 let packs = self.home.dir.join("packs.json");
                 let [changed, bare, all] = if surfaces::any(place) {
                     let counts = place::ask("quiet", &[place, &out, &packs])?;
@@ -368,7 +377,8 @@ impl Hub {
                 && (st.trouble.is_none() || started.is_none_or(|t| t.elapsed().as_secs() >= 5))
                 && let memory = win::memory()
                 && let w = st.pick(None, memory)
-                && let Some(needs) = w.as_ref().map_or(st.ahead(memory), |w| Some(st.needs(w)))
+                && let Some(needs) =
+                    w.as_ref().map_or(st.ahead(None, memory), |w| Some(st.needs(w)))
             {
                 let burnt = st.seats.values().map(|s| s.burns).sum();
                 match line::pays(all, burnt, st.seats.len()) {
@@ -504,7 +514,7 @@ impl Hub {
         let so_far = so_far.ok_or("what this job has played is gone from its folder")?;
         let over = finish(&self.home, job, &c, &own, so_far, edits)?;
         // It has only read a place, and that is a good one.
-        if world(&own) == "file"
+        if own.iter().all(|p| matches!(p.kind, Kind::Tree | Kind::Diff { .. }))
             && c.after.is_none()
             && job.answer().is_some_and(|a| a.verdict == Verdict::Ok)
         {
@@ -669,8 +679,8 @@ impl Chair<'_> {
             let floor = if spare { line::FLOOR } else { line::FLOOR_OF_ONE };
             let goes = st.closed.is_some() || win::memory().0 < floor || free.elapsed() > EMPTY;
             if held.is_none()
-                && !need
                 && last.is_none()
+                && st.ahead(Some(self.id), win::memory()).is_some()
                 && let Some(g) = st.guess.take()
             {
                 (last, free) = (Some((g.file, g.place)), Instant::now());
@@ -688,8 +698,8 @@ impl Chair<'_> {
                 if need {
                     // Somebody waits, and there is no room for his job: this Studio gives back what it can.
                     self.is("closes");
-                    studio.close()?;
                     self.set(|s| s.place.clear());
+                    studio.close()?;
                     self.is("empty");
                 } else if let Ok((quiet, _)) = self.hub.quiet(&file) {
                     // Nobody waits: the next call is mostly about the same place, so it is opened ahead.
@@ -810,7 +820,8 @@ impl Chair<'_> {
         }
         self.is("plays");
         if let Some(p) = own.iter().find(|p| web(p)) {
-            let say = format!("line {}: the game may have changed something on the web", p.line);
+            // A line of its own, as `Cloud::once` writes them
+            let say = format!("line {}: the game may have changed something on the web\n", p.line);
             job.mark("once", &say).map_err(at(&job.dir))?;
             if job.has("stop") {
                 // `kit stop` marks first and looks for `once` then, we the other way round: so one of us sees the other.
@@ -977,13 +988,19 @@ mod tests {
         let (file, place) = ("".into(), "Town 5".into());
         st.guess = Some(Guess { file, place, needs: 1.0, since: 0 });
         let memory = (7.5, 40.0);
-        assert_eq!(st.ahead(memory), Some(1.0));
-        assert_eq!(st.ahead((6.5, 40.0)), None, "the 6 GB of the others");
+        assert_eq!(st.ahead(None, memory), Some(1.0));
+        assert_eq!(st.ahead(None, (6.5, 40.0)), None, "the 6 GB of the others");
         st.jobs = waiting(&["edit"]).jobs;
-        assert_eq!(st.ahead(memory), None, "a job waits");
+        assert_eq!(st.ahead(None, memory), None, "a job waits");
         st.jobs.clear();
         st.seats.insert(1, Seat { state: "ready", gb: 0.8, ..Seat::default() });
-        assert_eq!(st.ahead(memory), None, "one is idle and can open it");
+        assert_eq!(st.ahead(None, memory), None, "one is idle and can open it");
+        let it = [6.1, 6.3].map(|free| st.ahead(Some(1), (free, 40.0)));
+        assert_eq!(
+            it,
+            [None, Some(1.0)],
+            "it holds 0.8 already, and the 6 GB stay free for it, too"
+        );
         // A window needs 4 GB more than the 3 that stay free, and the idle one holds 0.8.
         st.jobs = waiting(&["window"]).jobs;
         let goes = [6.0, 6.5, 7.5].map(|free| st.in_the_way((free, 40.0)));
@@ -1002,6 +1019,14 @@ mod tests {
         assert!(st.pick(Some(2), memory).is_some());
         st.jobs.get_mut(&1).unwrap().0.sent -= 1000;
         assert!(st.pick(Some(1), memory).is_some(), "that one does not come: it waits no longer");
+        st.jobs.get_mut(&1).unwrap().0.sent += 1000;
+        st.seats.get_mut(&1).unwrap().place = "Town 5".into();
+        assert!(st.pick(Some(1), memory).is_some(), "two hold it: neither waits for the other");
+        st.seats.get_mut(&1).unwrap().place = "Hill 5".into();
+        let (mut second, key) = st.jobs[&1].clone();
+        second.n = 2;
+        st.jobs.insert(2, (second, key));
+        assert_eq!(st.pick(Some(1), memory).map(|w| w.n), Some(2), "it can take only one of them");
     }
 
     #[test]
@@ -1039,5 +1064,11 @@ mod tests {
         assert_eq!(warm(&mut st, (7.5, 40.0)), Some(2));
         waits_long(&mut st, 1);
         assert_eq!(warm(&mut st, (7.5, 40.0)), None);
+        st.seats.remove(&3);
+        assert_eq!(
+            warm(&mut st, (6.5, 40.0)),
+            None,
+            "it fits when the empty one goes: so that takes nothing more"
+        );
     }
 }

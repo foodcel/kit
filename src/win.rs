@@ -511,8 +511,11 @@ impl Drop for Com {
     }
 }
 
-/// Does `work`, and puts one text of this Windows user's registry back as it was before.
+/// Does `work`, and puts one text of this Windows user's registry back as it was before. One after the other, else the second keeps what
+/// the first has set.
 pub fn keeps<T>(key: &str, name: &str, work: impl FnOnce() -> T) -> T {
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let (key, name, user) = (wide(key.as_ref()), wide(name.as_ref()), HKEY_CURRENT_USER);
     let (key, name, mut was) = (key.as_ptr(), name.as_ptr(), [0u16; 64]);
     let (to, mut size) = (was.as_mut_ptr().cast(), size_of_val(&was) as u32);

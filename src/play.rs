@@ -389,7 +389,8 @@ impl<'a> Play<'a> {
             let began = Instant::now();
             self.shows(*n);
             if let Some(players) = &mut self.players {
-                players.part = SystemTime::now();
+                // We read his line up to a moment later than he took it (F274)
+                players.part = SystemTime::now() - secs(1);
             } else if matches!(part.kind, Kind::Shot { .. } | Kind::Studio { .. }) {
                 self.outside(*n, !self.alone, began)?;
                 if Some(n) != list.last() {

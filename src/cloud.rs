@@ -477,9 +477,10 @@ mod tests {
     use std::thread::{scope, sleep, spawn};
 
     const KEY: &str = "RBX-secret/key+0123456789==";
-    const LIVE: &str = "--@ publish 7 max=5s";
-    const DRAFT: &str = "--@ publish 7 draft max=5s";
-    const CLOUD: &str = "--@ cloud 7 max=5s\nlocal a = 1\nerror('boom')";
+    // With the PC full a curl alone took more than five seconds
+    const LIVE: &str = "--@ publish 7 max=30s";
+    const DRAFT: &str = "--@ publish 7 draft max=30s";
+    const CLOUD: &str = "--@ cloud 7 max=30s\nlocal a = 1\nerror('boom')";
 
     /// A home, and a server that plays Roblox: place 7 has version 40, each upload makes one more; a task fails in the
     /// agent's line 12. A test puts its own answers in front of these.
@@ -682,7 +683,7 @@ mod tests {
         let script = || {
             let body = fake.sent().split_once("\r\n\r\n").unwrap().1.to_string();
             let body: Value = serde_json::from_str(&body).unwrap();
-            assert_eq!(body["timeout"], "5s");
+            assert_eq!(body["timeout"], "30s");
             body["script"].as_str().unwrap().to_string()
         };
         assert_eq!(script().lines().nth(9), Some("local R={Vector3.new(1, 2, 3),nil} "));
@@ -813,7 +814,8 @@ mod tests {
         assert_eq!(fake.writes(), 1);
         // "Again at once", without end: the pause grew until this died. Now its time runs out, maybe in the middle of a try.
         let again = ("POST", "429 Slow\r\nretry-after: 0\r\n\r\n{}");
-        Fake::new("at-once", &[again; 200]).with_yes(1, CLOUD).unwrap_err();
+        let short = CLOUD.replace("30s", "3s");
+        Fake::new("at-once", &[again; 200]).with_yes(1, &short).unwrap_err();
     }
 
     #[test]

@@ -180,7 +180,7 @@ fn needs_a_player(part: &Part) -> bool {
     use Kind::*;
     match &part.kind {
         Client { .. } | Key { .. } | Type { .. } | Click { .. } => true,
-        Shot { of, .. } => !of.iter().any(|of| of.starts_with("Workspace")),
+        Shot { of, .. } => of.is_empty() || of.iter().any(|of| !of.starts_with("Workspace")),
         Game { players: 0, size, .. } => size.is_some(),
         _ => part.player > 1,
     }
@@ -211,7 +211,7 @@ fn misfits(at: usize, before: &[Part], parts: &[Part]) -> Vec<(usize, String)> {
             Kind::Game { players: 2.., size: Some(_), .. } => {
                 say("`players=` and `size=` need a job each")
             }
-            Kind::Keep if of_more => {
+            Kind::Keep if more => {
                 say("`keep` does not go with more players. Right: all parts in this job")
             }
             Kind::Studio { .. } if of_more => {

@@ -74,7 +74,8 @@ fn main() -> ExitCode {
 
 /// The page, and behind it what is in the place that lies here: that was the next call of every agent.
 fn page() -> Done {
-    let tree = here(".").and_then(|place| {
+    let paused = Home::open().is_ok_and(|h| h.dir.join("pause").exists());
+    let tree = here(".").filter(|_| !paused).and_then(|place| {
         let (_, tree, read) = ask(&[place.clone(), "--@ tree".into()]).ok()?;
         Some((format!("{PAGE}\nIn your folder, kit do {place} '--@ tree'\n{tree}"), read))
     });
@@ -133,7 +134,8 @@ fn ask(args: &[String]) -> Done {
         for (nth_job, job) in job::read_on(&before, &call.text)?.iter().enumerate() {
             for part in &job.parts {
                 let Kind::Shot { to: Some(to), .. } = &part.kind else { continue };
-                let name = to.to_string_lossy().to_lowercase();
+                let name = std::path::absolute(to).unwrap_or(to.clone()); // `./a.png` is `a.png`
+                let name = name.to_string_lossy().to_lowercase();
                 if pictures.contains(&name) {
                     let (line, to) = (part.line, to.display());
                     return Err(format!(

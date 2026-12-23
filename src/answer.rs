@@ -24,20 +24,27 @@ pub enum Verdict {
     Broken,
 }
 
+/// A caller may be older or newer than the hub that wrote it: only the verdict must be there, all else may be missing.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Answer {
     pub verdict: Verdict,
     /// One sentence. Empty only for a plain OK.
+    #[serde(default)]
     pub why: String,
+    #[serde(default)]
     pub ms: u64,
+    #[serde(default)]
     pub parts: Vec<Ended>,
     /// What the game logged as errors, each kind once.
+    #[serde(default)]
     pub errors: Vec<String>,
+    #[serde(default)]
     pub warnings: u32,
 }
 
 /// One part that came to its end.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Ended {
     /// `R[n]`, from 1.
     pub n: usize,
@@ -196,7 +203,10 @@ mod tests {
     #[test]
     fn json_there_and_back() {
         VERDICTS.iter().for_each(|(v, _)| _ = answer(*v, "because \"so\"\nand so"));
-        assert!(serde_json::from_str::<Answer>("{\"verdict\": \"OK\"}").is_err());
+        let of = |text: &str| serde_json::from_str::<Answer>(text);
+        assert!(of("{\"why\": \"\"}").is_err(), "no verdict is no OK");
+        // Red when a caller of an older kit takes a newer kit's answer for BROKEN: its job was saved, and is sent again
+        assert_eq!(of("{\"verdict\": \"FAIL\", \"new\": 1}").unwrap().verdict, Verdict::Fail);
     }
 
     /// `head -1` and `tail -1` both show a FAIL, and what is too long names its file.
