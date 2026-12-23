@@ -9,7 +9,7 @@
 
 use crate::answer::{Answer, Ended, Verdict};
 use crate::folder::Folder;
-use crate::job::{Kind, Part};
+use crate::job::{Kind, Part, starts};
 use crate::link::Trip;
 use crate::log::Line;
 use crate::studio::{Heard, Studio};
@@ -108,15 +108,6 @@ impl Studio {
         let held = good && parts.iter().any(|p| p.kind == Kind::Keep);
         End::Done { answer, saved: play.saved.filter(|_| good), held }
     }
-}
-
-/// These start the game. What stands behind the first of them belongs to the game, too.
-fn starts(kind: &Kind) -> bool {
-    use Kind::*;
-    matches!(
-        kind,
-        Server { .. } | Client { .. } | Game { .. } | Key { .. } | Type { .. } | Click { .. }
-    )
 }
 
 /// These are not played: the hub does them before or behind the play.
