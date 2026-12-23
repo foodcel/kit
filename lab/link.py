@@ -18,8 +18,9 @@ class Job:
         if K.WaitForSingleObject(raw.ONE,180000) not in (0,0x80): raise TimeoutError('another start holds the lock since 3 minutes')
         try:
             ids,pids=link.settled(t); me=s.start(['--headless'],name).pid; new,procs=link.settled(t,me)
-            fresh=[x for x in new if x not in ids and new[x]]; came=set(procs)-set(pids)      # somebody else's Studio may open a place meanwhile: that number is not empty
-            if len(fresh)!=1 or came!={me}: raise OSError(f'{len(fresh)} new empty ones on the list, {len(came)} new processes: not sure which is mine, so nothing is opened. Try again')
+            fresh=[x for x in new if x not in ids and new[x]]; came=set(procs)-set(pids)
+            # list and port agree, so every process stands on the list, ours too, and ours is empty: the only new empty number is ours, whatever others start with a place meanwhile
+            if len(fresh)!=1 or me not in came: raise OSError(f'{len(fresh)} new empty ones on the list, {len(came)} new processes: not sure which is mine, so nothing is opened. Try again')
             return fresh[0]
         finally: K.ReleaseMutex(raw.ONE)
     def window(s,link,place,name,t=60):
