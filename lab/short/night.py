@@ -15,7 +15,7 @@ with open(OUT, 'w', encoding='utf8') as out:
         said = subprocess.run([sys.executable, '-I', '-u', '-X', 'utf8', f'{HERE}/{cmd[0]}', *cmd[1:], *alone], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf8', errors='replace')
         print(said.stdout, f'######## {time.time() - t:.0f} s, code {said.returncode}', file=out, flush=True); return said.stdout
     for kind, size in KINDS:
-        n = runs if size == 'small' else max(1, runs // 2)
+        n = runs if size == 'small' else (runs + 1) // 2
         if m := re.search(r'^RESULT (.*)', step('bench.py', kind, size, str(n)), re.M): table.append(m[1])
         if m := re.search(r'^RESULT (.*)', step('real.py', size, f'runs={n}', f'{HERE}/jobs/{kind}.luau', *exe), re.M): table.append(m[1])
     print('\n######## THE TABLE, seconds', *table, sep='\n', file=out)
