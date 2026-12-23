@@ -19,6 +19,7 @@ mod pull;
 mod save;
 mod shot;
 mod studio;
+mod surfaces;
 mod win;
 
 use answer::{Answer, Shown, Verdict};
@@ -76,8 +77,8 @@ fn child(op: &str, paths: &[&Path]) -> Value {
         ("build", [project, out]) => {
             Home::open().and_then(|h| pull::build(&h, project, out)).map(|notes| json!(notes))
         }
-        ("pull", [project, place, job]) => {
-            Home::open().and_then(|h| pull::pull(&h, project, place, job)).map(|p| {
+        ("pull", [project, place, dir]) => {
+            Home::open().and_then(|h| pull::pull(&h, project, place, dir)).map(|p| {
                 let writes: Vec<_> = p.writes.iter().map(|w| json!([w.to, w.old, w.new])).collect();
                 json!({"writes": writes, "emptied": p.emptied, "left": p.left, "notes": p.notes})
             })

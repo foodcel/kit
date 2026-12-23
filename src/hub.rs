@@ -12,6 +12,7 @@ use crate::line::{self, Desk, Sizes, Wait};
 use crate::place;
 use crate::play::{End, of_the_hub};
 use crate::studio::{self, Studio};
+use crate::surfaces;
 use crate::win::{self, Program};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
@@ -236,13 +237,14 @@ impl Hub {
     }
 
     /// The file that Studio may open for this one: without the maps of its surfaces, for of those it makes packs and uploads them by itself
-    /// (F271). `place::put_back` brings them back. The same path: there is nothing to hide. The next job on the same bytes asks for nothing new.
+    /// (F271). `surfaces::put_back` brings them back. The same path: there is nothing to hide. The next job on the same bytes asks for nothing new.
     fn quiet(&self, place: &Path) -> Result<PathBuf, String> {
         let known = || self.quiets.lock().unwrap_or_else(|e| e.into_inner());
         let all = known().clone();
         let same = |(old, quiet): &&(PathBuf, PathBuf)| {
             quiet.exists() && alike(old, place).unwrap_or(false)
         };
+
         let old = all.iter().rev().find(same);
         let quiet = match old {
             Some((old, quiet)) if old == quiet => place.into(),
@@ -251,7 +253,7 @@ impl Hub {
                 let out = place.with_extension("quiet.rbxl");
                 let hide =
                     || place::ask("quiet", &[place, &out, &self.home.dir.join("packs.json")]);
-                let count = if place::surfaces(place) { hide()? } else { 0.into() };
+                let count = if surfaces::any(place) { hide()? } else { 0.into() };
                 if count == 0 { place.into() } else { out }
             }
         };
@@ -743,7 +745,7 @@ impl Chair<'_> {
             self.set(|s| s.place.clear());
             if let Err(why) = studio.open(&quiet) {
                 // Is it the file and not Studio? Then our own reader stumbles over it, too, and no other Studio needs to try.
-                return match place::ask("facts", &[&place]) {
+                return match place::ask("read", &[&place]) {
                     Err(e) if studio.program.lives() => fail(format!(
                         "{} does not open. Studio: {why}. kit's own reader: {e}",
                         call.what
