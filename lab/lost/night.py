@@ -121,13 +121,13 @@ def judge():
     for f in glob.glob(raw.LOGS + r'\*Studio*.log'):
         if os.path.getctime(f) > T0 - 5:
             log = open(f, encoding='utf8', errors='replace').read()
-            runs.update(m.groups() for m in re.finditer(r'KITRUN (\S+) (\d+) (\d+)', log)); packs += 'KITRUN' in log and any('TexturePack' in l and 'FFlag' not in l for l in log.splitlines())
+            runs.update(m.groups() for m in re.finditer(r'\] KITRUN (\S+) (\d+) (\d+)', log)); packs += 'KITRUN' in log and any('TexturePack' in l and 'FFlag' not in l for l in log.splitlines())
     if packs: bad.append(f'TEXTUREPACK lines in {packs} of our logs: an upload may have gone out')
     for (uid, n, _), c in runs.items():
         if c > 1: bad.append(f'{uid} part {n} ran {c} times in one copy')
     for J in jobs:
         uid, kind, v, out = J['uid'], J['kind'], J['verdict'], J['out']; there = has[str(J['place'])].count(('a_' if kind == 'attr' else 'm_') + uid); times.append(J['sec'])
-        why = ' stopped' if ' stopped' in out else ' changed' if ' changed ' in out else ''; said[f'{kind} {v}{why}'] += 1
+        why = ' stopped' if ' stopped' in out else ' changed' if 'since this job copied it' in out else ''; said[f'{kind} {v}{why}'] += 1
         if v == 'NONE': bad.append(f'{uid} {kind}: LOST, no answer: {out[:200]!r}'); continue
         if there != (v == 'OK'): bad.append(f'{uid} {kind}: {v} but {there} times in the file: {out[:300]!r}')
         good = 'FAIL' if kind in ('error', 'endless') else 'OK'
