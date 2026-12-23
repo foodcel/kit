@@ -178,24 +178,40 @@ if SIDE == "Edit" then
 		was.before = #was.all()
 		_G.KIT = was
 	end
-	-- With the server alone `IsClient` says yes, `loadstring` works and a script with RunContext Server stays still. The last is put
-	-- right where an old script runs, too; a place that would notice the rest is refused.
-	local function notices()
-		for _, s in was.all() do
+	-- With the server alone `IsClient` says yes, `loadstring` works and a script with RunContext Server stays still. What can be put right is
+	-- put right just before the start, so a saved file keeps the owner's; what would notice the rest is refused.
+	-- shortcut: it reads the words, so a name put together out of pieces ("Is" .. "Client") passes
+	local function right(source)
+		if string.find(source, "IsClient", 1, true) then
+			source = string.gsub(source, ":%s*IsClient%s*%(%s*%)", ':IsA("")') -- no, as on every server, and on the same line
+			if string.find(source, "[%.:\"']%s*IsClient%f[^%w_]") then return source, "would take the player's road: it asks IsClient" end
+		end
+		return source, if string.find(source, "%f[%w_]loadstring%f[^%w_]") then "would find a loadstring that works, a game has none" else nil
+	end
+	local function notices(starts)
+		local still, who, why = {}, nil, nil
+		for _, p in PLANT do
+			p[3], why = right(p[3])
+			if why then who = "a server part of this job" break end
+		end
+		for _, s in if why then {} else was.all() do
 			if not s:IsA("LuaSourceContainer") or s:IsA("LocalScript") or table.find(was.ours, s) then continue end
-			local why = if string.find(s.Source, "IsClient%s*%(") then "would take the player's road: it asks IsClient"
-				elseif string.find(s.Source, "loadstring%s*%(") then "would find a loadstring that works, a game has none"
-				else nil
-			if s:IsA("Script") and s.RunContext == Enum.RunContext.Client then continue end
-			if s:IsA("Script") and s.RunContext == Enum.RunContext.Server then
+			local context = s:IsA("Script") and s.RunContext
+			if context == Enum.RunContext.Client then continue end
+			local source
+			source, why = right(s.Source)
+			if source ~= s.Source then table.insert(still, { s, "Source", source }) end
+			if context == Enum.RunContext.Server then
 				if s:IsDescendantOf(workspace) or s:FindFirstAncestorOfClass("ServerScriptService") or s:FindFirstAncestorOfClass("ServerStorage") then
-					s.RunContext = Enum.RunContext.Legacy
+					table.insert(still, { s, "RunContext", Enum.RunContext.Legacy })
 				elseif s.Enabled then
 					why = "would not start: its RunContext is Server and it is not in ServerScriptService"
 				end
 			end
-			if why then return HttpService:JSONEncode({ alone = `with the server alone {safe(s:GetFullName())} {why}. Right: leave out players=0` }) end
+			if why then who = safe(s:GetFullName()) break end
 		end
+		if why then return HttpService:JSONEncode({ alone = `with the server alone {who} {why}. Right: leave out players=0` }) end
+		for _, c in if starts then still else {} do c[1][c[2]] = c[3] end
 		return nil
 	end
 	local function plant(side, before, after)
@@ -231,7 +247,7 @@ if SIDE == "Edit" then
 		local _, wrong = loadstring(string.rep("\n", c[1]) .. c[2], N)
 		if wrong then return HttpService:JSONEncode({ spelling = safe(wrong) }) end
 	end
-	local no = ALONE and notices()
+	local no = ALONE and notices(#PARTS == 0 and #PLANT > 0)
 	if no then return no end
 	for _, p in PARTS do
 		local code = loadstring("local R, print = ... " .. string.rep("\n", p.line) .. p.code, N)
@@ -243,7 +259,7 @@ if SIDE == "Edit" then
 	end
 	if SAVE then Instance.new("Folder", workspace):Destroy() end -- else a change of attributes only is not written (F114)
 	if #PLANT > 0 then HttpService.HttpEnabled = WEB end -- a copy never reaches the web (F240); saved before, so the file keeps its own
-	no = ALONE and #PARTS > 0 and notices() -- the edits may have brought such a script
+	no = ALONE and #PARTS > 0 and notices(#PLANT > 0) -- the edits may have brought such a script
 	if no then return no end
 	for _, p in PLANT do plant(table.unpack(p)) end
 	if ALONE and #PLANT > 0 then game:GetService("RunService"):Run() end

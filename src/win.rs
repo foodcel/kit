@@ -266,6 +266,9 @@ fn create(
         let (mut room, mut size) = ([0usize; 16], size_of::<[usize; 16]>());
         if studio {
             check(DuplicateHandle(us, GetProcessWindowStation(), us, &mut station, rights, 1, 0))?;
+        }
+        let _station = studio.then(|| OwnedHandle::from_raw_handle(station));
+        if studio {
             let list = room.as_mut_ptr().cast();
             check(InitializeProcThreadAttributeList(list, 1, 0, &mut size))?;
             let which = PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize;
@@ -273,7 +276,6 @@ fn create(
             check(UpdateProcThreadAttribute(list, 0, which, what, long, none, null()))?;
             start.lpAttributeList = list;
         }
-        let _station = studio.then(|| OwnedHandle::from_raw_handle(station));
         let mut made = std::mem::zeroed();
         check(CreateProcessW(
             wide(exe).as_ptr(),
