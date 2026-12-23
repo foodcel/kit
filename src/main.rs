@@ -5,6 +5,7 @@
 mod answer;
 mod cloud;
 mod folder;
+mod input;
 mod job;
 mod line;
 mod link;

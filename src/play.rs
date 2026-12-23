@@ -9,6 +9,7 @@
 
 use crate::answer::{Answer, Ended, Verdict};
 use crate::folder::Folder;
+use crate::input;
 use crate::job::{Kind, Part, starts};
 use crate::link::Trip;
 use crate::log::Line;
@@ -69,7 +70,7 @@ enum Got {
     Answer(Value),
 }
 
-const INSIDE: &str = include_str!("play.luau");
+const INSIDE: &str = concat!(include_str!("input.luau"), include_str!("play.luau"));
 
 impl Studio {
     /// The place is open, or the game of the job before is still held. Writes into the job's folder only.
@@ -294,6 +295,7 @@ impl Play<'_> {
                 Kind::Server { .. } => ("server", 0.0),
                 Kind::Client { .. } => ("client", 0.0),
                 Kind::Wait { time } => ("wait", time.as_secs_f64()),
+                _ if input::code(p).is_some() => ("client", 0.0),
                 _ => ("out", 0.0),
             };
             // A menu game brings the character only when "Play" was clicked, so nothing but these waits for one
@@ -301,14 +303,15 @@ impl Play<'_> {
                 || p.code.contains("Character");
             let (max, go_on) = (p.max.as_secs_f64(), p.go_on);
             format!(
-                "{{n={n},kind=\"{kind}\",max={max},seconds={seconds},stand={stand},try={go_on}}}"
+                "{{n={n},kind=\"{kind}\",max={max},seconds={seconds},stand={stand},try={go_on},measure={}}}",
+                p.measure
             )
         });
         let (list, keep) = (join(list), keeps(parts));
         let mut both = vec![];
         for side in ["Server", "Client"] {
             let before = format!(
-                "local KIT = (function(SIDE, N, PARTS, KEEP) {INSIDE} end)(\"{side}\", \"{}\", {{{list}}}, {keep}) local R, print = KIT.R, KIT.print ",
+                "local KIT = (function(SIDE, N, PARTS, KEEP) {INSIDE} end)(\"{side}\", \"{}\", {{{list}}}, {keep}) local R, print, onscreen = KIT.R, KIT.print, KIT.INPUT.onscreen ",
                 self.name
             );
             let (mut after, mut line) = (String::new(), 0);
@@ -328,6 +331,12 @@ impl Play<'_> {
                 after +=
                     &format!("KIT.F[{n}] = function() {}\nend ", p.code.trim_end_matches('\n'));
                 line = after.matches('\n').count();
+            }
+            // A click, a key: they have no lines of the agent's code
+            for n in in_game.iter().filter(|_| side == "Client") {
+                if let Some(code) = input::code(&parts[n - 1]) {
+                    after += &format!("KIT.F[{n}] = function() {code} end ");
+                }
             }
             after += "\nKIT.go()";
             if before.len() + after.len() > 190_000 {
@@ -414,13 +423,15 @@ impl Play<'_> {
                     now = Some(*n);
                     began = Instant::now();
                     // The game itself says when `max` is over. The player's side may first wait 5 s for the character, and 10 for its answer
-                    let more = if matches!(part.kind, Kind::Client { .. }) { 18 } else { 5 };
+                    let acts = input::code(part).is_some();
+                    let client = acts || matches!(part.kind, Kind::Client { .. });
+                    let more = if client { 18 } else { 5 };
                     limit = part.max + Duration::from_secs(more);
                     let mine = !matches!(
                         part.kind,
                         Kind::Server { .. } | Kind::Client { .. } | Kind::Wait { .. }
                     );
-                    if mine {
+                    if mine && !acts {
                         let said = self.outside(*n, part, true)?;
                         self.over(*n, part, said, began)?;
                         if at + 1 < in_game.len() {
@@ -684,7 +695,7 @@ fn join(all: impl Iterator<Item = String>) -> String {
 }
 
 /// A text as Luau writes it.
-fn quoted(text: &str) -> String {
+pub fn quoted(text: &str) -> String {
     let mut out = String::from("\"");
     for c in text.chars() {
         match c {
