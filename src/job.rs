@@ -21,9 +21,9 @@ pub struct Job {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Part {
     pub kind: Kind,
-    /// The line of the `--@` in the agent's text, from 1. `code` begins one line below it.
+    /// The line of the `--@` in the agent's text, from 1. `code` begins on it.
     pub line: usize,
-    /// The Luau under it, as it was sent.
+    /// The Luau behind it and under it, as it was sent. Mostly its first line is empty.
     pub code: String,
     /// `max=20s`: 30 s when nothing is said (and the part's own time on top: `wait 45s`), 30 minutes at most.
     pub max: Duration,
@@ -320,6 +320,9 @@ impl Line {
         let word = self.row[0];
         let luau = rest.split_once("until").filter(|_| has("server client", word));
         let until = luau.map(|(_, luau)| self.luau(luau));
+        // `--@ server return 1`: its code may begin on this very line
+        let here = until.is_none() && has("edit server client", word);
+        let (rest, first) = if here { self.ahead(rest) } else { (rest, String::new()) };
         if until.as_deref() == Some("") {
             self.need::<()>(None, "", "Luau expression behind `until`");
         }
@@ -367,10 +370,7 @@ impl Line {
             }
             "shot" => {
                 let (mut name, mut of, mut to) = (bare, self.take("of"), self.take("to"));
-                if !name.is_empty() && rest.find("of=") < rest.find(&name) && of.is_some() {
-                    let right = "a name stands before it, a path with a space in quotes";
-                    self.say(format!("`{name}` behind `of=`: {right}"));
-                } else if of.is_none() && name.contains('.') && path(&name).is_some() {
+                if of.is_none() && name.contains('.') && path(&name).is_some() {
                     of = Some(std::mem::take(&mut name)); // only its `of=` is missing
                 } else if to.is_none() && name.ends_with(".png") {
                     to = Some(std::mem::take(&mut name));
@@ -424,17 +424,31 @@ impl Line {
         let max = self.take("max").map_or(usual, |max| self.time(&max));
         let player = self.take("player").map_or(1, |p| self.count(&p).unwrap_or(1));
         self.nothing_left(left);
-        Part { kind, line, code: code.into(), max, go_on, measure, player }
+        let code = if line == 0 { code.into() } else { format!("{first}\n{code}") };
+        Part { kind, line, code, max, go_on, measure, player }
     }
 
     /// Takes the options off a line, wherever they stand, and gives back the rest. Several spaces in a
     /// row become one, except in quotes.
     fn options(&mut self, text: &str) -> String {
         let mut all = tokens(text);
+        let name = |t: &str| t.starts_with(char::is_uppercase) && !t.contains('='); // a `Street Light` is no option
         all.retain(|token| {
             let option = self.option(token);
-            self.options.extend(option.clone());
-            option.is_none()
+            let of = self.options.iter().position(|o| o.0 == "of" && self.row[0] == "shot");
+            let Some(of) = of.filter(|_| option.is_none() || name(token)) else {
+                self.options.extend(option.clone());
+                return option.is_none();
+            };
+            // `of=Workspace.Front Door`: a word behind a path belongs to it.
+            if of + 1 == self.options.len() {
+                self.options[of].1 += &format!(" {token}");
+            } else {
+                self.say(format!(
+                    "`{token}` stands too far behind: the name of a picture comes before `of=`"
+                ));
+            }
+            false
         });
         let rest = all.join(" ");
         let words = has("type click hover", self.row[0]) && unquote(&rest) == rest;
@@ -442,6 +456,21 @@ impl Line {
             self.say(format!("`{text}`: an option or a word? Put the words in quotes"));
         }
         rest
+    }
+
+    /// `--@ server try return 1 max=5s`: what stands before the code that begins on this line, and that code. Mostly there is none.
+    fn ahead<'a>(&mut self, rest: &'a str) -> (&'a str, String) {
+        let own =
+            |t: &&str| has("try measure", t) || t.starts_with("max=") || t.starts_with("player=");
+        let mut code = rest.trim_start();
+        while let Some(option) = tokens(code).first().copied().filter(own) {
+            code = code[option.len()..].trim_start();
+        }
+        // A title or a slip has none of these
+        if !code.contains(['(', '=']) && !code.starts_with("return ") {
+            return (rest, String::new());
+        }
+        (&rest[..rest.len() - code.len()], self.luau(code))
     }
 
     /// Takes the options off the end of Luau, only where they can not be Luau: ` max=1` never is, `try`
@@ -696,10 +725,12 @@ mod tests {
                         for part in jobs.iter().flat_map(|j| &j.parts) {
                             let under: String =
                                 text.split_inclusive('\n').skip(part.line).collect();
-                            assert!(under.starts_with(&part.code));
+                            let below = part.code.split_once('\n').filter(|_| part.line > 0);
+                            let code = below.map_or(&*part.code, |(_, below)| below);
+                            assert!(under.starts_with(code));
                             assert!(
-                                under[part.code.len()..].is_empty()
-                                    || under[part.code.len()..].starts_with("--@")
+                                under[code.len()..].is_empty()
+                                    || under[code.len()..].starts_with("--@")
                             );
                             if let Kind::Server { until: Some(u) }
                             | Kind::Client { until: Some(u) } = &part.kind
@@ -748,6 +779,14 @@ mod tests {
 
     #[test]
     fn natural_forms() {
+        // Code on the line of its part, its options before or behind it
+        let here = one("--@ server try return workspace.Door.Value max=5s");
+        assert_eq!(here.code, "return workspace.Door.Value\n");
+        assert_eq!((here.go_on, here.max), (true, secs(5)));
+        assert_eq!(
+            one("--@ server workspace.A.Value=5\nreturn 1").code,
+            "workspace.A.Value=5\nreturn 1"
+        );
         for size in ["844x390", "844 x 390", "844X390", "\"844x390\""] {
             let kind = one(&format!("--@ game web size={size} players=2")).kind;
             assert_eq!(
@@ -802,8 +841,12 @@ mod tests {
             shot("red one", &door, None, true)
         );
         assert_eq!(
-            one("--@ shot of=\"workspace.Door,Workspace.Big Door\" to=a.png").kind,
+            one("--@ shot of=workspace.Door,Workspace.Big Door to=a.png").kind,
             shot("", &door, Some("a.png"), false)
+        );
+        assert_eq!(
+            one("--@ shot lamp of=Workspace.Town.Street Light light").kind,
+            shot("lamp", &["Workspace.Town.Street Light"], None, true)
         );
         assert_eq!(one("--@ shot Workspace.Door").kind, shot("", &door[..1], None, false));
         assert_eq!(one("--@ shot a.png").kind, shot("", &[], Some("a.png"), false));
@@ -829,7 +872,7 @@ mod tests {
             (jobs[1].title.as_str(), plan(&jobs[1])),
             ("is it blue?", "edit, client".into())
         );
-        assert_eq!(jobs[1].parts[0].code, "local a = 1\n\n");
+        assert_eq!(jobs[1].parts[0].code, "\nlocal a = 1\n\n");
         let code = &read("\u{feff}return 1\r\n").unwrap()[0];
         assert_eq!(
             (code.title.as_str(), &code.parts[0].kind, code.parts[0].line),
@@ -882,7 +925,7 @@ mod tests {
             ("--@ server max=31m", &["30m at most"]),
             ("--@ server until max=5s", &["missing: a Luau expression"]),
             ("--@ server until x maxx=5s", &["`maxx=5s` does not belong here"]),
-            ("--@ server return 1", &["`return 1` does not belong"]),
+            ("--@ server does it open", &["`does it open` does not belong"]),
             ("--@ server\nx()\n--@ save", &["line 3: `save` keeps what"]),
             (
                 "--@ edit\nx()\n--@ wait 3s\n--@ edit\ny()",
@@ -908,7 +951,7 @@ mod tests {
             ),
             ("--@ click Buy try", &["Put the words in quotes"]),
             ("--@ click \"Buy\" \"Sell\"", &["one pair of quotes"]),
-            ("--@ shot of=Workspace.Big Door", &["`Door` behind `of=`"]),
+            ("--@ shot a of=Workspace.Big light Door", &["`Door` stands too far behind"]),
             ("--@ shot of=Door light=no", &["`Door` is no path", "`light=no`"]),
             ("--@ studio find {a}", &["is no name of a tool with JSON"]),
         ] {

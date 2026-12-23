@@ -75,7 +75,7 @@ const JobRow = ({ j, state, facts, end }: { j: JobRef; state: State; facts?: Rea
 /** What he can do about it. The first sentence is the hub's own. */
 const HELP: Record<string, string> = {
   login: "Open Roblox Studio and sign in. The jobs go on by themselves.", link: "If it stays, close the Studios you opened yourself and open them again.", studio: "Open Roblox Studio once by hand: it may want an update.",
-  uploads: "Look at your newest assets on Roblox and delete what you did not make.", disk: "Free some space on C:.",
+  uploads: "Look at your newest assets on Roblox and delete what you did not make.", disk: "Free some space on C:.", roblox: "Nothing to do: jobs that need a new Studio wait, and go on by themselves.",
 };
 const ASKS: Record<string, [title: string, sure: string, yes: string, detail: string]> = {
   publish: ["Publish", "Publish to place", "Yes, publish", "It goes live: the next players who join get it."],

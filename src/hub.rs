@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write as _;
+use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{Scope, sleep};
@@ -35,6 +36,8 @@ const PASSED: u64 = 120_000;
 pub const STOPPED: &str = "stopped";
 const NEW_KIT: &str = "a new kit takes over";
 const DISK: &str = "less than 5 GB are free on the drive with kit's folder, so no job begins";
+/// Nobody can sign in then, and each try would leave one more Studio hanging in its sign-in: no start until it answers.
+const AWAY: &str = "Roblox does not answer from this PC";
 /// All jobs together may take so much of the disk, and so much stays free for others.
 const MOST_GB: u64 = 20;
 
@@ -65,14 +68,19 @@ struct State {
     full: String,
     /// How often a Studio has tried to send something to the owner's account by itself. It never should (F271).
     uploads: u32,
-    /// The last start of a Studio failed.
+    /// The last start of a Studio failed, and when.
     trouble: Option<(String, u64)>,
+    /// A thread asks whether Roblox answers.
+    asks: bool,
 }
 
 /// Place, world, players, with a picture: what the line learns sizes by.
 type Sort = (String, &'static str, u64, bool);
 
 impl State {
+    fn away(&self) -> bool {
+        self.trouble.as_ref().is_some_and(|(say, _)| say == AWAY)
+    }
     /// The jobs that no Studio plays yet, without those that go on in a game that is held: its own Studio takes them.
     fn open(&self) -> Vec<Wait> {
         let taken =
@@ -215,14 +223,10 @@ impl Hub {
                 let _ = fs::remove_file(path); // one that still runs can not go
             }
         }
-        let live = |name: &str| {
-            self.state()
-                .seats
-                .values()
-                .any(|s| s.studio.as_ref().is_none_or(|p| name.starts_with(&format!("{}-", p.pid))))
-        };
-        for (path, name) in files(&dir.join("open")) {
-            if !live(&name) {
+        // Left behind by a Studio that died: each takes its own away. Older than any job; a copy keeps the change time of its source.
+        let old = |f: &Path| f.metadata().ok()?.created().ok()?.elapsed().ok();
+        for (path, _) in files(&dir.join("open")) {
+            if old(&path).is_some_and(|age| age > Duration::from_secs(3 * 3600)) {
                 let _ = fs::remove_file(path);
             }
         }
@@ -305,6 +309,11 @@ impl Hub {
                     s.most = s.most.max(s.gb);
                 }
                 self.tell(&st);
+                let slow = |s: &Seat| s.state == "starts" && now_ms() - s.since > 20_000;
+                if !st.asks && (st.away() || st.seats.values().any(slow)) {
+                    st.asks = true;
+                    threads.spawn(|| self.ask_roblox());
+                }
             }
             if swept.is_none_or(|t| t.elapsed() > EMPTY) && st.closed != Some(NEW_KIT) {
                 swept = Some(Instant::now());
@@ -321,6 +330,8 @@ impl Hub {
                 && !starts
                 && waits.len() > idle
                 && Instant::now() > calm
+                && !st.away()
+                && st.trouble.as_ref().is_none_or(|(_, at)| now_ms() - at > 5000)
                 && let Some(w) = st.pick(None, win::memory())
             {
                 let (needs, burnt) = (st.needs(&w), st.seats.values().map(|s| s.burns).sum());
@@ -335,9 +346,7 @@ impl Hub {
                     }
                     Err(why) => st.full = why,
                 }
-                // After a failed start the next one waits: an hour without Roblox is no reason for a thousand starts.
-                calm = Instant::now()
-                    + Duration::from_millis(if st.trouble.is_some() { 5000 } else { 50 });
+                calm = Instant::now() + Duration::from_millis(50);
             }
             let over =
                 st.seats.is_empty() && (st.closed == Some(NEW_KIT) || busy.elapsed() > EMPTY);
@@ -373,12 +382,29 @@ impl Hub {
         (before, own)
     }
 
+    /// Every ten seconds while a start takes long, or while Roblox was away the last time.
+    fn ask_roblox(&self) {
+        let there = roblox_answers();
+        let mut st = self.state();
+        match (there, st.away()) {
+            (true, true) => st.trouble = None,
+            (false, false) => st.trouble = Some((AWAY.into(), now_ms())),
+            _ => {}
+        }
+        drop(st);
+        sleep(Duration::from_secs(10));
+        self.state().asks = false;
+    }
+
     /// The thread of one Studio, from its start to its end.
     fn seat(&self, id: usize) {
         let seat = Chair { hub: self, id }; // whatever happens below, its job is free again and the seat is gone
         let mut studio = match Studio::start(&self.home) {
             Ok(s) => s,
-            Err(e) => return self.state().trouble = Some((e, now_ms())),
+            Err(e) => {
+                let away = e.starts_with("login:") && !roblox_answers();
+                return self.state().trouble = Some((if away { AWAY.into() } else { e }, now_ms()));
+            }
         };
         self.state().trouble = None;
         let _ = seat.work(&mut studio); // why it is of no more use stands in the job it was playing
@@ -427,11 +453,18 @@ impl Hub {
             json!({"pid": s.studio.as_ref().map(|p| p.pid), "state": s.state, "job": s.job.as_ref().map(|j| j.n).or(s.held),
                                        "since": s.since, "gb": s.gb, "cpu": s.burns, "needs": s.needs})
         };
-        let why =
-            st.closed.unwrap_or(if st.full.is_empty() { "its Studio starts" } else { &st.full });
+        let why = st.closed.unwrap_or(match () {
+            () if st.away() => "no Studio can start",
+            () if st.full.is_empty() => "its Studio starts",
+            () => &st.full,
+        });
         let waiting: Vec<Value> =
             st.open().iter().map(|w| json!({"job": w.n, "why": why})).collect();
-        let what = |say: &str| if say.starts_with("login:") { "login" } else { "studio" };
+        let what = |say: &str| match () {
+            () if say == AWAY => "roblox",
+            () if say.starts_with("login:") => "login",
+            () => "studio",
+        };
         let trouble: Vec<Value> = st
             .trouble
             .iter()
@@ -751,8 +784,18 @@ impl Chair<'_> {
     }
 }
 
-/// Written down for the answer of a job that fails three times.
+/// Does Roblox take a connection?
+fn roblox_answers() -> bool {
+    let to = std::env::var("KIT_ROBLOX").unwrap_or("apis.roblox.com:443".into());
+    let takes = |a| TcpStream::connect_timeout(&a, Duration::from_secs(3)).is_ok();
+    to.to_socket_addrs().is_ok_and(|all| all.take(2).any(takes))
+}
+
+/// Written down for the answer of a job that fails three times. While Roblox is away it is no fault of the job, and costs it no try.
 fn died(job: &Folder, why: String) -> String {
+    if !roblox_answers() {
+        let _ = fs::write(job.path("tries"), "x".repeat(job.tries().saturating_sub(1)));
+    }
     let file = OpenOptions::new().append(true).create(true).open(job.path("died"));
     let _ = file.and_then(|mut f| writeln!(f, "{why}"));
     why

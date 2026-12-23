@@ -57,8 +57,10 @@ fn main() -> ExitCode {
         [] | ["help" | "--help" | "-h"] => {
             Ok((Verdict::Ok, include_str!("../PAGE.md").into(), vec![]))
         }
+        // Pages and habits of the tool before this one live on: `kit '{"action":"open",...}'`, `kit --steps`.
         [other, ..] => Err(format!(
-            "kit has no command {other:?}: do, wait, stop or list. `kit` alone prints the page"
+            "kit knows no {:?}. It is a new tool: one command does everything, like  kit do Town.rbxl job.luau  Run `kit` alone and read its page first",
+            other.chars().take(30).collect::<String>()
         )),
     };
     let (verdict, text, read) =
