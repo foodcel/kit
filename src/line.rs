@@ -101,10 +101,12 @@ pub fn room(
     needs: f64,
 ) -> Result<(), String> {
     let more = (needs - holds).max(0.0);
-    // Not all hold their most at the same moment (0.5 GB on average, 1.1 at most): the biggest step counts in full, the others by half.
-    let steps = at_work.iter().map(|(holds, needs)| (needs - holds).max(0.0)).chain([more]);
-    let (sum, top) = steps.fold((0.0, 0.0), |(sum, top), s| (sum + s, f64::max(top, s)));
-    let grow = (sum + top) / 2.0 - more;
+    // Not all hold their most at the same moment (0.5 GB on average, 1.1 at most): the two biggest steps count in full, the others by half.
+    let steps = at_work.iter().map(|(holds, needs)| (needs - holds).max(0.0));
+    let mut steps: Vec<f64> = steps.chain([more]).collect();
+    steps.sort_by(|a, b| b.total_cmp(a));
+    let (two, others) = steps.split_at(steps.len().min(2));
+    let grow = two.iter().sum::<f64>() + others.iter().sum::<f64>() / 2.0 - more;
     let floor = if at_work.is_empty() { FLOOR_OF_ONE } else { FLOOR };
     let left = free.min(promise) - grow - floor;
     if left >= more {
@@ -193,7 +195,7 @@ mod tests {
         assert!(fits(6.1, &[(1.0, 1.0)], 1.6).is_ok(), "a warm Studio asks for nothing");
         assert!(fits(5.9, &[(1.0, 1.0)], 1.6).is_err(), "not even a warm Studio");
         // One that only starts counts with what it will need
-        let why = fits(8.5, &[(0.4, 2.4)], 0.0).unwrap_err();
+        let why = fits(9.3, &[(0.4, 2.4)], 0.0).unwrap_err();
         assert_eq!(why, "needs 1.6 GB of memory, 1.3 to give and 6 stay free; 1 at work");
         assert!(fits(12.0, &[(0.5, 1.1); 10], 0.0).is_ok(), "ten do not grow at once");
         assert!(room(20.0, 7.0, &[(1.0, 1.0)], 0.0, 1.6).is_err(), "the promise runs out");

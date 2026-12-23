@@ -34,8 +34,6 @@ pub struct Answer {
     /// What the game logged as errors, each kind once.
     pub errors: Vec<String>,
     pub warnings: u32,
-    /// Lines of Studio itself, only counted (F209).
-    pub noise: u32,
 }
 
 /// One part that came to its end.
@@ -129,13 +127,15 @@ fn block(j: &Shown, room: usize) -> String {
         }
     }
     lines.extend(a.errors.iter().map(|e| format!("game error: {e}")));
-    if a.warnings + a.noise > 0 {
-        lines.push(format!("{} warnings, {} lines of Studio itself", a.warnings, a.noise));
+    let prints = j.file.with_file_name("prints.txt");
+    if prints.metadata().is_ok_and(|m| m.len() > 0) {
+        lines.push(format!("printed by the game, {} warnings: {}", a.warnings, prints.display()));
     }
     // The head keeps 600 letters whatever else there is: verdict and reason stand in it. The rest shares what is left.
     let short = cut(&head, 600);
     let mut whole = short == head;
-    let mut out = format!("{short} ({:.1} s)\n", a.ms as f64 / 1000.0);
+    let time = format!(" ({:.1} s)", a.ms as f64 / 1000.0);
+    let mut out = short + if a.ms > 0 { &time } else { "" } + "\n";
     let each = (room.saturating_sub(out.len()) / lines.len().max(1)).max(120);
     for (n, l) in lines.iter().enumerate() {
         if out.len() + 120 > room.max(720) {
@@ -170,7 +170,7 @@ mod tests {
         let shot = json!({"n": 1, "line": 2, "what": "shot", "ms": 5, "value": "[1,2]", "error": null, "files": ["a.jpg"]});
         let bad = json!({"n": 2, "line": 4, "what": "server", "ms": 5, "value": null, "error": "line 9: oh", "files": []});
         let all = json!({"verdict": verdict.word(), "why": why, "ms": 4210, "parts": [shot, bad],
-                         "errors": ["Shop:4: nil"], "warnings": 3, "noise": 70});
+                         "errors": ["Shop:4: nil"], "warnings": 3});
         let answer = Answer::deserialize(&all).unwrap();
         assert_eq!((json!(answer), answer.verdict), (all, verdict));
         answer
@@ -195,7 +195,6 @@ mod tests {
         assert!(t.trim_end().ends_with("= 1 OK, 1 FAIL (j8 FAIL)"), "{t}");
         assert!(t.contains("whole: C:/kit/jobs/7/answer.json") && t.len() < 9_000, "{}", t.len());
         assert!(t.contains("j8 FAIL does it open?: part 2, line 9: oh (4.2 s)"), "{t}");
-        assert!(t.contains("3 warnings, 70 lines of Studio itself"), "{t}");
     }
 
     /// The error of a `try` part on the way is not the reason at the end, and is shown.
