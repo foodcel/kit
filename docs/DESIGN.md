@@ -17,6 +17,7 @@
 %LOCALAPPDATA%/kit-jobs/       or KIT_HOME; one hub for each home
   hub.lock                     held by the running hub (File::try_lock), taken before it looks at anything. Nobody can take the file away while it is held
   pause                        the owner plays: no job begins, empty Studios go
+  floor                        the owner gives us the PC for some hours: a number, so many GB stay free instead of 6. It counts for eight hours
   kit-<time>-<size>.exe        the copy of kit.exe that the hub runs from, so installing never meets a file in use
   hub.log                      only when kit itself has a fault: the last words of a thread that fell
   now.json                     once a second while the hub works: its exe, Studios (job, since, GB, processor), who waits, what is wrong

@@ -92,11 +92,13 @@ impl Sizes {
 }
 
 /// Is there memory for a job that needs `needs` GB, in a Studio that `holds` so much already (0: a new one)?
-/// `free`: GB of memory nobody uses; `promise`: GB Windows can still promise (F131: two different walls); `at_work`: the others of ours that
-/// have a job, what each holds now and what its job will need: one that is only starting holds 0. The answer for the waiting agent when not.
+/// `free`: GB of memory nobody uses; `promise`: GB Windows can still promise (F131: two different walls); `floor`: GB that stay free;
+/// `at_work`: the others of ours that have a job, what each holds now and what its job will need: one that is only starting holds 0.
+/// The answer for the waiting agent when not.
 pub fn room(
     free: f64,
     promise: f64,
+    floor: f64,
     at_work: &[(f64, f64)],
     holds: f64,
     needs: f64,
@@ -108,7 +110,7 @@ pub fn room(
     steps.sort_by(|a, b| b.total_cmp(a));
     let (two, others) = steps.split_at(steps.len().min(2));
     let grow = two.iter().sum::<f64>() + others.iter().sum::<f64>() / 2.0 - more;
-    let floor = if at_work.is_empty() { FLOOR_OF_ONE } else { FLOOR };
+    let floor = if at_work.is_empty() { FLOOR_OF_ONE.min(floor) } else { floor };
     let left = free.min(promise) - grow - floor;
     if left >= more {
         return Ok(());
@@ -187,7 +189,8 @@ mod tests {
     /// The owner's rule: one single job may run as long as 3 GB stay free, a second one needs 6 GB.
     #[test]
     fn one_job_alone_leaves_3_gb_and_two_leave_6() {
-        let fits = |free, at_work: &[(f64, f64)], holds| room(free, 40.0, at_work, holds, 1.6);
+        let fits =
+            |free, at_work: &[(f64, f64)], holds| room(free, 40.0, FLOOR, at_work, holds, 1.6);
         assert!(fits(4.7, &[], 0.0).is_ok());
         assert!(fits(4.5, &[], 0.0).is_err(), "2.9 GB would stay");
         assert!(fits(4.2, &[], 0.5).is_ok(), "its Studio holds a part of it already");
@@ -199,7 +202,10 @@ mod tests {
         let why = fits(9.3, &[(0.4, 2.4)], 0.0).unwrap_err();
         assert_eq!(why, "needs 1.6 GB of memory, 1.3 to give and 6 stay free; 1 at work");
         assert!(fits(12.0, &[(0.5, 1.1); 10], 0.0).is_ok(), "ten do not grow at once");
-        assert!(room(20.0, 7.0, &[(1.0, 1.0)], 0.0, 1.6).is_err(), "the promise runs out");
+        assert!(room(20.0, 7.0, FLOOR, &[(1.0, 1.0)], 0.0, 1.6).is_err(), "the promise runs out");
+        let ours = |free, at_work: &[(f64, f64)]| room(free, 40.0, 2.0, at_work, 0.0, 1.6);
+        assert!(ours(3.7, &[(1.0, 1.0)]).is_ok(), "the owner gives us the PC: all but 2 GB");
+        assert!(ours(3.5, &[]).is_err());
     }
 
     #[test]

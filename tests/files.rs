@@ -426,11 +426,13 @@ fn a_job_keeps_all_it_says_and_no_more() {
     assert!(!project.path("src/shared/Empty").exists());
 
     // A project file of another name is a project, too
-    project.edited(|d| write(d, "ReplicatedStorage.A", "return 'four'\n"));
+    let four = project.edited(|d| write(d, "ReplicatedStorage.A", "return 'four'\n"));
+    // A copy: Windows gives a new file the birth of the one that had its name some seconds ago, here before the last pull.
+    fs::copy(four, project.at("four.rbxl")).unwrap();
     let other = "small/other.project.json";
     fs::rename(project.path("default.project.json"), project.at(other)).unwrap();
     has(&project.job_of(other, "--@ save other.rbxl"), &["OK"]);
-    has(&project.job_of(other, "--@ pull place.rbxl"), &["OK"]);
+    has(&project.job_of(other, "--@ pull four.rbxl"), &["OK"]);
     assert_eq!(project.read("src/shared/A.luau"), "return 'four'\n");
 }
 

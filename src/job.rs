@@ -637,11 +637,11 @@ fn dead(at: usize, code: &str) -> Option<(usize, String)> {
     Some((at, format!("`{first}` stands under no part that runs code. {right}")))
 }
 
-/// The first comment, else the first line of code.
+/// The first comment (`--!strict` is none), else the first line of code.
 fn title_of(code: &str) -> String {
     let comments = code.lines().filter_map(|l| l.trim().strip_prefix("--"));
-    let mut comments = comments.map(|l| l.trim_matches(['-', '[', ']', '!', ' ']));
-    let comment = comments.find(|l| !l.is_empty());
+    let mut comments = comments.map(|l| l.trim_matches(['-', '[', ']', ' ']));
+    let comment = comments.find(|l| !l.is_empty() && !l.starts_with('!'));
     comment.or(real(code).lines().next()).unwrap_or("").into()
 }
 
@@ -770,7 +770,7 @@ mod tests {
 
     #[test]
     fn jobs_and_titles() {
-        let jobs = read("--@ edit\nlocal a = 1\n\n--@ job red\n-- why\n--@ shot\n--@ JOB\n--@ client\n -- is it blue?\nreturn 1").unwrap();
+        let jobs = read("--@ edit\nlocal a = 1\n\n--@ job red\n-- why\n--@ shot\n--@ JOB\n--@ client\n--!strict\n -- is it blue?\nreturn 1").unwrap();
         assert_eq!(jobs[0].title, "red");
         assert_eq!((&*jobs[1].title, &*plan(&jobs[1])), ("is it blue?", "edit, client"));
         assert_eq!(jobs[1].parts[0].code, "\nlocal a = 1\n\n");

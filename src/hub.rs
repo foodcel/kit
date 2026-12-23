@@ -60,6 +60,8 @@ struct State {
     /// When the last job of each chat was taken.
     served: HashMap<String, u64>,
     sizes: Sizes,
+    /// GB that stay free in hours when the owner gives us the PC: see `Hub::given`.
+    given: Option<f64>,
     /// No new jobs: a newer kit is installed, or the owner said `pause`.
     closed: Option<&'static str>,
     /// Why no job more begins, for those who wait.
@@ -105,6 +107,9 @@ impl State {
         };
         self.sizes.need(place, world, *players, *picture)
     }
+    fn floor(&self) -> f64 {
+        self.given.unwrap_or(line::FLOOR)
+    }
     /// The others of ours that have a job or start: what each holds, and what it will need.
     fn at_work(&self, me: Option<usize>) -> Vec<(f64, f64)> {
         let works = |k: usize, s: &Seat| Some(k) != me && (s.job.is_some() || s.state == "starts");
@@ -115,8 +120,9 @@ impl State {
         let (needs, me) = (self.guess.as_ref()?.needs, id.and_then(|id| self.seats.get(&id)));
         let holds = me.map_or(0.0, |s| s.gb);
         let none = me.is_some() || !self.seats.values().any(Seat::idle);
-        let all = free.min(promise) >= needs - holds + line::FLOOR;
-        let room = || line::room(free, promise, &self.at_work(id), holds, needs).is_ok();
+        let all = free.min(promise) >= needs - holds + self.floor();
+        let at_work = self.at_work(id);
+        let room = || line::room(free, promise, self.floor(), &at_work, holds, needs).is_ok();
         (self.open().is_empty() && none && all && room()).then_some(needs)
     }
     /// A job with a window can not use an idle Studio. Does it find room only when the idle ones go?
@@ -124,7 +130,8 @@ impl State {
         let idle: f64 = self.seats.values().filter(|s| s.idle()).map(|s| s.gb).sum();
         let at_work = self.at_work(None);
         self.open().iter().filter(|w| self.has_window(w)).any(|w| {
-            let with = |gb| line::room(free + gb, promise + gb, &at_work, 0.0, self.needs(w));
+            let (floor, needs) = (self.floor(), self.needs(w));
+            let with = |gb| line::room(free + gb, promise + gb, floor, &at_work, 0.0, needs);
             with(0.0).is_err() && with(idle).is_ok()
         })
     }
@@ -162,7 +169,7 @@ impl State {
         let theirs: f64 = at_work.iter().map(|(holds, _)| holds).sum();
         let all_ours: f64 = self.seats.values().map(|s| s.gb).sum(); // for a window the empty ones go, too: `in_the_way`
         let served = |chat: &str| self.served.get(chat).copied().unwrap_or(0);
-        let (mut full, mut found) = (String::new(), None);
+        let (mut full, mut found, floor) = (String::new(), None, self.floor());
         while found.is_none()
             && let Some(i) = line::next(&open, &desk_of_me, &desks, served)
         {
@@ -170,10 +177,11 @@ impl State {
             let needs = self.needs(&w);
             let not_here = id.is_some() && self.has_window(&w);
             let holds = if not_here { 0.0 } else { holds };
-            match line::room(free, promise, &at_work, holds, needs) {
+            match line::room(free, promise, floor, &at_work, holds, needs) {
                 Err(why) if desk_of_me.held.is_none() => {
                     let gone = if self.has_window(&w) { all_ours } else { theirs };
-                    let beside_nobody = line::room(free + gone, promise + gone, &[], holds, needs);
+                    let (free, promise) = (free + gone, promise + gone);
+                    let beside_nobody = line::room(free, promise, floor, &[], holds, needs);
                     let last = beside_nobody.is_ok() && now_ms().saturating_sub(w.sent) > PASSED;
                     if full.is_empty() || last {
                         full = why;
@@ -352,6 +360,7 @@ impl Hub {
                 }
                 st.guess.take_if(|g| now_ms().saturating_sub(g.since) > 60_000); // he has gone, or his job has been here
                 let paused = || self.home.dir.join("pause").exists();
+                st.given = self.given();
                 st.closed = (made() != mine)
                     .then_some(NEW_KIT)
                     .or_else(|| self.full().then_some(DISK))
@@ -405,6 +414,14 @@ impl Hub {
             drop(st);
             sleep(Duration::from_millis(5));
         }
+    }
+
+    /// The file `floor`: the owner gives us the PC for some hours, so that only so many GB stay free. It counts for eight hours.
+    fn given(&self) -> Option<f64> {
+        let file = self.home.dir.join("floor");
+        let age = fs::metadata(&file).ok()?.modified().ok()?.elapsed().ok()?;
+        let gb: f64 = fs::read_to_string(file).ok()?.trim().parse().ok()?;
+        (age.as_secs() < 8 * 3600).then_some(gb.max(1.0))
     }
 
     /// A new job in the line, and what it asks of the PC; `None` there: it needs no Studio (any more).
@@ -677,7 +694,7 @@ impl Chair<'_> {
             let need = !st.open().is_empty();
             // An empty Studio is a guess at the next call. The PC gets short of memory: all of them go but one, then the last.
             let spare = held.is_none() && st.seats.values().filter(|s| s.idle()).count() > 1;
-            let floor = if spare { line::FLOOR } else { line::FLOOR_OF_ONE };
+            let floor = if spare { st.floor() } else { line::FLOOR_OF_ONE.min(st.floor()) };
             let goes = st.closed.is_some() || win::memory().0 < floor || free.elapsed() > EMPTY;
             if held.is_none()
                 && last.is_none()
