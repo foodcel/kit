@@ -12,10 +12,11 @@ use crate::line::{self, Desk, Sizes, Wait};
 use crate::place;
 use crate::play::{End, of_the_hub};
 use crate::studio::{self, Studio};
+use crate::surfaces;
 use crate::win::{self, Program};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::Write as _;
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
@@ -160,7 +161,7 @@ struct Seat {
 /// Works until there is nothing more to do. `source`: the kit.exe that was called; this is a copy of it, so that installing
 /// a new one never meets a file in use. Is it another one some day, this hub ends its jobs and goes, and the next call starts the new.
 pub fn run(home: Home, source: &Path) -> Result<(), String> {
-    let lock = File::create(home.dir.join("hub.lock")).map_err(|e| format!("hub.lock: {e}"))?;
+    let lock = win::lock_file(&home.dir.join("hub.lock")).map_err(|e| format!("hub.lock: {e}"))?;
     let end = Instant::now() + Duration::from_secs(2); // a call that looks whether we live holds it for a moment
     while lock.try_lock().is_err() {
         if Instant::now() > end {
@@ -236,13 +237,14 @@ impl Hub {
     }
 
     /// The file that Studio may open for this one: without the maps of its surfaces, for of those it makes packs and uploads them by itself
-    /// (F271). `place::put_back` brings them back. The same path: there is nothing to hide. The next job on the same bytes asks for nothing new.
+    /// (F271). `surfaces::put_back` brings them back. The same path: there is nothing to hide. The next job on the same bytes asks for nothing new.
     fn quiet(&self, place: &Path) -> Result<PathBuf, String> {
         let known = || self.quiets.lock().unwrap_or_else(|e| e.into_inner());
         let all = known().clone();
         let same = |(old, quiet): &&(PathBuf, PathBuf)| {
             quiet.exists() && alike(old, place).unwrap_or(false)
         };
+
         let old = all.iter().rev().find(same);
         let quiet = match old {
             Some((old, quiet)) if old == quiet => place.into(),
@@ -251,7 +253,7 @@ impl Hub {
                 let out = place.with_extension("quiet.rbxl");
                 let hide =
                     || place::ask("quiet", &[place, &out, &self.home.dir.join("packs.json")]);
-                let count = if place::surfaces(place) { hide()? } else { 0.into() };
+                let count = if surfaces::any(place) { hide()? } else { 0.into() };
                 if count == 0 { place.into() } else { out }
             }
         };
@@ -307,6 +309,10 @@ impl Hub {
             let second = told.map(|t| t.elapsed().as_secs_f64());
             if second.is_none_or(|s| s >= 1.0) {
                 told = Some(Instant::now());
+                let old = |(_, at): &(String, u64)| now_ms() - at > 60_000;
+                if st.trouble.as_ref().is_some_and(old) && !st.away() {
+                    st.trouble = None; // it did not come again
+                }
                 st.closed = if stamp(source) != mine {
                     Some(NEW_KIT)
                 } else if self.full() {
@@ -435,7 +441,9 @@ impl Hub {
             if closed.is_none() && !asks(&job.dir) {
                 let began = now_ms();
                 let done = job.call().and_then(|c| {
-                    let own = own_parts(&c, &levels(&self.home, &c)?.concat())?;
+                    let before = levels(&self.home, &c)?.concat();
+                    let own = own_parts(&c, &before)?;
+                    let edits = before.iter().chain(&own).any(|p| p.kind == Kind::Edit);
                     let so_far = match so_far(&job)? {
                         Some(answer) => answer,
                         None if world(&own) == "file" => Answer::short(Verdict::Ok, ""),
@@ -443,7 +451,7 @@ impl Hub {
                             return Err("what this job has played is gone from its folder".into());
                         }
                     };
-                    finish(&self.home, &job, &c, &own, so_far)
+                    finish(&self.home, &job, &c, &own, so_far, edits)
                 });
                 match done {
                     Ok(false) => {}
@@ -623,7 +631,12 @@ impl Chair<'_> {
             };
             free = Instant::now();
             let began = now_ms();
-            if let Some(call) = self.begin(&job)? {
+            let begun = self.begin(&job);
+            if let Err(why) = &begun {
+                // Its folder takes no writes. Another Studio would not help it, so this one goes on, and it comes again.
+                self.hub.state().trouble = Some((why.clone(), began));
+                sleep(Duration::from_secs(5));
+            } else if let Ok(Some(call)) = begun {
                 let on = self
                     .play(studio, &job, &call, held.is_some(), began)
                     .map_err(|why| died(&job, why))?;
@@ -722,7 +735,7 @@ impl Chair<'_> {
             self.set(|s| s.place.clear());
             if let Err(why) = studio.open(&quiet) {
                 // Is it the file and not Studio? Then our own reader stumbles over it, too, and no other Studio needs to try.
-                return match place::ask("facts", &[&place]) {
+                return match place::ask("read", &[&place]) {
                     Err(e) if studio.program.lives() => fail(format!(
                         "{} does not open. Studio: {why}. kit's own reader: {e}",
                         call.what
@@ -776,6 +789,12 @@ impl Chair<'_> {
         if !edits {
             self.set(|s| s.place = lies(call, &job.path(&call.copy)));
         }
+        // What Studio opened may have had another ending than the place.
+        let own_name = job.path(&call.saved());
+        if let Some(file) = saved.as_ref().filter(|f| **f != own_name) {
+            fs::rename(file, &own_name).map_err(|e| format!("{}: {e}", own_name.display()))?;
+        }
+        let saved = saved.map(|_| own_name);
         if let Some(file) = saved.as_ref().filter(|_| quiet != place)
             && let Err(e) = place::ask("put_back", &[file, file])
         {
@@ -792,7 +811,7 @@ impl Chair<'_> {
             st.apart.insert(job.n, false);
             st.waiting.retain(|w| w.n != job.n);
         } else {
-            finish(&self.hub.home, job, call, &own, answer)?;
+            finish(&self.hub.home, job, call, &own, answer, edits)?;
             self.hub.log(job, began, Some(self.id));
         }
         Ok(held)

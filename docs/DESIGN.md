@@ -15,14 +15,15 @@ Draft 2, 23 Dec 2026, after the first attacks. `F12` = fact 12 in `FACTS.md`. Wh
 
 ```
 %LOCALAPPDATA%/kit-jobs/       or KIT_HOME; one hub for each home
-  hub.lock                     held by the running hub (File::try_lock), taken before it looks at anything
+  hub.lock                     held by the running hub (File::try_lock), taken before it looks at anything. Nobody can take the file away while it is held
   pause                        the owner plays: no job begins, empty Studios go
   kit-<time>-<size>.exe        the copy of kit.exe that the hub runs from, so installing never meets a file in use
   hub.log                      only when kit itself has a fault: the last words of a thread that fell
   now.json                     once a second while the hub works: its exe, Studios (job, since, GB, processor), who waits, what is wrong
   line/812                     an empty file: job 812 has no answer yet. The promise
   same/<key>                   chat, folder, text, which place and which job of the call: this was asked and its answer not read yet. The same call again finds its job here
-  same.lock                    held for a moment by a call that finds a key there already
+  same/<key>.read              an agent has printed the answer: the same call, begun after this, is a new job
+  same.lock                    held for a moment by whoever makes or takes a key
   last                         a hint where the next free number is
   copies/<number, size, time>  one copy of each state of a place: the same state is linked, not read or written again
   open/                        the copies that lie open in our Studios
@@ -36,12 +37,11 @@ Draft 2, 23 Dec 2026, after the first attacks. `F12` = fact 12 in `FACTS.md`. Wh
     played.json                it needs no Studio any more: its parts and what is left to do (diff, cloud, publish, pull, the owner's yes)
     asks, yes, no              kit's question to the owner, and his answer
     answer.json                the end: verdict, parts, times. Can be made only once, and in one move with the saved file
-    read                       an agent has printed the answer: the same call from now on is a new job
     saved.rbxl                 what the job made of the place; pictures, the game's prints. The undo of a save is place.rbxl: the save went onto exactly these bytes
   days/2026-12-23.jsonl        one line for each finished job: the board reads it, the line learns sizes from it
   studio/<version>/            our own copy of Studio's folder. What runs from there is ours, nothing else is
 ```
-The hub sweeps at its start and every ten minutes: jobs older than three days go; do all together hold more than 20 GB, or has the drive less than 20 GB free, the oldest answered ones go sooner, never one younger than an hour. What waits, is held or asks the owner stays. With less than 5 GB free no job begins.
+The hub sweeps at its start and every ten minutes: jobs older than three days go; do all together hold more than 20 GB, or has the drive less than 20 GB free, the oldest answered ones go sooner, never one younger than an hour or one whose answer nobody has read. What waits, is held or asks the owner stays. With less than 5 GB free no job begins.
 
 ## The life of a job
 
@@ -70,11 +70,11 @@ kit do Town.rbxl job.luau
 
 - **Studio dead, hung or talking nonsense:** end it, take another, play again, three times at most.
 - **`kit do j812`** while that game is still held: the new parts go to that Studio. Later: it is a new job, made of j812's place and text (without its `save`, `publish`, `cloud`) and the new parts behind them.
-- **The same call sent again** (F198: a shell dies, the agent repeats itself) finds its job through `same/` and prints that answer, until somebody has read it. Else an edit would go in twice: the second copy already holds the first one's save. Has the place changed since, and not by that job, line 1 says so. `BAD` leaves nothing behind.
+- **The same call sent again** (F198: a shell dies, the agent repeats itself) finds its job through `same/` and prints that answer, until somebody has read it; also when it had begun before that and came late. Else an edit would go in twice: the second copy already holds the first one's save. Has the place changed since, and not by that job, line 1 says so. `BAD` leaves nothing behind.
 - **A new kit:** the hub runs from a copy of the exe, so installing never meets a file in use. The hub looks at that exe once a second: is it another one, it ends its jobs, goes, and starts the new one itself if jobs still wait.
 - **Who is next** (`line.rs`): the chat with the fewest running jobs, then the one served longest ago; of its jobs one whose place lies open here, then the oldest. A job without room is passed by smaller ones, for two minutes. One Studio starts at a time.
 - **Memory** (the owner's rule): one single job may run as long as 3 GB stay free, a second one needs 6 GB. What a job will take counts before it begins.
-- **An empty Studio** goes after ten minutes, sooner when less than 6 GB are free (all but one) or 3 GB (the last). A held game stays two minutes, 30 s when others wait.
+- **An empty Studio** goes after ten minutes, sooner when less than 6 GB are free (all but one) or 3 GB (the last). A held game stays two minutes; when others wait, as long as its job took, but at least 30 s.
 
 ## The files
 

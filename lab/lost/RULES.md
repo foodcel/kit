@@ -11,6 +11,7 @@ The names in brackets are those of `lab/crash.py`, which plays them with a troub
 | Off the line only when `answer.json` lies there (line) | a hub that dies in between would forget the job |
 | The same call finds the job whose answer nobody has read, and puts it into the line again (same) | a shell dies, the agent repeats itself: its edit would go in twice |
 | An answer that was printed gives the key back (read); a call takes only the key of its own job (own key) | the same call sent on purpose is a new job; a slow twin must not open the door for a double |
+| A call that had begun before that moment is no new wish: it gets the same answer (late) | it was still copying its place while the first one printed: 11 of 35 edits went in twice |
 | Found again, but the place is neither as the job saw it nor as it left it: line 1 says so (older, left) | else the agent reads OK for a file it has repaired since |
 | A save goes only onto the bytes of the job's own copy (copy, look) | somebody has saved there meanwhile: FAIL, and both versions are kept |
 | New file, answer and end of the job are one move, a Windows transaction (one move) | after a kill nobody has to guess whether the save went in |
@@ -70,4 +71,4 @@ A Studio that is signing in is never ended (the login of the whole PC hangs on i
 
 ## What stays open
 
-A twin that asks after the first one's answer was read is a new job: nobody can tell it from a second wish. The five known limits stand in `docs/DESIGN.md`, "Known and left".
+A twin that begins after the first one's answer was read is a new job: nobody can tell it from a second wish. The five known limits stand in `docs/DESIGN.md`, "Known and left".

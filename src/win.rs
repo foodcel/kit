@@ -5,6 +5,7 @@ use std::io;
 #[cfg(windows)]
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
+use std::process::{Output, Stdio};
 #[cfg(windows)]
 use std::ptr::{null, null_mut};
 use std::sync::Mutex;
@@ -79,11 +80,16 @@ pub fn stamp(file: &File) -> Option<String> {
     known.then(|| format!("{drive:x}-{n:x}-{size:x}-{at:x}"))
 }
 
-/// A path as Windows wants it: 16-bit letters and a zero.
+/// A path as Windows wants it: 16-bit letters and a zero. A long one needs a mark in front, or it does not exist for Windows.
 #[cfg(windows)]
 pub fn wide(path: &Path) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
-    path.as_os_str().encode_wide().chain([0]).collect()
+    let network = path.to_string_lossy().starts_with(r"\\");
+    let long = path.as_os_str().len() > 240 && path.is_absolute() && !network;
+    let whole = std::path::absolute(path).ok().filter(|_| long); // only \ behind the mark
+    let mark = if whole.is_some() { r"\\?\" } else { "" };
+    let path = whole.as_deref().unwrap_or(path);
+    mark.encode_utf16().chain(path.as_os_str().encode_wide()).chain([0]).collect()
 }
 #[cfg(windows)]
 fn check(ok: BOOL) -> io::Result<()> {
@@ -330,6 +336,22 @@ pub fn is_held(e: &io::Error) -> bool {
     cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 33 | 1224 | 6800))
 }
 
+/// Somebody has it open and lets nobody else read or write it.
+pub fn is_shut(e: &io::Error) -> bool {
+    cfg!(windows) && matches!(e.raw_os_error(), Some(32 | 33))
+}
+
+/// A file to `try_lock`. While somebody has it open, nobody can take it away and put another one in its place, or two would hold the lock.
+pub fn lock_file(path: &Path) -> io::Result<File> {
+    let mut how = File::options();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        how.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
+    }
+    how.write(true).create(true).truncate(false).open(path)
+}
+
 /// Studio as `Program::start` made it, in a job object of Windows together with all it starts itself (the crash handler).
 #[cfg(windows)]
 pub struct Program {
@@ -376,16 +398,7 @@ impl Program {
     }
 
     fn limit(&self, with_us: bool) -> io::Result<()> {
-        let mut l: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
-        l.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_JOB_MEMORY;
-        if with_us {
-            l.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        }
-        l.JobMemoryLimit = (self.gb * GB) as usize;
-        let (kind, size) = (JobObjectExtendedLimitInformation, size_of_val(&l) as u32);
-        check(unsafe {
-            SetInformationJobObject(self.group.as_raw_handle(), kind, (&raw const l).cast(), size)
-        })
+        limit(&self.group, self.gb, with_us)
     }
 
     pub fn lives(&self) -> bool {
@@ -424,6 +437,37 @@ impl Program {
         (a.TotalUserTime + a.TotalKernelTime) as f64 / 1e7
     }
 }
+#[cfg(windows)]
+fn limit(group: &OwnedHandle, gb: f64, with_us: bool) -> io::Result<()> {
+    let mut l: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+    l.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_JOB_MEMORY;
+    if with_us {
+        l.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    }
+    l.JobMemoryLimit = (gb * GB) as usize;
+    let (kind, size) = (JobObjectExtendedLimitInformation, size_of_val(&l) as u32);
+    check(unsafe {
+        SetInformationJobObject(group.as_raw_handle(), kind, (&raw const l).cast(), size)
+    })
+}
+
+/// Runs a small program of our own to its end. It gets no more than `gb` of memory (not on Linux), and ends when we end.
+pub fn output_within(command: &mut std::process::Command, _gb: f64) -> io::Result<Output> {
+    let command = no_window(command).stdin(Stdio::null()).stdout(Stdio::piped());
+    let child = command.stderr(Stdio::piped()).spawn()?;
+    #[cfg(windows)]
+    let _group = unsafe {
+        let group = CreateJobObjectW(null(), null());
+        check((!group.is_null()).into())?;
+        let group = OwnedHandle::from_raw_handle(group);
+        limit(&group, _gb, true)?;
+        // It may have ended already.
+        let _ = AssignProcessToJobObject(group.as_raw_handle(), child.as_raw_handle());
+        group
+    };
+    child.wait_with_output()
+}
+
 #[cfg(windows)]
 const GB: f64 = (1u64 << 30) as f64;
 
@@ -594,6 +638,9 @@ impl Left {
         let h = unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, 0, pid) };
         (!h.is_null()).then(|| Left(unsafe { OwnedHandle::from_raw_handle(h) }))
     }
+    pub fn lives(&self) -> bool {
+        unsafe { WaitForSingleObject(self.0.as_raw_handle(), 0) == WAIT_TIMEOUT }
+    }
     /// Ends it, and waits until it is gone.
     pub fn end(&self) {
         unsafe {
@@ -608,6 +655,9 @@ pub struct Left(u32);
 impl Left {
     pub fn hold(pid: u32) -> Option<Left> {
         Some(Left(pid))
+    }
+    pub fn lives(&self) -> bool {
+        true
     }
     pub fn end(&self) {
         let _ = std::process::Command::new("kill").arg(self.0.to_string()).status();
