@@ -4,10 +4,11 @@
 //! The one idea of the text: agents cut answers with `head` and `tail` (F195), so line 1 holds every verdict and the last
 //! line says it again. Long things are cut here, by us, with the name of the file that holds them whole.
 
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
 pub enum Verdict {
     /// Every part passed, and what was to be saved is saved.
     Ok,
@@ -22,7 +23,7 @@ pub enum Verdict {
     Broken,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Answer {
     pub verdict: Verdict,
     /// One sentence. Empty only for a plain OK.
@@ -37,7 +38,7 @@ pub struct Answer {
 }
 
 /// One part that came to its end.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Ended {
     /// `R[n]`, from 1.
     pub n: usize,
@@ -77,43 +78,6 @@ impl Answer {
             warnings: 0,
             noise: 0,
         }
-    }
-
-    pub fn to_json(&self) -> Value {
-        let part = |p: &Ended| json!({"n": p.n, "line": p.line, "what": p.what, "ms": p.ms, "value": p.value, "error": p.error, "files": p.files});
-        json!({"verdict": self.verdict.word(), "why": self.why, "ms": self.ms, "parts": self.parts.iter().map(part).collect::<Vec<_>>(),
-               "errors": self.errors, "warnings": self.warnings, "noise": self.noise})
-    }
-
-    /// `None` when a field is missing: then the file is not one of ours.
-    pub fn from_json(v: &Value) -> Option<Answer> {
-        let word = |v: &Value| v.as_str().map(String::from);
-        let number = |v: &Value| v.as_u64();
-        let mut parts = Vec::new();
-        for p in v["parts"].as_array()? {
-            parts.push(Ended {
-                n: number(&p["n"])? as usize,
-                line: number(&p["line"])? as usize,
-                what: word(&p["what"])?,
-                ms: number(&p["ms"])?,
-                value: word(&p["value"]),
-                error: word(&p["error"]),
-                files: p["files"]
-                    .as_array()?
-                    .iter()
-                    .filter_map(|f| f.as_str().map(PathBuf::from))
-                    .collect(),
-            });
-        }
-        Some(Answer {
-            verdict: Verdict::ALL.into_iter().find(|k| v["verdict"] == k.word())?,
-            why: word(&v["why"])?,
-            ms: number(&v["ms"])?,
-            parts,
-            errors: v["errors"].as_array()?.iter().filter_map(word).collect(),
-            warnings: number(&v["warnings"])? as u32,
-            noise: number(&v["noise"])? as u32,
-        })
     }
 }
 
@@ -245,13 +209,15 @@ mod tests {
         Shown { n, title: "does it open?".into(), answer, file: "C:/kit/jobs/7/answer.json".into() }
     }
 
+    /// The board and the kits of tomorrow read it.
     #[test]
-    fn json_there_and_back() {
-        for v in Verdict::ALL {
-            let a = answer(v, "because \"so\"\nand so");
-            assert_eq!(Answer::from_json(&a.to_json()), Some(a));
-        }
-        assert_eq!(Answer::from_json(&json!({"verdict": "OK"})), None);
+    fn an_answer_on_the_disk_keeps_its_words() {
+        let mut a = answer(Verdict::Broken, "why");
+        a.parts.truncate(1);
+        let text = serde_json::to_string(&a).unwrap();
+        let words = r#"{"verdict":"BROKEN","why":"why","ms":4210,"parts":[{"n":1,"line":2,"what":"server","ms":5,"value":"[1,2]","error":null,"files":["C:/a/door.jpg"]}],"errors":["Shop:4: nil"],"warnings":3,"noise":70}"#;
+        assert_eq!(text, words);
+        assert_eq!(serde_json::from_str::<Answer>(&text).unwrap(), a);
     }
 
     /// `head -1` and `tail -1` both show a FAIL, and what is too long names its file.

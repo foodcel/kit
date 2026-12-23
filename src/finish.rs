@@ -5,7 +5,7 @@
 //! later, after a kill or after the owner's yes, goes on behind it. What `cloud.rs` had begun and not ended, it says itself.
 
 use crate::answer::{Answer, Ended, Verdict};
-use crate::folder::{Call, Folder, Home, Write, at};
+use crate::folder::{Call, Folder, Home, Write, at, read_answer};
 use crate::job::{Kind, Part};
 use crate::{answer, cloud, place, pull, save};
 use std::fs;
@@ -22,9 +22,8 @@ pub fn takes_time(kind: &Kind) -> bool {
 /// The answer of what has been played, for whoever goes on.
 pub fn note(job: &Folder, so_far: &Answer) -> Result<(), String> {
     let (new, file) = (job.path("played.new"), job.path("played.json"));
-    fs::write(&new, so_far.to_json().to_string())
-        .and_then(|()| fs::rename(&new, &file))
-        .map_err(at(&file))
+    let all = serde_json::to_vec(so_far).map_err(at(&file))?;
+    fs::write(&new, all).and_then(|()| fs::rename(&new, &file)).map_err(at(&file))
 }
 
 /// Ends the job. `edits`: a part has changed the place. `false`: it waits for the owner's yes; ask again when his word lies there.
@@ -185,13 +184,11 @@ fn values(a: &Answer, n: usize) -> Vec<String> {
 /// Reads what `note` wrote. `None`: nothing was played yet.
 pub fn so_far(job: &Folder) -> Result<Option<Answer>, String> {
     let file = job.path("played.json");
-    let bytes = match fs::read(&file) {
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-        other => other.map_err(at(&file))?,
-    };
-    let answer = serde_json::from_slice(&bytes).ok().and_then(|v| Answer::from_json(&v));
-    let why = "can not be read, so nobody knows what this job has done";
-    answer.map(Some).ok_or(format!("{} {why}", file.display()))
+    let why = "so nobody knows what this job has done";
+    match read_answer(&file) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        other => other.map(Some).map_err(|e| format!("{}: {e}, {why}", file.display())),
+    }
 }
 
 /// Is somebody asked, and has not said yes or no?
