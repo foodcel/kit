@@ -22,6 +22,8 @@ pub enum Line {
         id: String,
     },
     Closed(String),
+    /// The game has ended: said a second before the link answers.
+    Stopped,
     /// Studio could not open a file; the text ends with its name.
     Refused(String),
     Print(String),
@@ -55,6 +57,12 @@ impl Log {
         text.lines().filter_map(|l| self.read(l)).collect()
     }
 
+    /// Also the line that is only half written yet belongs to what was before.
+    pub fn cut(&mut self) {
+        self.rest.clear();
+        self.said = false;
+    }
+
     fn read(&mut self, l: &str) -> Option<Line> {
         if !is_head(l) {
             return self.said.then(|| Line::More(l.into()));
@@ -84,6 +92,12 @@ fn line(l: &str) -> Option<Line> {
         "FLog::HeadlessMcp" => {
             if let Some(id) = text.strip_prefix("Closed headless session ") {
                 return Some(Line::Closed(id.trim().into()));
+            }
+            if text.starts_with("Stopped the playtest of") {
+                return Some(Line::Stopped);
+            }
+            if text.starts_with("Couldn't open the file") {
+                return Some(Line::Refused(text.into()));
             }
             let (file, id) = text.strip_prefix("Opened ")?.split_once(" in headless session ")?;
             Some(Line::Opened { file: file.into(), id: id.trim().into() })
@@ -148,6 +162,11 @@ mod tests {
         );
         let opened = Line::Opened { file: "C:\\a b\\1.rbxl".into(), id: "1D-2".into() };
         assert_eq!(say(open), vec![opened]);
+        let no = "Couldn't open the file: there is no file there (C:\\no\\7-0.rbxl)";
+        assert_eq!(
+            say(format!("{head},Info [FLog::HeadlessMcp] {no}\n")),
+            vec![Line::Refused(no.into())]
+        );
         let pack = format!(
             "{head},Warning [FLog::CreatorWarning] Warning: Failed to upload TexturePack\r\n"
         );

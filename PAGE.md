@@ -29,10 +29,10 @@ The text comes from standard input, from a file, or stands in the call: kit do T
 --@ key W 2s                  holds a key         --@ type hello world      text into the focused box
 --@ click "Buy"               scrolls to the button with these words, clicks it, waits until the game has answered. Or by path: --@ click PlayerGui.Shop.Buy     --@ hover works the same
 --@ wait 3s
---@ shot [name] [of=Workspace.A,Workspace.B] [to=file.png] [light]     a picture. of= turns the camera to these things (the rest stays visible: destroy it in an edit part to see one thing alone), or cuts out a piece of the screen (of=PlayerGui.Shop); without it: what the player sees, or the place if no game runs. light: true light and shadow, 10 s longer
+--@ shot [name] [of=Workspace.A,Workspace.B] [to=file.png] [light]     a picture. of= turns the camera to these things, without menus (the rest stays visible: destroy it in an edit part to see one thing alone), or cuts out a piece of the screen (of=PlayerGui.Shop); without it: what the player sees, or the place if no game runs. light: true light and shadow, 10 s longer
 --@ noerrors                  the job fails if the game logs an error at any time (the answer lists errors anyway)
 --@ save [out.rbxl]           keeps what the edit parts changed, in the place file or in another one
---@ keep                      the game stays for 2 minutes after the answer, for a next call that must look first: kit do j812 '--@ click "Next"'. Later than that, kit plays j812 once more and then your new parts. After you changed the file or project yourself, send a new job instead
+--@ keep                      the game stays for 2 minutes after the answer (30 s when others wait), for a next call that must look first: kit do j812 '--@ click "Next"'. Later than that, kit plays j812 once more and then your new parts. After you changed the file or project yourself, send a new job instead
 --@ diff other.rbxl           what differs between the two
 --@ pull edited.rbxl [dry]    takes Studio edits back into the project's files; dry only names them
 --@ publish 123456 [draft]    sends the place live to that place id (draft: saved there, not live), after the owner's yes on his board
@@ -40,8 +40,8 @@ The text comes from standard input, from a file, or stands in the call: kit do T
 --@ studio <tool> {json}      any other tool of Studio's own agent link, by its name
 
 save and publish happen at the end, only if every part passed.
-The first server, client, key, type, click, hover or game line starts the real game and waits until its players are in.
---@ game [players=2] [size=844x390] [web]     for more players, a phone's screen, or a game that needs the web (a copy reaches neither web nor saved data). player=2 on any line, shot too, means the second player
+The first server, client, key, type, click, hover, wait or game line starts the real game (else noerrors does) and waits until its players are in; edit stands above it.
+--@ game [players=2] [size=844x390] [web]     for more players, a phone's screen, or a game that needs the web (a copy reaches neither web nor saved data). player=2 on any line, shot too, means the second player. players=0 is the server alone, nobody joins: 4 times lighter, right for tests of server code
 Any part takes max=60s (default 30s, up to 30m), try (its error does not end the job) and measure (frame times meanwhile).
 
 kit wait j812 | kit stop j812 | kit list

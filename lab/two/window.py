@@ -1,7 +1,7 @@
 # The try of src/window.rs with real Studios, for the night: a phone with true light (4 GB), then two players (10.5 GB). It waits at the desk until so much is free above the floor of 6.
 # It says what the tests can not see: was the owner's mouse held or moved, was a Studio of ours ever heard, how much memory it took, is his scaling mode what it was.
 # usage: python -I -X utf8 lab/two/window.py [a_phone_with_true_light|two_players]      about 3 minutes; pictures in C:/tmp/kit-new/fit/window/home/jobs
-import base64, ctypes, glob, json, os, shutil, subprocess, sys, threading, time, winreg; from ctypes import wintypes as w
+import ctypes, json, os, shutil, subprocess, sys, threading, time, winreg; from ctypes import wintypes as w
 LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); sys.path.insert(0, LAB)
 import turn; from link import sound
 HOME = 'C:\\tmp\\kit-new\\fit\\window\\home'; U = ctypes.WinDLL('user32'); on = True; clips = {}; places = set(); heard = {}; top = 0
@@ -36,5 +36,4 @@ try:
         print(f'{name}: {"passed" if code == 0 else "FAILED"} | at most {top:.1f} GB | the pointer was in {len(places)} places (1 when nobody moves it), its cage: {clips} (one = never held)')
         print(f'   sound off, looked at once a second, for each Studio: {heard} (only the first may begin with False) | his scaling mode before {before}, after {scaling()}')
 finally: os.remove(mine)
-for f in glob.glob(HOME + '/jobs/*/light.b64'): b = base64.b64decode(open(f).read()); open(f[:-4] + ('.jpg' if b[:2] == b'\xff\xd8' else '.png'), 'wb').write(b)
 sys.exit(bad)

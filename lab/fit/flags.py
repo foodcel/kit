@@ -12,16 +12,12 @@ SETS={
  'noup':{'FFlagTexturePackUploadUnpublished':'False'},
  # never tried, and not to be tried on a map with surfaces: if it fails, assets are made on the owner's account. Use nopbr.py
  'quiet':{'FFlagEnableTexturePackGeneratorOnClient2':'False','FFlagTexturePackUploadUnpublished':'False','FFlagTexturePackShadowUploadPropertySets':'False','FIntTexturePackShadowUploadPropertySetsHundredthPercent':'0','DFIntPropsetCreationAttempts':'0'},
- 'noskills':{'FFlagAssistantSkillsCloudSync':'False','FFlagAssistantUserSkills2':'False'},      # at every open the Assistant asks Roblox for the account's skills; refused (429) it retries 5 s before the place joins the link (late.py)
+ 'noskills':{'FFlagAssistantSkillsCloudSync':'False','FFlagAssistantUserSkills2':'False'},      # at every open the Assistant asks Roblox for the account's skills; refused (429) it retries 5 s before the place joins the link (late.py) ; no gain on top of norest
  'packlog':{'FLogTexturePackGenerator':'7','FLogTexturePackPropsetUploader':'7'},
  'tear':{'DFIntMiddleTeardownTimeoutSeconds':'1'},
  'throttle':{'FFlagStudioNoRenderThrottleWhileMcpActive':'False','FFlagStudioKeepDisplayAwakeWhileMcpActive':'False','DFIntStudioMcpRenderThrottleExemptionSeconds':'0','DFIntStudioMcpPlaytestRenderThrottleExemptionSeconds':'0','DFIntStudioMcpToolCallRenderThrottleExemptionSeconds':'0'},
- # Roblox refuses a web call of Studio's assistant (429) in nearly every new place since 23 Dec, and the place answers only when Studio's web client has rested 5 s and asked again:
- # opens 6.46 s without, 1.14 to 1.19 with this rule (lab/short/sync.py). Roblox's own list (clientsettingscdn.roblox.com/v2/settings/application/PCStudioApp, read 23 Dec) holds two rules here,
- # both for joining a live game, which a copy never does: so they need not be kept, and nothing is frozen
- 'norest':{'DFStringHttpRetryOverridesDsv2':'429:GET:apis.roblox.com:/studio-assistant/v1/skills/assets:none::'},
- 'sleep0':{'FIntStudioStartPlayerSleepTimeMs':'0'},
- 'nosrv':{'FFlagDebugDontLoadServerCoreScriptsNoMatterWhat':'True'},
+ 'sleep0':{'FIntStudioStartPlayerSleepTimeMs':'0'},          # no gain
+ 'nosrv':{'FFlagDebugDontLoadServerCoreScriptsNoMatterWhat':'True'},          # no gain
  'notel':{'FFlagStudioMCPTelemetryEnabled':'False','DFIntHttpPointsReporterTimerInterval':'3600','DFIntAnalyticsDeferredEventIngestReportingIntervalSeconds':'3600'},
  'thr2':{'FIntTaskSchedulerAutoThreadLimit':'2','FIntTaskSchedulerThreadMin':'2'},
  'thr4':{'FIntTaskSchedulerAutoThreadLimit':'4'},

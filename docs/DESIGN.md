@@ -107,7 +107,7 @@ kit do Town.rbxl job.luau
 | Somebody's save is overwritten, or a save is half done | `save.rs`: one Windows transaction holds the target, compares it with the job's own copy, writes the new bytes over it and makes `answer.json`: all or nothing. 480 kills beside a second program that saved all the time: nothing gone. Look, then rename lost 11 of his 563 saves; no lock helps, Studio and Rojo do not take ours |
 | kit's own parts end up in a saved file | the file is saved before the parts are planted |
 | An edit is lost behind a polite "saved" (F114, F115) | a folder is made and destroyed before each save, and the file must have changed when the edits changed something |
-| Studio uploads assets to the owner's account by itself (at least 252 in one night, F271, F283) | the copy that Studio opens holds no surface without a known texture pack: a known pack is written in, any other surface becomes a placeholder and is put back before a save (`place.rs`). Studio's log shows only the refused tries, never the ones that succeed, so a line there is an alarm, not the guard |
+| Studio uploads assets to the owner's account by itself (at least 252 in one night, F271, F283) | Studio gets a quiet copy: the maps of every surface are emptied and travel with it as an attribute, and come back into the file before a save (`quiet`, `put_back` in `place.rs`, on raw chunks, so all else stays byte for byte). Once the owner's test has shown that a known pack keeps Studio quiet, such surfaces stay as they are. Studio's log shows only the refused tries, never the ones that succeed, so a line there is an alarm, not the guard |
 | A copy reaches the web or live data | the web switch is off in the copy (F240), saved data is out of reach (F241) |
 | An answer about the wrong place or an old try | every line of ours in the log carries the job's number and try; the place holds as many things as the file says (F2, F128) |
 | The account's name gets into a job's folder | only what games print is copied from Studio's log, never the log itself (F27) |
@@ -119,9 +119,23 @@ The board is a Cloudroom plugin (`board/`). It never talks to the hub: it reads 
 - `now.json`, once a second while the hub works, older than 10 s = nobody works:
   `{"at":ms, "pid":1, "exe":"...", "studios":[{"pid":2, "state":"starts|empty|ready|plays|held|closes", "job":812, "part":"3 of 5: click Buy", "since":ms, "gb":1.2, "cpu":0.4, "window":false}], "waiting":[{"job":813, "why":"needs 1.3 GB, 0.4 to give"}], "trouble":[{"what":"login|link|studio|uploads|disk", "say":"one sentence", "since":ms}]}`
 - `days/2026-12-23.jsonl`, one line for each finished job:
-  `{"job":812, "chat":"thr_...", "cwd":"C:/Repos/X", "title":"...", "place":"Town.rbxl", "verdict":"OK|FAIL|BROKEN|STOPPED", "why":"...", "sent":ms, "began":ms, "ended":ms, "tries":1, "gb":1.3, "cpu_s":4.1, "world":"file|edit|game|window", "saved":"path", "published":123456, "picture":"door.jpg"}`
+  `{"job":812, "chat":"thr_...", "cwd":"C:/Repos/X", "title":"...", "place":"Town.rbxl", "verdict":"OK|FAIL|BROKEN|STOPPED", "why":"...", "sent":ms, "began":ms, "ended":ms, "tries":1, "gb":1.3, "cpu_s":4.1, "world":"file|edit|game|window", "players":1, "saved":"path", "published":123456, "picture":"door.jpg"}`
 - `jobs/812/call.json` for the title and chat of a job that runs or waits; `jobs/812/asks`: `{"what":"publish|draft|cloud", "place":123456, "say":"...", "file":"fingerprint"}`.
 - It writes `jobs/812/yes` or `jobs/812/no` (the owner's answer, counts once, for exactly that file) and `pause` (no new job starts, running ones end, empty Studios go).
+
+## Known and left
+
+Found by the reviews, judged, and left on purpose: rare, harmless or not worth their lines. Each may come back when it hurts.
+
+- A picture: a camera that a game has set to `Scriptable` may come back as `Custom`. The repair is in, not yet tried in a real Studio.
+- Something the game prints can look like a line of Studio's log, and a job's code can destroy or imitate our scripts. The job harms only its own answer.
+- `RenderSettings.QualityLevel` belongs to the whole Studio: a job that sets it changes the pictures of the next one there.
+- Every start of a Studio with a window leaves one handle open; while a Studio starts, the folder of logs is read ten times a second.
+- The same call sent again while its answer is unread copies the place (or builds the project) before it finds its old job.
+- Half a line in `days/` after a power cut takes the next line with it. Job folders are not flushed to the disk: a power cut can take the last seconds.
+- When Roblox's own limit is reached (429), each job waits for itself.
+
+Ideas for later, each measured once: a job that only reads the file answered without Studio (66 ms small, 242 ms at 19 MB); a game that already runs when the next call comes; two starts at once while the login is young.
 
 ## Open, being measured now
 

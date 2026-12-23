@@ -3,12 +3,13 @@
 //!
 //! Such a Studio takes one place in its life (F265), so it starts with the place and goes with the job. A test with more players runs in
 //! copies of Studio that the link does not reach (F98): the job travels in the place, and its words come out of the logs of the copies.
-//! For a click, a key, a picture our script in the player's copy says where, `Players` does it from outside, the script sees it arrive.
+//! Only a player's picture needs us: his copy lays it into a folder of Roblox.
 
 use crate::folder::Home;
-use crate::job::{Kind, Part, Target};
+use crate::input;
+use crate::job::{Kind, Part, starts};
 use crate::log::{Line, Log};
-use crate::play::{quoted, starts};
+use crate::play::quoted;
 use crate::studio::{self, Heard, MOST_GB, Studio};
 use crate::win;
 use std::collections::HashMap;
@@ -38,13 +39,8 @@ pub fn misfit(parts: &[Part]) -> Option<(usize, &'static str)> {
     let why = |p: &Part| match &p.kind {
         Kind::Game { .. } if size.is_some() => "`players=` with `size=`. Right: a job for each",
         Kind::Keep => "`keep` with more players. Right: all parts in this job",
-        Kind::Type { .. } => "`type` with more players. Right: set the text in a client part",
         Kind::Studio { .. } => "Studio's tools do not reach a game with more players",
         Kind::Shot { of, .. } if !of.is_empty() => "`of=` with more players: aim in a client part",
-        Kind::Click { target: Target::Path(p), .. } if !p.starts_with("PlayerGui.") => {
-            "with more players a click takes only what stands in PlayerGui"
-        }
-        Kind::Key { key, .. } if win::key(key).is_none() => win::KEYS,
         _ => "",
     };
     let mut game = parts.iter().skip_while(|p| players < 2 || !starts(&p.kind));
@@ -123,7 +119,7 @@ return if v == Vector2.new(W, H) then 42 else `the screen is {v}`"#;
 pub fn end(home: &Home, studio: &mut Studio) {
     let file = home.dir.join("scaling");
     if let Ok(his) = fs::read_to_string(&file) {
-        let _ = studio.tidy(); // no game runs any more
+        let _ = studio.stop();
         let back = format!(
             r#"local s = game:GetService("StudioDeviceSimulatorService")
 s:SetScalingModeAsync(Enum.DeviceSimulatorScalingMode[{}]) s:StopSimulationAsync() return 42"#,
@@ -138,98 +134,30 @@ s:SetScalingModeAsync(Enum.DeviceSimulatorScalingMode[{}]) s:StopSimulationAsync
 
 // ------------------------------------------------------------------------------------------------ more players
 
-/// play.luau plays for the first player. Here `player()` is the one of the part that runs, and before the first part the last one to come.
-/// shortcut: changes two words of play.luau on their way, until its writer takes them into the file.
+/// play.luau plays for the first player. Here `player()` is the one of the part that runs, and before the first part the last one to come,
+/// up to 15 s behind the server.
+/// shortcut: changes four words of play.luau on their way, until its writer takes them into the file.
 pub fn for_more(inside: &str, count: u8) -> String {
     let of_the_part =
         format!("Players:FindFirstChild(\"Player\" .. (if p then p.player else {count}))");
+    let inside = inside.replace("wait(START, player)", "wait(START + 60, player)");
     inside.replace("player()", "player(p)").replace("Players:GetPlayers()[1]", &of_the_part)
 }
 
-/// A click, a key or a picture as a part that the server runs itself.
-pub fn hand(n: usize, part: &Part) -> String {
-    let (kind, by, what, hold) = match &part.kind {
-        Kind::Key { key, hold } => ("key", "key", key.as_str(), hold.as_secs_f64()),
-        Kind::Click { target, hover } => {
-            let (Target::Words(what) | Target::Path(what)) = target;
-            let by = if matches!(target, Target::Path(_)) { "path" } else { "words" };
-            (if *hover { "hover" } else { "click" }, by, what.as_str(), 0.0)
-        }
-        _ => ("picture", "words", "", 0.0),
-    };
-    let (player, what) = (part.player, quoted(what));
-    format!("return KIT.hand({n}, {{player={player}, kind=\"{kind}\", {by}={what}, hold={hold}}})")
+/// What the player's own script does for a part. With more players he takes the picture, too.
+pub fn code(part: &Part, players: u8) -> Option<String> {
+    const SHOT: &str = r#"local done = false game:GetService("CaptureService"):TakeScreenshotCaptureAsync(function() done = true end, { UICaptureMode = Enum.UICaptureMode.All }) while not done do task.wait() end return """#;
+    let shot = players > 1 && matches!(part.kind, Kind::Shot { .. });
+    input::code(part).or(shot.then(|| SHOT.into()))
 }
 
-/// Our own end of the script on each side. NAME is the word of this try: a server that says another one has loaded somebody else's place.
-pub fn tail(side: &str, name: &str) -> String {
-    (if side == "Server" { SERVER } else { CLIENT }).replace("NAME", name)
+/// The first words of our script on each side, in one line. `name` is the word of this try: a server that says another one has loaded
+/// somebody else's place. A player says his name once he has a picture: it is 1 x 1 for 2 to 7 s (F257). All desktops share one mouse
+/// pointer, and Studio may start his copy without our guard (win.rs, F169), so his game never holds it.
+pub fn hello(side: &str, name: &str) -> String {
+    const PLAYER: &str = r#"repeat task.wait() until workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize.X > 100 game:GetService("RunService"):BindToRenderStep("NAME", 9999, function() game:GetService("UserInputService").MouseBehavior = Enum.MouseBehavior.Default end) print("NAME|hello|" .. game:GetService("Players").LocalPlayer.Name) "#;
+    (if side == "Server" { "print(\"NAME|hello|\") " } else { PLAYER }).replace("NAME", name)
 }
-
-const SERVER: &str = r#"
-local Players, hand = game:GetService("Players"), Instance.new("RemoteFunction")
-hand.Name, hand.Parent = "NAMEhand", script.Parent
-KIT.log("NAME|hello|")
-function KIT.hand(n, what)
-	for try = 1, 3 do -- one that got lost has done nothing
-		local who = Players:FindFirstChild("Player" .. what.player)
-		local at = if who then hand:InvokeClient(who, "where", what) else `player {what.player} is not in the game`
-		if type(at) == "string" then error(at, 0) end
-		KIT.log(`NAME|{n}|there|1|1|{try} {table.concat(at, " ")}`)
-		if hand:InvokeClient(who, "came") then return end
-	end
-	error(`the {what.kind} did not reach player {what.player}, three times`, 0)
-end"#;
-
-const CLIENT: &str = r#"
-local Input, me = game:GetService("UserInputService"), game:GetService("Players").LocalPlayer
-KIT.log("NAME|hello|" .. me.Name)
--- All desktops share one mouse pointer, and Studio may start this copy without our guard (win.rs, F169): never hold it
-game:GetService("RunService"):BindToRenderStep("NAME", 9999, function() Input.MouseBehavior = Enum.MouseBehavior.Default end)
-local now, came = nil, false -- what this player waits for, and is it over?
-local function over(i)
-	local mouse = Enum.UserInputType[if now and now.kind == "hover" then "MouseMovement" else "MouseButton1"]
-	if now and (if now.kind == "key" then i.KeyCode.Name == now.key else i.UserInputType == mouse) then came = true end
-end
-Input.InputEnded:Connect(over) Input.InputChanged:Connect(over)
-local function shown(b)
-	return b == me or not (b:IsA("GuiObject") and not b.Visible or b:IsA("LayerCollector") and not b.Enabled) and shown(b.Parent)
-end
-local function button(what) -- by its path, or by its words: those alone, else among others
-	local at, like, words = me, nil, string.lower(what.words or "")
-	for name in string.gmatch(what.path or "", "[^.]+") do at = at and at:FindFirstChild(name) end
-	if what.path then return at and at:IsA("GuiObject") and shown(at) and at end
-	for _, t in me.PlayerGui:GetDescendants() do
-		local text = (t:IsA("TextButton") or t:IsA("TextLabel")) and string.lower(t.Text) or ""
-		local b = if t:IsA("GuiButton") then t else t:FindFirstAncestorWhichIsA("GuiButton")
-		if b and text == words and shown(b) then return b end
-		like = like or b and string.find(text, words, 1, true) and shown(b) and b
-	end
-	return like
-end
-local function wait(seconds, f)
-	local began = os.clock()
-	while not f() and os.clock() - began < seconds do task.wait() end
-	return f()
-end
-script.Parent:WaitForChild("NAMEhand").OnClientInvoke = function(step, what)
-	if step == "came" then return wait(now.hold + 5, function() return came end) end
-	local x, y, view = 0, 0, nil
-	wait(20, function() view = workspace.CurrentCamera.ViewportSize return view.X > 100 and view.Y > 100 end) -- 1 x 1 for 2 to 7 s (F257)
-	now, came = what, false
-	if what.kind == "picture" then
-		game:GetService("CaptureService"):TakeScreenshotCaptureAsync(function() came = true end, { UICaptureMode = Enum.UICaptureMode.All })
-		if not wait(10, function() return came end) then return `player {what.player}'s picture did not come` end
-	elseif what.kind ~= "key" then
-		local b = button(what)
-		if not b then return `player {what.player} sees no button {what.path or what.words}` end
-		-- AbsolutePosition counts from below the top bar, a click from the top of the window
-		local at = b.AbsolutePosition + b.AbsoluteSize / 2 + game:GetService("GuiService"):GetGuiInset()
-		x, y = math.floor(at.X), math.floor(at.Y)
-		if x < 0 or y < 0 or x >= view.X or y >= view.Y then return `{b:GetFullName()} lies outside of player {what.player}'s screen` end
-	end
-	return { x, y, view.X, view.Y }
-end"#;
 
 /// The programs of one test by the player's name; the server's has none.
 type Pids = HashMap<String, u32>;
@@ -243,7 +171,8 @@ impl Players {
     /// `studio` hears all of their logs. All tests of a PC go through one file, `server.rbxl` (F99), and two that start within seconds load
     /// each other's place (F260): so until then we hold the lock that all starts of kit share.
     pub fn start(studio: &mut Studio, name: &str, count: u8) -> Result<Players, String> {
-        let _one = studio::turn()?;
+        let _one = studio::lock()?;
+        studio::all_signed_in(Duration::from_secs(90))?;
         while login_gets_old() {
             std::thread::sleep(Duration::from_secs(1));
         }
@@ -265,22 +194,20 @@ impl Players {
         Ok(Players { pids: pids?, since })
     }
 
-    /// Does what the script in the player's copy asks for: `at` is try, x, y, width and height of the view. A picture lands in `to`.
-    pub fn act(&self, part: &Part, at: &str, to: &Path) -> Result<Option<PathBuf>, String> {
-        let at: Vec<i32> = at.split(' ').filter_map(|n| n.parse().ok()).collect();
-        let pid = self.pids.get(&format!("Player{}", part.player));
-        let (&[nth @ 1..=3, x, y, w, h], Some(pid)) = (&at[..], pid) else {
-            return Err(format!("player {} says a strange place: {at:?}", part.player));
-        };
-        let messages = match &part.kind {
-            Kind::Shot { .. } => return picture(*pid, self.since, to).map(Some),
-            Kind::Key { key, hold } => win::press(win::key(key).unwrap_or(0), *hold),
-            Kind::Click { hover, .. } => win::mouse(x, y, !hover),
-            _ => vec![],
-        };
-        win::post(*pid, (w, h), nth as usize - 1, &messages)
-            .map_err(|e| format!("the window of player {} takes nothing: {e}", part.player))?;
-        Ok(None)
+    /// The picture that a player has just taken, as a file of ours; gives the line for the answer.
+    pub fn picture(&self, player: u8, to: &Path) -> Result<String, String> {
+        let pid = self.pids.get(&format!("Player{player}")).ok_or("nobody has this name")?;
+        let whole =
+            |f: &PathBuf| fs::read(f).is_ok_and(|png| png.ends_with(b"IEND\xAE\x42\x60\x82"));
+        for _ in 0..200 {
+            if let Some(file) = pictures(*pid, self.since).into_iter().find(whole) {
+                let made = win::picture(&file, None, 1280.0, to); // as wide as those of shot.rs (F108)
+                let _ = fs::remove_file(file);
+                return made.map(|(wide, high, _)| format!("{wide} x {high}"));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Err(format!("the picture of player {player} did not come onto the disk within 10 s"))
     }
 }
 
@@ -307,16 +234,19 @@ end) return 42"#
     let (mut seen, mut logs, mut lines, mut here) = (vec![], vec![], vec![], HashMap::new());
     while here.len() <= count.into() {
         for path in studio::logs_since(since).filter(|p| !seen.contains(p)).collect::<Vec<_>>() {
-            let thread = first_thread(&studio::head(&path)); // none yet: its first line is still to come
-            let Some(pid) = thread.and_then(win::program_of) else { continue };
-            if studio.pids().contains(&pid) {
-                logs.push((pid, Log::follow(&path, true)?));
+            let head = studio::head(&path);
+            if let Some(pid) = studio.program.pids().iter().find(|pid| studio::is_of(&head, **pid))
+            {
+                logs.push((*pid, Log::follow(&path, true)?));
             }
-            seen.push(path);
+            // It names its program a second after it was born
+            if head.contains("for process '") {
+                seen.push(path);
+            }
         }
         for (pid, log) in &mut logs {
             for line in log.more() {
-                match hello(&line) {
+                match greets(&line) {
                     Some((whose, who)) if whose == name => drop(here.insert(who.into(), *pid)),
                     Some(_) => return Err("the test has loaded the place of another one".into()),
                     None => lines.push(line),
@@ -340,16 +270,9 @@ end) return 42"#
 }
 
 /// What our scripts say first: whose try it is, and which player, nobody on the server.
-fn hello(line: &Line) -> Option<(&str, &str)> {
+fn greets(line: &Line) -> Option<(&str, &str)> {
     let Line::Print(t) = line else { return None };
     t.split_once("|hello|").filter(|(name, _)| name.starts_with("KIT"))
-}
-
-/// The thread that wrote a log's first stamped line; it lives as long as its Studio (F16).
-fn first_thread(log: &str) -> Option<u32> {
-    let mut lines = log.lines().map(|l| l.split(',').collect::<Vec<_>>());
-    let first = lines.find(|l| l[0].len() == 24 && l[0].ends_with('Z'))?;
-    u32::from_str_radix(first.get(2)?, 16).ok()
 }
 
 /// The players' copies start in the same second (158 of 203 tests), up to 15 s behind us. Is the login 14 minutes old by then, both renew
@@ -361,20 +284,6 @@ fn login_gets_old() -> bool {
         logs.any(|l| studio::head(&l).contains("Retrieved new access token"))
     };
     renewed(850) && !renewed(780)
-}
-
-/// Takes the player's new picture out of Roblox's folder as soon as it is whole.
-fn picture(pid: u32, since: SystemTime, to: &Path) -> Result<PathBuf, String> {
-    let whole = |f: &PathBuf| fs::read(f).is_ok_and(|png| png.ends_with(b"IEND\xAE\x42\x60\x82"));
-    for _ in 0..200 {
-        if let Some(file) = pictures(pid, since).into_iter().find(whole) {
-            fs::copy(&file, to).map_err(|e| format!("{}: {e}", to.display()))?;
-            let _ = fs::remove_file(file);
-            return Ok(to.into());
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    Err("the player's picture did not come onto the disk within 10 s".into())
 }
 
 /// The pictures of one of our copies. An older one is of a program that had the number before: not ours to touch.
@@ -410,13 +319,13 @@ mod tests {
     #[test]
     fn which_jobs_need_a_window_and_which_can_not_work() {
         let need = |text: &str| needed(&parts(text));
-        assert!(!need("--@ shot") && !need("--@ game web"));
+        assert!(!need("--@ shot") && !need("--@ game web") && !need("--@ game players=0"));
         assert!(need("--@ shot light") && need("--@ game size=9x9") && need("--@ game players=2"));
         let two = |more: &str| misfit(&parts(&format!("--@ game players=2\n--@ {more}")));
-        for fine in ["key W 1s player=2", "click Buy", "shot player=2", "wait 1s"] {
+        for fine in ["key W 1s player=2", "click Buy", "shot player=2", "wait 1s", "type a"] {
             assert_eq!(two(fine), None, "{fine}");
         }
-        for bad in "key F5,click Workspace.A,shot of=Workspace.A,type a,keep,studio a".split(',') {
+        for bad in ["shot of=Workspace.A", "keep", "studio a"] {
             assert_eq!(two(bad).map(|(line, _)| line), Some(2), "{bad}");
             assert_eq!(misfit(&parts(&format!("--@ server\n--@ {bad}"))), None, "{bad}");
         }
@@ -424,15 +333,12 @@ mod tests {
         assert_eq!(misfit(&parts("--@ shot of=Workspace.A\n--@ game players=2")), None);
     }
 
-    /// Red when another test's server could pass for ours (F260), a stranger's log for one of our copies, or his picture for our player's.
+    /// Red when another test's server could pass for ours (F260), or a stranger's picture for our player's.
     #[test]
     fn whose_is_it() {
-        assert_eq!(hello(&Line::Print("KITab|hello|".into())), Some(("KITab", "")));
-        assert_eq!(hello(&Line::Print("KITcd|hello|Player2".into())), Some(("KITcd", "Player2")));
-        assert_eq!(hello(&Line::Print("a game says |hello|".into())), None);
-        let log = "[FLog::Output] a law, and, more\n2026-12-23T05:44:12.317Z,0.317038,01e8,6 a";
-        assert_eq!(first_thread(log), Some(0x1e8));
-        assert_eq!(first_thread("a law, and, more"), None, "its first line is still to come");
+        assert_eq!(greets(&Line::Print("KITab|hello|".into())), Some(("KITab", "")));
+        assert_eq!(greets(&Line::Print("KITcd|hello|Player2".into())), Some(("KITcd", "Player2")));
+        assert_eq!(greets(&Line::Print("a game says |hello|".into())), None);
         assert!(is_of("wob-1234567890", 1234));
         assert!(!is_of("wob-12345678901", 1234) && !is_of("wob-1234567890", 123));
     }
@@ -443,7 +349,8 @@ mod tests {
         let text = for_more(include_str!("play.luau"), 3);
         let whom =
             "(p) return Players:FindFirstChild(\"Player\" .. (if p then p.player else 3)) end";
-        for line in [whom, "ask, player(p), p.n", "me = player(p) return", "wait(30, player)"] {
+        let me = "local me = player(p) return";
+        for line in [whom, "ask, player(p), p.n", me, "wait(START + 60, player)"] {
             assert_eq!(text.matches(line).count(), 1, "{line}");
         }
     }

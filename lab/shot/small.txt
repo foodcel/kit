@@ -1,0 +1,48 @@
+# Every kind of wish on the small place, and whether camera and menu are back afterwards.
+lua Edit workspace.StreamingEnabled=true local c=workspace.CurrentCamera c.CFrame=CFrame.lookAt(Vector3.new(0,50,300),Vector3.new(0,90,600)) c.Focus=CFrame.new(0,90,600) return tostring(workspace.StreamingEnabled)
+lua Edit local c=workspace.CurrentCamera local a,b,d=c.CFrame:ToOrientation() return string.format("%s %s | %.3f %.3f %.3f | fov %.0f | %s | menu %s",c.CameraType.Name,tostring(c.CFrame.Position),a,b,d,c.FieldOfView,tostring(c.CameraSubject),tostring((game.Players.LocalPlayer and game.Players.LocalPlayer.PlayerGui or game.StarterGui).Shop.Enabled))
+whole =
+house = Workspace.House
+door = Workspace.House["Front Door"]
+sign = Workspace.Sign.SurfaceGui
+posts = Workspace.Post[1], Workspace.Post[2]
+tower = Workspace.Tower, Workspace.House
+car = workspace.Car v2.5
+wheel = Workspace.Car v2.5.Wheel[3]
+typo = Workspace.Hause.Chest
+nosize = Workspace.Empty
+outside = ServerStorage
+lua Edit local c=workspace.CurrentCamera local a,b,d=c.CFrame:ToOrientation() return string.format("%s %s | %.3f %.3f %.3f | fov %.0f | %s | menu %s",c.CameraType.Name,tostring(c.CFrame.Position),a,b,d,c.FieldOfView,tostring(c.CameraSubject),tostring((game.Players.LocalPlayer and game.Players.LocalPlayer.PlayerGui or game.StarterGui).Shop.Enabled))
+game gfirst =
+lua Client local c=workspace.CurrentCamera local a,b,d=c.CFrame:ToOrientation() return string.format("%s %s | %.3f %.3f %.3f | fov %.0f | %s | menu %s",c.CameraType.Name,tostring(c.CFrame.Position),a,b,d,c.FieldOfView,tostring(c.CameraSubject),tostring((game.Players.LocalPlayer and game.Players.LocalPlayer.PlayerGui or game.StarterGui).Shop.Enabled))
+# Who changes the camera's type around a picture, and in which frame, with and without an aim.
+lua Client local c=workspace.CurrentCamera _G.n,_G.log=0,{} game:GetService("RunService").Heartbeat:Connect(function() _G.n+=1 end) c:GetPropertyChangedSignal("CameraType"):Connect(function() table.insert(_G.log,_G.n.." "..c.CameraType.Name.." "..string.sub(string.gsub(debug.traceback(),"%s+"," "),1,120)) end) return c.CameraType.Name
+game plain1 =
+lua Client task.wait(.5) local r=table.concat(_G.log," | ") _G.log={} return workspace.CurrentCamera.CameraType.Name.." at frame ".._G.n..": "..r
+game aimed1 = Workspace.House
+lua Client task.wait(.5) local r=table.concat(_G.log," | ") _G.log={} return workspace.CurrentCamera.CameraType.Name.." at frame ".._G.n..": "..r
+lua Client local c=workspace.CurrentCamera c.CameraType="Scriptable" c.CFrame=CFrame.new(1,30,60)*CFrame.Angles(-.3,.2,.1) c.FieldOfView=50 task.wait(.3) _G.log={} return tostring(c.CFrame)
+game plain2 =
+lua Client task.wait(.5) local r=table.concat(_G.log," | ") _G.log={} return workspace.CurrentCamera.CameraType.Name.." at frame ".._G.n..": "..r.." | "..tostring(workspace.CurrentCamera.CFrame)
+game aimed2 = Workspace.House
+lua Client task.wait(.5) local r=table.concat(_G.log," | ") _G.log={} return workspace.CurrentCamera.CameraType.Name.." at frame ".._G.n..": "..r.." | "..tostring(workspace.CurrentCamera.CFrame)
+lua Client local c=workspace.CurrentCamera c.CameraType="Custom" c.FieldOfView=70 task.wait(.5) return c.CameraType.Name
+game gchest = Workspace.House.Chest
+game gme = Character
+lua Client local c=workspace.CurrentCamera local a,b,d=c.CFrame:ToOrientation() return string.format("%s %s | %.3f %.3f %.3f | fov %.0f | %s | menu %s",c.CameraType.Name,tostring(c.CFrame.Position),a,b,d,c.FieldOfView,tostring(c.CameraSubject),tostring((game.Players.LocalPlayer and game.Players.LocalPlayer.PlayerGui or game.StarterGui).Shop.Enabled))
+lua Client local c=workspace.CurrentCamera local R=game:GetService("RunService").RenderStepped local h=game.Players.LocalPlayer.Character.Humanoid local a=c.CFrame h:MoveTo(h.RootPart.Position+Vector3.new(30,0,0)) R:Wait() R:Wait() local b=c.CFrame task.wait(.6) local d=c.CFrame return c.CameraType.Name.." 2 frames later moved "..string.format("%.3f",(b.Position-a.Position).Magnitude)..", 0.6 s later "..string.format("%.2f",(d.Position-a.Position).Magnitude).." turned "..string.format("%.4f",math.acos(math.clamp(a.LookVector:Dot(d.LookVector),-1,1)))
+game gmenu = PlayerGui.Shop
+game gbuy = PlayerGui.Shop.Window.Buy
+game ghidden = PlayerGui.Shop.Settings
+lua Client local c=workspace.CurrentCamera c.CameraType="Scriptable" c.CFrame=CFrame.new(1,30,60)*CFrame.Angles(-.3,.2,.1) c.FieldOfView=50 task.wait(.3) local c=workspace.CurrentCamera local a,b,d=c.CFrame:ToOrientation() return string.format("%s %s | %.3f %.3f %.3f | fov %.0f | %s | menu %s",c.CameraType.Name,tostring(c.CFrame.Position),a,b,d,c.FieldOfView,tostring(c.CameraSubject),tostring((game.Players.LocalPlayer and game.Players.LocalPlayer.PlayerGui or game.StarterGui).Shop.Enabled))
+game gscripted = Workspace.House
+lua Client local c=workspace.CurrentCamera local a,b,d=c.CFrame:ToOrientation() return string.format("%s %s | %.3f %.3f %.3f | fov %.0f | %s | menu %s",c.CameraType.Name,tostring(c.CFrame.Position),a,b,d,c.FieldOfView,tostring(c.CameraSubject),tostring((game.Players.LocalPlayer and game.Players.LocalPlayer.PlayerGui or game.StarterGui).Shop.Enabled))
+lua Client _G.t=0 game:GetService("RunService"):BindToRenderStep("own",2000,function() _G.t+=.01 workspace.CurrentCamera.CFrame=CFrame.new(0,80,0)*CFrame.Angles(-1.2,_G.t,0) end) return 1
+game gown = Workspace.Sign
+lua Client local c=workspace.CurrentCamera local a,b,d=c.CFrame:ToOrientation() return string.format("%s %s | %.3f %.3f %.3f | fov %.0f | %s | menu %s",c.CameraType.Name,tostring(c.CFrame.Position),a,b,d,c.FieldOfView,tostring(c.CameraSubject),tostring((game.Players.LocalPlayer and game.Players.LocalPlayer.PlayerGui or game.StarterGui).Shop.Enabled))
+lua Client local c=workspace.CurrentCamera local R=game:GetService("RunService").RenderStepped local a=c.CFrame R:Wait() R:Wait() return "circles, two frames later turned "..tostring(a.LookVector:Dot(c.CFrame.LookVector)<1)
+lua Client game:GetService("RunService"):UnbindFromRenderStep("own") game:GetService("RunService").RenderStepped:Connect(function() workspace.CurrentCamera.CFrame=CFrame.new(0,80,0)*CFrame.Angles(-1.5,0,0) end) return 1
+game gown2 = Workspace.Car v2.5
+lua Server local p=Instance.new("Part") p.Name="Far" p.Anchored=true p.Position=Vector3.new(9000,5,0) p.Parent=workspace return 1
+sleep 0.5
+game gfar = Workspace.Far

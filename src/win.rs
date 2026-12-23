@@ -3,13 +3,13 @@
 #[cfg(windows)]
 use std::ffi::c_void;
 use std::fs::File;
-use std::io::{self, ErrorKind};
+use std::io;
 #[cfg(windows)]
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 #[cfg(windows)]
 use std::ptr::{null, null_mut};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 #[cfg(windows)]
 use windows_sys::Win32::{
     Foundation::*,
@@ -28,6 +28,24 @@ pub fn open_unwritten(path: &Path) -> io::Result<File> {
 #[cfg(not(windows))]
 pub fn open_unwritten(path: &Path) -> io::Result<File> {
     File::open(path)
+}
+
+/// When a file was last changed in any way. Its time of writing can be old though somebody has just put it there (F156).
+#[cfg(windows)]
+pub fn changed(path: &Path) -> io::Result<SystemTime> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES).open(path)?;
+    let mut info: FILE_BASIC_INFO = unsafe { std::mem::zeroed() };
+    let (to, size) = ((&raw mut info).cast(), size_of::<FILE_BASIC_INFO>() as u32);
+    check(unsafe { GetFileInformationByHandleEx(file.as_raw_handle(), FileBasicInfo, to, size) })?;
+    let since_1970 = (info.ChangeTime - 116_444_736_000_000_000).max(0) as u64; // Windows counts from 1601, in 100 ns
+    Ok(SystemTime::UNIX_EPOCH + Duration::from_nanos(since_1970 * 100))
+}
+#[cfg(not(windows))]
+pub fn changed(path: &Path) -> io::Result<SystemTime> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::metadata(path)?;
+    Ok(SystemTime::UNIX_EPOCH + Duration::new(meta.ctime() as u64, meta.ctime_nsec() as u32))
 }
 
 /// A path as Windows wants it: 16-bit letters and a zero.
@@ -153,6 +171,31 @@ pub fn has_transactions(dir: &Path) -> bool {
 #[cfg(not(windows))]
 pub fn has_transactions(_: &Path) -> bool {
     true
+}
+
+/// GB free on the drive of `dir`.
+#[cfg(windows)]
+pub fn disk(dir: &Path) -> f64 {
+    let mut free = 0;
+    unsafe { GetDiskFreeSpaceExW(wide(dir).as_ptr(), &mut free, null_mut(), null_mut()) };
+    free as f64 / GB
+}
+#[cfg(not(windows))]
+pub fn disk(_: &Path) -> f64 {
+    1000.0
+}
+
+/// Bytes that would be free without this name: a file with four names counts a quarter for each.
+#[cfg(windows)]
+pub fn size(file: &Path) -> u64 {
+    let Ok(f) = File::open(file) else { return 0 };
+    let mut m: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    unsafe { GetFileInformationByHandle(f.as_raw_handle(), &mut m) };
+    f.metadata().map_or(0, |d| d.len()) / u64::from(m.nNumberOfLinks.max(1))
+}
+#[cfg(not(windows))]
+pub fn size(file: &Path) -> u64 {
+    file.metadata().map_or(0, |d| d.len())
 }
 
 /// GB of memory nobody uses, and GB Windows can still promise to programs.
@@ -396,7 +439,7 @@ impl StartLock {
                 WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(StartLock(h)),
                 _ => {
                     CloseHandle(h);
-                    Err(ErrorKind::TimedOut.into())
+                    Err(io::ErrorKind::TimedOut.into())
                 }
             }
         }
@@ -465,51 +508,132 @@ pub fn programs() -> Vec<(u32, PathBuf)> {
     all.filter_map(one).collect()
 }
 
-/// Ends a program that nobody holds any more, and waits until it is gone.
+/// When a program was started. `None`: it is gone, or not ours to ask.
 #[cfg(windows)]
-pub fn end(pid: u32) {
+pub fn born(pid: u32) -> Option<SystemTime> {
     unsafe {
-        let h = OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, 0, pid);
-        if !h.is_null() {
-            TerminateProcess(h, 1);
-            WaitForSingleObject(h, 10_000);
-            CloseHandle(h);
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return None;
+        }
+        let h = OwnedHandle::from_raw_handle(h);
+        let [mut born, mut a, mut b, mut c] = std::mem::zeroed::<[FILETIME; 4]>();
+        check(GetProcessTimes(h.as_raw_handle(), &mut born, &mut a, &mut b, &mut c)).ok()?;
+        let at = (born.dwHighDateTime as u64) << 32 | born.dwLowDateTime as u64;
+        let since_1970 = at.saturating_sub(116_444_736_000_000_000);
+        Some(SystemTime::UNIX_EPOCH + Duration::from_nanos(since_1970 * 100))
+    }
+}
+#[cfg(not(windows))]
+pub fn born(pid: u32) -> Option<SystemTime> {
+    std::fs::metadata(format!("/proc/{pid}")).ok()?.modified().ok()
+}
+
+/// A program that nobody holds any more. While we have this, its number belongs to nobody else.
+#[cfg(windows)]
+pub struct Left(OwnedHandle);
+#[cfg(windows)]
+impl Left {
+    pub fn hold(pid: u32) -> Option<Left> {
+        let h = unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, 0, pid) };
+        (!h.is_null()).then(|| Left(unsafe { OwnedHandle::from_raw_handle(h) }))
+    }
+    /// Ends it, and waits until it is gone.
+    pub fn end(&self) {
+        unsafe {
+            TerminateProcess(self.0.as_raw_handle(), 1);
+            WaitForSingleObject(self.0.as_raw_handle(), 10_000);
         }
     }
 }
 #[cfg(not(windows))]
-pub fn end(pid: u32) {
-    let _ = std::process::Command::new("kill").arg(pid.to_string()).status();
+pub struct Left(u32);
+#[cfg(not(windows))]
+impl Left {
+    pub fn hold(pid: u32) -> Option<Left> {
+        Some(Left(pid))
+    }
+    pub fn end(&self) {
+        let _ = std::process::Command::new("kill").arg(self.0.to_string()).status();
+    }
 }
 
-/// The program a thread belongs to.
+/// The piece `[x, y, wide, high]` (shares of the whole) of a JPEG or PNG in its own size, or all of it, `most` wide at most, as a new file: a PNG
+/// when its name ends so, else a JPEG. By GDI+, which every Windows has. Gives the new size and the mean brightness of 16 x 9 dots, 0 to 255.
 #[cfg(windows)]
-pub fn program_of(thread: u32) -> Option<u32> {
+pub fn picture(
+    from: &Path,
+    piece: Option<[f64; 4]>,
+    most: f64,
+    to: &Path,
+) -> Result<(i32, i32, u32), String> {
+    use std::result::Result::Ok; // GDI+ has an `Ok` of its own
+    use windows_sys::Win32::Graphics::GdiPlus::*;
+    use windows_sys::core::GUID;
+    const RGB24: i32 = 0x21808;
+    let png = to.extension().is_some_and(|e| e.eq_ignore_ascii_case("png"));
+    // Windows' own numbers for its two writers.
+    let kind =
+        GUID::from_u128(0x557cf400_1a04_11d3_9a73_0000f81ef32e + ((if png { 6 } else { 1 }) << 96));
+    let start = GdiplusStartupInput { GdiplusVersion: 1, ..Default::default() };
+    let (mut token, mut old, mut new, mut on) = (0, null_mut(), null_mut(), null_mut());
+    let (mut w, mut h) = (0, 0);
     unsafe {
-        let h = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, 0, thread);
-        (!h.is_null())
-            .then(|| GetProcessIdOfThread(OwnedHandle::from_raw_handle(h).as_raw_handle()))
+        GdiplusStartup(&mut token, &start, null_mut());
+        GdipCreateBitmapFromFile(wide(from).as_ptr(), &mut old);
+        GdipGetImageWidth(old.cast(), &mut w);
+        GdipGetImageHeight(old.cast(), &mut h);
+        let (w, h) = (w as f64, h as f64);
+        let [x, y, w, h] =
+            piece.map_or([0.0, 0.0, w, h], |p| [p[0] * w, p[1] * h, p[2] * w, p[3] * h]);
+        let by = if piece.is_none() { (most / w).min(1.0) } else { 1.0 };
+        let [x, y, w, h, tw, th] = [x, y, w, h, w * by, h * by].map(|n| n.round() as i32);
+        GdipCreateBitmapFromScan0(tw, th, 0, RGB24, null(), &mut new);
+        GdipGetImageGraphicsContext(new.cast(), &mut on);
+        GdipSetInterpolationMode(on, InterpolationModeHighQualityBicubic);
+        GdipSetPixelOffsetMode(on, PixelOffsetModeHalf);
+        GdipDrawImageRectRectI(
+            on,
+            old.cast(),
+            0,
+            0,
+            tw,
+            th,
+            x,
+            y,
+            w,
+            h,
+            UnitPixel,
+            null(),
+            0,
+            null_mut(),
+        );
+        // Whatever went wrong before, this call says it: each one gets what the last one made.
+        let status = GdipSaveImageToFile(new.cast(), wide(to).as_ptr(), &kind, null());
+        let mut bright = 0;
+        for dot in 0..16 * 9 {
+            let (x, y, mut argb) = (tw * (dot % 16) / 16, th * (dot / 16) / 9, 0u32);
+            GdipBitmapGetPixel(new, x, y, &mut argb);
+            bright += argb.to_be_bytes()[1..].iter().map(|&c| c as u32).sum::<u32>();
+        }
+        GdipDeleteGraphics(on);
+        GdipDisposeImage(new.cast());
+        GdipDisposeImage(old.cast());
+        GdiplusShutdown(token);
+        match status {
+            0 => Ok((tw, th, bright / (16 * 9 * 3))),
+            n => {
+                Err(format!("Windows could not make the picture {} (GDI+ says {n})", to.display()))
+            }
+        }
     }
 }
 #[cfg(not(windows))]
-pub fn program_of(_: u32) -> Option<u32> {
-    None
+pub fn picture(_: &Path, _: Option<[f64; 4]>, _: f64, _: &Path) -> Result<(i32, i32, u32), String> {
+    Err("pictures need Windows".into())
 }
 
-// windows-sys has these behind three more features; Cargo.toml is not ours to change
-#[cfg(windows)]
-type Each = unsafe extern "system" fn(HWND, LPARAM) -> BOOL;
-#[cfg(windows)]
-#[link(name = "user32", kind = "raw-dylib")]
-unsafe extern "system" {
-    fn EnumDesktopWindows(desk: HANDLE, each: Each, to: LPARAM) -> BOOL;
-    fn EnumChildWindows(of: HWND, each: Each, to: LPARAM) -> BOOL;
-    fn GetWindowThreadProcessId(window: HWND, pid: *mut u32) -> u32;
-    fn GetWindowRect(window: HWND, to: *mut RECT) -> BOOL;
-    fn IsWindowVisible(window: HWND) -> BOOL;
-    fn PostMessageW(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> BOOL;
-    fn MapVirtualKeyW(key: u32, how: u32) -> u32;
-}
+// windows-sys has these behind one more feature; Cargo.toml is not ours to change
 #[cfg(windows)]
 #[link(name = "ole32", kind = "raw-dylib")]
 unsafe extern "system" {
@@ -521,96 +645,6 @@ unsafe extern "system" {
         as_: &GUID,
         to: *mut *mut c_void,
     ) -> i32;
-}
-
-/// A window message: its number, its two values, and how long to wait behind it.
-type Message = (u32, usize, isize, Duration);
-const SHORT: Duration = Duration::from_millis(50);
-
-/// WM_KEYDOWN and WM_KEYUP. In one word: once, where it sits on the keyboard, is it an arrow, was it down and does it go up.
-pub fn press(key: usize, hold: Duration) -> Vec<Message> {
-    #[cfg(windows)]
-    let seat = unsafe { MapVirtualKeyW(key as u32, 0) as usize };
-    #[cfg(not(windows))]
-    let seat = 0;
-    let down = 1 | seat << 16 | usize::from((37..=40).contains(&key)) << 24;
-    vec![(0x100, key, down as isize, hold), (0x101, key, (down | 0xC000_0000) as isize, SHORT)]
-}
-
-/// WM_MOUSEMOVE, and for a click WM_LBUTTONDOWN and WM_LBUTTONUP, at a point of the picture.
-pub fn mouse(x: i32, y: i32, click: bool) -> Vec<Message> {
-    let at = (y << 16 | x) as isize;
-    let all = [(0x200, 0, at, SHORT), (0x201, 1, at, SHORT), (0x202, 0, at, SHORT)];
-    all[..if click { 3 } else { 1 }].to_vec()
-}
-
-pub const KEYS: &str = "with more players a key is a letter, a digit, an arrow, Space, Return, Tab, Escape, Backspace, LeftShift or LeftControl";
-
-/// A key's number in Windows, from its name in `Enum.KeyCode`.
-pub fn key(name: &str) -> Option<usize> {
-    const NAMED: &str = "Backspace 8 Tab 9 Return 13 LeftShift 16 LeftControl 17 Escape 27 Space 32 Left 37 Up 38 Right 39 \
-        Down 40 Zero 48 One 49 Two 50 Three 51 Four 52 Five 53 Six 54 Seven 55 Eight 56 Nine 57";
-    if let [c @ b'A'..=b'Z'] = name.as_bytes() {
-        return Some((*c).into());
-    }
-    let mut words = NAMED.split(' ');
-    words.find(|w| *w == name)?;
-    words.next()?.parse().ok()
-}
-
-/// Sends messages to the game's picture in a program on our desktop: to the child window that is exactly as big, the innermost for `nth` 0,
-/// the next one out for 1. From a thread that stands on another desktop nothing arrives, and nothing complains (F257).
-#[cfg(windows)]
-pub fn post(pid: u32, size: (i32, i32), nth: usize, messages: &[Message]) -> io::Result<()> {
-    struct Look {
-        pid: u32,
-        size: (i32, i32),
-        found: Vec<HWND>,
-    }
-    unsafe extern "system" fn child(h: HWND, look: LPARAM) -> BOOL {
-        let mut r = RECT::default();
-        unsafe {
-            let look = &mut *(look as *mut Look);
-            GetWindowRect(h, &mut r);
-            if IsWindowVisible(h) != 0 && (r.right - r.left, r.bottom - r.top) == look.size {
-                look.found.push(h);
-            }
-        }
-        1
-    }
-    unsafe extern "system" fn top(h: HWND, look: LPARAM) -> BOOL {
-        let mut pid = 0;
-        unsafe {
-            GetWindowThreadProcessId(h, &mut pid);
-            if pid == (*(look as *const Look)).pid {
-                EnumChildWindows(h, child, look);
-            }
-        }
-        1
-    }
-    let there = |desk: usize| unsafe {
-        check(SetThreadDesktop(desk as HANDLE))?;
-        let mut look = Look { pid, size, found: vec![] };
-        EnumDesktopWindows(desk as HANDLE, top, &raw mut look as LPARAM);
-        let h = *look.found.iter().rev().cycle().nth(nth).ok_or(ErrorKind::NotFound)?;
-        for (message, w, l, wait) in messages {
-            check(PostMessageW(h, *message, *w, *l))?;
-            std::thread::sleep(*wait);
-        }
-        Ok(())
-    };
-    unsafe {
-        let desk = OpenDesktopW(wide("kit".as_ref()).as_ptr(), 0, 0, 0x1FF);
-        check((!desk.is_null()).into())?;
-        let at = desk as usize;
-        let sent = std::thread::scope(|s| s.spawn(move || there(at)).join().unwrap());
-        CloseDesktop(desk);
-        sent
-    }
-}
-#[cfg(not(windows))]
-pub fn post(_: u32, _: (i32, i32), _: usize, _: &[Message]) -> io::Result<()> {
-    Err(ErrorKind::Unsupported.into())
 }
 
 /// An object of Windows' sound service: a table of functions that take whole words.
@@ -722,20 +756,5 @@ mod tests {
         let said = std::fs::read_to_string(dir.join("said")).unwrap();
         assert!(said.starts_with("0 ") && said != "0 500..500", "mouse or pipe: {said}");
         std::fs::remove_dir_all(dir).unwrap();
-        assert_eq!(program_of(unsafe { GetCurrentThreadId() }), Some(std::process::id()));
-    }
-
-    /// The numbers that worked in lab/two (F257). Red when one bit moves.
-    #[test]
-    fn a_key_and_a_click_as_window_messages() {
-        let long = Duration::from_secs(1);
-        assert_eq!((key("W"), key("Seven"), key("F5")), (Some(0x57), Some(0x37), None));
-        let both = [(0x100, 0x57, 0x11_0001, long), (0x101, 0x57, 0xC011_0001, SHORT)];
-        assert_eq!(press(0x57, long), both);
-        assert_eq!(press(38, long)[0].2 >> 24, 1, "an arrow is no key of the number pad");
-        let at = 0x4D_0037;
-        let click = [(0x200, 0, at, SHORT), (0x201, 1, at, SHORT), (0x202, 0, at, SHORT)];
-        assert_eq!(mouse(55, 77, true), click);
-        assert_eq!(mouse(55, 77, false), click[..1]);
     }
 }

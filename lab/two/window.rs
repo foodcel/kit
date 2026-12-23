@@ -4,7 +4,6 @@ use super::*;
 use crate::answer::{Answer, Shown, Verdict, text};
 use crate::folder::Folder;
 use crate::play::End;
-use serde_json::json;
 
 const SCENE: &str = r#"--@ edit
 local g = Instance.new("ScreenGui") g.Name = "Shop" g.Parent = game:GetService("StarterGui")
@@ -12,10 +11,10 @@ local b = Instance.new("TextButton") b.Name = "Buy" b.Text = "Buy" b.Size = UDim
 local s = Instance.new("LocalScript") s.Source = "local b = script.Parent.Buy local n = 0 b.Activated:Connect(function() n += 1 b.Text = 'Bought ' .. n end) b.MouseEnter:Connect(function() b.Name = 'Hot' end)" s.Parent = g
 local L = game:GetService("Lighting") L.ClockTime = 0
 local bloom = Instance.new("BloomEffect") bloom.Intensity = 1 bloom.Size = 56 bloom.Threshold = .8 bloom.Parent = L
-local n = Instance.new("Part") n.Shape = Enum.PartType.Ball n.Anchored = true n.Size = Vector3.one * 4 n.Material = Enum.Material.Neon n.Color = Color3.fromRGB(255, 60, 60) n.Position = Vector3.new(0, 220, -6) n.Parent = workspace
+local n = Instance.new("Part") n.Shape = Enum.PartType.Ball n.Anchored = true n.Size = Vector3.one * 4 n.Material = Enum.Material.Neon n.Color = Color3.fromRGB(255, 60, 60) n.Position = Vector3.new(0, 220, -6) n.Name = "Lamp" n.Parent = workspace
 "#;
 
-fn play(name: &str, job: &str, first: impl Fn(&Studio, &Folder)) -> (Answer, Folder) {
+fn play(name: &str, job: &str) -> (Answer, Folder) {
     let home = Home::open().unwrap();
     let place = PathBuf::from(std::env::var_os("KIT_PLACE").unwrap());
     let folder = Folder { dir: home.dir.join("jobs").join(name), n: 1 };
@@ -27,7 +26,6 @@ fn play(name: &str, job: &str, first: impl Fn(&Studio, &Folder)) -> (Answer, Fol
     let began = Instant::now();
     let mut studio = start(&home, &place, &parts).unwrap();
     println!("{name}: ready after {:.1} s", began.elapsed().as_secs_f64());
-    first(&studio, &folder);
     folder.begin().unwrap();
     let answer = match studio.play(&folder, &parts) {
         End::Done { answer, .. } => answer,
@@ -36,7 +34,7 @@ fn play(name: &str, job: &str, first: impl Fn(&Studio, &Folder)) -> (Answer, Fol
     println!("over after {:.1} s, {:.1} core-s", began.elapsed().as_secs_f64(), studio.cpu());
     assert!(studio.close().is_err());
     end(&home, &mut studio);
-    assert!(studio.pids().is_empty() && !home.dir.join("scaling").exists());
+    assert!(studio.program.pids().is_empty() && !home.dir.join("scaling").exists());
     assert_eq!(fs::read_dir(home.dir.join("open")).unwrap().count(), 0, "a copy is left");
     let file = folder.path("answer.json");
     println!("{}", text(&[Shown { n: 1, title: name.into(), answer: answer.clone(), file }], ""));
@@ -47,21 +45,16 @@ fn play(name: &str, job: &str, first: impl Fn(&Studio, &Folder)) -> (Answer, Fol
 #[test]
 #[ignore = "starts a real Studio with a window"]
 fn a_phone_with_true_light() {
-    let job = r#"--@ game size=844x390
+    let job = r#"--@ shot light of=Workspace.Lamp
+--@ game size=844x390
 --@ client
 local v = workspace.CurrentCamera.ViewportSize
 return `{v.X}x{v.Y} {game:GetService("UserInputService").TouchEnabled}`
---@ studio user_mouse_input {"datamodel_type": "Client", "actions": [{"action": "moveTo", "instance_path": "LocalPlayer.PlayerGui.Shop.Buy"}, {"action": "mouseButtonClick", "mouse_button": "left"}]}
+--@ click Buy
 --@ client until game.Players.LocalPlayer.PlayerGui.Shop:FindFirstChildOfClass("TextButton").Text == "Bought 1"
+--@ shot
 "#;
-    let light = |studio: &Studio, folder: &Folder| {
-        let from = json!({"datamodel_type": "Edit", "capture_id": "light",
-            "camera_position": [0, 220, 14], "look_at_position": [0, 220, -6]});
-        let v = studio.tool("screen_capture", from).unwrap();
-        let picture = v["content"].as_array().unwrap().iter().find_map(|c| c["data"].as_str());
-        fs::write(folder.path("light.b64"), picture.unwrap()).unwrap();
-    };
-    let (answer, _) = play("phone", job, light);
+    let (answer, _) = play("phone", job);
     assert!(answer.parts.iter().any(|p| p.value.as_deref() == Some("844x390 true")));
 }
 
@@ -73,11 +66,11 @@ fn two_players() {
 return #game.Players:GetPlayers()
 --@ client player=2
 return game.Players.LocalPlayer.Name
---@ click "Buy" player=2
+--@ click Buy player=2
 --@ client player=2 until game.Players.LocalPlayer.PlayerGui.Shop:FindFirstChildOfClass("TextButton").Text == "Bought 1"
 --@ client
 return game.Players.LocalPlayer.PlayerGui.Shop:FindFirstChildOfClass("TextButton").Text
---@ hover "Buy"
+--@ hover Buy
 --@ client until game.Players.LocalPlayer.PlayerGui.Shop:FindFirstChild("Hot")
 --@ client
 return game.Players.LocalPlayer.Character:GetPivot().Position
@@ -90,9 +83,9 @@ assert((game.Players.LocalPlayer.Character:GetPivot().Position - R[10]).Magnitud
 for _, p in game.Players:GetPlayers() do p.CameraMode = Enum.CameraMode.LockFirstPerson end
 --@ wait 3s
 "#;
-    let (answer, folder) = play("players", job, |_, _| {});
+    let (answer, folder) = play("players", job);
     let said = |n: usize| answer.parts.iter().find(|p| p.n == n).unwrap().value.as_deref();
     assert_eq!((said(3), said(4), said(7)), (Some("2"), Some("Player2"), Some("Buy")));
-    let [one, two] = [13, 14].map(|n| fs::read(folder.path(&format!("shot{n}.png"))).unwrap());
+    let [one, two] = [13, 14].map(|n| fs::read(folder.path(&format!("{n}-shot.jpg"))).unwrap());
     assert_ne!(one, two);
 }

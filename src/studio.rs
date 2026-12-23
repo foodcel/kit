@@ -1,5 +1,5 @@
 //! One Studio without a window. It is started once, signs in, and then takes a fresh copy of one place after the other (F222, F234).
-//! The hub starts, opens, closes and ends it; `play.rs` plays a job in the open place; `shot.rs` and `input.rs` ask it through `tool`.
+//! The hub starts, opens, closes and ends it; `play.rs` plays a job in the open place; `shot.rs` asks it through `tool`.
 //!
 //! The one idea: Studio's own log says what has happened, 0.35 s before the link does, and it names things nobody else can know.
 //! So a number on the link is ours when OUR log names the file we asked that number for.
@@ -18,12 +18,21 @@ use std::time::{Duration, Instant, SystemTime};
 
 /// Roblox's own switches, in our copy of Studio's folder only. 60 frames a second, as players have them; else the owner's own Studio
 /// setting counts, and an open place burns 18 % of a core instead of 9 (F272). And when Roblox refuses the web call that Studio's assistant
-/// makes in each new place, Studio's web client does not rest for 5 s before the place answers (F278). Roblox's own list holds only rules for joining a live game there.
-const SWITCHES: &str = r#"{
-  "DFIntTaskSchedulerTargetFps": "60",
-  "FFlagGameBasicSettingsFramerateCap5": "False",
-  "DFStringHttpRetryOverridesDsv2": "429:GET:apis.roblox.com:/studio-assistant/v1/skills/assets:none::"
-}"#;
+/// makes in each new place, Studio's web client does not rest for 5 s before the place answers (F278): one rule more behind Roblox's own.
+fn switches() -> String {
+    // Studio keeps what Roblox sends it in this file, so a new version brings its own rules (F286)
+    let file = local().join("Roblox").join("ClientSettings").join("StudioAppSettings.json");
+    let theirs: Value =
+        fs::read(file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let mut all = json!({"DFIntTaskSchedulerTargetFps": "60", "FFlagGameBasicSettingsFramerateCap5": "False"});
+    for name in ["DFStringHttpRetryOverridesDsv2", "FStringHttpRetryOverridesDsv2Static"] {
+        let theirs = theirs["applicationSettings"][name].as_str().or(theirs[name].as_str());
+        let rules = theirs.filter(|t| !t.is_empty()).into_iter().chain([NO_REST]);
+        all[name] = rules.collect::<Vec<_>>().join("|").into();
+    }
+    all.to_string()
+}
+const NO_REST: &str = "429:GET:apis.roblox.com:/studio-assistant/v1/skills/assets:none::";
 /// The other half of `was` in play.luau.
 const TIDY: &str = r#"
 local was = _G.KIT
@@ -31,7 +40,7 @@ if not was then return true end
 for _, s in was.ours do s:Destroy() end
 was.ours, was.n = {}, nil
 game:GetService("HttpService").HttpEnabled = was.web
-return #game:GetDescendants() == was.count"#;
+return was.count() == was.before"#;
 const STUDIO: &str = "RobloxStudioBeta.exe";
 /// What one Studio may take at most, so that a job that eats memory ends itself and not the PC.
 pub const MOST_GB: f64 = 8.0;
@@ -40,7 +49,8 @@ pub struct Studio {
     link: Arc<Link>,
     /// Its own, and in a test with more players those of all copies (window.rs).
     logs: Vec<Log>,
-    program: Program,
+    /// The hub's first thread measures it while a job is played.
+    pub program: Arc<Program>,
     /// The number of the empty Studio on the link: it opens places. Empty when it has a window.
     host: String,
     dir: PathBuf,
@@ -60,6 +70,8 @@ struct Place {
     /// Our private copy; a save lands here.
     file: PathBuf,
     plays: bool,
+    /// A job has had it since it was opened or tidied.
+    used: bool,
     /// Edit is no longer what the file holds.
     changed: bool,
 }
@@ -77,33 +89,43 @@ fn secs(n: u64) -> Duration {
 impl Studio {
     /// Empty, signed in, ours.
     pub fn start(home: &Home) -> Result<Studio, String> {
-        let (mut studio, others, _one) = Studio::launch(home, None, MOST_GB)?;
+        let (mut studio, others) = Studio::launch(home, None, MOST_GB)?;
         studio.host = studio.our_number(&others)?;
         Ok(studio)
     }
 
-    /// Signed in, and ours. With a `place`, a copy that belongs to us, it has a window and keeps that place for life (F265). The lock comes
-    /// back with the numbers that stood on the link before: who has to tell ours from a new one keeps it until then.
+    /// Signed in, and ours; and the numbers that stood on the link before. With a `place`, a copy that belongs to us, it has a window and
+    /// keeps that place for life (F265).
     pub fn launch(
         home: &Home,
         place: Option<PathBuf>,
         gb: f64,
-    ) -> Result<(Studio, Vec<String>, StartLock), String> {
+    ) -> Result<(Studio, Vec<String>), String> {
+        let one = lock()?;
         let folder = folder(home)?;
         let dir = home.dir.join("open");
         let no = |e: std::io::Error| format!("Studio does not start: {e}");
         fs::create_dir_all(&dir).map_err(no)?;
         let link = link::shared(&folder)?;
-        let one = turn()?;
+        all_signed_in(secs(90))?;
         let others = numbers(&link)?;
-        let began = SystemTime::now();
         let path = place.as_ref().map(|p| p.to_string_lossy());
         let args = path.as_ref().map_or(vec!["--headless"], |p| vec!["-localPlaceFile", p]);
-        let program = Program::start(&folder.join(STUDIO), &args, &dir, gb).map_err(no)?;
-        let log = our_log(&folder, began, &program)?;
+        let program: Arc<Program> =
+            Program::start(&folder.join(STUDIO), &args, &dir, gb).map_err(no)?.into();
+        let (pid, born) = (program.pid, SystemTime::now());
+        let left = program.clone();
+        let aside = || aside(pid, born, move || left.end());
+        let Some(log) = our_log(&program, born) else {
+            if !program.lives() {
+                return Err("the new Studio has ended at once".into());
+            }
+            aside();
+            return Err("login: the new Studio has written no log for 30 s".into());
+        };
         let mut studio = Studio {
             link,
-            logs: vec![log],
+            logs: vec![Log::follow(&log, true)?],
             program,
             host: String::new(),
             dir,
@@ -112,21 +134,21 @@ impl Studio {
                 id: String::new(),
                 file,
                 plays: false,
+                used: false,
                 changed: false,
             }),
             lines: VecDeque::new(),
             uploads: 0,
             hangs: false,
         };
-        // Three minutes: it may hang, but it must not be ended in the middle of a sign-in (F24).
-        let signed_in =
-            studio.wait(secs(180), None, |h| matches!(h, Heard::Log(Line::SignedIn)).then_some(()));
-        if signed_in?.is_some() {
-            studio.program.ends_with_us().map_err(no)?;
-            return Ok((studio, others, one));
+        let line = |h| matches!(h, Heard::Log(Line::SignedIn)).then_some(());
+        if studio.wait(secs(180), None, line)?.is_none() {
+            aside();
+            return Err("login: the new Studio has not signed in for 3 minutes. Is the owner signed in to Roblox Studio on this PC?".into());
         }
-        studio.end();
-        Err("Studio did not sign in within 3 minutes. Is the owner signed in to Roblox Studio on this PC?".into())
+        drop(one);
+        studio.program.ends_with_us().map_err(no)?;
+        Ok((studio, others))
     }
 
     /// Which of the new numbers on the link is this Studio? Each is asked for a file in a folder that does not exist. Studio refuses, and
@@ -153,7 +175,7 @@ impl Studio {
                 }
                 _ => None,
             };
-            if let Some(n) = self.wait(secs(1), None, ours)? {
+            if let Some(n) = self.wait(Duration::from_millis(50), None, ours)? {
                 return Ok(asked.swap_remove(n));
             }
         }
@@ -169,11 +191,16 @@ impl Studio {
         Ok(!place.id.is_empty())
     }
 
+    pub fn has_window(&self) -> bool {
+        self.host.is_empty()
+    }
+
     /// `from` lies open as it is on the disk, no game runs. The place of the job before is used again if it is the same and that job had
     /// no edit parts (F288); else a copy of `from` is opened. A missing file would open as an empty place (F2), so the copy is made here.
     pub fn open(&mut self, from: &Path) -> Result<(), String> {
         let same = |p: &Place| !p.changed && alike(from, &p.file).unwrap_or(false);
-        if self.place.as_ref().is_some_and(same) && self.tidy()? {
+        let same = self.place.as_ref().is_some_and(same);
+        if same && (self.place.as_ref().is_some_and(|p| !p.used) || self.tidy() == Ok(true)) {
             return Ok(());
         }
         self.close()?;
@@ -181,43 +208,85 @@ impl Studio {
         let name = format!("{}-{}", self.program.pid, self.opened);
         let file = self.dir.join(name).with_extension(from.extension().unwrap_or("rbxl".as_ref()));
         fs::copy(from, &file).map_err(|e| format!("{} can not be copied: {e}", from.display()))?;
-        let mut trip =
-            self.link.send("open_place", json!({"studio_id": self.host, "file_path": file}))?;
         let ours = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let opened = |h: Heard| match h {
-            Heard::Log(Line::Opened { file, id }) if file.ends_with(&ours) => Some(Ok(id)),
-            Heard::Link(v) => {
-                let text = link::text(&v);
-                let id = serde_json::from_str::<Value>(&text)
-                    .ok()
-                    .and_then(|v| Some(v["studio_id"].as_str()?.to_string()));
-                Some(id.ok_or(text))
-            }
-            Heard::Log(_) => None,
-        };
+        // What Studio had open before (at the start: our question for its number) takes a moment to go
         let id = self
-            .wait(secs(120), Some(&mut trip), opened)?
-            .ok_or("the place was not open after 2 minutes")??;
-        self.place = Some(Place { id, file, plays: false, changed: false });
-        // The link learns of the new number a moment later. Until then it refuses, and a refused trip has done nothing.
-        while let Err(e) = self.luau("Edit", "return 42", secs(60)) {
-            if !e.contains("not connected") {
-                return Err(format!("the open place does not answer: {e}"));
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
+            .again(secs(15), &["already has a place open"], |s| {
+                let to = json!({"studio_id": s.host, "file_path": file});
+                let mut trip = s.link.send("open_place", to)?;
+                let opened = |h: Heard| match h {
+                    Heard::Log(Line::Opened { file, id }) if file.ends_with(&ours) => Some(Ok(id)),
+                    Heard::Link(v) => {
+                        let text = link::text(&v);
+                        let id = serde_json::from_str::<Value>(&text)
+                            .ok()
+                            .and_then(|v| Some(v["studio_id"].as_str()?.to_string()));
+                        Some(id.ok_or(text))
+                    }
+                    Heard::Log(_) => None,
+                };
+                s.wait(secs(120), Some(&mut trip), opened)?
+                    .ok_or("the place was not open after 2 minutes")?
+            })
+            .inspect_err(|_| away(&file))?;
+        self.place = Some(Place { id, file, plays: false, used: false, changed: false });
+        // The link learns of the new number a moment later
+        self.again(secs(60), &["not connected"], |s| s.luau("Edit", "return 42", secs(60)))
+            .map_err(|e| format!("the open place does not answer: {e}"))?;
         Ok(())
     }
 
+    /// Asks again while Studio refuses for a reason that passes: a refused trip has done nothing.
+    fn again<T>(
+        &mut self,
+        limit: Duration,
+        passing: &[&str],
+        mut ask: impl FnMut(&mut Studio) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let end = Instant::now() + limit;
+        loop {
+            match ask(self) {
+                Err(e) if Instant::now() < end && passing.iter().any(|p| e.contains(p)) => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                said => return said,
+            }
+        }
+    }
+
     /// Stops the game and takes our scripts out of Edit. Does it then hold as many things as before our first trip?
-    pub fn tidy(&mut self) -> Result<bool, String> {
+    fn tidy(&mut self) -> Result<bool, String> {
+        self.stop()?;
+        let clean = self.luau("Edit", TIDY, secs(30))? == "true";
+        if let Some(p) = &mut self.place {
+            p.used = !clean;
+        }
+        Ok(clean)
+    }
+
+    /// Ends the game, if there is one.
+    pub fn stop(&mut self) -> Result<(), String> {
         if self.plays() {
-            self.tool("start_stop_play", json!({"is_start": false}))?;
+            // A game that has only just begun can not be stopped yet (F90)
+            self.again(secs(60), &["hasn't finished yet"], |s| {
+                let trip = s.send("start_stop_play", json!({"is_start": false}))?;
+                s.over(trip, Line::Stopped)
+            })?;
         }
         if let Some(p) = &mut self.place {
             p.plays = false;
         }
-        Ok(self.luau("Edit", TIDY, secs(30))? == "true")
+        Ok(())
+    }
+
+    /// The trip has done its work: the log says so with this line, or the link does.
+    fn over(&mut self, mut trip: Trip, line: Line) -> Result<(), String> {
+        let over = |h: Heard| match h {
+            Heard::Log(l) => (l == line).then_some(Ok(())),
+            Heard::Link(v) if v["isError"] == true => Some(Err(link::text(&v))),
+            Heard::Link(_) => Some(Ok(())),
+        };
+        self.wait(secs(30), Some(&mut trip), over)?.ok_or("Studio does not say that it is done")?
     }
 
     pub fn plays(&self) -> bool {
@@ -242,36 +311,22 @@ impl Studio {
 
     /// Back to an empty Studio. Refused while a game still starts, so it is asked again. An error: this Studio is of no use any more.
     pub fn close(&mut self) -> Result<(), String> {
-        if self.host.is_empty() {
-            return Err("a Studio with a window keeps its place for life: end it".into()); // F265
-        }
-        let Some(place) = self.place.take() else {
-            return Ok(());
-        };
         if self.hangs {
             return Err("Studio hangs".into());
         }
-        let end = Instant::now() + secs(60);
-        loop {
-            let mut trip = self.link.send("close_place", json!({"studio_id": place.id}))?;
-            let closed = |h: Heard| match h {
-                Heard::Log(Line::Closed(id)) if id == place.id => Some(Ok(())),
-                Heard::Link(v) if v["isError"] != true => Some(Ok(())),
-                Heard::Link(v) => Some(Err(link::text(&v))),
-                Heard::Log(_) => None,
-            };
-            match self
-                .wait(secs(60), Some(&mut trip), closed)?
-                .ok_or("Studio does not say that the place is closed")?
-            {
-                Ok(()) => break,
-                Err(e) if Instant::now() > end => {
-                    return Err(format!("the place does not close: {e}"));
-                }
-                Err(_) => std::thread::sleep(Duration::from_millis(50)),
-            }
+        if self.has_window() {
+            return Err("a Studio with a window keeps its place for life: end it".into()); // F265
         }
-        let _ = fs::remove_file(place.file);
+        let _ = self.stop(); // closing ends the game, too, but takes longer to say that it can not yet
+        let Some(place) = self.place.take() else {
+            return Ok(());
+        };
+        self.again(secs(60), &["hasn't finished yet", "is busy"], |s| {
+            let trip = s.link.send("close_place", json!({"studio_id": place.id}))?;
+            s.over(trip, Line::Closed(place.id.clone()))
+        })
+        .map_err(|e| format!("the place does not close: {e}"))?;
+        away(&place.file);
         Ok(())
     }
 
@@ -332,8 +387,15 @@ impl Studio {
         }
     }
 
-    /// What was said until now belongs to nobody.
-    pub fn forget(&mut self) {
+    /// A job begins: what was said until now belongs to nobody.
+    pub fn begin(&mut self) {
+        if let Some(p) = &mut self.place {
+            p.used = true;
+        }
+        for log in &mut self.logs {
+            self.lines.extend(log.more());
+            log.cut();
+        }
         let _ = self.wait(Duration::ZERO, None, |_| None::<()>);
     }
 
@@ -351,11 +413,6 @@ impl Studio {
         self.program.pid
     }
 
-    /// Itself and all it has started.
-    pub fn pids(&self) -> Vec<u32> {
-        self.program.pids()
-    }
-
     pub fn gb(&self) -> f64 {
         self.program.gb()
     }
@@ -368,18 +425,16 @@ impl Studio {
     pub fn end(&mut self) {
         self.program.end();
         if let Some(place) = self.place.take() {
-            let _ = fs::remove_file(place.file);
+            away(&place.file);
         }
     }
 }
 
-/// Only one Studio of the PC starts at a time, and only when every young one, the owner's too, has signed in: they share one login, and
-/// two that renew it at once sign the whole PC out (F20 to F22).
-pub fn turn() -> Result<StartLock, String> {
-    let one = StartLock::take(secs(180))
-        .map_err(|e| format!("another Studio has been starting for 3 minutes: {e}"))?;
-    all_signed_in(secs(90))?;
-    Ok(one)
+/// Only one Studio of the PC starts at a time, and only when every young one, the owner's too, has signed in (`all_signed_in`): they share
+/// one login, and two that renew it at once sign the whole PC out (F20 to F22).
+pub fn lock() -> Result<StartLock, String> {
+    StartLock::take(secs(180))
+        .map_err(|e| format!("another Studio has been starting for 3 minutes: {e}"))
 }
 
 /// All Studios on the link, all of the PC.
@@ -426,29 +481,68 @@ pub fn head(path: &Path) -> String {
     String::from_utf8_lossy(&b).into_owned()
 }
 
-/// The log of the Studio we have just started: the only new one that names our folder, because we hold the start lock.
-fn our_log(folder: &Path, began: SystemTime, program: &Program) -> Result<Log, String> {
-    let plain = |s: &str| s.replace('\\', "/").to_lowercase();
-    let ours = format!("setassetfolder {}/content", plain(&folder.to_string_lossy()));
+const SIGNED_IN: &str = "Login ready to enter User scope";
+/// So long after its birth a Studio no longer signs in, whatever its log says.
+const SIGN_IN: Duration = Duration::from_secs(15 * 60);
+
+/// Studio writes its own number into its log, a second after it was born.
+pub fn is_of(log: &str, pid: u32) -> bool {
+    log.contains(&format!("for process '{pid}'"))
+}
+
+/// The log of the Studio that we have just started.
+fn our_log(program: &Program, born: SystemTime) -> Option<PathBuf> {
     let end = Instant::now() + secs(30);
     while Instant::now() < end && program.lives() {
-        if let Some(log) = logs_since(began).find(|l| plain(&head(l)).contains(&ours)) {
-            return Log::follow(&log, true);
+        if let Some(log) = logs_since(born - secs(1)).find(|l| is_of(&head(l), program.pid)) {
+            return Some(log);
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    Err("the new Studio has written no log".into())
+    None
 }
 
-/// Waits until no Studio of this PC is in the middle of its sign-in: one whose log is young, held open and without the line.
-fn all_signed_in(limit: Duration) -> Result<(), String> {
+fn age(born: SystemTime) -> Duration {
+    born.elapsed().unwrap_or_default()
+}
+
+/// Nobody ends a Studio that signs in: the login of the whole PC could go with it (F24). So this one waits, alone and in no list, until
+/// its line is there or it is too old for that.
+fn aside(pid: u32, born: SystemTime, end: impl FnOnce() + Send + 'static) {
+    let signed_in = move || {
+        logs_since(born - secs(1))
+            .map(|l| head(&l))
+            .any(|l| is_of(&l, pid) && l.contains(SIGNED_IN))
+    };
+    std::thread::spawn(move || {
+        while age(born) < SIGN_IN && !signed_in() {
+            std::thread::sleep(secs(1));
+        }
+        end();
+    });
+}
+
+/// Is one of these Studios in the middle of its sign-in: a young one whose log has not the line, or that has no log yet?
+fn signs_in(studios: &[(u32, SystemTime)], logs: &[String]) -> bool {
+    studios.iter().filter(|(_, born)| age(*born) < SIGN_IN).any(|(pid, born)| {
+        let log = logs.iter().find(|l| is_of(l, *pid));
+        log.map_or(age(*born) < secs(15), |l| !l.contains(SIGNED_IN))
+    })
+}
+
+/// Waits until no Studio of this PC signs in.
+pub fn all_signed_in(limit: Duration) -> Result<(), String> {
     let end = Instant::now() + limit;
-    let held = |l: &PathBuf| win::open_unwritten(l).is_err_and(|e| win::is_held(&e));
-    let signing_in = |l: PathBuf| held(&l) && !head(&l).contains("Login ready to enter User scope");
-    while logs_since(SystemTime::now() - secs(180)).any(signing_in) {
+    let studios = || -> Vec<(u32, SystemTime)> {
+        let all = programs("RobloxStudioBeta").into_iter();
+        all.filter_map(|(pid, _)| Some((pid, win::born(pid)?))).collect()
+    };
+    let logs = || logs_since(SystemTime::now() - SIGN_IN).map(|l| head(&l)).collect::<Vec<_>>();
+    while signs_in(&studios(), &logs()) {
         if Instant::now() > end {
             return Err(format!(
-                "a Studio on this PC has been signing in for {limit:?}, so no other may start"
+                "login: a Studio on this PC has been signing in for more than {} s, so no other may start",
+                limit.as_secs()
             ));
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -456,8 +550,19 @@ fn all_signed_in(limit: Duration) -> Result<(), String> {
     Ok(())
 }
 
+fn programs(name: &str) -> Vec<(u32, PathBuf)> {
+    let is = |p: &Path| p.file_stem().is_some_and(|n| n.eq_ignore_ascii_case(name));
+    win::programs().into_iter().filter(|(_, p)| is(p)).collect()
+}
+
+/// Our copy of a place, and the lock that Studio lays beside it.
+pub fn away(file: &Path) {
+    let _ = fs::remove_file(file);
+    let _ = fs::remove_file(format!("{}.lock", file.display()));
+}
+
 /// Our own folder of the newest Studio on this PC: hard links, so it takes no space, and what runs from here is ours.
-fn folder(home: &Home) -> Result<PathBuf, String> {
+pub fn folder(home: &Home) -> Result<PathBuf, String> {
     let versions =
         fs::read_dir(local().join("Roblox").join("Versions")).into_iter().flatten().flatten();
     let age = |d: &fs::DirEntry| d.path().join(STUDIO).metadata().and_then(|m| m.modified()).ok();
@@ -465,12 +570,12 @@ fn folder(home: &Home) -> Result<PathBuf, String> {
     let from = newest.ok_or("Roblox Studio is not installed on this PC")?.1;
     let to = home.dir.join("studio").join(from.file_name());
     let no = |e: std::io::Error| format!("{} can not be made: {e}", to.display());
-    let switches = to.join("ClientSettings").join("ClientAppSettings.json");
-    if !to.join("ready").exists() || fs::read_to_string(&switches).ok().as_deref() != Some(SWITCHES)
-    {
+    let file = to.join("ClientSettings").join("ClientAppSettings.json");
+    let switches = switches();
+    if !to.join("ready").exists() || fs::read_to_string(&file).ok().as_ref() != Some(&switches) {
         mirror(&from.path(), &to).map_err(no)?;
         fs::create_dir_all(to.join("ClientSettings"))
-            .and_then(|()| fs::write(&switches, SWITCHES))
+            .and_then(|()| fs::write(&file, &switches))
             .map_err(no)?;
         fs::write(to.join("ready"), "").map_err(no)?;
     }
@@ -494,28 +599,71 @@ fn mirror(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// When a hub starts: what one before us has left behind. Only what runs from our own folder is ours. Our old link helpers end only
-/// when no Studio at all is there that could hang on them (F254, F266).
-pub fn clean(home: &Home) -> Result<(), String> {
-    let _one = StartLock::take(secs(180))
-        .map_err(|e| format!("a Studio has been starting for 3 minutes: {e}"))?;
-    all_signed_in(secs(180))?;
-    let root = fs::canonicalize(home.dir.join("studio")).map_err(|e| e.to_string())?;
-    let is = |p: &Path, name: &str| p.file_stem().is_some_and(|n| n.eq_ignore_ascii_case(name));
-    let ours = |p: &Path| fs::canonicalize(p).is_ok_and(|p| p.starts_with(&root));
-    for (pid, path) in win::programs() {
-        if is(&path, "RobloxStudioBeta") && ours(&path) {
-            win::end(pid);
+/// Our folders of older Studios: their hard links would keep the 1 to 2 GB of a version that Roblox has long taken away.
+pub fn old_versions(home: &Home) {
+    let Ok(newest) = folder(home) else { return };
+    let runs = win::programs();
+    for dir in fs::read_dir(home.dir.join("studio")).into_iter().flatten().flatten() {
+        let dir = dir.path();
+        if dir != newest && !runs.iter().any(|(_, p)| p.starts_with(&dir)) {
+            let _ = fs::remove_dir_all(dir);
         }
     }
-    let all = win::programs();
-    if !all.iter().any(|(_, p)| is(p, "RobloxStudioBeta")) {
-        for (pid, _) in all.iter().filter(|(_, p)| is(p, "StudioMCP") && ours(p)) {
-            win::end(*pid);
+}
+
+/// When a hub starts, before it has a Studio or a link: what one before us has left behind. Only what runs from our own folder is ours.
+/// Nearly always there is no Studio: Windows ends it with its hub, except in the middle of its sign-in. Our old link helpers end only when
+/// no Studio at all is there that could hang on them (F254, F266).
+pub fn clean(home: &Home) {
+    let ours = fs::canonicalize(home.dir.join("studio")).ok();
+    let ours = |(_, p): &&(u32, PathBuf)| {
+        ours.as_ref().is_some_and(|o| fs::canonicalize(p).is_ok_and(|p| p.starts_with(o)))
+    };
+    let studios = programs("RobloxStudioBeta");
+    for (pid, _) in studios.iter().filter(ours) {
+        if let (Some(left), Some(born)) = (win::Left::hold(*pid), win::born(*pid)) {
+            aside(*pid, born, move || left.end());
         }
+    }
+    if studios.is_empty() {
+        let helpers = programs("StudioMCP");
+        helpers.iter().filter(ours).filter_map(|h| win::Left::hold(h.0)).for_each(|h| h.end());
     }
     let _ = fs::remove_dir_all(home.dir.join("open"));
-    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Red when a Studio could be started or ended while another, or it itself, signs in: that signs the whole PC out.
+    #[test]
+    fn a_sign_in_is_never_cut_short() {
+        let ago = |s: u64| SystemTime::now() - secs(s);
+        let log = |pid: u32, more: &str| format!("Notifier for process '{pid}' with id\n{more}\n");
+        let (signs, signed) = (log(7, ""), log(7, SIGNED_IN));
+        assert!(signs_in(
+            &[(7, ago(300))],
+            &[signed.clone().replace("'7'", "'77'"), signs.clone()]
+        ));
+        assert!(signs_in(&[(7, ago(3))], &[]), "it is too young to have a log");
+        assert!(!signs_in(&[(7, ago(30))], &[]), "no log for so long: not one that signs in");
+        assert!(!signs_in(&[(7, ago(3))], std::slice::from_ref(&signed)));
+        assert!(!signs_in(&[(7, ago(16 * 60))], std::slice::from_ref(&signs)));
+
+        // The same for the end: nothing until the line is there
+        let dir = std::env::temp_dir().join(format!("kit-test-aside-{}", std::process::id()));
+        let logs = dir.join("Roblox").join("logs");
+        fs::create_dir_all(&logs).unwrap();
+        unsafe { std::env::set_var("LOCALAPPDATA", &dir) }; // nobody else reads it in the tests
+        let (tell, ended) = std::sync::mpsc::channel();
+        aside(7, SystemTime::now(), move || tell.send(()).unwrap());
+        fs::write(logs.join("1_Studio_last.log"), signs).unwrap();
+        assert!(ended.recv_timeout(Duration::from_millis(1500)).is_err(), "ended in its sign-in");
+        fs::write(logs.join("1_Studio_last.log"), signed).unwrap();
+        assert!(ended.recv_timeout(secs(5)).is_ok());
+        let _ = fs::remove_dir_all(dir);
+    }
 }
 
 /// With a real Studio: `python -I lab/short/real.py studio`.
