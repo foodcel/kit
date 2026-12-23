@@ -98,6 +98,7 @@ impl Studio {
         let (asked, ended, saved) = (None, vec![], None);
         let mut play = Play { studio: self, job, text, ear, alone, asked, ended, saved };
         let end = play.run(parts);
+        play.studio.program.part.lock().unwrap_or_else(|e| e.into_inner()).clear();
         let _ = fs::write(job.path("prints.txt"), &play.ear.said);
         let (verdict, why) = match end {
             Ok(()) => (Verdict::Ok, String::new()),
@@ -172,6 +173,7 @@ impl Play<'_> {
                 _ => {
                     self.edit(parts, &mut trip)?;
                     let began = Instant::now();
+                    self.shows(parts, n);
                     let said = self.outside(n, part, false)?;
                     self.over(n, part, said, began)?;
                 }
@@ -448,6 +450,7 @@ impl Play<'_> {
                     )));
                 }
                 let Some(began) = began else {
+                    self.shows(parts, *n);
                     let now = Instant::now();
                     began = Some(now);
                     // Studio itself says when `max` is over; the server gives the player's side 10 s more
@@ -616,6 +619,18 @@ impl Play<'_> {
         self.note(n, part, some(prints), Some(error), files, ms)
     }
 
+    /// Its line as the agent wrote it.
+    fn what(&self, part: &Part) -> String {
+        let line = self.text.get(part.line.wrapping_sub(1)).map_or("", |l| l);
+        line.trim_start_matches(['-', '@', ' ']).trim().into()
+    }
+
+    /// For the owner's board: which part is running.
+    fn shows(&self, parts: &[Part], n: usize) {
+        let part = format!("{n} of {}: {}", parts.len(), self.what(&parts[n - 1]));
+        *self.studio.program.part.lock().unwrap_or_else(|e| e.into_inner()) = part;
+    }
+
     fn note(
         &mut self,
         n: usize,
@@ -625,12 +640,7 @@ impl Play<'_> {
         files: Vec<PathBuf>,
         ms: u64,
     ) -> Result<(), Stop> {
-        let what = self
-            .text
-            .get(part.line.wrapping_sub(1))
-            .map_or("", |l| l.trim_start_matches(['-', '@', ' ']))
-            .trim()
-            .to_string();
+        let what = self.what(part);
         self.ended.push(Ended { n, line: part.line, what, ms, value, error: error.clone(), files });
         match error {
             Some(e) if !part.go_on => Err(Stop::Over(Verdict::Fail, format!("part {n}, {e}"))),
