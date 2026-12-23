@@ -1,7 +1,7 @@
 # Job files through kit itself, the program an agent calls, with a home and a booking of its own: one call after the other, as one agent makes them.
 # usage: real.py [small|big|file.rbxl] [alone] [core] [exe=kit.exe] [runs=n] [home=dir] job.luau...
 # Each file goes once, its whole answer is shown. With runs=n its call then goes n times with the place lying ready, and n times right behind each other.
-import json, os, re, shutil, socket, subprocess, sys, time; HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, os.path.dirname(HERE)); ROOT = HERE + '/../..'
+import ctypes, json, os, re, shutil, socket, subprocess, sys, time; HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, os.path.dirname(HERE)); ROOT = HERE + '/../..'
 from turn import turn
 import link
 args = sys.argv[1:]; opt = dict(a.split('=', 1) for a in args if '=' in a); jobs = [a for a in args if a.endswith('.luau')]; runs = int(opt.get('runs', 0))
@@ -27,16 +27,23 @@ def kit(file):
 def ready():
     end = time.time() + 40; time.sleep(1.2)  # now.json is written once a second
     while time.time() < end and not any(s['state'] in ('ready', 'held') for s in now()['studios']): time.sleep(.1)
+def cpu():
+    "core-seconds that the Studios of our hub have burnt so far"
+    K = ctypes.WinDLL('kernel32'); K.OpenProcess.restype = ctypes.c_void_p; all = 0
+    for s in now()['studios']:
+        t = [ctypes.c_uint64() for _ in range(4)]; h = ctypes.c_void_p(K.OpenProcess(0x1000, False, s['pid'] or 0)); K.GetProcessTimes(h, *map(ctypes.byref, t)); K.CloseHandle(h); all += (t[2].value + t[3].value) / 1e7
+    return all
 def mid(v): v = sorted(v); return f'{v[len(v) // 2]:6.2f} middle {v[-1]:6.2f} slowest'
 with turn(gb=2.4 if place == 'big' else 1.8, minutes=5 if 'alone' in args else 6, who='hub' if 'core' in args else 'short', core='core' in args, alone='alone' in args):
     for door in ('www', 'auth', 'apis'): socket.create_connection((door + '.roblox.com', 443), 5).close()  # one of them silent = no start
     try:
         for file in jobs:
             s, out = kit(file); print(f'===== {file}: {s:.2f} s\n{out}', flush=True); good = 0; lay, row = [], []
+            if runs: ready(); burnt = cpu()
             for k in range(2 * runs):
                 if k <= runs: ready()
-                s, out = kit(file); good += bool(re.match(r'j\d+ OK', out)); (lay if k < runs else row).append(s)
-            if runs: print(f'RESULT {os.path.basename(file)[:-5]} {place} kit    | answer, the place lies ready {mid(lay)} | right behind the last answer {mid(row)} | {good} of {2 * runs} OK', flush=True)
+                s, out = kit(file); ok = bool(re.search(r'^j\d+ OK', out, re.M)); good += ok; ok or print('NOT OK:', out, flush=True); (lay if k < runs else row).append(s)
+            if runs: ready(); print(f'RESULT {os.path.basename(file)[:-5]} {place} kit    | answer, the place lies ready {mid(lay)} | right behind the last answer {mid(row)} | core-s a job {(cpu() - burnt) / (2 * runs):5.2f} | {good} of {2 * runs} OK', flush=True)
     finally:
         open(home + '/pause', 'w').close(); end = time.time() + 60
         while time.time() < end and now()['studios']: time.sleep(.2)
