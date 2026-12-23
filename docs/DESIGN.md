@@ -1,6 +1,6 @@
 # How kit works
 
-Draft 2, 23 Dec 2026, after the first attacks. `F12` = fact 12 in `FACTS.md`. What an agent sees is `../PAGE.md`.
+23 Dec 2026. `F12` = fact 12 in `FACTS.md`. What an agent sees is `../PAGE.md`.
 
 ## The idea in six lines
 
@@ -78,26 +78,26 @@ kit do Town.rbxl job.luau
 
 ## The files
 
-| File | Does | Lines, a guess |
+| File | Does | Lines without tests |
 |---|---|---|
-| `main.rs` | the commands; makes the folder, waits, prints | 350 |
-| `job.rs` | text to jobs and parts; everything that can be `BAD` | 400 |
-| `hub.rs` | one thread for each Studio, one that decides how many there are | 350 |
-| `finish.rs` | what comes after Studio: diff, cloud, publish, pull, the save with the answer | 170 |
-| `folder.rs`, `answer.rs` | the folders above; the answer and its text | 950 |
-| `line.rs` | who gets what next, is there room: plain functions, tested with thousands of made-up days | 200 |
-| `studio.rs` | one Studio: start under the PC's lock, find its number, open, close, end | 450 |
-| `link.rs` | talks to Studio's own link, `StudioMCP.exe` | 200 |
-| `log.rs` | reads Studio's log: signed in, place open, prints, errors, our values; and what must never stand there | 200 |
-| `play.rs`, `play.luau` | plays one job in one Studio | 600 + 400 |
-| `save.rs` | the new file goes to its place, never over somebody else's work | 150 |
-| `shot.rs`, `shot.luau` | pictures: aim, wait until drawn; `picture` in `win.rs` cuts and shrinks | 250 |
-| `input.rs`, `input.luau` | clicks, keys, typing: how a player finds and uses what is on the screen | 350 |
-| `window.rs` | the few jobs that need a window: a phone's screen, more players | 450 |
-| `place.rs`, `pull.rs`, `tree.rs`, `surfaces.rs` | place files and projects, without Studio | 600 |
-| `cloud.rs` | publish, code on Roblox's servers | 350 |
-| `win.rs` | every call to Windows | 450 |
-| **all** | | **about 5,500** (old: 33,364) |
+| `main.rs` | the commands; makes the folder, waits, prints | 534 |
+| `job.rs` | text to jobs and parts; everything that can be `BAD` | 623 |
+| `hub.rs` | one thread for each Studio, one that decides how many there are | 873 |
+| `finish.rs` | what comes after Studio: diff, cloud, publish, pull, the save with the answer | 194 |
+| `folder.rs`, `answer.rs` | the folders above; the answer and its text | 505 + 163 |
+| `line.rs` | who gets what next, is there room: plain functions, tested with thousands of made-up days | 130 |
+| `studio.rs` | one Studio: start under the PC's lock, find its number, open, close, end | 664 |
+| `link.rs` | talks to Studio's own link, `StudioMCP.exe` | 156 |
+| `log.rs` | reads Studio's log: signed in, place open, prints, errors, our values; and what must never stand there | 119 |
+| `play.rs`, `play.luau` | plays one job in one Studio | 793 + 348 |
+| `save.rs` | the new file goes to its place, never over somebody else's work | 105 |
+| `shot.rs`, `shot.luau` | pictures: aim, wait until drawn; `picture` in `win.rs` cuts and shrinks | 127 + 256 |
+| `input.rs`, `input.luau` | clicks, keys, typing: how a player finds and uses what is on the screen | 30 + 280 |
+| `window.rs` | the few jobs that need a window: a phone's screen, more players | 268 |
+| `place.rs`, `pull.rs`, `tree.rs`, `surfaces.rs` | place files and projects, without Studio | 662 + 482 + 298 + 359 |
+| `cloud.rs` | publish, code on Roblox's servers | 457 |
+| `win.rs` | every call to Windows | 545 |
+| **all** | | **8,971**, tests 2,446 more (the old tool: 33,364) |
 
 ## What decides the speed
 
