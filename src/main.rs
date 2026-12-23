@@ -502,11 +502,14 @@ fn wake(home: &Home, source: Option<&Path>) -> Result<(), String> {
 
 fn stop(home: &Home, jobs: Vec<Folder>) -> Done {
     for j in &jobs {
-        let said = |e| format!("{}: {e}", j.dir.display());
+        // The mark first, then the look at what may have gone out: a job that is about to send looks for the mark after it has made its own.
         // The first answer stands: a job that saves in this very moment is not stopped, and says so.
-        let why = j.once().map_or(hub::STOPPED.into(), |once| format!("{}. {once}", hub::STOPPED));
-        if j.end(&Answer::short(Verdict::Fail, why)).map_err(said)? {
-            j.mark("stop", "").map_err(said)?;
+        if !j.has("answer.json") {
+            j.mark("stop", "").map_err(|e| format!("{}: {e}", j.dir.display()))?;
+            let why =
+                j.once().map_or(hub::STOPPED.into(), |once| format!("{}. {once}", hub::STOPPED));
+            j.end(&Answer::short(Verdict::Fail, why))
+                .map_err(|e| format!("{}: {e}", j.dir.display()))?;
         }
         home.off_the_line(j.n);
     }
