@@ -108,18 +108,17 @@ impl Studio {
                 .map_err(no)?
                 .into();
         let (pid, born) = (program.pid, SystemTime::now());
-        let left = program.clone();
-        let aside = || aside(pid, born, move || left.end());
+        let (seen, left) = (program.clone(), program.clone());
+        let aside = || aside(pid, born, move || seen.lives(), move || left.end());
         let Some(log) = our_log(&program, born) else {
-            if !program.lives() {
-                return Err("the new Studio has ended at once".into());
+            if program.lives() {
+                aside();
             }
-            aside();
-            return Err("login: the new Studio has said nothing for 30 s: most likely Roblox does not answer this PC".into());
+            return Err("login: the new Studio did not come as far as its sign-in: most likely Roblox does not answer this PC".into());
         };
         let mut studio = Studio {
             link,
-            log: Log::follow(&log, true)?,
+            log: Log::follow(&log)?,
             program,
             host: String::new(),
             dir,
@@ -224,14 +223,17 @@ impl Studio {
     /// Ends the game, if there is one.
     fn stop(&mut self) -> Result<(), String> {
         if self.plays() {
-            // A game that has only just begun can not be stopped yet (F90)
-            self.again(secs(60), &["hasn't finished yet"], |s| {
+            // A game that has only just begun can not be stopped yet (F90). One whose player was thrown out takes 60 s to end, also by
+            // closing the place (F301): a new Studio is there sooner
+            let said = self.again(secs(20), &["hasn't finished yet"], |s| {
                 let trip = s.send("start_stop_play", json!({"is_start": false}))?;
                 s.over(trip, Line::Stopped)
-            })?;
-        }
-        if let Some(p) = &mut self.place {
-            p.plays = false;
+            });
+            self.hangs |= said.as_ref().is_err_and(|e| e.contains("hasn't finished yet"));
+            if let Some(p) = &mut self.place {
+                p.plays = false;
+            }
+            said?;
         }
         Ok(())
     }
@@ -280,10 +282,10 @@ impl Studio {
 
     /// Back to an empty Studio. Refused while a game still starts, so it is asked again. An error: this Studio is of no use any more.
     pub fn close(&mut self) -> Result<(), String> {
-        if self.hangs {
+        // Closing ends the game, too, but takes longer to say that it can not yet: so whatever else the stop says, the place closes
+        if self.hangs || self.stop().is_err() && self.hangs {
             return Err("Studio hangs".into());
         }
-        let _ = self.stop(); // closing ends the game, too, but takes longer to say that it can not yet
         let Some(place) = self.place.take() else {
             return Ok(());
         };
@@ -365,19 +367,6 @@ impl Studio {
 
     pub fn file(&self) -> Option<&Path> {
         self.place.as_ref().map(|p| p.file.as_path())
-    }
-
-    pub fn pid(&self) -> u32 {
-        self.program.pid
-    }
-
-    pub fn gb(&self) -> f64 {
-        self.program.gb()
-    }
-
-    /// Seconds of one core since it was started.
-    pub fn cpu(&self) -> f64 {
-        self.program.cpu()
     }
 
     pub fn end(&mut self) {
@@ -462,9 +451,9 @@ fn is_of(log: &str, pid: u32) -> bool {
     log.contains(&format!("for process '{pid}'"))
 }
 
-/// The log of the Studio that we have just started.
+/// The log of the Studio that we have just started. When Roblox is slow, it names itself only after 64 s and signs in the second after.
 fn our_log(program: &Program, born: SystemTime) -> Option<PathBuf> {
-    let end = Instant::now() + secs(30);
+    let end = Instant::now() + secs(80);
     while Instant::now() < end && program.lives() {
         if let Some(log) = logs_since(born - secs(1)).find(|l| is_of(&head(l), program.pid)) {
             return Some(log);
@@ -480,7 +469,12 @@ fn age(born: SystemTime) -> Duration {
 
 /// Nobody ends a Studio that signs in: the login of the whole PC could go with it (F24). So this one waits, alone and in no list, until
 /// its line is there or it is too old for that.
-fn aside(pid: u32, born: SystemTime, end: impl FnOnce() + Send + 'static) {
+fn aside(
+    pid: u32,
+    born: SystemTime,
+    lives: impl Fn() -> bool + Send + 'static,
+    end: impl FnOnce() + Send + 'static,
+) {
     ASIDE.fetch_add(1, Ordering::Relaxed);
     let signed_in = move || {
         logs_since(born - secs(1))
@@ -488,7 +482,7 @@ fn aside(pid: u32, born: SystemTime, end: impl FnOnce() + Send + 'static) {
             .any(|l| is_of(&l, pid) && l.contains(SIGNED_IN))
     };
     std::thread::spawn(move || {
-        while age(born) < SIGN_IN && !signed_in() {
+        while lives() && age(born) < SIGN_IN && !signed_in() {
             std::thread::sleep(secs(1));
         }
         end();
@@ -613,7 +607,9 @@ pub fn clean(home: &Home) {
     let studios = programs("RobloxStudioBeta");
     for (pid, _) in studios.iter().filter(ours) {
         if let (Some(left), Some(born)) = (win::Left::hold(*pid), win::born(*pid)) {
-            aside(*pid, born, move || left.end());
+            let left = Arc::new(left);
+            let seen = left.clone();
+            aside(*pid, born, move || seen.lives(), move || left.end());
         }
     }
     let (host, helpers) = (win::listener(13469), programs("StudioMCP"));
@@ -633,7 +629,7 @@ mod tests {
     fn our_number_is_found_and_no_stranger_is_harmed() {
         let path = std::env::temp_dir().join(format!("kit-test-whose-{}", std::process::id()));
         let ours = fs::File::create(&path).unwrap();
-        let mut log = Log::follow(&path, true).unwrap();
+        let mut log = Log::follow(&path).unwrap();
         let (tell, asked) = std::sync::mpsc::channel();
         let link = Link::stand_in(move |tool, args| {
             let id = args["studio_id"].as_str().unwrap_or_default().to_string();
@@ -673,10 +669,13 @@ mod tests {
         unsafe { std::env::set_var("LOCALAPPDATA", &dir) }; // nobody else reads it in the tests
         let (tell, ended) = std::sync::mpsc::channel();
         assert!(few_aside().is_ok());
-        aside(8, ago(14 * 60), || ());
-        aside(9, ago(14 * 60), || ());
+        aside(8, ago(14 * 60), || true, || ());
+        aside(9, ago(14 * 60), || true, || ());
         assert!(few_aside().is_ok(), "one hung Studio, or two, stop nobody");
-        aside(7, SystemTime::now(), move || tell.send(()).unwrap());
+        aside(6, SystemTime::now(), || false, || ());
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(few_aside().is_ok(), "one that has ended by itself does not count");
+        aside(7, SystemTime::now(), || true, move || tell.send(()).unwrap());
         assert!(few_aside().unwrap_err().starts_with("login"));
         fs::write(logs.join("1_Studio_last.log"), signs.1).unwrap();
         assert!(ended.recv_timeout(Duration::from_millis(1500)).is_err(), "ended in its sign-in");
@@ -732,14 +731,18 @@ mod real {
         folder(&home).unwrap();
         lap("our folder is there".into());
         let mut studio = Studio::start(&home).unwrap();
-        lap(format!("started: {}, {:.2} GB", studio.host, studio.gb()));
+        lap(format!("started: {}, {:.2} GB", studio.host, studio.program.gb()));
         for n in 1..=10 {
             studio.open(&place).unwrap();
             lap(format!("open {n}"));
             let said = studio.luau("Edit", "return #workspace:GetChildren()", secs(9)).unwrap();
             lap(format!("asked: {said}"));
             studio.close().unwrap();
-            lap(format!("closed, {:.2} GB, {:.1} core-s", studio.gb(), studio.cpu()));
+            lap(format!(
+                "closed, {:.2} GB, {:.1} core-s",
+                studio.program.gb(),
+                studio.program.cpu()
+            ));
         }
         studio.end();
         lap("ended".into());
