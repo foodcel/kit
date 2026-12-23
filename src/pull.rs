@@ -48,6 +48,11 @@ pub fn build(home: &Home, project: &Path, out: &Path) -> Result<Vec<String>, Str
     Ok(used.notes)
 }
 
+/// When the youngest file of a project changed. One that was taken away shows nothing.
+pub fn newest(project: &Path) -> Result<SystemTime, String> {
+    Ok(Used::by(&full(project)?)?.key(&project.join("default.project.json"))?.1)
+}
+
 /// Keeps the last place of each of the last five projects. If that fails, the next build only takes longer.
 fn keep(kept: &Path, name: &str, out: &Path) {
     let _ = fs::create_dir_all(kept);
