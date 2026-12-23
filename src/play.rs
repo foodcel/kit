@@ -138,6 +138,10 @@ impl Play<'_> {
         if let Some((line, why)) = window::misfit(parts) {
             return Err(Stop::Over(Verdict::Bad, format!("line {line}: {why}")));
         }
+        if window::needed(parts) && !self.studio.has_window() {
+            let why = "`light`, `size=` and more players need a Studio with a window, and kit has none yet. Right: without them";
+            return Err(Stop::Over(Verdict::Bad, why.into()));
+        }
         let all: Vec<(usize, &Part)> = (1..).zip(parts).collect();
         let on = self.studio.plays();
         let silent = all.iter().find(|(_, p)| p.kind == Kind::NoErrors).copied();
@@ -516,9 +520,6 @@ impl Play<'_> {
             Kind::Studio { tool, args } => {
                 self.studio.changed();
                 self.studio.tool(tool, args.clone()).map(|v| (crate::link::text(&v), vec![]))
-            }
-            Kind::Shot { light: true, .. } if !self.studio.has_window() => {
-                Err("`light` needs a Studio with a window, and kit has none yet. Without `light` the picture comes at once".into())
             }
             Kind::Shot { name, of, to, .. } => {
                 let to = to.as_ref().map(|to| self.job.call().unwrap_or_default().cwd.join(to));
