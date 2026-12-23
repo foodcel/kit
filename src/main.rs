@@ -3,6 +3,7 @@
 #![allow(dead_code)] // until the hub uses all of it
 
 mod answer;
+mod cloud;
 mod folder;
 mod job;
 mod line;
