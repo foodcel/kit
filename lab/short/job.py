@@ -205,7 +205,7 @@ class Log:
 
 # ---------------------------------------------------------------- a warm Studio and its jobs
 class Studio:
-    def __init__(s, name, cap=3500, minutes=6): s.name = name; s.cap = cap; s.minutes = minutes; s.n = 0; s.id = None; s.behind = None; s.ready = None
+    def __init__(s, name, cap=3500, minutes=6): s.name = name; s.cap = cap; s.minutes = minutes; s.n = 0; s.id = None; s.behind = None; s.ready = None; s.why = []
     def __enter__(s):
         t = time.time(); s.J = Job(s.cap, minutes=s.minutes); s.L = Fly(s.J.x)
         try:
@@ -233,8 +233,14 @@ class Studio:
         s.ready = os.path.abspath(place), s.stamp
     def close(s):
         if not s.id: return
-        a = len(s.log.lines); i, s.id, s.ready = s.id, None, None; c = s.L.fly('close_place', studio_id=i)
-        if not s.log.find(a, lambda k, x: k == 'HeadlessMcp' and x.startswith('Closed headless session ' + i), 60, c) and '"closed":true' not in c.wait(1): raise Broken('the place did not close: ' + c.text[:300])
+        a = len(s.log.lines); i, s.ready = s.id, None; end = now() + 60
+        while True:      # refused while the game is still being started
+            c = s.L.fly('close_place', studio_id=i)
+            if s.log.find(a, lambda k, x: k == 'HeadlessMcp' and x.startswith('Closed headless session ' + i), 60, c) or '"closed":true' in c.wait(1): break
+            s.why.append(c.text[:200])
+            if now() > end: raise Broken('the place did not close: ' + c.text[:300])
+            time.sleep(.05)
+        s.id = None
         for f in (s.copy, s.copy + '.lock'):
             try: os.remove(f)
             except OSError: pass
@@ -348,4 +354,4 @@ def tell(a):
     print('  time line:', ' · '.join(f'{ms} {x}' for ms, x in a['line']), flush=True)
 if __name__ == '__main__':
     with turn(gb=1.8, minutes=3, who='short'), Studio('job', minutes=3) as S:
-        for f in sys.argv[2:]: tell(S.run(sys.argv[1], open(f, encoding='utf8').read()))
+        for f in sys.argv[2:]: tell(S.run(sys.argv[1], open(f, encoding='utf8').read())); S.behind and S.behind.join(); S.why and print('  close refused:', len(S.why), S.why[0]); S.why = []
