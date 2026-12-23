@@ -259,8 +259,7 @@ impl Studio {
     /// to end (F301): a new Studio is there sooner.
     fn ends(&mut self, tool: &str, args: Value, line: Line) -> Result<(), String> {
         const NOT_YET: [&str; 2] = ["hasn't finished yet", "is busy"];
-        let mb = self.file().and_then(|f| f.metadata().ok()).map_or(0, |m| m.len() >> 20);
-        let said = self.again(secs(20 + mb / 4), &NOT_YET, |s| {
+        let said = self.again(secs(20 + self.mb() / 4), &NOT_YET, |s| {
             let trip = s.send(tool, args.clone())?;
             s.over(trip, line.clone())
         });
@@ -408,6 +407,11 @@ impl Studio {
 
     pub fn file(&self) -> Option<&Path> {
         self.place.as_ref().map(|p| p.file.as_path())
+    }
+
+    /// The size of the open place: a big one takes longer in everything.
+    pub fn mb(&self) -> u64 {
+        self.file().and_then(|f| f.metadata().ok()).map_or(0, |m| m.len() >> 20)
     }
 
     pub fn end(&mut self) {
