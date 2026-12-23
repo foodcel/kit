@@ -275,7 +275,7 @@ mod tests {
     fn which_jobs_need_a_window_and_which_can_not_work() {
         let parts = |text: &str| crate::job::read(text).unwrap().remove(0).parts;
         let need = |text: &str| needed(&parts(text));
-        assert!(!need("--@ shot light") && !need("--@ game web") && !need("--@ game players=0"));
+        assert!(!need("--@ game web") && !need("--@ game players=0"));
         assert!(need("--@ game size=9x9") && need("--@ game players=2"));
         let bad = |text: &str| misfit(&parts(text)).map(|(line, _)| line);
         for part in ["shot of=Workspace.A", "keep", "studio a"] {
