@@ -15,12 +15,13 @@ use crate::job::{Kind, Part, starts};
 use crate::link::{SILENT, Trip};
 use crate::log::Line;
 use crate::studio::{Heard, Studio};
+use crate::window::{self, Players};
 use serde_json::{Value, json};
 use std::fs;
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::io::Write;
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 pub enum End {
     /// `saved`: the changed place, in the job's folder. `held`: its game goes on for a next call.
@@ -52,6 +53,8 @@ struct Play<'a> {
     asked: Option<Trip>,
     ended: Vec<Ended>,
     saved: Option<PathBuf>,
+    /// A game with more than one player runs in copies of Studio.
+    players: Option<Players>,
 }
 
 /// What the game has said so far.
@@ -95,8 +98,8 @@ impl Studio {
         let ear = Ear { name, lines: text.len(), ..Ear::default() };
         let alone = self.is_alone()
             || parts.iter().any(|p| matches!(p.kind, Kind::Game { players: 0, .. }));
-        let (asked, ended, saved) = (None, vec![], None);
-        let mut play = Play { studio: self, job, text, ear, alone, asked, ended, saved };
+        let (asked, ended, saved, players) = (None, vec![], None, None);
+        let mut play = Play { studio: self, job, text, ear, alone, asked, ended, saved, players };
         let end = play.run(parts);
         play.studio.program.part.lock().unwrap_or_else(|e| e.into_inner()).clear();
         let _ = fs::write(job.path("prints.txt"), &play.ear.said);
@@ -129,15 +132,12 @@ pub fn of_the_hub(kind: &Kind) -> bool {
 
 impl Play<'_> {
     fn run(&mut self, parts: &[Part]) -> Result<(), Stop> {
-        for p in parts {
-            let what = match p.kind {
-                Kind::Game { players: 2.., .. } => "more than one player",
-                Kind::Game { size: Some(_), .. } => "a screen of another `size`",
-                _ if p.player > 1 => "a second player",
-                _ => continue,
-            };
-            let why = format!("line {}: {what} is not built yet", p.line);
-            return Err(Stop::Over(Verdict::Bad, why));
+        if let Some((line, why)) = window::misfit(parts) {
+            return Err(Stop::Over(Verdict::Bad, format!("line {line}: {why}")));
+        }
+        if window::needed(parts) && !self.studio.has_window() {
+            let why = "`size=` and more players need a Studio with a window, and this one has none";
+            return Err(Stop::Dead(why.into()));
         }
         let all: Vec<(usize, &Part)> = (1..).zip(parts).collect();
         let on = self.studio.plays();
@@ -295,12 +295,14 @@ impl Play<'_> {
 
     /// The two scripts: our half, then each part on the line it has in the agent's text, then the start.
     fn scripts(&self, parts: &[Part], in_game: &[usize]) -> Result<Vec<[String; 3]>, Stop> {
+        let count = if self.alone { 0 } else { window::game(parts).0 };
+        let start = self.start() + if count > 1 { 60 } else { 0 }; // the copies come up to 15 s apart
         let list = in_game.iter().map(|n| {
             let p = &parts[n - 1];
             let (kind, seconds) = match &p.kind {
                 Kind::Server { .. } => ("server", 0.0),
                 Kind::Client { .. } => ("client", 0.0),
-                _ if input::code(p).is_some() => ("client", 0.0),
+                _ if window::code(p, count).is_some() => ("client", 0.0),
                 Kind::Wait { time } => ("wait", time.as_secs_f64()),
                 Kind::NoErrors => ("wait", 3.0),
                 Kind::Game { .. } => ("wait", 0.0),
@@ -325,13 +327,14 @@ impl Play<'_> {
         for side in ["Server", "Client"].into_iter().filter(|s| !self.alone || *s == "Server") {
             let mut before = format!(
                 "local KIT = require(script:WaitForChild(\"Ours\"))(\"{side}\", \"{}\", {{{list}}}, {keep}, {}, {}, script) local R, onscreen = KIT.R, KIT.INPUT.onscreen ",
-                self.ear.name,
-                self.start(),
-                u8::from(!self.alone)
+                self.ear.name, start, count
             );
+            if count > 1 {
+                before.insert_str(0, &window::hello(side, &self.ear.name));
+            }
             // A click or a key is ours, so it stands on our side of the agent's line 1
             for n in in_game.iter().filter(|_| side == "Client") {
-                if let Some(code) = input::code(&parts[n - 1]) {
+                if let Some(code) = window::code(&parts[n - 1], count) {
                     before += &format!("KIT.F[{n}] = function() {code} end ");
                 }
             }
@@ -407,11 +410,15 @@ impl Play<'_> {
     }
 
     fn game(&mut self, parts: &[Part], in_game: &[usize], on: bool) -> Result<(), Stop> {
+        let count = window::game(parts).0;
         let mut asked = match self.alone {
             true => self.asked.take(),
-            false if on => None,
+            false if on || count > 1 => None,
             false => Some(self.studio.start_game()?),
         };
+        if count > 1 {
+            self.players = Some(Players::start(self.studio, &self.ear.name, count)?);
+        }
         self.listen(parts, in_game, &mut asked, false, self.start() + CHARACTER)
     }
 
@@ -453,11 +460,16 @@ impl Play<'_> {
                     self.shows(parts, *n);
                     let now = Instant::now();
                     began = Some(now);
+                    if let Some(players) = &mut self.players {
+                        players.part = SystemTime::now();
+                    }
                     // Studio itself says when `max` is over; the server gives the player's side 10 s more
                     let client =
                         input::code(part).is_some() || matches!(part.kind, Kind::Client { .. });
                     limit = part.max + Duration::from_secs(if client { 15 } else { 5 });
-                    if matches!(part.kind, Kind::Shot { .. } | Kind::Studio { .. }) {
+                    if self.players.is_none()
+                        && matches!(part.kind, Kind::Shot { .. } | Kind::Studio { .. })
+                    {
                         let said = self.outside(*n, part, !self.alone)?;
                         self.over(*n, part, said, now)?;
                         if at + 1 < list.len() {
@@ -475,7 +487,10 @@ impl Play<'_> {
                     }
                     continue;
                 };
-                if part.kind != Kind::NoErrors {
+                if word == "good" && matches!(part.kind, Kind::Shot { .. }) {
+                    let said = self.outside(*n, part, false)?; // the player has taken it, now we fetch it
+                    self.over(*n, part, said, began)?;
+                } else if part.kind != Kind::NoErrors {
                     let ms = began.elapsed().as_millis() as u64;
                     self.ended(*n, part, word == "good", &text, ms)?;
                 }
@@ -524,12 +539,13 @@ impl Play<'_> {
                 self.studio.changed();
                 self.studio.tool(tool, args.clone()).map(|v| (crate::link::text(&v), vec![]))
             }
+            // Seen on 23 Dec: with a window, too, a lamp with a strong bloom is a flat disc and lights nothing
             Kind::Shot { light: true, .. } => {
-                Err("`light` needs a Studio with a window, and kit has none yet. Without `light` the picture comes at once".into())
+                Err("kit has no true light yet: glow and lamps are missing in its pictures. Without `light` you get the shapes".into())
             }
             Kind::Shot { name, of, to, .. } => {
                 let to = to.as_ref().map(|to| self.job.call().unwrap_or_default().cwd.join(to));
-                self.picture(n, name, of, game, to)
+                self.picture(n, part.player, name, of, game, to)
             }
             _ => Err(format!("part {n}: kit can not do this from outside the game")),
         };
@@ -547,6 +563,7 @@ impl Play<'_> {
     fn picture(
         &mut self,
         n: usize,
+        player: u8,
         name: &str,
         of: &[String],
         game: bool,
@@ -556,8 +573,11 @@ impl Play<'_> {
         let file = to.unwrap_or_else(|| self.job.path(&format!("{n}-{name}.jpg")));
         let said = file.parent().map_or(Ok(()), fs::create_dir_all);
         said.map_err(|e| format!("{}: {e}", file.display()))?;
-        crate::shot::take(self.studio, game, of, &self.job.path("picture.raw"), &file)
-            .map(|said| (said, vec![file]))
+        let said = match &self.players {
+            Some(players) => players.picture(player, &file),
+            None => crate::shot::take(self.studio, game, of, &self.job.path("picture.raw"), &file),
+        };
+        said.map(|said| (said, vec![file]))
     }
 
     // ------------------------------------------------------------------------------------------------ what comes back
@@ -622,7 +642,7 @@ impl Play<'_> {
         // What did the screen show when a click or an `until` came to nothing?
         let looks = input::code(part).is_some() || error.starts_with("not true within");
         let picture = (looks && self.studio.plays() && !self.studio.hangs)
-            .then(|| self.picture(n, "failed", &[], true, None).ok());
+            .then(|| self.picture(n, part.player, "failed", &[], true, None).ok());
         let files = picture.flatten().map_or(vec![], |(_, files)| files);
         self.note(n, part, some(prints), Some(error), files, ms)
     }

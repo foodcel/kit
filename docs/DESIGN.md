@@ -94,7 +94,7 @@ kit do Town.rbxl job.luau
 | `shot.rs`, `shot.luau` | pictures: aim, wait until drawn; `picture` in `win.rs` cuts and shrinks | 250 |
 | `input.rs`, `input.luau` | clicks, keys, typing: how a player finds and uses what is on the screen | 350 |
 | `window.rs` | the few jobs that need a window: true light, a phone's screen, more players | 450 |
-| `place.rs`, `pull.rs` | place files and projects, without Studio | 600 |
+| `place.rs`, `pull.rs`, `tree.rs`, `surfaces.rs` | place files and projects, without Studio | 600 |
 | `cloud.rs` | publish, code on Roblox's servers | 350 |
 | `win.rs` | every call to Windows | 450 |
 | **all** | | **about 5,500** (old: 33,364) |

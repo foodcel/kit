@@ -5,7 +5,7 @@
 //! Measured on the owner's PC, others at work, two places of 346 MB: `tidy` 3.1 s, `left` 2.5 s, 1.8 GB of memory at most.
 
 use crate::surfaces::{self, is_pack};
-use crate::win;
+use crate::{tree, win};
 use rbx_dom_weak::types::{Ref, Variant};
 use rbx_dom_weak::{Instance, Ustr, WeakDom, ustr};
 use serde_json::{Value, json};
@@ -17,7 +17,7 @@ use std::path::Path;
 
 /// Asks a child: `read file` (can it be read?), `diff old new` (a sentence for each item), `left old new` (the same for `pull`:
 /// what Studio writes by itself is no line), `tidy base place out out` (what it took for Studio's own without being sure), and
-/// `quiet file out packs`, `put_back file shown out` of `surfaces.rs`.
+/// `tree file folder letters` of `tree.rs`, `quiet file out packs`, `put_back file shown out` of `surfaces.rs`.
 pub fn ask(op: &str, paths: &[&Path]) -> Result<Value, String> {
     let exe = std::env::current_exe().map_err(|e| format!("kit cannot find its own exe: {e}"))?;
     let mut command = std::process::Command::new(exe);
@@ -49,6 +49,10 @@ pub fn answer(op: &str, paths: &[&Path]) -> Result<Value, String> {
         ("diff", [old, new]) => compare(old, new, true).map(|sentences| json!(sentences)),
         ("left", [old, new]) => compare(old, new, false).map(|sentences| json!(sentences)),
         ("tidy", [base, place, a, b]) => write_tidy(base, place, a, b).map(|unsure| json!(unsure)),
+        ("tree", [path, dir, room]) => {
+            let room = room.to_str().and_then(|r| r.parse().ok()).ok_or("no number of letters")?;
+            tree::tree(path, dir, room).map(|text| json!(text))
+        }
         ("quiet", [path, out, packs]) => surfaces::write_quiet(path, out, packs).map(|n| json!(n)),
         ("put_back", [path, shown, out]) => {
             let mut bytes = bytes_of(path)?;
@@ -95,7 +99,7 @@ pub fn read(path: &Path) -> Result<WeakDom, String> {
 
 // ---- small helpers around the class list
 
-fn item(dom: &WeakDom, r: Ref) -> &Instance {
+pub fn item(dom: &WeakDom, r: Ref) -> &Instance {
     dom.get_by_ref(r).expect("a listed item is there")
 }
 
@@ -109,7 +113,7 @@ fn has_tag(class: &str, tag: &str) -> bool {
     class.is_some_and(|c| c.tags.iter().any(|t| format!("{t:?}") == tag))
 }
 
-fn default_of(class: &str, name: &str) -> Option<&'static Variant> {
+pub fn default_of(class: &str, name: &str) -> Option<&'static Variant> {
     let db = rbx_reflection_database::get_bundled();
     db.find_default_property(db.classes.get(class)?, name)
 }
@@ -323,6 +327,13 @@ pub fn unpack(chunk: &[u8]) -> Result<Cow<'_, [u8]>, String> {
 /// INST: number of the class, its name, a sign, how many. PROP: number of the class, name of the property, kind, values.
 pub fn head(data: &[u8]) -> Result<(usize, &str, &[u8]), String> {
     let (name, rest) = text(data.get(4..).ok_or(TORN)?)?;
+    // No name in 742 places has another sign. Studio opens a file with a broken one, and all of that class is gone.
+    if name.iter().any(|b| !b.is_ascii_alphanumeric() && *b != b'_') {
+        return Err(format!(
+            "this place is damaged: {:?} is no name",
+            String::from_utf8_lossy(name)
+        ));
+    }
     Ok((number(data, 0)?, str::from_utf8(name).map_err(|_| TORN)?, rest))
 }
 
@@ -602,7 +613,7 @@ fn changes(a: &Side, b: &Side, old: Ref, new: Ref, same: &HashMap<Ref, Ref>) -> 
 }
 
 /// `0.45`, `Neon`, `Vector3 { x: 1.0, ...`: at most 400 letters, enough for a `CFrame`, for an agent may have to type it in.
-fn short(class: &str, name: &str, value: &Variant) -> String {
+pub fn short(class: &str, name: &str, value: &Variant) -> String {
     let bytes = |b: &[u8]| match str::from_utf8(b) {
         Ok(text) => format!("{text:?}"), // an attribute is text or not, the file does not say (F127)
         Err(_) => format!("{} bytes", b.len()),
