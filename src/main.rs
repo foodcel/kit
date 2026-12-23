@@ -10,6 +10,7 @@ mod cloud;
 mod finish;
 mod folder;
 mod hub;
+mod input;
 mod job;
 mod line;
 mod link;

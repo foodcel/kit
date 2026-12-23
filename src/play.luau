@@ -3,10 +3,10 @@
 --   Edit    checks the spelling of all parts, runs the edit parts, plants the two scripts: one trip
 --   Server  goes through the parts of the game in their order, and writes each answer into Studio's log
 --   Client  runs a part when the server asks for it
--- PARTS: { n = its number, kind = "edit|server|client|wait|out", max = seconds, stand = it needs a character, try = go on after an error }
+-- PARTS: { n = its number, kind = "edit|server|client|wait|out", max = seconds, stand = it needs a character, try = go on after an error, measure = frame times }
 local HttpService, Players = game:GetService("HttpService"), game:GetService("Players")
 local HOME = game:GetService("TestService") -- where our scripts live: games do not look there, and both sides run them there
-local KIT = { R = {}, F = {}, UNTIL = {} } -- all the agent's code can see of us: values, its parts, their `until`
+local KIT = { R = {}, F = {}, UNTIL = {}, INPUT = INPUT } -- all the agent's code can see of us: values, its parts, their `until`
 local said = {} -- what the part that runs now has printed
 
 -- Never a byte that is not UTF-8: Studio's link would not answer at all.
@@ -75,6 +75,7 @@ end
 local function run(p)
 	local began, over, good, text, met = os.clock(), false, false, "", not KIT.UNTIL[p.n]
 	table.clear(said)
+	local frames = p.measure and INPUT.frames()
 	local thread = task.spawn(function()
 		while not met do
 			local fine, v = pcall(KIT.UNTIL[p.n]) -- an error in it counts as not yet
@@ -92,7 +93,7 @@ local function run(p)
 		over = true
 	end)
 	while not over and os.clock() - began < p.max do task.wait() end
-	if over then return good, text end
+	if over then return good, if frames and good then `{text}\n{frames()}` else text end
 	pcall(task.cancel, thread)
 	return false, table.concat(said, "\n") .. "\0" .. (if met then `not over after {p.max} s` else `not true within {p.max} s`) .. "\0"
 end
@@ -215,7 +216,7 @@ function KIT.go()
 				good, text = got[2], got[3]
 				KIT.R[p.n] = got[4]
 			end
-		else -- a click, a key, a picture: kit does it from outside, and says when it is over
+		else -- a picture, a tool of Studio: kit does it from outside, and says when it is over
 			while script:GetAttribute("over") ~= p.n do script:GetAttributeChangedSignal("over"):Wait() end
 			continue
 		end

@@ -2,13 +2,14 @@
 //!
 //! The one idea: a job is one trip. It carries all edit parts and plants the parts of the game as scripts; the game then goes through them
 //! by itself and writes each answer into Studio's log, where we read it 20 to 45 ms later (F274). Only what comes from outside the game
-//! (a click, a key, a picture) needs trips of its own: there the game waits for us.
+//! (a picture) needs trips of its own: there the game waits for us.
 //!
 //! An answer is never a guess: every line of ours carries a random word of this try, the part's number and how many pieces it has.
 //! What we can not tell from the agent's code is `Dead`, and the hub plays the job again in another Studio.
 
 use crate::answer::{Answer, Ended, Verdict};
 use crate::folder::Folder;
+use crate::input;
 use crate::job::{Kind, Part, starts};
 use crate::link::Trip;
 use crate::log::Line;
@@ -69,7 +70,7 @@ enum Got {
     Answer(Value),
 }
 
-const INSIDE: &str = include_str!("play.luau");
+const INSIDE: &str = concat!(include_str!("input.luau"), include_str!("play.luau"));
 
 impl Studio {
     /// The place is open, or the game of the job before is still held. Writes into the job's folder only.
@@ -296,6 +297,7 @@ impl Play<'_> {
             let (kind, seconds) = match &p.kind {
                 Kind::Server { .. } => ("server", 0.0),
                 Kind::Client { .. } => ("client", 0.0),
+                _ if input::code(p).is_some() => ("client", 0.0),
                 Kind::Wait { time } => ("wait", time.as_secs_f64()),
                 Kind::NoErrors => ("wait", 3.0),
                 _ => ("out", 0.0),
@@ -305,16 +307,23 @@ impl Play<'_> {
                 || p.code.contains("Character");
             let (max, go_on) = (p.max.as_secs_f64(), p.go_on);
             format!(
-                "{{n={n},kind=\"{kind}\",max={max},seconds={seconds},stand={stand},try={go_on}}}"
+                "{{n={n},kind=\"{kind}\",max={max},seconds={seconds},stand={stand},try={go_on},measure={}}}",
+                p.measure
             )
         });
         let (list, keep) = (join(list), keeps(parts));
         let mut both = vec![];
         for side in ["Server", "Client"] {
-            let before = format!(
-                "local KIT = (function(SIDE, N, PARTS, KEEP) {INSIDE} end)(\"{side}\", \"{}\", {{{list}}}, {keep}) local R, print = KIT.R, KIT.print ",
+            let mut before = format!(
+                "local KIT = (function(SIDE, N, PARTS, KEEP) {INSIDE} end)(\"{side}\", \"{}\", {{{list}}}, {keep}) local R, print, onscreen = KIT.R, KIT.print, KIT.INPUT.onscreen ",
                 self.name
             );
+            // A click or a key is ours, so it stands on our side of the agent's line 1
+            for n in in_game.iter().filter(|_| side == "Client") {
+                if let Some(code) = input::code(&parts[n - 1]) {
+                    before += &format!("KIT.F[{n}] = function() {code} end ");
+                }
+            }
             let (mut after, mut line) = (String::new(), 0);
             for n in in_game {
                 let p = &parts[n - 1];
@@ -329,8 +338,10 @@ impl Play<'_> {
                     after += &format!("KIT.UNTIL[{n}] = function() return ({u}");
                 }
                 after += if until.is_some() { "\n) end " } else { "\n" };
-                after +=
-                    &format!("KIT.F[{n}] = function() {}\nend ", p.code.trim_end_matches('\n'));
+                // Without code no line of its own: the next part may stand on the very next one
+                let code = p.code.trim_end_matches('\n');
+                let end = if code.is_empty() { "end " } else { "\nend " };
+                after += &format!("KIT.F[{n}] = function() {code}{end}");
                 line = after.matches('\n').count();
             }
             after += "\nKIT.go()";
@@ -419,15 +430,11 @@ impl Play<'_> {
                     now = Some(*n);
                     began = Instant::now();
                     // The game itself says when `max` is over. The player's side may first wait 5 s for the character, and 10 for its answer
-                    let more = if matches!(part.kind, Kind::Client { .. }) { 18 } else { 5 };
+                    let client =
+                        input::code(part).is_some() || matches!(part.kind, Kind::Client { .. });
+                    let more = if client { 18 } else { 5 };
                     limit = part.max + Duration::from_secs(more);
-                    let mine = !matches!(
-                        part.kind,
-                        Kind::Server { .. }
-                            | Kind::Client { .. }
-                            | Kind::Wait { .. }
-                            | Kind::NoErrors
-                    );
+                    let mine = matches!(part.kind, Kind::Shot { .. } | Kind::Studio { .. });
                     if mine {
                         let said = self.outside(*n, part, true)?;
                         self.over(*n, part, said, began)?;
@@ -689,7 +696,7 @@ fn join(all: impl Iterator<Item = String>) -> String {
 }
 
 /// A text as Luau writes it.
-fn quoted(text: &str) -> String {
+pub fn quoted(text: &str) -> String {
     let mut out = String::from("\"");
     for c in text.chars() {
         match c {

@@ -1,0 +1,283 @@
+-- What a player does: finds a button by its words, brings it into view, clicks, points, types, holds a key; and what he sees.
+-- It stands in front of play.luau and runs on the player's side, inside a part like any other. `input.rs` writes the calls.
+-- The one idea: Studio gives a script of the game a mouse and a keyboard of its own (`CreateVirtualInput`). So nothing comes from
+-- outside, no trip of 80 ms and no tool of 570, and the part's answer reaches the server behind all that the click has sent there.
+local UIS, ME = game:GetService("UserInputService"), game:GetService("Players").LocalPlayer -- ME is nil on the server
+local LEFT, CUT = Enum.UserInputType.MouseButton1, "its middle is off the screen, or cut off by the frame around it"
+local INPUT = {}
+
+local function fail(why) error(why, 0) end
+
+-- `PlayerGui.Shop.Buy`, as a job writes it: without the player's name, which is the owner's.
+local function named(x)
+	if ME.Character and x:IsDescendantOf(ME.Character) then return "the player's own " .. x.Name end
+	return (string.gsub(x:GetFullName(), "^Players%.[^.]*%.", ""))
+end
+
+local function wait_for(seconds, f)
+	local began = os.clock()
+	while not f() and os.clock() - began < seconds do task.wait() end
+	return f()
+end
+
+------------------------------------------------------------------------------------------------------------------- what he sees
+
+-- All gui things at a point, the topmost first. Points here count from the corner of the glass, as the mouse does; Roblox's own
+-- `AbsolutePosition` begins under the top bar.
+local function inset() return (game:GetService("GuiService"):GetGuiInset()) end
+local function pile(at) return ME.PlayerGui:GetGuiObjectsAtPosition(at.X - inset().X, at.Y - inset().Y) end
+
+-- What lies over this point; over x, if there is one. A picture alone does not count: nobody can tell a wall from a shine.
+local function lid(at, x)
+	for _, o in pile(at) do
+		if x and (o == x or o:IsDescendantOf(x)) then return nil end
+		if o.BackgroundTransparency < 0.5 or o.Active then return `{named(o)} covers it` end
+	end
+	return x and CUT
+end
+
+-- Why he does not see the middle of x, or nil; and where that is.
+local function unseen(x)
+	if x:IsA("GuiObject") then
+		local o = x
+		while o and o ~= game do
+			if o:IsA("GuiObject") and not o.Visible then return `{named(o)}.Visible is false` end
+			if o:IsA("LayerCollector") and not o.Enabled then return `{named(o)}.Enabled is false` end
+			if o:IsA("LayerCollector") and not o:IsA("ScreenGui") then return `{named(o)} hangs in the world, not on the screen` end
+			o = o.Parent
+		end
+		local at = x.AbsolutePosition + x.AbsoluteSize / 2 + inset()
+		return lid(at, x), at
+	end
+	local eye, middle = workspace.CurrentCamera, if x:IsA("Model") then x:GetBoundingBox().Position else x.Position
+	local p, inside = eye:WorldToViewportPoint(middle)
+	local at = Vector2.new(p.X, p.Y)
+	if not inside then return if p.Z < 0 then "it is behind the camera" else "it is outside the picture", at end
+	local rule, glass = RaycastParams.new(), {}
+	for _ = 1, 50 do
+		rule.FilterDescendantsInstances = glass
+		local hit = workspace:Raycast(eye.CFrame.Position, middle - eye.CFrame.Position, rule)
+		local o = hit and hit.Instance
+		if not o or o == x or o:IsDescendantOf(x) then break end
+		if math.max(o.Transparency, o.LocalTransparencyModifier) < 0.5 then return `{named(o)} is in front of it`, at end
+		table.insert(glass, o)
+	end
+	return lid(at), at
+end
+
+-- For the agent's own code: true, or false and why. So `assert(onscreen(x))` says it, too.
+function INPUT.onscreen(x)
+	if not ME then error("onscreen(x) stands in a client part: only the player has a screen", 2) end
+	if typeof(x) ~= "Instance" or not (x:IsA("GuiObject") or x:IsA("Model") or x:IsA("BasePart")) then
+		error(`onscreen(x) takes a gui object, a part or a model, not {if typeof(x) == "Instance" then x.ClassName else tostring(x)}`, 2)
+	end
+	local why = unseen(x)
+	return why == nil, why and `{named(x)}: {why}`
+end
+
+-- Frame times until the function it gives back is called. 60 a second is the most our Studio makes (F272).
+function INPUT.frames()
+	local Run, all, began = game:GetService("RunService"), {}, os.clock()
+	local hook = Run[if ME then "PreRender" else "Heartbeat"]:Connect(function(dt) table.insert(all, dt * 1000) end)
+	return function()
+		task.wait() -- code without a pause holds up a frame that ends only now
+		hook:Disconnect()
+		table.sort(all)
+		local function at(share) return string.format("%.1f ms", all[math.max(1, math.ceil(#all * share))] or 0) end
+		return `{#all} frames of the {if ME then "player" else "server"} in {string.format("%.1f", os.clock() - began)} s: middle {at(0.5)}, 99 of 100 within {at(0.99)}, slowest {at(1)}`
+	end
+end
+
+------------------------------------------------------------------------------------------------------------------- what he means
+
+local function plain(s) return string.lower(string.match((string.gsub(s, "%s+", " ")), "^ ?(.-) ?$")) end
+
+local function own(o)
+	if o:IsA("TextBox") and o.Text == "" then return o.PlaceholderText end
+	return if o:IsA("TextLabel") or o:IsA("TextButton") or o:IsA("TextBox") then o.ContentText else ""
+end
+
+-- All words that stand on the screen, or are scrolled out of it.
+local function read(from, out)
+	for _, o in from:GetChildren() do
+		if o:IsA("GuiObject") and not o.Visible or o:IsA("LayerCollector") and not o.Enabled then continue end
+		if string.find(own(o), "%S") then out[own(o)] = true end
+		read(o, out)
+	end
+	return out
+end
+
+-- Up to eight of these words, those first that share the most pairs of letters with what was wanted.
+local function some(set, want)
+	local all, like = {}, {}
+	for s in set do
+		table.insert(all, s)
+		like[s] = 0
+		for i = 1, #want - 1 do like[s] += if string.find(string.lower(s), string.sub(want, i, i + 1), 1, true) then 1 else 0 end
+	end
+	table.sort(all, function(a, b) return if like[a] == like[b] then a < b else like[a] > like[b] end)
+	return if #all == 0 then "nothing" else `"{table.concat(all, '", "', 1, math.min(8, #all))}"`
+end
+
+-- The thing with these words and the button that must react; else nil, what is wrong, and whether the screen has no button at all yet.
+-- A label counts when a button lies under it: many games build theirs so.
+local function by_words(text)
+	local want, best, hits, there, wrong = plain(text), 0, {}, {}, nil
+	for _, o in ME.PlayerGui:GetDescendants() do
+		local button = (o:IsA("GuiButton") or o:IsA("TextBox")) and o
+		if not button and (not o:IsA("TextLabel") or o:FindFirstAncestorWhichIsA("GuiButton")) then continue end
+		local has, why, at = own(o), unseen(o)
+		if button then
+			for _, l in o:GetDescendants() do has ..= " " .. own(l) end
+			has = string.match(if string.find(has, "%S") then has else o.Name, "^%s*(.-)%s*$")
+		end
+		local scrolls = why == CUT and o:FindFirstAncestorWhichIsA("ScrollingFrame")
+		if button and (scrolls or not why) then there[has] = true end
+		has = ` {plain(has)} `
+		local rank = if has == ` {want} ` then 6 elseif string.find(has, ` {want} `, 1, true) then 4 elseif plain(o.Name) == want then 2 else 0
+		if rank == 0 then continue end
+		if not button and not why then
+			rank -= 1
+			for _, b in pile(at) do button = button or b:IsA("GuiButton") and b end
+			why = not button and `no button is under it. To click there all the same: --@ click {named(o)}`
+		end
+		if why and not scrolls then
+			wrong = wrong or `"{text}" is there, but {why}`
+		elseif rank >= best then
+			if rank > best then best, hits = rank, {} end
+			table.insert(hits, { o, button or o })
+		end
+	end
+	if #hits == 1 then return hits[1][1], hits[1][2] end
+	if #hits == 0 then return nil, wrong or `no button says "{text}". On the screen: {some(there, want)}`, next(there) == nil end
+	local first, second = named(hits[1][1]), named(hits[2][1])
+	return nil, `{#hits} buttons say "{text}". ` .. if first ~= second then `Name one by its path: --@ click {first}, or {second}`
+		else `All are {first}: give yours a Name of its own in a client part, then click it by its path`
+end
+
+-- The thing at this path. A name may hold dots and several things may share one, so every way is tried; `far` is how far the best came.
+local function follow(from, path, far)
+	if path == "" then return from end
+	for _, c in from:GetChildren() do
+		local fits = path == c.Name or string.sub(path, 1, #c.Name + 1) == c.Name .. "."
+		local x = fits and follow(c, string.sub(path, #c.Name + 2), far)
+		if x then return x end
+	end
+	if not far.path or #path < #far.path then far.from, far.path = from, path end
+	return nil
+end
+
+local function by_path(text)
+	local far, root, rest = {}, string.match(text, "^(%w+)%.?(.*)$")
+	local x = follow(if root == "Workspace" then workspace else ME.PlayerGui, rest, far)
+	if not x then
+		local there = {}
+		for _, c in far.from:GetChildren() do there[c.Name] = true end
+		return nil, `{named(far.from)} has no "{far.path}". It has: {some(there, string.lower(far.path))}`
+	end
+	if x:IsA("ClickDetector") then x = x.Parent end
+	if x:IsA("GuiObject") or x:IsA("BasePart") or x:IsA("Model") then return x, x end
+	return nil, if not x:IsA("ProximityPrompt") then `{named(x)} is a {x.ClassName}: nothing to click`
+		else `{named(x)} takes a key: --@ key {x.KeyboardKeyCode.Name} {x.HoldDuration + 0.2}s, within {x.MaxActivationDistance} studs of it`
+end
+
+------------------------------------------------------------------------------------------------------------------- what he does
+
+local function send(what, ...)
+	INPUT.hand = INPUT.hand or UIS:CreateVirtualInput()
+	local fine, e = pcall(INPUT.hand[what], INPUT.hand, ...)
+	if not fine then fail(`Studio does not do this in a game: {e}`) end
+end
+
+-- Scrolls the frames around x so far that its middle comes into them.
+local function bring(x)
+	local o = x:FindFirstAncestorWhichIsA("ScrollingFrame")
+	while o do
+		local half = o.AbsoluteWindowSize / 2
+		local off = x.AbsolutePosition + x.AbsoluteSize / 2 - o.AbsolutePosition - half
+		if o.ScrollingEnabled and (math.abs(off.X) > half.X or math.abs(off.Y) > half.Y) then o.CanvasPosition += off end
+		o = o:FindFirstAncestorWhichIsA("ScrollingFrame")
+	end
+end
+
+-- `find` is "words" or "path". What still slides in or lies under a lid gets 3 s; a screen without any button is still loading: `max`.
+function INPUT.click(find, text, hover, max)
+	local began, last, x, button, at = os.clock(), nil, nil, nil, nil
+	while true do -- until it stands still where he sees it
+		local why, none
+		x, button, none = (if find == "words" then by_words else by_path)(text)
+		if x then
+			why, at = unseen(x)
+			if why == CUT then bring(x) end
+			why = why and `{named(x)}: {why}`
+		else
+			why = button
+		end
+		local since = os.clock() - began
+		if why and since > math.min(if none then max else 3, max * 0.9) then fail(why) end
+		if not why and last and ((at - last).Magnitude < 1 or since > 3) then break end
+		last = not why and at
+		task.wait()
+	end
+	send("SendMousePosition", at)
+	task.wait()
+	if hover then return "" end
+
+	local done, o, detector, before = false, x, nil, read(ME.PlayerGui, {})
+	while not x:IsA("GuiObject") and not detector and o ~= workspace do
+		detector, o = o:FindFirstChildWhichIsA("ClickDetector", o == x), o.Parent
+	end
+	-- `Activated` is silent on a button that is not Active, and a box shows it by its focus
+	local signs = if detector then { detector.MouseClick }
+		elseif button:IsA("GuiButton") then { button.Activated, button.MouseButton1Click }
+		elseif button:IsA("TextBox") then {}
+		else { UIS.InputBegan }
+	for i, sign in signs do signs[i] = sign:Connect(function() done = true end) end
+	send("SendMouseButton", at, LEFT, true)
+	task.wait()
+	send("SendMouseButton", at, LEFT, false)
+	local came = wait_for(1, function() return done or UIS:GetFocusedTextBox() == button or not button:IsDescendantOf(game) end)
+	for _, hook in signs do hook:Disconnect() end
+	if not came then
+		local far = detector and ME.Character and (ME.Character:GetPivot().Position - x:GetPivot().Position).Magnitude
+		fail(`the click came, but {named(button)} did not react` .. if far then `: it reaches {detector.MaxActivationDistance} studs, the player stands {far // 1} away`
+			elseif button:IsA("GuiButton") and not button.Interactable then ": its Interactable is false"
+			elseif UIS.MouseBehavior ~= Enum.MouseBehavior.Default then ": the game holds the mouse"
+			else "")
+	end
+	if not button:IsA("GuiButton") then return "" end
+	local fresh, gone
+	wait_for(0.5, function() -- what comes later than that is a matter for `until`
+		fresh, gone = read(ME.PlayerGui, {}), table.clone(before)
+		for s in before do if fresh[s] then fresh[s], gone[s] = nil, nil end end
+		return next(fresh) or next(gone)
+	end)
+	return `clicked {named(x)}. ` .. if next(fresh) then `New on the screen: {some(fresh, "")}`
+		elseif next(gone) then `Gone from the screen: {some(gone, "")}`
+		else "No word on the screen has changed"
+end
+
+function INPUT.key(name, seconds)
+	local came, key = false, Enum.KeyCode[name]
+	local hook = UIS.InputBegan:Connect(function(i) came = came or i.KeyCode == key end)
+	send("SendKey", true, key)
+	task.wait(seconds)
+	send("SendKey", false, key)
+	wait_for(1, function() return came end)
+	hook:Disconnect()
+	return if came then "" else fail(`the game has not seen {name}`)
+end
+
+function INPUT.type(text)
+	local box, there = UIS:GetFocusedTextBox(), {}
+	if not box then
+		for _, o in ME.PlayerGui:GetDescendants() do
+			if o:IsA("TextBox") and not unseen(o) then there[if own(o) == "" then o.Name else own(o)] = true end
+		end
+		fail(`no text box has the focus. Right: --@ click on one first. On the screen: {some(there, "")}`)
+	end
+	local was = box.Text
+	send("SendTextInput", text)
+	if not wait_for(1, function() return box.Text ~= was end) then fail(`{named(box)} takes no text{if box.TextEditable then "" else ": its TextEditable is false"}`) end
+	return if string.find(box.Text, text, 1, true) then "" else `{named(box)} now says "{box.Text}"`
+end
