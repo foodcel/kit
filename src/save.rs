@@ -21,17 +21,10 @@ pub fn commit(home: &Home, job: &Folder, files: &[Write], good: &Answer) -> io::
     let end = Instant::now() + Duration::from_secs(5);
     let why = loop {
         match once(home, job, files, good) {
-            Ok(None) => return Ok(()),
-            Ok(Some(w)) => {
-                let by = who(home, job, w).map_or("somebody else".into(), |n| format!("j{n}"));
-                break format!("{by} changed {} since this job copied it", w.to.display());
-            }
+            Ok(()) => return Ok(()),
             Err(_) if job.has("answer.json") => return Ok(()),
-            Err((path, _)) if read_only(path) => break format!("{} is read-only", path.display()),
-            Err((_, e)) if win::is_held(&e) && Instant::now() < end => {
-                std::thread::sleep(Duration::from_millis(20))
-            }
-            Err((path, e)) => break format!("{} can not be written: {e}", path.display()),
+            Err((_, true)) if Instant::now() < end => std::thread::sleep(Duration::from_millis(20)),
+            Err((why, _)) => break why,
         }
     };
     let ours = match files {
@@ -47,32 +40,34 @@ pub fn read_only(file: &Path) -> bool {
     fs::metadata(file).is_ok_and(|m| m.is_file() && m.permissions().readonly())
 }
 
-/// `Some`: this target is not what the job began with. An error comes with the file it is about.
-fn once<'a>(
-    home: &Home,
-    job: &'a Folder,
-    files: &'a [Write],
-    good: &Answer,
-) -> Result<Option<&'a Write>, (&'a Path, io::Error)> {
-    let own = |e| (job.dir.as_path(), e);
+/// An error: why nothing has happened, and whether to try again, because somebody has the file in his hand just now.
+fn once(home: &Home, job: &Folder, files: &[Write], good: &Answer) -> Result<(), (String, bool)> {
+    let refused = |path: &Path, e: io::Error| match read_only(path) {
+        true => (format!("{} is read-only", path.display()), false),
+        false => (format!("{} can not be written: {e}", path.display()), win::is_held(&e)),
+    };
+    let own = |e| refused(&job.dir, e);
+    let changed = |w: &Write| {
+        let by = who(home, job, w).map_or("somebody else".into(), |n| format!("j{n}"));
+        (format!("{by} changed {} since this job copied it", w.to.display()), false)
+    };
     let all = Transaction::new().map_err(own)?;
     let mut open = Vec::new();
     for w in files {
-        let at = |e| (w.to.as_path(), e);
+        let at = |e| refused(&w.to, e);
         if w.old.is_none() {
             all.folders_for(&w.to).map_err(at)?;
         }
-        let f = match all.file(&w.to, w.old.is_none()) {
-            Ok(f) => f,
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => return Ok(Some(w)),
-            Err(e) if e.kind() == ErrorKind::NotFound && w.old.is_some() => return Ok(Some(w)),
-            Err(e) => return Err(at(e)),
-        };
+        let f = all.file(&w.to, w.old.is_none()).map_err(|e| match e.kind() {
+            ErrorKind::AlreadyExists => changed(w),
+            ErrorKind::NotFound if w.old.is_some() => changed(w),
+            _ => at(e),
+        })?;
         // From here on nobody else can write there.
         if let Some(old) = &w.old {
             let old = File::open(job.dir.join(old)).map_err(own)?;
             if !copied(home, &old, &f) && !same_bytes(&f, &old).map_err(at)? {
-                return Ok(Some(w));
+                return Err(changed(w));
             }
         }
         open.push((w, f));
@@ -85,9 +80,9 @@ fn once<'a>(
             Some(new) => fs::read(job.dir.join(new)).and_then(|b| over(&mut f, &b)),
             None => all.delete(&w.to),
         };
-        done.map_err(|e| (w.to.as_path(), e))?;
+        done.map_err(|e| refused(&w.to, e))?;
     }
-    all.commit().map_err(own).map(|()| None)
+    all.commit().map_err(own)
 }
 
 fn over(f: &mut File, new: &[u8]) -> io::Result<()> {
@@ -98,38 +93,25 @@ fn over(f: &mut File, new: &[u8]) -> io::Result<()> {
 
 /// Which job of ours left what lies there now? Asked only after a refusal.
 fn who(home: &Home, me: &Folder, w: &Write) -> Option<u32> {
-    (1..=home.highest()).rev().filter(|n| *n != me.n).take(1000).find(|n| {
-        let job = home.job(*n);
-        let Some((job, call)) = job.and_then(|j| Some((j.clone(), j.call().ok()?))) else {
-            return false;
-        };
-        let left = |x: &Write| {
-            x.to == w.to
-                && x.new
-                    .as_ref()
-                    .is_some_and(|new| alike(&job.dir.join(new), &w.to).unwrap_or(false))
-        };
-        job.answer().is_some_and(|a| a.verdict == Verdict::Ok) && call.saves.iter().any(left)
-    })
+    let left = |job: &Folder| {
+        let same = |new: &Path| alike(&job.dir.join(new), &w.to).unwrap_or(false);
+        let it = |x: &Write| x.to == w.to && x.new.as_deref().is_some_and(same);
+        job.n != me.n
+            && job.answer().is_some_and(|a| a.verdict == Verdict::Ok)
+            && job.call().is_ok_and(|c| c.saves.iter().any(it))
+    };
+    (1..=home.highest()).rev().take(1000).filter_map(|n| home.job(n)).find(left).map(|j| j.n)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::folder::Call;
+    use crate::folder::{Call, tests::home};
 
-    fn home(name: &str) -> Home {
-        let dir = std::env::temp_dir().join(format!("kit-test-save-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        Home::at(dir).unwrap()
-    }
     /// A job that puts `text` to `target`, where it has seen `old`.
     fn job(h: &Home, text: &str, target: &Path, old: Option<&str>) -> (Folder, Vec<Write>) {
-        let saves = vec![Write {
-            to: target.into(),
-            old: old.map(|_| "place.rbxl".into()),
-            new: Some("saved.rbxl".into()),
-        }];
+        let (was, new) = (old.map(|_| "place.rbxl".into()), Some("saved.rbxl".into()));
+        let saves = vec![Write { to: target.into(), old: was, new }];
         let call = Call {
             text: text.into(),
             place: Some(target.into()),
@@ -152,33 +134,23 @@ mod tests {
     fn a_save_goes_only_onto_what_the_job_copied() {
         let h = home("look");
         let t = h.dir.join("Town.rbxl");
+        let old = Some("old and long");
         fs::write(&t, "old and long").unwrap();
-        let (a, b) =
-            (job(&h, "A's", &t, Some("old and long")), job(&h, "B's", &t, Some("old and long")));
+        let (a, b) = (job(&h, "A's", &t, old), job(&h, "B's", &t, old));
         assert_eq!(run(&h, &a).verdict, Verdict::Ok);
         assert_eq!(fs::read_to_string(&t).unwrap(), "A's");
-        let no = run(&h, &b);
-        assert!(
-            no.verdict == Verdict::Fail && no.why.contains(&format!("j{} changed", a.0.n)),
-            "{}",
-            no.why
-        );
+        let refused = |j: &(Folder, Vec<Write>), words: &str| {
+            let no = run(&h, j);
+            assert!(no.verdict == Verdict::Fail && no.why.contains(words), "{}", no.why);
+        };
+        refused(&b, &format!("j{} changed", a.0.n));
         fs::write(&t, "his").unwrap();
-        let no = run(&h, &job(&h, "C's", &t, Some("A's")));
-        assert!(
-            no.why.contains("somebody else changed") && no.why.contains("saved.rbxl"),
-            "{}",
-            no.why
-        );
-        assert_eq!(
-            run(&h, &job(&h, "D's", &t, None)).verdict,
-            Verdict::Fail,
-            "a file that came meanwhile is not written over"
-        );
+        let c = job(&h, "C's", &t, Some("A's"));
+        refused(&c, "somebody else changed");
+        refused(&c, "saved.rbxl");
+        refused(&job(&h, "D's", &t, None), "changed"); // a file that came meanwhile is not written over
         assert_eq!(fs::read_to_string(&t).unwrap(), "his");
-        let no = run(&h, &job(&h, "E's", &t.join("in a file.rbxl"), None));
-        assert!(no.why.contains("can not be written"), "{}", no.why);
-        fs::remove_dir_all(h.dir).unwrap();
+        refused(&job(&h, "E's", &t.join("in a file.rbxl"), None), "can not be written");
     }
 
     /// What a pull does: one file changed, two made in folders that are not there yet, one taken away. All or nothing.
@@ -186,28 +158,24 @@ mod tests {
     fn many_files_are_one_move() {
         let h = home("many");
         let (a, b, new) = (h.dir.join("a"), h.dir.join("b"), h.dir.join("x/y/new"));
+        let pull = |text: &str| {
+            let mut j = job(&h, text, &a, Some("old"));
+            let one = j.1[0].clone();
+            j.1.push(Write { to: b.clone(), new: None, ..one.clone() });
+            j.1.push(Write { to: new.clone(), old: None, ..one.clone() });
+            j.1.push(Write { to: new.with_file_name("new2"), old: None, ..one });
+            run(&h, &j)
+        };
+        let now = || (fs::read_to_string(&a).unwrap(), b.exists(), fs::read_to_string(&new).ok());
         for f in [&a, &b] {
             fs::write(f, "old").unwrap();
         }
-        let files = |j: &mut (Folder, Vec<Write>)| {
-            j.1.push(Write { to: b.clone(), new: None, ..j.1[0].clone() });
-            j.1.push(Write { to: new.clone(), old: None, ..j.1[0].clone() });
-            j.1.push(Write { to: new.with_file_name("new2"), old: None, ..j.1[0].clone() });
-        };
-        let mut j = job(&h, "ours", &a, Some("old"));
-        files(&mut j);
-        fs::write(new.with_file_name("new2").parent().unwrap().parent().unwrap(), "").unwrap(); // `x` is a file: no folder can be made
-        assert_eq!(run(&h, &j).verdict, Verdict::Fail);
-        assert_eq!((fs::read_to_string(&a).unwrap(), b.exists()), ("old".into(), true));
+        fs::write(h.dir.join("x"), "").unwrap(); // a file: no folder can be made there
+        assert_eq!(pull("ours").verdict, Verdict::Fail);
+        assert_eq!(now(), ("old".into(), true, None));
         fs::remove_file(h.dir.join("x")).unwrap();
-        let mut j = job(&h, "ours 2", &a, Some("old"));
-        files(&mut j);
-        assert_eq!(run(&h, &j).verdict, Verdict::Ok, "{}", j.0.answer().unwrap().why);
-        assert_eq!(
-            (fs::read_to_string(&a).unwrap(), b.exists(), fs::read_to_string(&new).unwrap()),
-            ("ours 2".into(), false, "ours 2".into())
-        );
-        fs::remove_dir_all(h.dir).unwrap();
+        assert_eq!(pull("ours 2").why, "");
+        assert_eq!(now(), ("ours 2".into(), false, Some("ours 2".into())));
     }
 
     #[test]
@@ -220,7 +188,6 @@ mod tests {
         assert_eq!(run(&h, &j).why, "stopped");
         assert_eq!(fs::read_to_string(&t).unwrap(), "old");
         assert!(!j.0.end(&Answer::short(Verdict::Ok, "")).unwrap(), "the first answer stands");
-        fs::remove_dir_all(h.dir).unwrap();
     }
 
     /// Between our look and our write nobody gets in, whichever way he saves. Red when `file` opens without the transaction.
@@ -233,15 +200,11 @@ mod tests {
         fs::write(&his, "his").unwrap();
         let all = Transaction::new().unwrap();
         let f = all.file(&t, false).unwrap();
-        assert!(
-            fs::write(&t, "his").is_err()
-                && fs::rename(&his, &t).is_err()
-                && fs::remove_file(&t).is_err()
-        );
+        let refused = [fs::write(&t, "his"), fs::rename(&his, &t), fs::remove_file(&t)];
+        assert!(refused.iter().all(|r| r.is_err()), "{refused:?}");
         assert_eq!(fs::read_to_string(&t).unwrap(), "old", "and readers are not disturbed");
         drop((f, all));
         fs::rename(&his, &t).unwrap();
-        fs::remove_dir_all(h.dir).unwrap();
     }
 
     /// Two targets, a child that saves as fast as it can, killed at random: files and answers always agree.

@@ -83,7 +83,7 @@ impl Sizes {
         match self.0.get(&sort) {
             Some(last) => last.iter().copied().fold(0.0, f64::max),
             None if world == "window" => 4.0 + 1.7 * players.saturating_sub(1) as f64,
-            None if picture => 2.1,
+            None if picture => 2.2, // the big map with the better light (F307)
             None if world == "game" && players == 0 => 1.0,
             None if world == "game" => 1.5,
             None => 0.8,
@@ -208,7 +208,7 @@ mod tests {
         sizes.learn(&json!({"place": "Town.rbxl", "world": "game"}));
         sizes.learn(&json!({"place": "Town.rbxl", "world": "window", "gb": 3.6}));
         assert_eq!(need(&sizes, "game", 1, false), 1.2, "9 GB is long ago");
-        assert_eq!(need(&sizes, "game", 1, true), 2.1, "a picture is another sort");
+        assert_eq!(need(&sizes, "game", 1, true), 2.2, "a picture is another sort");
         assert_eq!(need(&sizes, "window", 1, false), 3.6);
         assert!(need(&sizes, "window", 8, false) > 15.0, "one player says nothing about eight");
     }
