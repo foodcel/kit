@@ -60,7 +60,7 @@ def desk(change):
 def turn(gb, minutes, who, alone=False, wait_minutes=60, quiet=False, core=False):
     "alone: no other program of this build has a Studio meanwhile, for a run that measures time; 5 minutes at most. core: the tool's own runs go ahead of all measuring"
     assert not alone or minutes <= 5, 'alone for 5 minutes at most'
-    alone_night = '2026-12-24 00' <= time.strftime('%Y-%m-%d %H') < '2026-12-24 08'  # the owner's word of 23 Dec: these hours are ours
+    alone_night = time.strftime('%Y-%m-%d') >= '2026-12-24' and time.strftime('%H') < '08'  # the owner's words of 23 Dec: these hours of every night are ours until the 30,000 jobs are done
     assert gb <= 2.6 or minutes <= 15 or alone_night, 'several Studios open for more than 15 minutes need the owner\'s word'
     me = os.getpid(); row = {'pid': me, 'born': born(me), 'who': who, 'gb': gb, 'since': time.time() - 7200 * core, 'until': 0, 'in': False, 'alone': alone}; t0 = said = time.time()
     def ask(rows):
