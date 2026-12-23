@@ -22,6 +22,8 @@ pub enum Line {
         id: String,
     },
     Closed(String),
+    /// The game has ended: said a second before the link answers.
+    Stopped,
     /// Studio could not open a file; the text ends with its name.
     Refused(String),
     Print(String),
@@ -84,6 +86,9 @@ fn line(l: &str) -> Option<Line> {
         "FLog::HeadlessMcp" => {
             if let Some(id) = text.strip_prefix("Closed headless session ") {
                 return Some(Line::Closed(id.trim().into()));
+            }
+            if text.starts_with("Stopped the playtest of") {
+                return Some(Line::Stopped);
             }
             if text.starts_with("Couldn't open the file") {
                 return Some(Line::Refused(text.into()));

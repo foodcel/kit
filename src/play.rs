@@ -75,7 +75,7 @@ impl Studio {
     /// The place is open, or the game of the job before is still held. Writes into the job's folder only.
     pub fn play(&mut self, job: &Folder, parts: &[Part]) -> End {
         let began = Instant::now();
-        self.forget();
+        self.begin();
         let name = format!("KIT{:x}", RandomState::new().build_hasher().finish());
         let text = fs::read_to_string(job.path("job.luau")).unwrap_or_default();
         let text: Vec<String> = text.lines().map(String::from).collect();
@@ -393,10 +393,14 @@ impl Play<'_> {
                 let (m, word, text) = match got {
                     Got::Word(m, word, text) => (m, word, text),
                     Got::Answer(v) if v["isError"] == true => {
-                        return Err(Stop::Dead(format!(
-                            "the game does not start: {}",
-                            crate::link::text(&v)
-                        )));
+                        let why = crate::link::text(&v);
+                        if !why.contains("hasn't finished yet") {
+                            return Err(Stop::Dead(format!("the game does not start: {why}")));
+                        }
+                        // The game before is still being taken down (F90)
+                        std::thread::sleep(Duration::from_millis(10));
+                        asked = Some(self.studio.start_game()?);
+                        continue;
                     }
                     Got::Answer(_) => {
                         asked = None;
@@ -461,6 +465,7 @@ impl Play<'_> {
         }
         Ok(match &part.kind {
             Kind::Studio { tool, args } => {
+                self.studio.changed();
                 self.studio.tool(tool, args.clone()).map(|v| (crate::link::text(&v), vec![]))
             }
             _ => Err(format!("part {n}: not built yet")),
@@ -780,6 +785,7 @@ mod real {
         let home = Home::open().unwrap();
         let place = PathBuf::from(std::env::var_os("KIT_PLACE").unwrap());
         let mut studio = Studio::start(&home).unwrap();
+        let (mut held, mut opened) = (false, Ok(()));
         for (n, file) in (1..).zip(std::env::var("KIT_JOBS").unwrap().split(';')) {
             let job = Folder { dir: home.dir.join("jobs").join(format!("try{n}")), n };
             let _ = fs::remove_dir_all(&job.dir);
@@ -797,12 +803,15 @@ mod real {
                 let copy = job.path("place").with_extension(place.extension().unwrap());
                 fs::copy(&place, &copy).unwrap();
                 let (cpu, began) = (studio.cpu(), Instant::now());
-                let opened = studio.open(&copy);
+                if !held {
+                    opened = studio.open(&copy);
+                }
                 let ready = began.elapsed().as_secs_f64();
                 job.begin().unwrap();
                 println!("===== {file}: {}", one.title);
-                let end = opened.map_or_else(End::Dead, |()| studio.play(&job, &one.parts));
+                let end = opened.clone().map_or_else(End::Dead, |()| studio.play(&job, &one.parts));
                 let dead = matches!(end, End::Dead(_));
+                held = matches!(end, End::Done { held: true, .. });
                 match end {
                     End::Dead(why) => println!("DEAD {why}"),
                     End::Done { answer, saved, held } => {
