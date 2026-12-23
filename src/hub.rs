@@ -122,9 +122,9 @@ pub fn run(home: Home, source: &Path) -> Result<(), String> {
         let file = OpenOptions::new().append(true).create(true).open(&words);
         let _ = file.and_then(|mut f| writeln!(f, "{} {fall}", win::today()));
     }));
-    let left = studio::clean(&home).err();
+    studio::clean(&home);
     fs::create_dir_all(home.dir.join("open")).map_err(|e| format!("open: {e}"))?;
-    let mut state = State { trouble: left.map(|e| (e, now_ms())), ..State::default() };
+    let mut state = State::default();
     let mut days: Vec<_> = fs::read_dir(home.dir.join("days"))
         .into_iter()
         .flatten()
