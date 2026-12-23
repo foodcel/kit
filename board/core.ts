@@ -7,10 +7,10 @@ import { basename, join } from "node:path";
 /** One line of `days/2026-12-23.jsonl`. `version` is not in kit's first draft: shown when it is there. */
 interface Line {
   job: number; chat: string; cwd: string; title: string; place: string; verdict: "OK" | "FAIL" | "BROKEN" | "STOPPED"; why: string;
-  sent: number; began: number; ended: number; tries: number; saved?: string; published?: number; version?: number;
+  sent: number; began: number; ended: number; tries: number; saved?: string; published?: number; version?: number; /** Saved at that place, not live. */ draft?: boolean;
 }
-export interface JobRef { job: number; title: string; chat: string; place: string; at: number; why: string; times?: number }
-interface Group { why: string; n: number; first: number; last: JobRef }
+export interface JobRef { job: number; title: string; chat: string; place: string; at: number; why: string; times?: number; to?: number }
+interface Group { why: string; n: number; first: number; last: JobRef; same: string }
 export interface ChatDay { id: string; done: number; failed: number; last: number; stuck: { n: number; since: number; why: string } | null }
 export interface Asks { what: string; place: number; say: string; file: string }
 export type Ask = Asks & { job: number; title: string; chat: string; since: number };
@@ -41,11 +41,13 @@ export class Day {
   chats = new Map<string, ChatDay & { fails: Map<string, Group> }>();
   errors = new Map<string, Group>();
   published: JobRef[] = [];
+  drafts: JobRef[] = [];
   saved = new Map<string, JobRef>();
   lost: JobRef[] = [];
   cwds = new Set<string>();
   private okAt = new Map<string, number>();
   private at = 0;
+  private long = false;
   private busy: Promise<void> | null = null;
   constructor(file: string) { this.file = file; }
 
@@ -59,9 +61,18 @@ export class Day {
         const buf = Buffer.allocUnsafe(1 << 20);
         const { bytesRead } = await f.read(buf, 0, buf.length, this.at);
         const end = buf.subarray(0, bytesRead).lastIndexOf(10) + 1;
-        if (!end) return;
+        if (!end) {
+          if (bytesRead < buf.length) return;
+          // Longer than the buffer, so none of kit's lines: counted once, and skipped to its end.
+          if (!this.long) this.unread++;
+          this.long = true;
+          this.at += bytesRead;
+          continue;
+        }
         this.at += end;
-        for (const text of buf.toString("utf8", 0, end).split("\n")) if (text.trim()) this.add(parse<Line>(text));
+        const from = this.long ? buf.indexOf(10) + 1 : 0;
+        this.long = false;
+        for (const text of buf.toString("utf8", from, end).split("\n")) if (text.trim()) this.add(parse<Line>(text));
       }
     } finally { await f.close(); }
   }
@@ -69,6 +80,7 @@ export class Day {
   private add(l: Line | null) {
     if (!l || !l.job || !l.ended || !l.verdict) { this.unread++; return; }
     const ref: JobRef = { job: l.job, title: l.title || `Job ${l.job}`, chat: l.chat, place: basename(l.place ?? "").replace(/\.rbxlx?$/, ""), at: l.ended, why: l.why ?? "" };
+    const same = `${l.chat}\n${l.place}\n${ref.title}`;
     this.jobs++;
     if (l.tries > 1) this.again++;
     if (l.cwd) this.cwds.add(l.cwd);
@@ -80,22 +92,29 @@ export class Day {
     this.done++; chat.done++;
     this.waited += l.ended - l.sent;
     this.hours[new Date(l.ended).getHours()]!++;
-    if (l.verdict === "OK") this.okAt.set(`${l.chat}\n${ref.title}`, l.ended);
+    if (l.verdict === "OK") this.okAt.set(same, l.ended);
     else {
       chat.failed++;
       for (const map of [this.errors, chat.fails]) {
         const g = map.get(sameWhy(ref.why));
-        map.set(sameWhy(ref.why), { why: ref.why.split("\n")[0]!, n: (g?.n ?? 0) + 1, first: g?.first ?? l.ended, last: ref });
+        map.set(sameWhy(ref.why), { why: ref.why.split("\n")[0]!, n: (g?.n ?? 0) + 1, first: g?.first ?? l.ended, last: ref, same });
       }
     }
-    if (l.published) this.published.push({ ...ref, why: l.version ? `version ${l.version}` : "" });
+    if (l.published) (l.draft ? this.drafts : this.published).push({ ...ref, to: l.published, why: l.version ? `version ${l.version}` : "" });
     if (l.saved) this.saved.set(l.saved, { ...ref, times: (this.saved.get(l.saved)?.times ?? 0) + 1 });
   }
 
-  /** The job that failed last has passed since. */
-  private fixed = (g: Group) => (this.okAt.get(`${g.last.chat}\n${g.last.title}`) ?? 0) > g.last.at;
-  /** The errors of the day by kind: what has not passed since comes first. */
-  groups = () => [...this.errors.values()].map((g) => ({ ...g, fixed: this.fixed(g) })).sort((a, b) => Number(a.fixed) - Number(b.fixed) || b.n - a.n);
+  /** The job that failed last has passed since: same chat, same place, same title. */
+  private fixed = (g: Group) => (this.okAt.get(g.same) ?? 0) > g.last.at;
+  /** The day's lists, cut for the page, and `count`: how many there are of each before the cut. Errors by kind, what has not passed since first. */
+  today() {
+    const cut = (list: JobRef[]) => [...list].sort((a, b) => b.at - a.at).slice(0, 50), errors = [...this.errors.values()], saved = [...this.saved.values()];
+    return {
+      count: { failed: errors.reduce((n, g) => n + g.n, 0), errors: errors.length, published: this.published.length, drafts: this.drafts.length, saved: saved.length, lost: this.lost.length },
+      errors: errors.map((g) => ({ ...g, fixed: this.fixed(g) })).sort((a, b) => Number(a.fixed) - Number(b.fixed) || b.n - a.n).slice(0, 20),
+      published: cut(this.published), drafts: cut(this.drafts), saved: cut(saved), lost: cut(this.lost),
+    };
+  }
   /** Every chat of the day: the stuck ones first, then the latest. Stuck: the same error three times over 20 minutes, the last within the hour, and that job has not passed since. */
   chatList(now: number): ChatDay[] {
     return [...this.chats.values()].sort((a, b) => b.last - a.last).map(({ fails, ...c }) => {
@@ -132,7 +151,7 @@ export async function live(home: string, now = Date.now()): Promise<Live> {
   const plays = old ? [] : (said?.studios ?? []);
   const running = await Promise.all(plays.filter((s) => s.job && s.state !== "closes").map(async (s): Promise<Running> => {
     const { sent, ...call } = await callOf(home, s.job!);
-    return { ...call, part: s.part ?? (s.state === "starts" ? "Studio starts" : "the place opens"), since: s.since || sent, gb: s.gb, held: s.state === "held" };
+    return { ...call, part: s.part || (s.state === "starts" ? "Studio starts" : s.state === "plays" ? "plays" : "the place opens"), since: s.since || sent, gb: s.gb, held: s.state === "held" };
   }));
   const why = new Map((old ? [] : (said?.waiting ?? [])).map((w) => [w.job, w.why]));
   const busy = new Set(plays.map((s) => s.job));

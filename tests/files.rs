@@ -367,6 +367,78 @@ fn a_nested_project_ignores_only_for_itself() {
     assert!(texts(&done["left"]).is_empty(), "{done:#}");
 }
 
+/// Whole jobs through `kit do` and a hub; none of them needs a Studio.
+struct Hub<'a>(&'a Project, PathBuf);
+
+impl Hub<'_> {
+    fn over(project: &Project) -> Hub<'_> {
+        let exe = project.0.join("kit.exe");
+        fs::copy(env!("CARGO_BIN_EXE_kit"), &exe).unwrap();
+        Hub(project, exe)
+    }
+    fn job(&self, text: &str) -> String {
+        let mut run = Command::new(&self.1);
+        run.args(["do", "small", text])
+            .current_dir(&self.0.0)
+            .env("KIT_HOME", self.0.0.join("home"));
+        String::from_utf8(run.output().unwrap().stdout).unwrap()
+    }
+}
+
+impl Drop for Hub<'_> {
+    /// Without the kit that was called the hub takes itself for an old one, and goes.
+    fn drop(&mut self) {
+        _ = fs::remove_file(&self.1);
+        let end = Instant::now() + Duration::from_secs(10);
+        while self.0.0.join("home").exists() && Instant::now() < end {
+            _ = fs::remove_dir_all(self.0.0.join("home"));
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+/// `save` only if every part has passed; each pull brings its own files; and a pull that was refused takes no folder away.
+#[test]
+fn a_job_keeps_all_it_says_and_no_more() {
+    let project = Project::new("job");
+    let edited = |name: &str, source: &str, empty: bool| {
+        let place = project.edited(|d| {
+            write(d, "ReplicatedStorage.A", source);
+            if empty {
+                d.destroy(find(d, "ReplicatedStorage.Empty"));
+            } else {
+                d.insert(d.root_ref(), new("Teams", "Teams").with_child(new("Team", "Reds")));
+            }
+        });
+        fs::rename(place, project.0.join(name)).unwrap();
+    };
+    edited("one.rbxl", "return 'one'\n", true);
+    edited("two.rbxl", "return 'two'\n", false);
+    edited("three.rbxl", "return 'three'\n", true);
+    let hub = Hub::over(&project);
+    let source = || fs::read_to_string(project.path("src/shared/A.luau")).unwrap();
+
+    has(&hub.job("--@ save out.rbxl\n--@ pull two.rbxl dry"), &["FAIL", "no file for these"]);
+    assert!(!project.0.join("out.rbxl").exists(), "a job that failed has saved");
+
+    // Nobody is asked for his yes to a job that fails.
+    has(&hub.job("--@ publish 123\n--@ pull two.rbxl dry"), &["FAIL", "no file for these"]);
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let held =
+            fs::File::options().read(true).share_mode(1).open(project.path("src/shared/A.luau"));
+        has(&hub.job("--@ pull one.rbxl"), &["FAIL", "not saved", "can not be written"]);
+        drop(held);
+    }
+    assert!(project.path("src/shared/Empty").exists(), "nothing was pulled, but a folder is gone");
+
+    has(&hub.job("--@ pull one.rbxl\n--@ pull three.rbxl dry"), &["OK"]);
+    assert_eq!(source(), "return 'one'\n");
+    assert!(!project.path("src/shared/Empty").exists());
+}
+
 /// Somebody worked in the project after the place was made: that stays, and is named.
 #[test]
 fn newer_work_is_never_put_back() {

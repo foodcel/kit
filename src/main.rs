@@ -3,8 +3,6 @@
 //! The commands. `kit do` makes the jobs' folders, sees that a hub works (`hub.rs`), waits for the answers and prints them.
 //! The one idea: a call may die at any moment. The jobs go on without it, and the same call sent again finds them.
 
-#![allow(dead_code)] // until all parts are there
-
 mod answer;
 mod cloud;
 mod finish;
@@ -593,7 +591,7 @@ mod tests {
             };
             plan(&self.0, call, &job::read(text).unwrap()[0]).unwrap()
         }
-        fn did(&self, what: &str, text: &str) -> Folder {
+        fn did(&self, what: &str, text: &str) {
             let (p, job) = (self.next(what, text), self.0.new_folder().unwrap());
             for (from, name) in &p.copies {
                 if from.is_dir() {
@@ -604,21 +602,14 @@ mod tests {
             }
             self.0.make(&p.call, &job).unwrap();
             self.0.read(&job);
-            for w in &p.call.saves {
-                fs::write(job.path(&p.call.saved()), format!("saved by j{}", job.n)).unwrap();
-                save::commit(
-                    &self.0,
-                    &job,
-                    std::slice::from_ref(w),
-                    &Answer::short(Verdict::Ok, ""),
-                )
-                .unwrap();
-            }
+            let ok = Answer::short(Verdict::Ok, "");
             if p.call.saves.is_empty() {
-                job.end(&Answer::short(Verdict::Ok, "")).unwrap();
+                job.end(&ok).unwrap();
+            } else {
+                fs::write(job.path(&p.call.saved()), format!("saved by j{}", job.n)).unwrap();
+                save::commit(&self.0, &job, &p.call.saves, &ok).unwrap();
             }
             assert!(job.answer().unwrap().verdict == Verdict::Ok, "{}", job.answer().unwrap().why);
-            job
         }
         fn write(&self, name: &str, text: &str) {
             std::thread::sleep(Duration::from_millis(5)); // `sent` counts in milliseconds
@@ -644,6 +635,9 @@ mod tests {
         assert_eq!(t.next("j3", EDIT).note, None);
         t.did("j3", "--@ edit\nreturn 3\n--@ save");
         assert!(t.next("j3", EDIT).note.is_some(), "j4 has saved since");
+        // Its save is not played again, and no game has begun by it: more edits may follow.
+        let before = hub::levels(&t.0, &Call { after: Some(4), ..Call::default() }).unwrap();
+        job::read_on(&before.concat(), EDIT).unwrap();
     }
 
     #[test]

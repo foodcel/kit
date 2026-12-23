@@ -43,11 +43,10 @@ pub fn finish(
     let saved = call.saved();
     let place = if job.has(&saved) { &saved } else { &call.copy };
     files.iter_mut().for_each(|w| w.new = Some(place.into()));
-    // `pull` comes last: it runs again after a kill, what stands before it does not.
-    let (last, first): (Vec<_>, Vec<_>) = (1..)
-        .zip(parts)
-        .filter(|(_, p)| takes_time(&p.kind))
-        .partition(|(_, p)| matches!(p.kind, Kind::Pull { .. }));
+    // What reaches the web comes last: only when all else has passed. After a kill or the owner's yes it is not done again, the rest is.
+    let web = |k: &Kind| matches!(k, Kind::Cloud { .. } | Kind::Publish { .. });
+    let (last, first): (Vec<_>, Vec<_>) =
+        (1..).zip(parts).filter(|(_, p)| takes_time(&p.kind)).partition(|(_, p)| web(&p.kind));
     for (n, part) in first.into_iter().chain(last) {
         if a.verdict != Verdict::Ok || a.parts.iter().any(|p| p.n == n) {
             continue;
@@ -59,20 +58,18 @@ pub fn finish(
                 all.map(|l| if l.is_empty() { "no difference".into() } else { l.join("\n") })
             }
             Kind::Pull { place: from, dry } => {
-                let (project, from) = (call.cwd.join(&call.what), call.cwd.join(from));
-                match pull::pull(home, &project, &from, &job.path(&format!("pull{n}"))) {
+                // A folder for each: the files of the one before wait there for the end of the job.
+                let dir = job.path(&format!("pull{n}"));
+                match pull::pull(home, &call.cwd.join(&call.what), &call.cwd.join(from), &dir) {
                     Err(e) => Err(e),
                     Ok(p) => {
                         let mut say = p.writes.iter().map(word).chain(p.notes).collect::<Vec<_>>();
                         if say.is_empty() {
                             say.push("nothing to take back".into());
                         }
-                        if !dry {
-                            files.extend(p.writes);
-                            emptied = p.emptied;
-                        }
                         if !p.left.is_empty() {
-                            // What has a home goes there all the same, and the answer says what has none.
+                            // No `save`. But what has a home in the project goes there all the same, and the answer says what has none.
+                            files.clear();
                             a.verdict = Verdict::Fail;
                             let n = p.left.len();
                             a.why = format!(
@@ -80,6 +77,10 @@ pub fn finish(
                                 part.line
                             );
                             say.push(format!("no file for these:\n{}", p.left.join("\n")));
+                        }
+                        if !dry {
+                            files.extend(p.writes);
+                            emptied.extend(p.emptied);
                         }
                         Ok(say.join("\n"))
                     }
@@ -116,13 +117,21 @@ pub fn finish(
             files: vec![],
         });
         a.parts.sort_by_key(|p| p.n);
-        if matches!(part.kind, Kind::Cloud { .. } | Kind::Publish { .. }) {
-            note(job, &a)?;
+        if web(&part.kind) {
+            let mut so_far = a.clone();
+            so_far.parts.retain(|p| !takes_time(&parts[p.n - 1].kind) || web(&parts[p.n - 1].kind));
+            note(job, &so_far)?;
         }
+    }
+    if !files.is_empty() && job.has(&saved) {
+        cloud::written_by_studio(&home.dir, &job.path(&saved))
+            .map_err(|e| format!("{saved}: {e}"))?;
     }
     if files.is_empty() { job.end(&a).map(drop) } else { save::commit(home, job, &files, &a) }
         .map_err(|e| format!("{}: {e}", job.dir.display()))?;
-    for dir in emptied {
+    // A refused save has another reason in its answer: then all lies as before.
+    let done = job.answer().is_some_and(|now| now.why == a.why);
+    for dir in emptied.iter().filter(|_| done) {
         let _ = fs::remove_dir(dir); // Windows takes away an empty folder only
     }
     Ok(true)

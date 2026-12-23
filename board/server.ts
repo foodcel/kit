@@ -21,7 +21,7 @@ export interface Board {
   /** `points`: the last 6 hours in 180 steps, `null` where nothing was measured. */
   load: { total: number; points: (Load | null)[]; from: number; last: Load | null };
   lost: JobRef[]; names: Record<string, string>; heads: Head[];
-  today: { hours: number[]; done: number; each: number; before: number; again: number; unread: number; lost: JobRef[]; per: number; published: JobRef[]; saved: JobRef[]; commits: [string, number][]; errors: ReturnType<Day["groups"]> };
+  today: { hours: number[]; done: number; each: number; before: number; again: number; unread: number; per: number; commits: [string, number][] } & ReturnType<Day["today"]>;
 }
 const out = <T>() => z.custom<T>();
 const job = z.number().int().positive();
@@ -139,8 +139,7 @@ export default function plugin(bb: BbPluginApi) {
       heads: d.chatList(now).map((c) => { const k = h.chats.get(c.id); return { ...c, title: k?.title ?? "A chat", now: k?.now ?? "", step: k?.step ?? 0, steps: k?.steps ?? 0 }; }),
       today: {
         hours: d.hours, done: d.done, each: d.done ? d.waited / d.done : 0, before: last?.done ? last.waited / last.done : 0, again: d.again, unread: d.unread,
-        lost: d.lost.slice(-50).reverse(), per: allLost && h.pastRead ? Math.round((d.jobs + past.reduce((n, p) => n + p.jobs, 0)) / allLost) : 0,
-        published: d.published.slice(-50).reverse(), saved: [...d.saved.values()].sort((a, b) => b.at - a.at).slice(0, 50), commits: h.commits, errors: d.groups().slice(0, 20),
+        ...d.today(), commits: h.commits, per: allLost && h.pastRead ? Math.round((d.jobs + past.reduce((n, p) => n + p.jobs, 0)) / allLost) : 0,
       },
     };
   }

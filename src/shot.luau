@@ -230,7 +230,8 @@ end
 -- `BACK`, sent right behind the picture, gives it and the menus back. `Focus` goes along, else the camera of Edit turns by itself. Never touch
 -- `CameraType` here: Studio sets it back at the end of each of our trips, also the one that gives it back, and the game's camera stood still.
 local function hold(eye, middle)
-	if not me and game:GetService("RunService"):IsRunning() then return end -- the server was only asked whether the thing exists
+	local run = game:GetService("RunService")
+	if run:IsRunning() and not run:IsClient() then return end -- the server of a game was only asked whether the thing exists; the server alone says yes here
 	local was, focus, menus = camera.CFrame, camera.Focus, {}
 	for _, m in gui:GetChildren() do if m:IsA("ScreenGui") and m.Enabled then m.Enabled = false; table.insert(menus, m) end end
 	local function set() if not camera.CFrame:FuzzyEq(eye) then camera.CFrame, camera.Focus = eye, CFrame.new(middle) end end
