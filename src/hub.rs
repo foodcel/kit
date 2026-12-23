@@ -486,7 +486,8 @@ impl Hub {
     fn tell(&self, st: &State) {
         let studio = |s: &Seat| {
             json!({"pid": s.studio.as_ref().map(|p| p.pid), "state": s.state, "job": s.job.as_ref().map(|j| j.n).or(s.held),
-                                       "since": s.since, "gb": s.gb, "cpu": s.burns, "needs": s.needs})
+                                       "since": s.since, "gb": s.gb, "cpu": s.burns, "needs": s.needs,
+                                       "window": s.job.as_ref().is_some_and(|j| st.has_window(j))})
         };
         let why = st.closed.unwrap_or(match () {
             () if st.away() => "no Studio can start",
