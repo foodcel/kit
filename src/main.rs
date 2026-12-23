@@ -22,6 +22,7 @@ mod studio;
 mod surfaces;
 mod tree;
 mod win;
+mod window;
 
 use answer::{Answer, Shown, Verdict};
 use folder::{Call, Folder, Home, Made, Write, alike, now_ms};
