@@ -54,6 +54,10 @@ def agent(me):
     place = f"p{me - me % 4 if me % 4 < 2 else me}.rbxl"  # two of four share one
     while time.time() < until:
         n += 1
+        if dice.random() < 0.25:  # only reads a place, needs no Studio: the hub then opens that place ahead, and nobody may notice
+            out = ask(me, ["do", dice.choice([place, "p0.rbxl", "p3.rbxl"]), f"--@ save look{me}x{n}.rbxl"])
+            tick("look OK" if out and out.startswith("1 OK") else f"look: {(out or '')[:200]!r}")
+            time.sleep(dice.choice([0, 0.2]))
         word, kind = f"w{me}x{n}", dice.choice(["", "", "", "slow 300", "slow 40", "die", "error", "keep", "stop", "on", "on", "pair"])
         code = f"--@ edit\nadd {word}\n"
         if kind.startswith("slow") or kind == "stop":
