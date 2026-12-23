@@ -16,25 +16,32 @@ Draft 2, 23 Dec 2026, after the first attacks. `F12` = fact 12 in `FACTS.md`. Wh
 ```
 %LOCALAPPDATA%/kit-jobs/       or KIT_HOME; one hub for each home
   hub.lock                     held by the running hub (File::try_lock), taken before it looks at anything
-  leave                        the hub ends its running jobs and goes: a newer kit waits
+  pause                        the owner plays: no job begins, empty Studios go
+  kit-<time>-<size>.exe        the copy of kit.exe that the hub runs from, so installing never meets a file in use
+  hub.log                      only when kit itself has a fault: the last words of a thread that fell
   now.json                     once a second while the hub works: its exe, Studios (job, since, GB, processor), who waits, what is wrong
   line/812                     an empty file: job 812 has no answer yet. The promise
   same/<key>                   chat, folder, text, which place and which job of the call: this was asked and its answer not read yet. The same call again finds its job here
+  same.lock                    held for a moment by a call that finds a key there already
   last                         a hint where the next free number is
+  copies/<path>                the last copy made of each place: an unchanged file is linked, not written again
+  open/                        the copies that lie open in our Studios
   jobs/812/                    made by the call; the number is the first free one that `create_dir` gives
     call.json                  chat, folder, which job of the text, the place's path, what it saves and onto which copy, when
     job.luau                   the whole text of the call as the agent sent it, so every line number is his
     place.rbxl                 the untouched copy of the place, or the built project; over.0.rbxl the copy of another file a save goes onto
-    tries                      one letter for each beginning, written before it begins
+    tries                      one letter for each beginning, written before it begins; `died` says why the last one failed
     once                       from here on it must not be played again (publish, cloud, the web)
     stop                       somebody wants it to end
+    played.json                it needs no Studio any more: its parts and what is left to do (diff, cloud, publish, pull, the owner's yes)
+    asks, yes, no              kit's question to the owner, and his answer
     answer.json                the end: verdict, parts, times. Can be made only once, and in one move with the saved file
     read                       an agent has printed the answer: the same call from now on is a new job
     saved.rbxl                 what the job made of the place; pictures, the game's prints. The undo of a save is place.rbxl: the save went onto exactly these bytes
   days/2026-12-23.jsonl        one line for each finished job: the board reads it, the line learns sizes from it
   studio/<version>/            our own copy of Studio's folder. What runs from there is ours, nothing else is
 ```
-Jobs older than three days go. What waits for the owner's yes stays.
+The hub sweeps at its start and every ten minutes: jobs older than three days go; do all together hold more than 20 GB, or has the drive less than 20 GB free, the oldest answered ones go sooner, never one younger than an hour. What waits, is held or asks the owner stays. With less than 5 GB free no job begins.
 
 ## The life of a job
 
@@ -55,14 +62,18 @@ kit do Town.rbxl job.luau
 | It finds | It does |
 |---|---|
 | `answer.json` | only the line was left: takes it away. Was there a save, it is in: file and answer are one move |
+| `played.json` | the Studio's part is done: goes on with what is left |
 | `once` | `BROKEN`: says what may have gone out |
 | three letters in `tries` | `BROKEN`: this job has ended the tool or its Studio three times |
+| a file that is there but can not be read | counts as there: never played again, the answer names the file |
 | nothing of these | plays it |
 
 - **Studio dead, hung or talking nonsense:** end it, take another, play again, three times at most.
 - **`kit do j812`** while that game is still held: the new parts go to that Studio. Later: it is a new job, made of j812's place and text (without its `save`, `publish`, `cloud`) and the new parts behind them.
 - **The same call sent again** (F198: a shell dies, the agent repeats itself) finds its job through `same/` and prints that answer, until somebody has read it. Else an edit would go in twice: the second copy already holds the first one's save. Has the place changed since, and not by that job, line 1 says so. `BAD` leaves nothing behind.
-- **A new kit:** the hub runs from a copy of the exe, so installing never meets a file in use. A call that sees another version in `now.json` writes `leave`.
+- **A new kit:** the hub runs from a copy of the exe, so installing never meets a file in use. The hub looks at that exe once a second: is it another one, it ends its jobs, goes, and starts the new one itself if jobs still wait.
+- **Who is next** (`line.rs`): the chat with the fewest running jobs, then the one served longest ago; of its jobs one whose place lies open here, then the oldest. A job without room is passed by smaller ones, for two minutes. One Studio starts at a time.
+- **An empty Studio** goes after ten minutes, sooner when less than 6 GB are free (all but one) or 3 GB (the last). A held game stays two minutes, 30 s when others wait.
 
 ## The files
 
@@ -71,6 +82,8 @@ kit do Town.rbxl job.luau
 | `main.rs` | the commands; makes the folder, waits, prints | 350 |
 | `job.rs` | text to jobs and parts; everything that can be `BAD` | 400 |
 | `hub.rs` | one thread for each Studio, one that decides how many there are | 350 |
+| `finish.rs` | what comes after Studio: diff, cloud, publish, pull, the save with the answer | 170 |
+| `folder.rs`, `answer.rs` | the folders above; the answer and its text | 950 |
 | `line.rs` | who gets what next, is there room: plain functions, tested with thousands of made-up days | 200 |
 | `studio.rs` | one Studio: start under the PC's lock, find its number, open, close, end | 450 |
 | `link.rs` | talks to Studio's own link, `StudioMCP.exe` | 200 |
@@ -128,4 +141,12 @@ The board is a Cloudroom plugin (`board/`). It never talks to the hub: it reads 
 - Where does it stop: how many Studios, and is it memory, processor or the one link? (`lab/fit`)
 - Does Studio stay quiet when a surface names its known pack? One open of a real map, only after the owner's yes. (`lab/fit/withpacks.py`)
 - What sets off Roblox's refusals of the assistant service, and can a place be used before that call has ended? (`lab/short`)
-- The save and the link helper under random kills. (`lab/lost`)
+- Everything together under random kills, with real Studios, at night. (`lab/lost/night.py`)
+
+## Known and left
+
+- An unread answer is asked for again: the place was copied once for nothing.
+- Half a line in `days/` after a kill in the middle of it: the board and the sizes skip it.
+- After a refused save kit looks for the job that wrote the file among the last 1,000 numbers only.
+- A power cut may take files that Windows had not yet written to the disk. Only `once` is flushed; the save goes through Windows' own journal.
+- The link helper could end in the millisecond in which the owner's own Studio connects to it.

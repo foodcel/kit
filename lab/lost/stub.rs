@@ -14,9 +14,8 @@ pub enum End {
     Done { answer: Answer, saved: Option<PathBuf>, held: bool },
     Dead(String),
 }
-pub fn starts(k: &Kind) -> bool {
-    use Kind::*;
-    matches!(k, Server { .. } | Client { .. } | Game { .. } | Key { .. } | Type { .. } | Click { .. })
+pub fn quoted(s: &str) -> String {
+    format!("{s:?}")
 }
 pub fn of_the_hub(k: &Kind) -> bool {
     use Kind::*;
