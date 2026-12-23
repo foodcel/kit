@@ -9,6 +9,7 @@ SETS={
  'fps30':{'DFIntTaskSchedulerTargetFps':'30','FFlagGameBasicSettingsFramerateCap5':'False'},
  'nopack':{'FFlagEnableTexturePackGeneratorOnClient2':'False'},           # does NOT stop the uploads: 302 lines of tries on the 19 MB map with it on
  'noup':{'FFlagTexturePackUploadUnpublished':'False'},
+ # never tried, and not to be tried on a map with surfaces: if it fails, assets are made on the owner's account. Use nopbr.py
  'quiet':{'FFlagEnableTexturePackGeneratorOnClient2':'False','FFlagTexturePackUploadUnpublished':'False','FFlagTexturePackShadowUploadPropertySets':'False','FIntTexturePackShadowUploadPropertySetsHundredthPercent':'0','DFIntPropsetCreationAttempts':'0'},
  'tear':{'DFIntMiddleTeardownTimeoutSeconds':'1'},
  'throttle':{'FFlagStudioNoRenderThrottleWhileMcpActive':'False','FFlagStudioKeepDisplayAwakeWhileMcpActive':'False','DFIntStudioMcpRenderThrottleExemptionSeconds':'0','DFIntStudioMcpPlaytestRenderThrottleExemptionSeconds':'0','DFIntStudioMcpToolCallRenderThrottleExemptionSeconds':'0'},
