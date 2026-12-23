@@ -416,12 +416,13 @@ impl Hub {
         }
     }
 
-    /// The file `floor`: the owner gives us the PC for some hours, so that only so many GB stay free. It counts for eight hours.
+    /// The file `floor`: the owner gives us the PC for some hours, so that only so many GB stay free. It counts for 90 minutes after it was
+    /// last written: forgotten, it is no harm to the next day.
     fn given(&self) -> Option<f64> {
         let file = self.home.dir.join("floor");
         let age = fs::metadata(&file).ok()?.modified().ok()?.elapsed().ok()?;
         let gb: f64 = fs::read_to_string(file).ok()?.trim().parse().ok()?;
-        (age.as_secs() < 8 * 3600).then_some(gb.max(1.0))
+        (age.as_secs() < 90 * 60 && gb >= 1.0).then_some(gb)
     }
 
     /// A new job in the line, and what it asks of the PC; `None` there: it needs no Studio (any more).

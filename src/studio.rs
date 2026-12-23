@@ -428,6 +428,7 @@ fn our_number(
 /// Which of the new numbers has the Studio that writes this log? Nothing says it (F250), and those of strangers must not be harmed: one that
 /// is told to open a file that does not exist loses its number (F297). So each gets many small questions at once. The log of the asked
 /// one has them all within a millisecond, any other only what goes to everybody: one message for each list that somebody asks for (F300).
+/// On a full PC a log may come so late that the next one is being asked already: ours is only who hears them twice.
 fn whose(
     link: &Link,
     log: &mut Log,
@@ -441,17 +442,20 @@ fn whose(
     let _one =
         Lock::take(win::WHOSE, secs(30)).map_err(|e| format!("another kit is asking: {e}"))?;
     for id in new {
-        log.more();
-        for _ in 0..MANY {
-            link.send("get_studio_state", json!({"studio_id": id}))?;
-        }
-        let (mut heard, end) = (0, Instant::now() + Duration::from_millis(300));
-        while Instant::now() < end {
-            std::thread::sleep(Duration::from_millis(5));
-            heard += log.more().iter().filter(|l| **l == Line::Message).count();
-            if heard >= MANY {
-                return Ok(Some(id));
+        let mut hears = || {
+            log.more();
+            for _ in 0..MANY {
+                link.send("get_studio_state", json!({"studio_id": id}))?;
             }
+            let (mut heard, end) = (0, Instant::now() + Duration::from_millis(300));
+            while heard < MANY && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(5));
+                heard += log.more().iter().filter(|l| **l == Line::Message).count();
+            }
+            Ok::<_, String>(heard >= MANY)
+        };
+        if hears()? && hears()? {
+            return Ok(Some(id));
         }
     }
     Ok(None)
@@ -695,18 +699,20 @@ mod tests {
         let path = std::env::temp_dir().join(format!("kit-test-whose-{}", std::process::id()));
         let ours = fs::File::create(&path).unwrap();
         let mut log = Log::follow(&path).unwrap();
+        let late = ours.try_clone().unwrap(); // the same place in the file
         let (tell, asked) = std::sync::mpsc::channel();
         let busy = std::cell::Cell::new(true);
+        let one = |id| json!({"id": id, "headless": true, "state": "Place is not open"});
+        const LINE: &str = "2026-12-23T15:41:36.372Z,0.372715,647c,7 [DFLog::WebSocketTrace] ws: 1 received type: 2";
         let link = Link::stand_in(move |tool, args| {
             if busy.replace(false) {
                 return "the link refuses: Request timeout".into(); // some Studio was slow: that is nobody's end
             }
             let id = args["studio_id"].as_str().unwrap_or_default().to_string();
             if ["", "ours", "window"].contains(&&*id) {
-                writeln!(&ours, "2026-12-23T15:41:36.372Z,0.372715,647c,7 [DFLog::WebSocketTrace] ws: 1 received type: 2").unwrap();
+                writeln!(&ours, "{LINE}").unwrap();
             }
             tell.send((id, tool.to_string())).unwrap();
-            let one = |id| json!({"id": id, "headless": true, "state": "Place is not open"});
             let mut all = ["old", "stranger", "ours", "window"].map(one);
             all[3]["headless"] = Value::Null; // so says one with a window: the owner's start page, or ours
             json!({"studios": all}).to_string()
@@ -718,6 +724,19 @@ mod tests {
         assert!(!asked.iter().any(|(id, _)| id == "old" || id == "window"));
         assert!(asked.iter().any(|(id, _)| id == "stranger"));
         assert_eq!(whose(&link, &mut log, true, &["old".into()]), Ok(Some("window".into())));
+
+        // Ours is slow, and its log shows the questions only while the next one is asked: that one is not ours
+        let held = std::cell::Cell::new(0);
+        let slow = Link::stand_in(move |_, args| {
+            match args["studio_id"].as_str() {
+                Some("ours") => held.set(held.get() + 1),
+                Some(_) => (0..held.take()).for_each(|_| writeln!(&late, "{LINE}").unwrap()),
+                None => {}
+            }
+            let all = ["ours", "stranger"].map(one);
+            json!({"studios": all}).to_string()
+        });
+        assert_eq!(whose(&slow, &mut log, false, &[]), Ok(None));
 
         // A helper that sees no Studio is not kept: nothing would ever start again
         let deaf = |_: &str, _: &Value| "No Roblox Studio instances are connected.".to_string();

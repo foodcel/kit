@@ -16,7 +16,7 @@ use std::time::Duration;
 type Waiting = Arc<Mutex<HashMap<u64, Sender<Value>>>>;
 
 pub struct Link {
-    input: Mutex<PipeWriter>,
+    input: Sender<String>,
     waiting: Waiting,
     next: AtomicU64,
     helper: Mutex<Child>,
@@ -126,9 +126,15 @@ impl Link {
         Ok(link)
     }
 
-    fn on(input: PipeWriter, waiting: Waiting, helper: Child) -> Link {
-        let (input, helper) = (Mutex::new(input), Mutex::new(helper));
-        Link { input, waiting, next: AtomicU64::new(1), helper }
+    /// A thread of its own writes: who sends may hold the PC's lock of the starts, and a helper that reads no more would keep it for ever.
+    fn on(mut pipe: PipeWriter, waiting: Waiting, helper: Child) -> Link {
+        let ((input, lines), list) = (channel::<String>(), waiting.clone());
+        std::thread::spawn(move || {
+            let _ = lines.iter().try_for_each(|line| pipe.write_all(line.as_bytes()));
+            drop(lines); // from here on nobody can send
+            list.lock().unwrap().clear();
+        });
+        Link { input, waiting, next: AtomicU64::new(1), helper: Mutex::new(helper) }
     }
 
     pub fn send(&self, tool: &str, arguments: Value) -> Result<Trip, String> {
@@ -144,9 +150,7 @@ impl Link {
     }
 
     fn write(&self, v: &Value) -> Result<(), String> {
-        let line = format!("{v}\n");
-        let sent = self.input.lock().unwrap().write_all(line.as_bytes());
-        sent.map_err(|e| format!("{ENDED}: {e}"))
+        self.input.send(format!("{v}\n")).map_err(|_| ENDED.into())
     }
 }
 
@@ -166,10 +170,26 @@ impl Link {
                 let _ = who.send(json!({"content": [{"text": text}]}));
             }
         });
-        let nobody = Command::new(std::env::current_exe().unwrap())
-            .arg("--list")
-            .stdout(Stdio::null())
-            .spawn();
-        Link::on(writer, waiting, nobody.unwrap())
+        Link::on(writer, waiting, nobody())
     }
+}
+
+#[cfg(test)]
+fn nobody() -> Child {
+    let exe = std::env::current_exe().unwrap();
+    Command::new(exe).arg("--list").stdout(Stdio::null()).spawn().unwrap()
+}
+
+/// Red when the sender waits until the helper has read: it would wait for ever, and no Studio of the PC could start.
+#[test]
+fn a_helper_that_reads_no_more_holds_nobody_up() {
+    let (_deaf, pipe) = std::io::pipe().unwrap();
+    let (tell, hear) = channel();
+    std::thread::spawn(move || {
+        let link = Link::on(pipe, Waiting::default(), nobody());
+        let mut trip = link.send("execute_luau", json!({"code": "x".repeat(1 << 20)})).unwrap();
+        tell.send(trip.wait(Duration::from_millis(100)))
+    });
+    let said = hear.recv_timeout(Duration::from_secs(5)).expect("the sender hangs");
+    assert!(said.unwrap_err().starts_with(SILENT));
 }
