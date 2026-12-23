@@ -30,6 +30,9 @@ const HELD: Duration = Duration::from_secs(120);
 /// The reason in the answer of `kit stop`.
 pub const STOPPED: &str = "stopped";
 const NEW_KIT: &str = "a new kit takes over";
+const DISK: &str = "less than 5 GB are free on the drive with kit's folder, so no job begins";
+/// All jobs together may take so much of the disk, and so much stays free for others.
+const MOST_GB: u64 = 20;
 
 struct Hub {
     home: Home,
@@ -119,7 +122,6 @@ pub fn run(home: Home, source: &Path) -> Result<(), String> {
     }));
     let left = studio::clean(&home).err();
     fs::create_dir_all(home.dir.join("open")).map_err(|e| format!("open: {e}"))?;
-    home.sweep();
     let mut state = State { trouble: left.map(|e| (e, now_ms())), ..State::default() };
     let mut days: Vec<_> = fs::read_dir(home.dir.join("days"))
         .into_iter()
@@ -140,6 +142,41 @@ pub fn run(home: Home, source: &Path) -> Result<(), String> {
 }
 
 impl Hub {
+    /// Everything of ours that is of no more use goes: at the start, and every ten minutes.
+    fn sweep(&self) {
+        let dir = &self.home.dir;
+        let held: Vec<u32> = self.state().seats.values().filter_map(|s| s.held).collect();
+        self.home.sweep(&held, MOST_GB << 30, || win::disk(dir) < MOST_GB as f64);
+        studio::old_versions(&self.home);
+        let mine = std::env::current_exe().unwrap_or_default();
+        let files = |d: &Path| {
+            fs::read_dir(d)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|f| (f.path(), f.file_name().to_string_lossy().into_owned()))
+                .collect::<Vec<_>>()
+        };
+        for (path, name) in files(dir) {
+            if name.starts_with("kit-")
+                && name != mine.file_name().unwrap_or_default().to_string_lossy()
+            {
+                let _ = fs::remove_file(path); // one that still runs can not go
+            }
+        }
+        let live = |name: &str| {
+            self.state()
+                .seats
+                .values()
+                .any(|s| s.studio.as_ref().is_none_or(|p| name.starts_with(&format!("{}-", p.pid))))
+        };
+        for (path, name) in files(&dir.join("open")) {
+            if !live(&name) {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner()) // a thread that fell leaves whole lines behind
     }
@@ -149,6 +186,7 @@ impl Hub {
         let (mine, mut next) = (stamp(source), 0);
         let mut told: Option<Instant> = None;
         let (mut busy, mut calm) = (Instant::now(), Instant::now());
+        let mut swept: Option<Instant> = None;
         let (mut line, all): (Vec<u32>, f64) =
             (vec![], std::thread::available_parallelism().map_or(4, |n| n.get()) as f64);
         loop {
@@ -182,6 +220,8 @@ impl Hub {
                 told = Some(Instant::now());
                 st.closed = if stamp(source) != mine {
                     Some(NEW_KIT)
+                } else if win::disk(&self.home.dir) < 5.0 {
+                    Some(DISK)
                 } else {
                     self.home.dir.join("pause").exists().then_some("the owner has paused kit")
                 };
@@ -192,6 +232,10 @@ impl Hub {
                     s.most = s.most.max(s.gb);
                 }
                 self.tell(&st);
+            }
+            if swept.is_none_or(|t| t.elapsed() > EMPTY) && st.closed != Some(NEW_KIT) {
+                swept = Some(Instant::now());
+                threads.spawn(|| self.sweep());
             }
             let waits = st.open();
             let idle = st.seats.values().filter(|s| s.job.is_none() && s.held.is_none()).count();
@@ -304,6 +348,11 @@ impl Hub {
             .iter()
             .map(|(say, at)| json!({"what": "studio", "say": say, "since": at}))
             .collect();
+        let disk = st
+            .closed
+            .filter(|c| *c == DISK)
+            .map(|say| json!({"what": "disk", "say": say, "since": now_ms()}));
+        let trouble: Vec<Value> = trouble.into_iter().chain(disk).collect();
         let exe = std::env::current_exe().unwrap_or_default();
         let now = json!({"at": now_ms(), "pid": std::process::id(), "exe": exe, "studios": st.seats.values().map(studio).collect::<Vec<_>>(),
                          "waiting": waiting, "trouble": trouble});

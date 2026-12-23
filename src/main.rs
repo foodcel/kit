@@ -22,7 +22,7 @@ mod studio;
 mod win;
 
 use answer::{Answer, Shown, Verdict};
-use folder::{Call, Folder, Home, Made, Write, copy_whole, now_ms};
+use folder::{Call, Folder, Home, Made, Write, now_ms};
 use job::{Job, Kind};
 use serde_json::{Value, json};
 use std::fs::{self, File};
@@ -169,7 +169,7 @@ fn lay(
         notes.extend(pull::build(home, from, to)?);
         return Ok(());
     }
-    copy_whole(from, to)
+    home.copy(from, to)
 }
 
 fn caller() -> Result<Call, String> {

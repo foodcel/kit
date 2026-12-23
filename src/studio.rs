@@ -466,6 +466,18 @@ fn mirror(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Our folders of older Studios: their hard links would keep the 1 to 2 GB of a version that Roblox has long taken away.
+pub fn old_versions(home: &Home) {
+    let Ok(newest) = folder(home) else { return };
+    let runs = win::programs();
+    for dir in fs::read_dir(home.dir.join("studio")).into_iter().flatten().flatten() {
+        let dir = dir.path();
+        if dir != newest && !runs.iter().any(|(_, p)| p.starts_with(&dir)) {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+}
+
 /// When a hub starts: what one before us has left behind. Only what runs from our own folder is ours. Our old link helpers end only
 /// when no Studio at all is there that could hang on them (F254, F266).
 pub fn clean(home: &Home) -> Result<(), String> {
