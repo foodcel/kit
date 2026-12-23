@@ -156,7 +156,7 @@ impl Play<'_> {
             return Err(Stop::Over(Verdict::Bad, why));
         }
         let scripts = if plays { self.scripts(parts, &in_game)? } else { vec![] };
-        let check = Some(self.spelling(parts));
+        let check = Some(self.spelling(parts)).filter(|code| !code.is_empty());
         let edits = before.iter().any(|n| parts[n - 1].kind == Kind::Edit);
         let save = edits
             && parts.iter().any(|p| {
