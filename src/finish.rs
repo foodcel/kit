@@ -92,12 +92,8 @@ pub fn finish(
             }
             _ => match cloud::send(&home.dir, &job.dir, part, place, &values(&a, n)) {
                 Ok(None) => return Ok(false),
+                Ok(Some(said)) => said,
                 Err(e) => Err(e),
-                Ok(Some(s)) => {
-                    let say = [s.say].into_iter().chain(s.prints);
-                    let say = say.chain(s.values.iter().map(|v| v.to_string())).collect::<Vec<_>>();
-                    s.error.map_or(Ok(say.join("\n")), Err)
-                }
             },
         };
         let line = call.text.lines().nth(part.line - 1).unwrap_or_default();

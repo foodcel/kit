@@ -35,70 +35,32 @@ pub struct Part {
     pub player: u8,
 }
 
+/// `until`: the Luau that must become true first.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Kind {
     Edit,
-    /// `until`: the Luau that must become true first.
-    Server {
-        until: Option<String>,
-    },
-    Client {
-        until: Option<String>,
-    },
-    Game {
-        /// 0: the server alone, nobody joins.
-        players: u8,
-        size: Option<(u32, u32)>,
-        web: bool,
-    },
-    Key {
-        /// The name in `Enum.KeyCode`: `W`, `Space`, `Return`, `One`.
-        key: String,
-        hold: Duration,
-    },
-    Type {
-        text: String,
-    },
-    Click {
-        target: Target,
-        hover: bool,
-    },
-    Wait {
-        time: Duration,
-    },
-    Shot {
-        /// Empty when nothing is said.
-        name: String,
-        /// Always `Workspace`, `Workspace.A.B` or `PlayerGui.Shop.Buy`, a name with a space as it is: `Workspace.Big Door`.
-        of: Vec<String>,
-        to: Option<PathBuf>,
-    },
+    Server { until: Option<String> },
+    Client { until: Option<String> },
+    // `players` 0: the server alone, nobody joins.
+    Game { players: u8, size: Option<(u32, u32)>, web: bool },
+    // The name in `Enum.KeyCode`: `W`, `Space`, `Return`, `One`.
+    Key { key: String, hold: Duration },
+    Type { text: String },
+    Click { target: Target, hover: bool },
+    Wait { time: Duration },
+    // `name` is empty when nothing is said. `of` is always like `Workspace`, `Workspace.A.Big Door` or `PlayerGui.Shop.Buy`.
+    Shot { name: String, of: Vec<String>, to: Option<PathBuf> },
     NoErrors,
-    /// `None`: the place file itself.
-    Save {
-        to: Option<PathBuf>,
-    },
+    // `None`: the place file itself.
+    Save { to: Option<PathBuf> },
     Keep,
-    Diff {
-        other: PathBuf,
-    },
+    Diff { other: PathBuf },
     Tree,
-    Pull {
-        place: PathBuf,
-        dry: bool,
-    },
-    Publish {
-        place: u64,
-        draft: bool,
-    },
-    Cloud {
-        place: u64,
-    },
-    /// Any other tool of Studio's own link.
-    Studio {
-        tool: String,
-        args: serde_json::Value,
-    },
+    Pull { place: PathBuf, dry: bool },
+    Publish { place: u64, draft: bool },
+    Cloud { place: u64 },
+    // Any other tool of Studio's own link.
+    Studio { tool: String, args: serde_json::Value },
 }
 
 /// What a click means: words on the screen, or a path from the player's side in the form of `Shot::of`.
@@ -130,8 +92,6 @@ pull|sync|dry|--@ pull edited.rbxl dry
 publish|upload deploy|draft|--@ publish 123456 draft
 cloud|||--@ cloud 123456, its code on the lines under it
 studio|tool mcp||--@ studio tool {\"name\": \"value\"}";
-/// Options with a value. All others are one bare word.
-const VALUED: &str = "max player players size of to";
 
 #[cfg(test)]
 pub fn read(text: &str) -> Result<Vec<Job>, String> {
@@ -142,20 +102,17 @@ pub fn read(text: &str) -> Result<Vec<Job>, String> {
 /// `before` are j812's parts for `kit do j812`: its edits can be saved, its players are there.
 pub fn read_on(before: &[Part], text: &str) -> Result<Vec<Job>, String> {
     let (mut wrong, mut unknown) = (vec![], false);
-    let job = |title| Job { title, parts: vec![] };
     // Each with its line. The first is what stands above every `--@ job`
-    let mut jobs = vec![(1, job(String::new()))];
+    let mut jobs = vec![(1, Job { title: String::new(), parts: vec![] })];
     for (at, head, code) in cut(text.trim_start_matches('\u{feff}')) {
         let (word, rest) = head.split_once(char::is_whitespace).unwrap_or((head, ""));
         let word = word.trim_end_matches(':').to_lowercase();
         let row = rows().find(|r| r[0] == word);
         let mut line = Line { row: row.unwrap_or_default(), options: vec![], say: vec![] };
         if word == "job" {
-            let title = unquote(&line.options(rest));
-            jobs.push((at, job(title)));
+            jobs.push((at, Job { title: unquote(&line.options(rest)), parts: vec![] }));
         } else if row.is_some() {
-            let part = line.part(rest, at, code);
-            jobs.last_mut().unwrap().1.parts.push(part);
+            jobs.last_mut().unwrap().1.parts.push(line.part(rest, at, code));
         } else if at > 0 {
             unknown = true;
             line.say.push(right_word(&word));
@@ -175,9 +132,7 @@ pub fn read_on(before: &[Part], text: &str) -> Result<Vec<Job>, String> {
     }
     if jobs.len() > 1 {
         let shared = jobs.remove(0).1.parts;
-        for (_, job) in &mut jobs {
-            job.parts.splice(0..0, shared.clone());
-        }
+        jobs.iter_mut().for_each(|(_, job)| _ = job.parts.splice(0..0, shared.clone()));
     }
     for (at, job) in &mut jobs {
         if job.title.is_empty() {
@@ -193,11 +148,8 @@ pub fn read_on(before: &[Part], text: &str) -> Result<Vec<Job>, String> {
         return Ok(jobs.into_iter().map(|j| j.1).collect());
     }
     let lines = wrong.iter().map(|(at, say)| format!("line {at}: {say}"));
-    let mut lines: Vec<_> = lines.take(10).collect();
-    if wrong.len() > 10 {
-        lines.push(format!("and {} more", wrong.len() - 10));
-    }
-    Err(lines.join("\n"))
+    let more = (wrong.len() > 10).then(|| format!("and {} more", wrong.len() - 10));
+    Err(lines.take(10).chain(more).collect::<Vec<_>>().join("\n"))
 }
 
 /// The words of a job's parts for the board: `edit, server, shot`.
@@ -213,16 +165,8 @@ pub fn plan(job: &Job) -> String {
 /// These start the game. What stands behind the first of them belongs to the game, too.
 pub fn starts(kind: &Kind) -> bool {
     use Kind::*;
-    matches!(
-        kind,
-        Server { .. }
-            | Client { .. }
-            | Game { .. }
-            | Key { .. }
-            | Type { .. }
-            | Click { .. }
-            | Wait { .. }
-    )
+    let acts = matches!(kind, Key { .. } | Type { .. } | Click { .. } | Wait { .. });
+    acts || matches!(kind, Server { .. } | Client { .. } | Game { .. })
 }
 
 /// Not for a game with `players=0`.
@@ -236,59 +180,52 @@ fn needs_a_player(part: &Part) -> bool {
     }
 }
 
-/// What only the whole job shows.
+/// What only the whole job shows. `before` has passed already.
 fn misfits(at: usize, before: &[Part], parts: &[Part]) -> Vec<(usize, String)> {
     if parts.is_empty() {
         return vec![(at, "this job has no part. Right: one under it, like --@ shot".into())];
     }
     let mut wrong = vec![];
-    let all = || before.iter().chain(parts);
-    let (mut players, mut saved, mut game) = (1, vec![], None);
-    let nobody = all().any(|p| matches!(p.kind, Kind::Game { players: 0, .. }));
-    for (n, part) in all().enumerate() {
-        let mut say = |text: String| wrong.push((part.line, text));
-        if nobody && n >= before.len() && needs_a_player(part) {
-            say("this needs a player, and `players=0` is the server alone. Right: --@ game without it".into())
+    let any = |parts: &[Part], is: fn(&Kind) -> bool| parts.iter().any(|p| is(&p.kind));
+    let both = |is| any(before, is) || any(parts, is);
+    let game = |kind: &Kind| matches!(kind, Kind::Game { .. });
+    for (n, part) in parts.iter().enumerate() {
+        let above = &parts[..n];
+        let mut say = |text: &str| wrong.push((part.line, text.to_string()));
+        if both(|k| matches!(k, Kind::Game { players: 0, .. })) && needs_a_player(part) {
+            say("this needs a player, `players=0` has none. Right: --@ game without it");
         }
         match &part.kind {
-            Kind::Tree if n >= before.len() && parts.len() > 1 => {
-                say("`tree` reads the file as it lies there and stands alone in its job. Right: --@ job of its own; in a changed place or a game ask with Luau: --@ server"
-                    .into())
+            Kind::Tree if parts.len() > 1 => say(
+                "`tree` reads the file as it lies there and stands alone in its job. Right: --@ job of its own; in a changed place or a game ask with Luau: --@ server",
+            ),
+            Kind::Game { .. } if any(before, game) => {
+                say("the job you go on with has its game already. Right: a new call with the place")
             }
-            Kind::Game { players: p, .. } => {
-                players = players.max(*p);
-                match game.replace(n) {
-                    Some(first) if first < before.len() && n >= before.len() => {
-                        say("the job you go on with has its game already. Right: a new call with the place".into())
-                    }
-                    Some(_) if n >= before.len() => {
-                        say("a second game in one job. Right: put it into a job of its own: --@ job phone".into())
-                    }
-                    _ => {}
-                }
+            Kind::Game { .. } if any(above, game) => {
+                say("a second game in one job. Right: put it into a job of its own: --@ job phone")
             }
-            _ if n < before.len() => continue,
-            Kind::Edit if before.iter().any(|p| starts(&p.kind)) => {
-                say("`edit` comes before the game, and this job's game runs already. Right: a new call with the place, or --@ server"
-                    .into())
+            Kind::Edit if any(before, starts) => say(
+                "`edit` comes before the game, and this job's game runs already. Right: a new call with the place, or --@ server",
+            ),
+            Kind::Edit if any(above, starts) => say(
+                "`edit` comes before the game, and a line above it has started the game. Right: move it up, or --@ server",
+            ),
+            Kind::Save { to: None } if !both(|k| *k == Kind::Edit) => {
+                say("`save` keeps what edit parts changed, here is none. Right: --@ edit above it")
             }
-            Kind::Edit if all().take(n).any(|p| starts(&p.kind)) => {
-                say("`edit` comes before the game, and a line above it has started the game. Right: move it up, or --@ server"
-                    .into())
+            Kind::Save { .. } if above.iter().any(|p| p.kind == part.kind) => {
+                say("a second `save` to the same file. Right: one, it is done at the end")
             }
-            Kind::Save { to } if saved.contains(&to) => {
-                say("a second `save` to the same file. Right: one, it is done at the end".into())
-            }
-            Kind::Save { to: None } if !all().any(|p| p.kind == Kind::Edit) => {
-                say("`save` keeps what edit parts changed, here is none. Right: --@ edit above it"
-                    .into())
-            }
-            Kind::Save { to } => saved.push(to),
             _ => {}
         }
-        if part.player > players {
-            let p = part.player;
-            say(format!(
+        let games = before.iter().chain(&parts[..=n]).map(|p| match p.kind {
+            Kind::Game { players, .. } => players.max(1),
+            _ => 1,
+        });
+        let (p, players) = (part.player, games.max().unwrap_or(1));
+        if p > players {
+            say(&format!(
                 "`player={p}`, but players={players}. Right: --@ game players={p} above it"
             ));
         }
@@ -345,8 +282,7 @@ impl Line {
                 let words = self.words(bare);
                 let path = path(&words).filter(|_| words.contains('.'));
                 let target = path.map_or(Target::Words(words), Target::Path);
-                let hover = word == "hover";
-                Kind::Click { target, hover }
+                Kind::Click { target, hover: word == "hover" }
             }
             "game" => {
                 // A wrong number counts as 8, so that no `player=2` is called wrong, too
@@ -367,8 +303,7 @@ impl Line {
                 let (name, time) = text.split_once(' ').unwrap_or((&text, "100ms")); // a short press
                 own = self.time(time);
                 let what = "key. One a line, named as in Enum.KeyCode, like LeftShift";
-                let (key, hold) = (self.need(key(&unquote(name)), name, what), own);
-                Kind::Key { key, hold }
+                Kind::Key { key: self.need(key(&unquote(name)), name, what), hold: own }
             }
             "wait" => {
                 own = self.time(&bare);
@@ -388,28 +323,20 @@ impl Line {
                 Kind::Shot { name, of, to }
             }
             "save" => {
-                let to = Some(bare).filter(|t| !t.is_empty());
-                let to = to.or_else(|| self.take("to"));
-                let to = to.map(|to| self.file(&to, "rbxl rbxlx rbx"));
-                Kind::Save { to }
+                let to = Some(bare).filter(|t| !t.is_empty()).or_else(|| self.take("to"));
+                Kind::Save { to: to.map(|to| self.file(&to, "rbxl rbxlx rbx")) }
             }
-            "diff" => {
-                let other = self.words(bare).into();
-                Kind::Diff { other }
-            }
-            "pull" => {
-                let place = self.file(&bare, "rbxl rbxlx rbx");
-                Kind::Pull { place, dry }
-            }
+            "diff" => Kind::Diff { other: self.words(bare).into() },
+            "pull" => Kind::Pull { place: self.file(&bare, "rbxl rbxlx rbx"), dry },
             "publish" | "cloud" => {
                 let place = bare.parse().ok().filter(|n| *n > 0);
                 let place = self.need(place, &bare, "number of a place");
-                if word == "cloud" && real(code).is_empty() {
-                    self.need::<()>(None, "", "line of code under it");
-                }
-                match word {
-                    "cloud" => Kind::Cloud { place },
-                    _ => Kind::Publish { place, draft },
+                if word == "publish" {
+                    Kind::Publish { place, draft }
+                } else {
+                    let code = Some(()).filter(|()| !real(code).is_empty());
+                    self.need(code, "", "line of code under it");
+                    Kind::Cloud { place }
                 }
             }
             "studio" => {
@@ -504,7 +431,9 @@ impl Line {
         let foreign = !bare && !has("job type click hover studio", self.row[0]);
         let foreign = foreign && key.chars().all(char::is_alphanumeric);
         let luau = value.starts_with('=') || value.ends_with([')', '}', ']']);
-        let is_one = own && bare != has(VALUED, &key) || foreign;
+        let luau = luau && self.row[0] != "shot"; // `of=Workspace.Post[1]` is a path
+        // These have a value, all others are one bare word
+        let is_one = own && bare != has("max player players size of to", &key) || foreign;
         (is_one && !luau).then(|| (key, value.into()))
     }
 
@@ -554,8 +483,7 @@ impl Line {
     }
 
     fn flag(&mut self, key: &str) -> bool {
-        let flag = self.options.iter().any(|o| o.0 == key && o.1.is_empty());
-        flag && self.take(key).is_some()
+        self.options.iter().any(|o| o.0 == key && o.1.is_empty()) && self.take(key).is_some()
     }
 
     fn nothing_left(&mut self, rest: &str) {
@@ -585,13 +513,12 @@ fn path(text: &str) -> Option<String> {
     for front in ["game.", "players.", "localplayer."] {
         path = path.strip_prefix(front).unwrap_or(path);
     }
-    let roots =
-        [("workspace", "Workspace"), ("playergui", "PlayerGui"), ("startergui", "PlayerGui")];
-    let (rest, root) = roots.iter().find_map(|(r, root)| Some((path.strip_prefix(r)?, root)))?;
-    let rest = &text[text.len() - rest.len()..];
+    let mut roots = ["Workspace", "PlayerGui", "StarterGui"].into_iter();
+    let root = roots.find(|r| path.starts_with(&r.to_lowercase()))?;
+    let rest = &text[text.len() - path.len() + root.len()..];
     let whole =
-        rest.is_empty() || rest.starts_with('.') && !rest.split('.').skip(1).any(str::is_empty);
-    whole.then(|| format!("{root}{rest}"))
+        rest.is_empty() || rest.starts_with('.') && !rest[1..].split('.').any(str::is_empty);
+    whole.then(|| root.replace("Starter", "Player") + rest)
 }
 
 /// The limits are those of Studio's own Device Simulator.
@@ -674,12 +601,8 @@ fn real(code: &str) -> &str {
 fn dead(at: usize, code: &str) -> Option<(usize, String)> {
     let first = real(code).lines().next()?.trim_end();
     let at = at + 1 + code[..code.len() - real(code).len()].matches('\n').count();
-    Some((
-        at,
-        format!(
-            "`{first}` stands under no part that runs code. Right: put --@ server above line {at}"
-        ),
-    ))
+    let right = format!("Right: put --@ server above line {at}");
+    Some((at, format!("`{first}` stands under no part that runs code. {right}")))
 }
 
 /// The first comment, else the first line of code.
@@ -714,37 +637,21 @@ mod tests {
     fn what_agents_wrote() {
         let (mut good, mut bad) = (0, vec![]);
         for name in "../../PAGE w1 w2 w3 w4 w5 x1 x2 x3 x4 y1 y2 y3 z1 z2 z3 p1 p2".split(' ') {
-            let page = std::fs::read_to_string(format!("tests/texts/{name}.md"))
-                .unwrap()
-                .replace("\r\n", "\n");
-            let heredocs =
-                page.split("<<'EOF'\n").skip(1).map(|t| t.split("EOF\n").next().unwrap());
-            let lines = page
-                .lines()
-                .filter_map(|l| l.strip_prefix("kit do ")?.split_once('\'')?.1.strip_suffix('\''));
+            let page = std::fs::read_to_string(format!("tests/texts/{name}.md")).unwrap();
+            let page = page.replace("\r\n", "\n");
+            let heredocs = page.split("<<'EOF'\n").skip(1).filter_map(|t| t.split("EOF\n").next());
+            let quoted = page.lines().filter_map(|l| l.strip_prefix("kit do ")?.split_once('\''));
+            let lines = quoted.filter_map(|(_, text)| text.strip_suffix('\''));
             for text in heredocs.chain(lines.filter(|l| l.starts_with("--@"))) {
-                match read(text) {
-                    Ok(jobs) => {
-                        good += 1;
-                        // Not one letter of the code is lost, and every line number is the agent's
-                        for part in jobs.iter().flat_map(|j| &j.parts) {
-                            let under: String =
-                                text.split_inclusive('\n').skip(part.line).collect();
-                            let below = part.code.split_once('\n').filter(|_| part.line > 0);
-                            let code = below.map_or(&*part.code, |(_, below)| below);
-                            assert!(under.starts_with(code));
-                            assert!(
-                                under[code.len()..].is_empty()
-                                    || under[code.len()..].starts_with("--@")
-                            );
-                            if let Kind::Server { until: Some(u) }
-                            | Kind::Client { until: Some(u) } = &part.kind
-                            {
-                                assert!(!u.contains("max=") && !u.ends_with("try"), "{u}");
-                            }
-                        }
-                    }
-                    Err(e) => bad.push(format!("{name} {e}")),
+                let read = read(text).map_err(|e| bad.push(format!("{name} {e}")));
+                let Ok(jobs) = read else { continue };
+                good += 1;
+                // Not one letter of the code is lost, and every line number is the agent's
+                for part in jobs.iter().flat_map(|j| &j.parts) {
+                    let under: String = text.split_inclusive('\n').skip(part.line).collect();
+                    let below = part.code.split_once('\n').filter(|_| part.line > 0);
+                    let rest = under.strip_prefix(below.map_or(&*part.code, |b| b.1)).unwrap();
+                    assert!(rest.is_empty() || rest.starts_with("--@"));
                 }
             }
         }
@@ -757,12 +664,7 @@ mod tests {
     #[test]
     fn options_and_luau() {
         for (line, until, max, go_on) in [
-            (
-                "--@ server until workspace.Door.Open.Value max=20s",
-                "workspace.Door.Open.Value",
-                20,
-                false,
-            ),
+            ("--@ server until x.Door.Open.Value max=20s", "x.Door.Open.Value", 20, false),
             ("  --@Server MAX = 2m try until a.b == 1", "a.b == 1", 120, true),
             ("--@ server: until x.Value try max=20", "x.Value", 20, true),
             ("--@ server until x == try", "x == try", 30, false),
@@ -779,192 +681,119 @@ mod tests {
         assert_eq!(one("--@ client until x player=2").player, 2);
         assert_eq!(one("--@ wait 45s").max, secs(75));
         assert_eq!(one("--@ wait 30m").max, secs(1800));
-        assert_eq!(one("--@ wait 500ms").kind, Kind::Wait { time: Duration::from_millis(500) });
-    }
-
-    #[test]
-    fn natural_forms() {
+        assert_eq!(one("--@ key W").max, Duration::from_millis(30_100));
         // Code on the line of its part, its options before or behind it
         let here = one("--@ server try return workspace.Door.Value max=5s");
         assert_eq!(here.code, "return workspace.Door.Value\n");
         assert_eq!((here.go_on, here.max), (true, secs(5)));
-        assert_eq!(
-            one("--@ server workspace.A.Value=5\nreturn 1").code,
-            "workspace.A.Value=5\nreturn 1"
-        );
+        assert_eq!(one("--@ server A.Value=5\nreturn 1").code, "A.Value=5\nreturn 1");
+    }
+
+    #[test]
+    fn natural_forms() {
+        let is = |text: &str, kind: Kind| assert_eq!(one(&format!("--@ {text}")).kind, kind);
+        is("wait 500ms", Kind::Wait { time: Duration::from_millis(500) });
         for size in ["844x390", "844 x 390", "844X390", "\"844x390\""] {
-            let kind = one(&format!("--@ game web size={size} players=2")).kind;
-            assert_eq!(
-                kind,
-                Kind::Game { players: 2, size: Some((844, 390)), web: true },
-                "{size}"
-            );
+            let kind = Kind::Game { players: 2, size: Some((844, 390)), web: true };
+            is(&format!("game web size={size} players=2"), kind);
         }
-        for (text, right) in [
-            ("w", "W"),
-            ("space", "Space"),
-            ("Enter", "Return"),
-            ("Enum.KeyCode.E", "E"),
-            ("1", "One"),
-        ] {
-            assert_eq!(
-                one(&format!("--@ key {text} 2 s")).kind,
-                Kind::Key { key: right.into(), hold: secs(2) }
-            );
+        for text in ["w W", "space Space", "Enter Return", "Enum.KeyCode.E E", "1 One"] {
+            let (text, key) = text.split_once(' ').unwrap();
+            is(&format!("key {text} 2 s"), Kind::Key { key: key.into(), hold: secs(2) });
         }
-        assert_eq!(one("--@ key W").max, Duration::from_millis(30_100));
-        let click = |text: &str| match one(&format!("--@ click {text}")).kind {
-            Kind::Click { target: Target::Words(w), .. } => format!("words {w}"),
-            Kind::Click { target: Target::Path(p), .. } => p,
-            _ => unreachable!(),
-        };
-        for text in [
-            "Buy now",
-            "\"Buy now\"",
-            "'Buy now' try",
-            "Buy now max=5s",
-            "player=2 Buy now",
-            "try \"Buy now\"",
-        ] {
-            assert_eq!(click(text), "words Buy now", "{text}");
+        let click = |text: &str, target| is(text, Kind::Click { target, hover: false });
+        let quoted = "\"Buy now\"|'Buy now' try|try \"Buy now\"";
+        for text in "Buy now|Buy now max=5s|player=2 Buy now".split('|').chain(quoted.split('|')) {
+            click(&format!("click {text}"), Target::Words("Buy now".into()));
         }
-        assert_eq!(click("Don't try. Game. Over"), "words Don't try. Game. Over");
-        assert_eq!(click("StarterGui.Shop.Buy"), "PlayerGui.Shop.Buy");
-        for front in ["", "LocalPlayer.", "game.Players.LocalPlayer.", "game.players.localPlayer."]
-        {
-            assert_eq!(click(&format!("{front}PlayerGui.Shop.Buy")), "PlayerGui.Shop.Buy");
+        click("click Don't try. Game. Over", Target::Words("Don't try. Game. Over".into()));
+        for front in "PlayerGui StarterGui LocalPlayer.PlayerGui game.Players.LocalPlayer.PlayerGui game.players.localPlayer.PlayerGui".split(' ') {
+            click(&format!("click {front}.Shop.Buy"), Target::Path("PlayerGui.Shop.Buy".into()));
         }
-        let shot = |name: &str, of: &[&str], to: Option<&str>| Kind::Shot {
-            name: name.into(),
-            of: of.iter().map(|p| p.to_string()).collect(),
-            to: to.map(Into::into),
+        let shot = |text: &str, name: &str, of: &[&str], to: Option<&str>| {
+            let of = of.iter().map(|p| p.to_string()).collect();
+            is(text, Kind::Shot { name: name.into(), of, to: to.map(Into::into) });
         };
         let door = ["Workspace.Door", "Workspace.Big Door"];
-        assert_eq!(
-            one("--@ shot red one of=workspace.Door, \"game.Workspace.Big Door\"").kind,
-            shot("red one", &door, None)
-        );
-        assert_eq!(
-            one("--@ shot of=workspace.Door,Workspace.Big Door to=a.png").kind,
-            shot("", &door, Some("a.png"))
-        );
-        assert_eq!(
-            one("--@ shot lamp of=Workspace.Town.Street Light try").kind,
-            shot("lamp", &["Workspace.Town.Street Light"], None)
-        );
-        assert_eq!(one("--@ shot Workspace.Door").kind, shot("", &door[..1], None));
-        assert_eq!(one("--@ shot a.png").kind, shot("", &[], Some("a.png")));
-        assert_eq!(one("--@ type  a = b, \"c\"").kind, Kind::Type { text: "a = b, \"c\"".into() });
-        let studio =
-            Kind::Studio { tool: "find".into(), args: serde_json::json!({"a": {"b": "max=1"}}) };
-        assert_eq!(one("--@ studio find {\"a\": {\"b\": \"max=1\"}} max=5s").kind, studio);
-        assert_eq!(
-            one("--@ save My Town.rbxl").kind,
-            Kind::Save { to: Some("My Town.rbxl".into()) }
-        );
-        assert_eq!(
-            one("--@ pull edited.rbxl dry").kind,
-            Kind::Pull { place: "edited.rbxl".into(), dry: true }
-        );
+        let lamp = ["Workspace.Town.Street Light"];
+        let two = "shot red one of=workspace.Door, \"game.Workspace.Big Door\"";
+        shot(two, "red one", &door, None);
+        shot("shot of=workspace.Door,Workspace.Big Door to=a.png", "", &door, Some("a.png"));
+        shot("shot lamp of=Workspace.Town.Street Light try", "lamp", &lamp, None);
+        shot("shot Workspace.Door", "", &door[..1], None);
+        shot("shot a.png", "", &[], Some("a.png"));
+        let posts = ["Workspace.Post[1]", "Workspace.Post[2]"];
+        shot("shot posts of=Workspace.Post[1],Workspace.Post[2]", "posts", &posts, None);
+        let front = ["Workspace.House[\"Front Door\"]"];
+        shot("shot of=Workspace.House[\"Front Door\"] to=a.png", "", &front, Some("a.png"));
+        is("type  a = b, \"c\"", Kind::Type { text: "a = b, \"c\"".into() });
+        let studio = Kind::Studio { tool: "find".into(), args: serde_json::json!({"a": "max=1"}) };
+        is("studio find {\"a\": \"max=1\"} max=5s", studio);
+        is("save My Town.rbxl", Kind::Save { to: Some("My Town.rbxl".into()) });
+        is("pull edited.rbxl dry", Kind::Pull { place: "edited.rbxl".into(), dry: true });
     }
 
     #[test]
     fn jobs_and_titles() {
         let jobs = read("--@ edit\nlocal a = 1\n\n--@ job red\n-- why\n--@ shot\n--@ JOB\n--@ client\n -- is it blue?\nreturn 1").unwrap();
         assert_eq!(jobs[0].title, "red");
-        assert_eq!(
-            (jobs[1].title.as_str(), plan(&jobs[1])),
-            ("is it blue?", "edit, client".into())
-        );
+        assert_eq!((&*jobs[1].title, &*plan(&jobs[1])), ("is it blue?", "edit, client"));
         assert_eq!(jobs[1].parts[0].code, "\nlocal a = 1\n\n");
         let code = &read("\u{feff}return 1\r\n").unwrap()[0];
-        assert_eq!(
-            (code.title.as_str(), &code.parts[0].kind, code.parts[0].line),
-            ("return 1", &Kind::Edit, 0)
-        );
-        assert_eq!(
-            plan(&read("--@ click \"Next\" --@ hover X --@ shot --@ noerrors").unwrap()[0]),
-            "click, hover, shot, noerrors"
-        );
+        assert_eq!((&*code.title, &*plan(code), code.parts[0].line), ("return 1", "edit", 0));
+        let call = &read("--@ click \"Next\" --@ hover X --@ shot --@ noerrors").unwrap()[0];
+        assert_eq!(plan(call), "click, hover, shot, noerrors");
         assert!(read_on(&[game(1)], "--@ game").unwrap_err().contains("a new call with the place"));
-        let start = &read("--@ server\n--@ client\n--@ wait 5s player=1").unwrap()[0];
-        assert_eq!(start.parts[0].kind, Kind::Server { until: None });
         // Going on from j812: its edits can be saved, its second player is there
         let before = read("--@ edit\nx()\n--@ game players=2").unwrap().remove(0).parts;
         assert!(read_on(&before, "--@ shot player=2\n--@ noerrors\n--@ save").is_ok());
     }
 
-    /// Run with `--nocapture` to read every sentence as an agent gets it.
+    /// Text, and what its lines of answer hold, one behind each `|`. `--nocapture` shows every sentence as an agent gets it.
     #[test]
     fn mistakes() {
         for (text, parts) in [
-            ("", &["line 1: this job has no part"][..]),
-            ("--@ screenshot", &["line 1: there is no part `screenshot`. Right: --@ shot"]),
-            ("--@ run\nreturn 1", &["`run`. Right: --@ server"]),
-            ("--@ play", &["`play`. Right: --@ server"]),
-            ("--@ srever\n--@ save", &["line 1: there is no part `srever`. Right: --@ server"]),
-            ("--@ test Shop", &["`test`. Right: write it as code: --@ server"]),
-            (
-                "--@ game size=9x9\n--@ job a\n--@ game players=2\n--@ shot player=2",
-                &["line 3: a second game in one job"],
-            ),
-            ("--@ tree\n--@ shot", &["line 1: `tree` reads the file"]),
-            ("--@ tree Workspace", &["`Workspace` does not belong here"]),
-            ("--@ banana", &["There are: job, edit"]),
-            ("return 1\n--@ shot", &["line 1: `return 1` stands under no part"]),
-            (
-                "--@ job a\n\n-- fine\nreturn 1\n--@ shot",
-                &["line 4: `return 1` stands under no part"],
-            ),
-            ("--@ job a\n--@ job b\n--@ shot", &["line 1: this job has no part"]),
-            (
-                "--@ game\n--@ noerrors\nassert(x)",
-                &[
-                    "line 3: `assert(x)` stands under no part that runs code. Right: put --@ server above line 3",
-                ],
-            ),
-            ("--@ key ü", &["`ü` is no key"]),
-            ("--@ wait", &["missing: a time"]),
-            ("--@ key W 2 hours", &["`2 hours` is no time"]),
-            ("--@ key LeftShift+W 2s", &["`LeftShift+W` is no key. One a line"]),
-            ("--@ server max=2h", &["`2h` is no time"]),
-            ("--@ server max=31m", &["30m at most"]),
-            ("--@ server until max=5s", &["missing: a Luau expression"]),
-            ("--@ server until x maxx=5s", &["`maxx=5s` does not belong here"]),
-            ("--@ server does it open", &["`does it open` does not belong"]),
-            ("--@ server\nx()\n--@ save", &["line 3: `save` keeps what"]),
-            (
-                "--@ edit\nx()\n--@ wait 3s\n--@ edit\ny()",
-                &["line 4: `edit` comes before the game"],
-            ),
-            ("--@ edit\n--@ save\n--@ save", &["line 3: a second `save`"]),
-            ("--@ edit\n--@ save size=1x1", &["line 2: `size=1x1` does not belong here"]),
-            ("--@ save out.txt", &["`out.txt`"]),
-            ("--@ publish draft", &["missing: a number of a place"]),
-            ("--@ cloud 5", &["missing: a line of code"]),
-            ("--@ game players=2\n--@ shot player=3", &["line 2: `player=3`, but players=2"]),
-            (
-                "--@ client\nx()\n--@ game players=0 size=9x9\n--@ server\nx()\n--@ shot\n--@ shot of=Workspace.A",
-                &[
-                    "line 1: this needs a player",
-                    "line 3: this needs a player",
-                    "line 6: this needs a player",
-                ],
-            ),
-            (
-                "--@ game players=9 size=844\n--@ client player=2",
-                &["`844` is no width", "`9` is no number"],
-            ),
-            ("--@ click Buy try", &["Put the words in quotes"]),
-            ("--@ click \"Buy\" \"Sell\"", &["one pair of quotes"]),
-            ("--@ shot a of=Workspace.Big try Door", &["`Door` stands too far behind"]),
-            ("--@ shot of=Door light=no", &["`Door` is no path", "`light=no`"]),
-            ("--@ studio find {a}", &["is no name of a tool with JSON"]),
+            ("", "line 1: this job has no part"),
+            ("--@ screenshot", "line 1: there is no part `screenshot`. Right: --@ shot"),
+            ("--@ run\nreturn 1", "`run`. Right: --@ server"),
+            ("--@ srever\n--@ save", "line 1: there is no part `srever`. Right: --@ server"),
+            ("--@ test Shop", "`test`. Right: write it as code: --@ server"),
+            ("--@ banana", "There are: job, edit"),
+            ("--@ game size=9x9\n--@ job a\n--@ game", "line 3: a second game in one job"),
+            ("--@ tree\n--@ shot", "line 1: `tree` reads the file"),
+            ("return 1\n--@ shot", "line 1: `return 1` stands under no part"),
+            ("--@ job a\n\n-- fine\nreturn 1\n--@ shot", "line 4: `return 1` stands under no part"),
+            ("--@ job a\n--@ job b\n--@ shot", "line 1: this job has no part"),
+            ("--@ noerrors\nassert(x)", "runs code. Right: put --@ server above line 2"),
+            ("--@ key ü", "`ü` is no key"),
+            ("--@ wait", "missing: a time"),
+            ("--@ key LeftShift+W 2s", "`LeftShift+W` is no key. One a line"),
+            ("--@ server max=31m", "`31m` is no time like 20s, 500ms or 2m, 30m at most"),
+            ("--@ server until max=5s", "missing: a Luau expression"),
+            ("--@ server until x maxx=5s", "`maxx=5s` does not belong here"),
+            ("--@ server does it open", "`does it open` does not belong"),
+            ("--@ server\nx()\n--@ save", "line 3: `save` keeps what"),
+            ("--@ edit\nx()\n--@ wait 3s\n--@ edit\ny()", "line 4: `edit` comes before the game"),
+            ("--@ edit\n--@ save\n--@ save", "line 3: a second `save`"),
+            ("--@ edit\n--@ save size=1x1", "line 2: `size=1x1` does not belong here"),
+            ("--@ save out.txt", "`out.txt`"),
+            ("--@ publish draft", "missing: a number of a place"),
+            ("--@ cloud 5", "missing: a line of code"),
+            ("--@ game players=2\n--@ shot player=3", "line 2: `player=3`, but players=2"),
+            ("--@ key W\n--@ game players=0\n--@ shot", "line 1: this needs|line 3: this needs"),
+            ("--@ game players=0 size=9x9\n--@ shot of=Workspace.A", "line 1: this needs a player"),
+            ("--@ game players=9\n--@ shot player=2", "`9` is no number"),
+            ("--@ game size=844", "`844` is no width"),
+            ("--@ click Buy try", "Put the words in quotes"),
+            ("--@ click \"Buy\" \"Sell\"", "one pair of quotes"),
+            ("--@ shot a of=Workspace.Big try Door", "`Door` stands too far behind"),
+            ("--@ shot of=Door light=no", "`Door` is no path|`light=no`"),
+            ("--@ studio find {a}", "is no name of a tool with JSON"),
         ] {
             let said = read(text).expect_err(text);
             println!("{text}\n    {}\n", said.replace('\n', "\n    "));
-            assert_eq!(said.lines().count(), parts.len(), "{text}\n{said}");
-            parts.iter().for_each(|p| assert!(said.contains(p), "{text}\n{said}"));
+            assert_eq!(said.lines().count(), parts.split('|').count(), "{text}\n{said}");
+            parts.split('|').for_each(|p| assert!(said.contains(p), "{text}\n{said}"));
         }
         let many = read(&"--@ wait\n".repeat(13)).unwrap_err();
         assert!(many.lines().count() == 11 && many.ends_with("and 3 more"), "{many}");

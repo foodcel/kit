@@ -7,10 +7,11 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum Verdict {
     /// Every part passed, and what was to be saved is saved.
+    #[default]
     Ok,
     /// The agent's code or test did not hold, or somebody else changed the file. Nothing was saved, but for one case: a `pull` with edits
     /// that have no file to go to has written all others, and says so.
@@ -23,7 +24,7 @@ pub enum Verdict {
     Broken,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Answer {
     pub verdict: Verdict,
     /// One sentence. Empty only for a plain OK.
@@ -52,32 +53,25 @@ pub struct Ended {
     pub files: Vec<PathBuf>,
 }
 
+/// Each verdict with its word, in the order of the enum.
+const VERDICTS: [(Verdict, &str); 5] = [
+    (Verdict::Ok, "OK"),
+    (Verdict::Fail, "FAIL"),
+    (Verdict::Bad, "BAD"),
+    (Verdict::Wait, "WAIT"),
+    (Verdict::Broken, "BROKEN"),
+];
+
 impl Verdict {
-    const ALL: [Verdict; 5] =
-        [Verdict::Ok, Verdict::Fail, Verdict::Bad, Verdict::Wait, Verdict::Broken];
     pub fn word(self) -> &'static str {
-        match self {
-            Verdict::Ok => "OK",
-            Verdict::Fail => "FAIL",
-            Verdict::Bad => "BAD",
-            Verdict::Wait => "WAIT",
-            Verdict::Broken => "BROKEN",
-        }
+        VERDICTS[self as usize].1
     }
 }
 
 impl Answer {
     /// An answer without parts.
     pub fn short(verdict: Verdict, why: impl Into<String>) -> Answer {
-        Answer {
-            verdict,
-            why: why.into(),
-            ms: 0,
-            parts: vec![],
-            errors: vec![],
-            warnings: 0,
-            noise: 0,
-        }
+        Answer { verdict, why: why.into(), ..Answer::default() }
     }
 }
 
@@ -97,28 +91,19 @@ pub const ALL: usize = 8000;
 /// The whole answer to a call. `note` stands under line 1: "your same call from 10:31", for instance.
 pub fn text(jobs: &[Shown], note: &str) -> String {
     let count = |v: Verdict| jobs.iter().filter(|j| j.answer.verdict == v).count();
-    let counts: Vec<String> = Verdict::ALL
-        .into_iter()
-        .filter(|v| count(*v) > 0)
-        .map(|v| format!("{} {}", count(v), v.word()))
-        .collect();
-    let bad: Vec<String> = jobs
-        .iter()
-        .filter(|j| j.answer.verdict != Verdict::Ok)
-        .map(|j| format!("j{} {}", j.n, j.answer.verdict.word()))
-        .collect();
+    let counts = VERDICTS.iter().map(|(v, word)| (count(*v), word)).filter(|(n, _)| *n > 0);
+    let counts: Vec<_> = counts.map(|(n, word)| format!("{n} {word}")).collect();
+    let bad = jobs.iter().filter(|j| j.answer.verdict != Verdict::Ok);
+    let bad: Vec<_> = bad.map(|j| format!("j{} {}", j.n, j.answer.verdict.word())).collect();
     let mut line1 = counts.join(", ");
     if !bad.is_empty() && jobs.len() > 1 {
         line1 += &format!(" ({})", bad.join(", "));
     }
-    let mut out = line1.clone() + "\n";
+    let mut out = format!("{line1}\n");
     if !note.is_empty() {
         out += &format!("{note}\n");
     }
-    let room = ALL / jobs.len().max(1);
-    for j in jobs {
-        out += &block(j, room);
-    }
+    out.extend(jobs.iter().map(|j| block(j, ALL / jobs.len())));
     if out.lines().count() > 6 {
         out += &format!("= {line1}\n");
     }
@@ -128,11 +113,9 @@ pub fn text(jobs: &[Shown], note: &str) -> String {
 fn block(j: &Shown, room: usize) -> String {
     let a = &j.answer;
     let mut head = format!("j{} {}", j.n, a.verdict.word());
-    for (more, sep) in [(&j.title, " "), (&a.why, ": ")] {
-        if !more.is_empty() {
-            head += sep;
-            head += more;
-        }
+    for (sep, more) in [(" ", &j.title), (": ", &a.why)].iter().filter(|(_, more)| !more.is_empty())
+    {
+        head += &format!("{sep}{more}");
     }
     let mut lines = Vec::new();
     for (k, p) in a.parts.iter().enumerate() {
@@ -151,23 +134,20 @@ fn block(j: &Shown, room: usize) -> String {
     }
     // The head keeps 600 letters whatever else there is: verdict and reason stand in it. The rest shares what is left.
     let short = cut(&head, 600);
-    let mut whole = short.len() == head.len();
+    let mut whole = short == head;
     let mut out = format!("{short} ({:.1} s)\n", a.ms as f64 / 1000.0);
     let each = (room.saturating_sub(out.len()) / lines.len().max(1)).max(120);
-    let mut left = lines.len();
-    for l in &lines {
+    for (n, l) in lines.iter().enumerate() {
         if out.len() + 120 > room.max(720) {
+            out += &format!("  and {} lines more\n", lines.len() - n);
+            whole = false;
             break;
         }
         let short = cut(l, each);
-        whole &= short.len() == l.len();
+        whole &= short == *l;
         out += &format!("  {short}\n");
-        left -= 1;
     }
-    if left > 0 {
-        out += &format!("  and {left} lines more\n");
-    }
-    if left > 0 || !whole {
+    if !whole {
         out += &format!("  whole: {}\n", j.file.display());
     }
     out
@@ -184,40 +164,25 @@ fn cut(text: &str, most: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn answer(verdict: Verdict, why: &str) -> Answer {
-        let part = |n, value: Option<&str>, error: Option<&str>| Ended {
-            n,
-            line: n * 2,
-            what: "server".into(),
-            ms: 5,
-            value: value.map(String::from),
-            error: error.map(String::from),
-            files: vec!["C:/a/door.jpg".into()],
-        };
-        let parts = vec![part(1, Some("[1,2]"), None), part(2, None, Some("line 9: oh"))];
-        Answer {
-            parts,
-            errors: vec!["Shop:4: nil".into()],
-            warnings: 3,
-            noise: 70,
-            ms: 4210,
-            ..Answer::short(verdict, why)
-        }
+        let shot = json!({"n": 1, "line": 2, "what": "shot", "ms": 5, "value": "[1,2]", "error": null, "files": ["a.jpg"]});
+        let bad = json!({"n": 2, "line": 4, "what": "server", "ms": 5, "value": null, "error": "line 9: oh", "files": []});
+        let all = json!({"verdict": verdict.word(), "why": why, "ms": 4210, "parts": [shot, bad],
+                         "errors": ["Shop:4: nil"], "warnings": 3, "noise": 70});
+        let answer = Answer::deserialize(&all).unwrap();
+        assert_eq!((json!(answer), answer.verdict), (all, verdict));
+        answer
     }
     fn shown(n: u32, answer: Answer) -> Shown {
         Shown { n, title: "does it open?".into(), answer, file: "C:/kit/jobs/7/answer.json".into() }
     }
 
-    /// The board and the kits of tomorrow read it.
     #[test]
-    fn an_answer_on_the_disk_keeps_its_words() {
-        let mut a = answer(Verdict::Broken, "why");
-        a.parts.truncate(1);
-        let text = serde_json::to_string(&a).unwrap();
-        let words = r#"{"verdict":"BROKEN","why":"why","ms":4210,"parts":[{"n":1,"line":2,"what":"server","ms":5,"value":"[1,2]","error":null,"files":["C:/a/door.jpg"]}],"errors":["Shop:4: nil"],"warnings":3,"noise":70}"#;
-        assert_eq!(text, words);
-        assert_eq!(serde_json::from_str::<Answer>(&text).unwrap(), a);
+    fn json_there_and_back() {
+        VERDICTS.iter().for_each(|(v, _)| _ = answer(*v, "because \"so\"\nand so"));
+        assert!(serde_json::from_str::<Answer>("{\"verdict\": \"OK\"}").is_err());
     }
 
     /// `head -1` and `tail -1` both show a FAIL, and what is too long names its file.
@@ -240,11 +205,7 @@ mod tests {
         a.parts[0].error = Some("nil".into());
         a.errors = (0..90).map(|k| format!("Shop:{k}: {}", "x".repeat(300))).collect();
         let t = text(&[shown(7, a)], "");
-        assert!(t.contains("R[1] server: error: nil") && !t.contains("error: line 9"), "{t}");
-        assert!(
-            t.contains("lines more") && t.contains("whole: ") && t.len() < 8_300,
-            "{} {t}",
-            t.len()
-        );
+        assert!(t.contains("R[1] shot: error: nil") && !t.contains("error: line 9"), "{t}");
+        assert!(t.contains("lines more\n  whole: ") && t.len() < 8_300, "{} {t}", t.len());
     }
 }
