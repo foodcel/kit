@@ -239,15 +239,22 @@ local function hold(eye, middle)
 	local run = game:GetService("RunService")
 	if run:IsRunning() and not run:IsClient() then return end -- the server of a game was only asked whether the thing exists; the server alone says yes here
 	local was, focus, menus, gun = camera.CFrame, camera.Focus, {}, {}
-	for _, m in gui:GetChildren() do if m:IsA("ScreenGui") and m.Enabled then m.Enabled = false; table.insert(menus, m) end end
 	for _, p in camera:GetDescendants() do if p:IsA("BasePart") then gun[p] = p.LocalTransparencyModifier; p.LocalTransparencyModifier = 1 end end
 	local function set() if not camera.CFrame:FuzzyEq(eye) then camera.CFrame, camera.Focus = eye, CFrame.new(middle) end end
 	set()
-	local held = camera:GetPropertyChangedSignal("CFrame"):Connect(set)
+	local held = { camera:GetPropertyChangedSignal("CFrame"):Connect(set) }
+	for _, m in gui:GetChildren() do
+		if m:IsA("ScreenGui") then
+			menus[m] = false -- what the game wants it to be; some switch theirs on again in every frame
+			local function off() if m.Enabled then menus[m], m.Enabled = true, false end end
+			off()
+			table.insert(held, m:GetPropertyChangedSignal("Enabled"):Connect(off))
+		end
+	end
 	_G.kit_back = function()
 		_G.kit_back = nil
-		held:Disconnect()
-		for _, m in menus do m.Enabled = true end
+		for _, h in held do h:Disconnect() end
+		for m, on in menus do m.Enabled = on end
 		for p, old in gun do p.LocalTransparencyModifier = old end
 		camera.CFrame, camera.Focus = was, focus
 	end
