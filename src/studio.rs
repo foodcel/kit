@@ -248,7 +248,8 @@ impl Studio {
             Heard::Link(v) if v["isError"] == true => Some(Err(link::text(&v))),
             Heard::Link(_) => Some(Ok(())),
         };
-        self.wait(secs(30), Some(&mut trip), over)?.ok_or("Studio does not say that it is done")?
+        // Mostly a second. Rarely it hangs for good behind a picture (F309), and a new Studio is there in five
+        self.wait(secs(10), Some(&mut trip), over)?.ok_or("Studio does not say that it is done")?
     }
 
     pub fn plays(&self) -> bool {
