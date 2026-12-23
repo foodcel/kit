@@ -19,7 +19,7 @@ SETS={
  'sleep0':{'FIntStudioStartPlayerSleepTimeMs':'0'},          # no gain
  'nosrv':{'FFlagDebugDontLoadServerCoreScriptsNoMatterWhat':'True'},          # no gain
  'notel':{'FFlagStudioMCPTelemetryEnabled':'False','DFIntHttpPointsReporterTimerInterval':'3600','DFIntAnalyticsDeferredEventIngestReportingIntervalSeconds':'3600'},
- # what the start of a game does besides the game (lab/short/start.py, the numbers are there)
+ # what the start of a game does besides the game (lab/short/start.py): none of them pays (F311, F312)
  'nohelp':{k:'False' for k in ('FFlagAssistantTestAutomation2','FFlagAssistantForceTestAutomation2','FFlagPlaytestSubagentBetaFeature','FFlagEnablePlaytestSubagent')},
  'plugcache':{'FFlagCachelessPluginLoading3':'False'},
  'nopre':{'FFlagStudioHeadlessPlaceDownloadsPreloadedImages':'False'},
