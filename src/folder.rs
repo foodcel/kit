@@ -49,6 +49,8 @@ pub struct Call {
     pub title: String,
     /// `kit do j812`: this job goes on where that one ended.
     pub after: Option<u32>,
+    /// When, in milliseconds.
+    pub sent: u64,
 }
 
 /// A file the job changes at its end. `old` and `new` are names in the job's folder, or whole paths.
@@ -160,8 +162,8 @@ impl Home {
         }
     }
 
-    /// All jobs without an answer, the oldest first. One that has its answer only lost the line: it goes.
-    pub fn waiting(&self) -> Vec<Folder> {
+    /// The numbers in `line/`, the oldest first.
+    pub fn line(&self) -> Vec<u32> {
         let names = fs::read_dir(self.dir.join("line"))
             .into_iter()
             .flatten()
@@ -170,8 +172,13 @@ impl Home {
             .filter_map(|f| f.file_name().to_str()?.parse().ok())
             .collect();
         all.sort_unstable();
+        all
+    }
+
+    /// All jobs without an answer, the oldest first. One that has its answer only lost the line: it goes.
+    pub fn waiting(&self) -> Vec<Folder> {
         let mut jobs = Vec::new();
-        for n in all {
+        for n in self.line() {
             match self.job(n) {
                 Some(job) if !job.has("answer.json") => jobs.push(job),
                 _ => self.off_the_line(n),
@@ -345,7 +352,7 @@ impl Call {
         let save = |w: &Write| json!({"to": w.to, "old": w.old, "new": w.new});
         let saves: Vec<Value> = self.saves.iter().map(save).collect();
         json!({"job": n, "chat": self.chat, "cwd": self.cwd, "what": self.what, "nth_place": self.nth_place, "nth_job": self.nth_job,
-               "place": self.place, "copy": self.copy, "saves": saves, "title": self.title, "after": self.after, "sent": now_ms()})
+               "place": self.place, "copy": self.copy, "saves": saves, "title": self.title, "after": self.after, "sent": self.sent})
     }
 
     fn from_json(v: &Value, text: String) -> Option<Call> {
@@ -371,6 +378,7 @@ impl Call {
             saves,
             title: word("title")?,
             after: v["after"].as_u64().map(|n| n as u32),
+            sent: v["sent"].as_u64()?,
         })
     }
 }
@@ -448,7 +456,7 @@ mod tests {
             copy: "place.rbxl".into(),
             saves,
             title: "t".into(),
-            after: None,
+            ..Call::default()
         }
     }
     fn make(h: &Home, c: &Call, place: &str) -> Made {
