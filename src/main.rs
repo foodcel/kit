@@ -19,6 +19,7 @@ mod place;
 mod play;
 mod pull;
 mod save;
+mod shot;
 mod studio;
 mod win;
 
@@ -29,7 +30,7 @@ use serde_json::{Value, json};
 use std::fs::{self, File};
 use std::io::{IsTerminal, Read, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 /// Agents' shells give up after 60 s (F198): before that the call says WAIT.
@@ -487,9 +488,9 @@ fn wake(home: &Home, source: Option<&Path>) -> Result<(), String> {
         let copied = fs::copy(source, &new).and_then(|_| fs::rename(&new, &exe));
         copied.map_err(|e| format!("{}: {e}", exe.display()))?;
     }
-    let mut command = Command::new(&exe);
-    command.arg("hub").arg(source).env("KIT_HOME", &home.dir).current_dir(&home.dir);
-    win::start_alone(&mut command).map_err(|e| format!("the hub does not start: {e}"))?;
+    unsafe { std::env::set_var("KIT_HOME", &home.dir) }; // Windows allows it at any time; the hub gets it from us
+    win::start_alone(&exe, &["hub", &source.display().to_string()], &home.dir)
+        .map_err(|e| format!("the hub does not start: {e}"))?;
     let end = Instant::now() + Duration::from_secs(5);
     while Instant::now() < end && open("hub.lock")?.try_lock().is_ok() {
         std::thread::sleep(Duration::from_millis(5));

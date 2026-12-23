@@ -10,11 +10,12 @@ env = {**os.environ, 'KIT_HOME': os.environ.get('KIT_HOME') or 'C:\\tmp\\kit-new
 out = subprocess.run(['cargo', 'test', '--no-run', '--message-format=json'], cwd=ROOT, check=True, creationflags=0x4000, stdout=subprocess.PIPE, text=True).stdout
 exe = next(d['executable'] for d in map(json.loads, out.splitlines()) if d.get('executable') and d['profile']['test'] and 'bin' in d['target']['kind']); mine = f'C:/tmp/kit-new/short/run/{os.getpid()}.exe'
 os.makedirs(os.path.dirname(mine), exist_ok=True); shutil.copy(exe, mine)
+it = None
 try:
-    with turn(gb=2.4 if 'big' in place else 1.8, minutes=4, who='hub' if 'core' in sys.argv else 'short', core='core' in sys.argv, alone='alone' in sys.argv): sys.exit(subprocess.run([mine, name, '--ignored', '--nocapture', '--test-threads=1'], cwd=ROOT, env=env).returncode)
+    with turn(gb=2.4 if 'big' in place else 1.8, minutes=4, who='hub' if 'core' in sys.argv else 'short', core='core' in sys.argv, alone='alone' in sys.argv): it = subprocess.Popen([mine, name, '--ignored', '--nocapture', '--test-threads=1'], cwd=ROOT, env=env); sys.exit(it.wait())
 finally:
     os.remove(mine)
     # Our link helper outlives us, so that nobody loses his link. Here we can look: it goes unless it owns the port of the PC (F254)
-    home = os.path.normcase(os.path.abspath(env['KIT_HOME'])); rows = subprocess.run(['powershell', '-NoProfile', '-Command', "Get-CimInstance Win32_Process -Filter \"Name='StudioMCP.exe'\" | % { \"$($_.ProcessId)|$($_.ExecutablePath)\" }"], capture_output=True, text=True).stdout
-    for pid, path in (l.split('|') for l in rows.split('\n') if '|' in l):
-        if os.path.normcase(path.strip()).startswith(home) and link.owner() != int(pid): os.kill(int(pid), 9)
+    rows = subprocess.run(['powershell', '-NoProfile', '-Command', "Get-CimInstance Win32_Process -Filter \"Name='StudioMCP.exe'\" | % { \"$($_.ProcessId)|$($_.ParentProcessId)\" }"], capture_output=True, text=True).stdout
+    for pid, of in (map(int, l.split('|')) for l in rows.split('\n') if '|' in l):
+        if it and of == it.pid and link.owner() != pid: os.kill(pid, 9)

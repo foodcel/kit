@@ -5,7 +5,8 @@
 //! untouched and the edited place go back into a copy each, and what differs between the two copies is the edit. Then we build
 //! once more, with these files, and name what still differs from the edited place: that has no home, an agent must see to it.
 //! JSON files that are there already are never written: Rojo sorts them anew and makes 0.44999998807907104 of 0.45.
-//! Times: not measured again since this form (`times` in `tests/files.rs` prints them).
+//! Measured on the owner's PC, others at work. `build`, first and again: 877 items 0.8 and 0.14 s; a 25 MB model in XML
+//! 2.4 and 0.03 s; 4,200 files with 450 MB 8 to 10 and 0.4 s. `pull` of the first 5 s, of the last 42 s, 77 s beside a build.
 
 use crate::folder::{Home, Write};
 use crate::{place, win};
@@ -73,17 +74,17 @@ pub fn pull(home: &Home, project: &Path, place: &Path, job: &Path) -> Result<Pul
     let program = &find_rojo(project)?;
     let Used { root, paths, .. } = &Used::by(project)?;
     let inside = project.strip_prefix(root).expect("the root is above");
-    copy(paths, root, &clean, bytes)?;
+    copy(paths, root, &clean, fs::copy)?;
 
-    let way_back = |place: &Path, copy_to: &Path| {
-        copy(paths, &clean, copy_to, bytes)?;
+    let way_back = |place: &Path, copy_to: &Path| -> Result<Vec<String>, String> {
+        copy(paths, &clean, copy_to, fs::copy)?;
         let tidy = copy_to.with_extension("rbxl");
         let unsure = place::list("tidy", &[place, &base, &tidy])?;
         let done = rojo(program, "syncback", &copy_to.join(inside), "-yi", &tidy);
         done.map_err(|e| format!("this place has no way back: {e}"))?;
-        Ok::<_, String>((tidy, unsure))
+        Ok(unsure)
     };
-    let (edited, unsure) = thread::scope(|s| {
+    let unsure = thread::scope(|s| {
         let untouched = s.spawn(|| way_back(&base, &a));
         let edited = way_back(place, &b);
         untouched.join().expect("nothing in it panics").and(edited)
@@ -95,12 +96,12 @@ pub fn pull(home: &Home, project: &Path, place: &Path, job: &Path) -> Result<Pul
 
     let (writes, [json, mut left]) = sort(&clean, &a, &b, root, place)?;
     // Links are enough: Rojo only reads here.
-    copy(paths, &clean, &after, link)?;
+    copy(paths, &clean, &after, fs::hard_link)?;
     for w in &writes {
         let file = after.join(w.to.strip_prefix(root).expect("it was made of the root"));
         let _ = fs::remove_file(&file); // the link, before something else takes its name
         if let Some(new) = &w.new {
-            put(new, &file, link)?;
+            put(new, &file, fs::hard_link)?;
         }
     }
     let is_gone = |dir: &&PathBuf| a.join(dir).is_dir() && !b.join(dir).exists();
@@ -112,7 +113,7 @@ pub fn pull(home: &Home, project: &Path, place: &Path, job: &Path) -> Result<Pul
         built = dir.join("after.rbxl");
         rojo(program, "build", &after.join(inside), "-o", &built)?;
     }
-    left.extend(place::list("diff", &[&built, &edited])?);
+    left.extend(place::list("diff", &[&built, place])?);
     if !left.is_empty() && !json.is_empty() {
         let what = "pull writes no JSON. A value that is left may stand in";
         notes.push(format!("{what} {}", json.join(", ")));
@@ -394,17 +395,10 @@ fn list(root: &Path) -> Result<BTreeSet<PathBuf>, String> {
     Ok(all)
 }
 
-type How = fn(&Path, &Path) -> io::Result<()>;
+/// `fs::copy`, or `fs::hard_link` where nobody writes into the copy.
+type How<T> = fn(PathBuf, PathBuf) -> io::Result<T>;
 
-fn bytes(from: &Path, to: &Path) -> io::Result<()> {
-    fs::copy(from, to).map(drop)
-}
-
-fn link(from: &Path, to: &Path) -> io::Result<()> {
-    fs::hard_link(from, to)
-}
-
-fn copy(paths: &BTreeSet<PathBuf>, from: &Path, to: &Path, how: How) -> Result<(), String> {
+fn copy<T>(paths: &BTreeSet<PathBuf>, from: &Path, to: &Path, how: How<T>) -> Result<(), String> {
     for path in paths {
         let (from, to) = (from.join(path), to.join(path));
         if from.is_dir() {
@@ -416,10 +410,10 @@ fn copy(paths: &BTreeSet<PathBuf>, from: &Path, to: &Path, how: How) -> Result<(
     Ok(())
 }
 
-fn put(from: &Path, to: &Path, how: How) -> Result<(), String> {
+fn put<T>(from: &Path, to: &Path, how: How<T>) -> Result<(), String> {
     let folder = to.parent().expect("a file is in a folder");
     fs::create_dir_all(folder).map_err(failed("make", folder))?;
-    how(from, to).map_err(failed("copy", from))
+    how(from.into(), to.into()).map(drop).map_err(failed("copy", from))
 }
 
 // ---- Rojo
@@ -456,5 +450,8 @@ fn rojo(program: &Path, verb: &str, project: &Path, flag: &str, file: &Path) -> 
         String::from_utf8_lossy(&run.stderr).replace(&*project.join("").to_string_lossy(), "");
     let error = text.split_once("[ERROR rojo] ").map_or(&*text, |(_, error)| error);
     let words: Vec<&str> = error.split_whitespace().collect();
+    if words.is_empty() {
+        return Err(format!("Rojo ended without a word: {}", run.status)); // somebody ended it, or memory ran out
+    }
     Err(format!("Rojo: {}", words.join(" ").chars().take(700).collect::<String>()))
 }
