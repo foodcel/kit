@@ -3,9 +3,7 @@
 # Each set of switches gets a Studio of its own that opens a small place a few times. usage: sync.py [set...]
 import sys, os; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from job import *
-JOIN = '503:POST:gamejoin.roblox.com:/v1/{join-endpoint}:linear:10:6|429:POST:gamejoin.roblox.com:/v1/{join-endpoint}:linear:10:6'      # Roblox's own value on 23 Dec
-REST = JOIN + '|429:GET:apis.roblox.com:/studio-assistant/v1/skills/assets:none::'
-SETS = {'as it is': {}, 'norest': {'DFStringHttpRetryOverridesDsv2': REST, 'FStringHttpRetryOverridesDsv2Static': REST}, 'noheader': {'DFFlagHttpRetryOnExplicitHeader': 'False'},
+SETS = {'as it is': {}, 'norest': flags.SETS['norest'], 'noheader': {'DFFlagHttpRetryOnExplicitHeader': 'False'},
         'after1': {'DFIntHttpMaxRetryAfterSec': '1'}, 'noskills': {'FFlagAssistantUserSkills': 'False', 'FFlagAssistantSkillImport': 'False'}, 'nosync': {'FFlagAssistantSkillsCloudSync': 'False'}}
 P = raw.HERE + 'saved.rbxl'
 with turn(gb=1.2, minutes=4, who='short'):

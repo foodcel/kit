@@ -18,11 +18,11 @@ use std::time::{Duration, Instant, SystemTime};
 
 /// Roblox's own switches, in our copy of Studio's folder only. 60 frames a second, as players have them; else the owner's own Studio
 /// setting counts, and an open place burns 18 % of a core instead of 9 (F272). And when Roblox refuses the web call that Studio's assistant
-/// makes in each new place, Studio's web client does not rest for 5 s before the place answers (F278): one more rule in Roblox's own list.
+/// makes in each new place, Studio's web client does not rest for 5 s before the place answers (F278). Roblox's own list holds only rules for joining a live game there.
 const SWITCHES: &str = r#"{
   "DFIntTaskSchedulerTargetFps": "60",
   "FFlagGameBasicSettingsFramerateCap5": "False",
-  "DFStringHttpRetryOverridesDsv2": "503:POST:gamejoin.roblox.com:/v1/{join-endpoint}:linear:10:6|429:POST:gamejoin.roblox.com:/v1/{join-endpoint}:linear:10:6|429:GET:apis.roblox.com:/studio-assistant/v1/skills/assets:none::"
+  "DFStringHttpRetryOverridesDsv2": "429:GET:apis.roblox.com:/studio-assistant/v1/skills/assets:none::"
 }"#;
 const STUDIO: &str = "RobloxStudioBeta.exe";
 /// What one Studio may take at most, so that a job that eats memory ends itself and not the PC.
@@ -91,9 +91,8 @@ impl Studio {
             hangs: false,
         };
         // Three minutes: it may hang, but it must not be ended in the middle of a sign-in (F24).
-        let signed_in = studio.wait(secs(180), None, |h| {
-            matches!(h, Heard::Log(Line::SignedIn)).then_some(())
-        });
+        let signed_in =
+            studio.wait(secs(180), None, |h| matches!(h, Heard::Log(Line::SignedIn)).then_some(()));
         if signed_in?.is_some() {
             studio.program.ends_with_us().map_err(no)?;
             studio.host = studio.our_number(&others)?;
@@ -116,8 +115,7 @@ impl Studio {
                         self.program.pid,
                         asked.len()
                     ));
-                    self.link
-                        .send("open_place", json!({"studio_id": id, "file_path": nowhere}))?;
+                    self.link.send("open_place", json!({"studio_id": id, "file_path": nowhere}))?;
                     asked.push(id);
                 }
             }
@@ -139,20 +137,11 @@ impl Studio {
     pub fn open(&mut self, from: &Path) -> Result<(), String> {
         self.opened += 1;
         let name = format!("{}-{}", self.program.pid, self.opened);
-        let file = self
-            .dir
-            .join(name)
-            .with_extension(from.extension().unwrap_or("rbxl".as_ref()));
+        let file = self.dir.join(name).with_extension(from.extension().unwrap_or("rbxl".as_ref()));
         fs::copy(from, &file).map_err(|e| format!("{} can not be copied: {e}", from.display()))?;
-        let mut trip = self.link.send(
-            "open_place",
-            json!({"studio_id": self.host, "file_path": file}),
-        )?;
-        let ours = file
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
+        let mut trip =
+            self.link.send("open_place", json!({"studio_id": self.host, "file_path": file}))?;
+        let ours = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let opened = |h: Heard| match h {
             Heard::Log(Line::Opened { file, id }) if file.ends_with(&ours) => Some(Ok(id)),
             Heard::Link(v) => {
@@ -188,9 +177,7 @@ impl Studio {
         }
         let end = Instant::now() + secs(60);
         loop {
-            let mut trip = self
-                .link
-                .send("close_place", json!({"studio_id": place.id}))?;
+            let mut trip = self.link.send("close_place", json!({"studio_id": place.id}))?;
             let closed = |h: Heard| match h {
                 Heard::Log(Line::Closed(id)) if id == place.id => Some(Ok(())),
                 Heard::Link(v) if v["isError"] != true => Some(Ok(())),
@@ -218,10 +205,7 @@ impl Studio {
     }
 
     pub fn send(&self, name: &str, mut args: Value) -> Result<Trip, String> {
-        let place = self
-            .place
-            .as_ref()
-            .ok_or("no place is open in this Studio")?;
+        let place = self.place.as_ref().ok_or("no place is open in this Studio")?;
         args["studio_id"] = json!(place.id);
         self.link.send(name, args)
     }
@@ -254,10 +238,7 @@ impl Studio {
                 }
             }
             if answered
-                && let Some(t) = trip
-                    .take()
-                    .and_then(|t| t.take())
-                    .and_then(|v| f(Heard::Link(v)))
+                && let Some(t) = trip.take().and_then(|t| t.take()).and_then(|v| f(Heard::Link(v)))
             {
                 return Ok(Some(t));
             }
@@ -308,28 +289,16 @@ impl Studio {
 
 /// The empty Studios on the link, all of the PC. A place that is open has a number of its own.
 fn numbers(link: &Link) -> Result<Vec<String>, String> {
-    let text = link::text(
-        &link
-            .send("list_roblox_studios", json!({}))?
-            .wait(secs(20))?,
-    );
+    let text = link::text(&link.send("list_roblox_studios", json!({}))?.wait(secs(20))?);
     if text.contains("No Roblox Studio instances") {
         return Ok(vec![]);
     }
     let v: Value = serde_json::from_str(&text)
         .map_err(|_| format!("the list of Studios can not be read: {text}"))?;
-    let all = v["studios"]
-        .as_array()
-        .or(v.as_array())
-        .cloned()
-        .unwrap_or_default();
+    let all = v["studios"].as_array().or(v.as_array()).cloned().unwrap_or_default();
     let empty =
         |s: &&Value| s["headless"] == true && s.to_string().to_lowercase().contains("not open");
-    Ok(all
-        .iter()
-        .filter(empty)
-        .filter_map(|s| Some(s["id"].as_str()?.to_string()))
-        .collect())
+    Ok(all.iter().filter(empty).filter_map(|s| Some(s["id"].as_str()?.to_string())).collect())
 }
 
 fn logs() -> PathBuf {
@@ -337,19 +306,14 @@ fn logs() -> PathBuf {
 }
 
 fn local() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_default()
+    std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_default()
 }
 
 /// Studio's logs that were born after `since`.
 fn logs_since(since: SystemTime) -> impl Iterator<Item = PathBuf> {
     let files = fs::read_dir(logs()).into_iter().flatten().flatten();
-    let young = move |f: &fs::DirEntry| {
-        f.metadata()
-            .and_then(|m| m.created())
-            .is_ok_and(|t| t >= since)
-    };
+    let young =
+        move |f: &fs::DirEntry| f.metadata().and_then(|m| m.created()).is_ok_and(|t| t >= since);
     files
         .filter(|f| f.file_name().to_string_lossy().contains("Studio"))
         .filter(young)
@@ -365,10 +329,7 @@ fn head(path: &Path) -> String {
 /// The log of the Studio we have just started: the only new one that names our folder, because we hold the start lock.
 fn our_log(folder: &Path, began: SystemTime, program: &Program) -> Result<Log, String> {
     let plain = |s: &str| s.replace('\\', "/").to_lowercase();
-    let ours = format!(
-        "setassetfolder {}/content",
-        plain(&folder.to_string_lossy())
-    );
+    let ours = format!("setassetfolder {}/content", plain(&folder.to_string_lossy()));
     let end = Instant::now() + secs(30);
     while Instant::now() < end && program.lives() {
         if let Some(log) = logs_since(began).find(|l| plain(&head(l)).contains(&ours)) {
@@ -397,27 +358,20 @@ fn all_signed_in(limit: Duration) -> Result<(), String> {
 
 /// Our own folder of the newest Studio on this PC: hard links, so it takes no space, and what runs from here is ours.
 fn folder(home: &Home) -> Result<PathBuf, String> {
-    let versions = fs::read_dir(local().join("Roblox").join("Versions"))
-        .into_iter()
-        .flatten()
-        .flatten();
-    let age = |d: &fs::DirEntry| {
-        d.path()
-            .join(STUDIO)
-            .metadata()
-            .and_then(|m| m.modified())
-            .ok()
-    };
-    let newest = versions
-        .filter_map(|d| Some((age(&d)?, d)))
-        .max_by_key(|(age, _)| *age);
+    let versions =
+        fs::read_dir(local().join("Roblox").join("Versions")).into_iter().flatten().flatten();
+    let age = |d: &fs::DirEntry| d.path().join(STUDIO).metadata().and_then(|m| m.modified()).ok();
+    let newest = versions.filter_map(|d| Some((age(&d)?, d))).max_by_key(|(age, _)| *age);
     let from = newest.ok_or("Roblox Studio is not installed on this PC")?.1;
     let to = home.dir.join("studio").join(from.file_name());
     let no = |e: std::io::Error| format!("{} can not be made: {e}", to.display());
     let switches = to.join("ClientSettings").join("ClientAppSettings.json");
-    if !to.join("ready").exists() || fs::read_to_string(&switches).ok().as_deref() != Some(SWITCHES) {
+    if !to.join("ready").exists() || fs::read_to_string(&switches).ok().as_deref() != Some(SWITCHES)
+    {
         mirror(&from.path(), &to).map_err(no)?;
-        fs::create_dir_all(to.join("ClientSettings")).and_then(|()| fs::write(&switches, SWITCHES)).map_err(no)?;
+        fs::create_dir_all(to.join("ClientSettings"))
+            .and_then(|()| fs::write(&switches, SWITCHES))
+            .map_err(no)?;
         fs::write(to.join("ready"), "").map_err(no)?;
     }
     Ok(to)
@@ -486,24 +440,14 @@ mod real {
         for n in 1..=10 {
             studio.open(&place).unwrap();
             lap(format!("open {n}"));
-            let said = studio
-                .luau("Edit", "return #workspace:GetChildren()", secs(9))
-                .unwrap();
+            let said = studio.luau("Edit", "return #workspace:GetChildren()", secs(9)).unwrap();
             lap(format!("asked: {said}"));
             studio.close().unwrap();
-            lap(format!(
-                "closed, {:.2} GB, {:.1} core-s",
-                studio.gb(),
-                studio.cpu()
-            ));
+            lap(format!("closed, {:.2} GB, {:.1} core-s", studio.gb(), studio.cpu()));
         }
         studio.end();
         lap("ended".into());
         assert!(!studio.program.lives());
-        assert_eq!(
-            fs::read_dir(home.dir.join("open")).unwrap().count(),
-            0,
-            "copies left behind"
-        );
+        assert_eq!(fs::read_dir(home.dir.join("open")).unwrap().count(), 0, "copies left behind");
     }
 }
