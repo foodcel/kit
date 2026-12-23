@@ -1,0 +1,13 @@
+# How code is written here
+
+The owner wants a stranger to understand all of it in one evening, and the fastest version right away.
+
+1. **The quickest step is the one that is gone.** Before you write a part, ask what would have to be true for it not to exist. The shortest code that is right wins: no option, setting, trait, wrapper or "for later" that nobody asked for.
+2. **One file, one job.** Its first lines say what it does, who calls it, and the one idea behind it. A function that needs a second read is two functions, or a better name.
+3. **Find the lowest time first.** What does Studio or the disk itself need, what is only waiting? Build for that number, time the part the moment it runs, and write the number down beside the code when it decided something.
+4. **Errors are `Result<_, String>`** with a sentence an agent can act on: what is wrong, where, what is there instead. Never a word that could be read as "done" when it was not.
+5. **What guards the login, somebody's work or the truth has a test** that turns red when the guard is taken out. Show that once. Other code gets the few tests that find real mistakes. No test of what the compiler proves.
+6. **Comments say why, never what.** A fact somebody paid for is named by its number in `FACTS.md` (`F114`).
+7. **Only `win.rs` calls Windows.** All the rest builds and passes its tests on Linux too.
+8. No new library without the lead. `cargo fmt`, `cargo clippy -- -D warnings`, all tests in under 10 s.
+9. Never in git: keys, tokens, the account name, somebody's map, e-mail addresses.
