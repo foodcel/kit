@@ -318,7 +318,7 @@ impl Home {
             }
         };
         // The name of a copy says which state of which file it holds. Its time says that nobody has written into it since.
-        let last = win::stamp(&f).map(|stamp| self.dir.join("copies").join(stamp));
+        let last = stamp(&f).map(|stamp| self.dir.join("copies").join(stamp));
         let written = f.metadata().and_then(|m| m.modified());
         if let Some(last) = &last
             && let (Ok(copy), Ok(written)) = (last.metadata(), &written)
@@ -340,9 +340,19 @@ impl Home {
     }
 }
 
+/// The same stamp: the same file with the same bytes (F156). `None`: changed less than a second ago, or its drive can not say.
+/// Only for a file that nobody can write into right now.
+fn stamp(file: &fs::File) -> Option<String> {
+    let at = win::changed_at(file).ok().filter(|at| *at > UNIX_EPOCH)?;
+    let old = at.elapsed().is_ok_and(|age| age > Duration::from_secs(1));
+    let ((drive, n), size) = (win::number(file)?, file.metadata().ok()?.len());
+    let at = at.duration_since(UNIX_EPOCH).ok()?.as_nanos();
+    old.then(|| format!("{drive:x}-{n:x}-{size:x}-{at:x}"))
+}
+
 /// Was this copy of ours made from exactly what lies in `from` now? `false`: it may be, look at the bytes.
 pub fn copied(home: &Home, copy: &fs::File, from: &fs::File) -> bool {
-    let last = win::stamp(from).and_then(|s| fs::File::open(home.dir.join("copies").join(s)).ok());
+    let last = stamp(from).and_then(|s| fs::File::open(home.dir.join("copies").join(s)).ok());
     last.is_some_and(|last| one_file(&last, copy))
 }
 fn one_file(a: &fs::File, b: &fs::File) -> bool {

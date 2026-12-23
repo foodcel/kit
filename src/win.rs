@@ -1,91 +1,46 @@
-//! Every call to Windows, one small function each, with a stand-in for other systems so that the rest builds and passes its tests there.
+//! Every call to Windows, one small function each. `linux.rs` stands in for it where the rest is built and tested without Windows.
 
-#[cfg(windows)]
-use std::ffi::c_void;
-use std::fs::File;
+use std::ffi::{OsString, c_void};
+use std::fs::{File, OpenOptions};
 use std::io;
-#[cfg(windows)]
+use std::marker::PhantomData;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Output, Stdio};
-#[cfg(windows)]
+use std::process::{Command, Output, Stdio};
 use std::ptr::{null, null_mut};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
-#[cfg(windows)]
-use windows_sys::Win32::{
-    Foundation::*,
-    Storage::FileSystem::*,
-    System::{JobObjects::*, ProcessStatus::*, StationsAndDesktops::*, Threading::*},
-};
-#[cfg(windows)]
+use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Storage::FileSystem::*;
+use windows_sys::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoInitializeEx};
+use windows_sys::Win32::System::SystemInformation::*;
+use windows_sys::Win32::System::Threading::*;
+use windows_sys::Win32::System::{JobObjects::*, ProcessStatus::*, StationsAndDesktops::*};
 use windows_sys::core::{BOOL, GUID};
 
-/// Opens a file for reading so that nobody can write into it, replace it or take it away meanwhile. An error while a writer has it.
-#[cfg(windows)]
-pub fn open_unwritten(path: &Path) -> io::Result<File> {
-    use std::os::windows::fs::OpenOptionsExt;
-    std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(path)
-}
-#[cfg(not(windows))]
-pub fn open_unwritten(path: &Path) -> io::Result<File> {
-    File::open(path)
+const GB: f64 = (1u64 << 30) as f64;
+
+fn check(ok: BOOL) -> io::Result<()> {
+    if ok == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
 }
 
-/// When a file was last changed in any way. Its time of writing can be old though somebody has just put it there (F156).
-#[cfg(windows)]
-pub fn changed(path: &Path) -> io::Result<SystemTime> {
-    use std::os::windows::fs::OpenOptionsExt;
-    changed_at(&std::fs::OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES).open(path)?)
-}
-#[cfg(windows)]
-fn changed_at(file: &File) -> io::Result<SystemTime> {
-    let mut info: FILE_BASIC_INFO = unsafe { std::mem::zeroed() };
-    let (to, size) = ((&raw mut info).cast(), size_of::<FILE_BASIC_INFO>() as u32);
-    check(unsafe { GetFileInformationByHandleEx(file.as_raw_handle(), FileBasicInfo, to, size) })?;
-    let since_1970 = (info.ChangeTime - 116_444_736_000_000_000).max(0) as u64; // Windows counts from 1601, in 100 ns
-    Ok(SystemTime::UNIX_EPOCH + Duration::from_nanos(since_1970 * 100))
-}
-#[cfg(not(windows))]
-pub fn changed(path: &Path) -> io::Result<SystemTime> {
-    changed_at(&File::open(path)?)
-}
-#[cfg(not(windows))]
-fn changed_at(file: &File) -> io::Result<SystemTime> {
-    use std::os::unix::fs::MetadataExt;
-    let meta = file.metadata()?;
-    Ok(SystemTime::UNIX_EPOCH + Duration::new(meta.ctime() as u64, meta.ctime_nsec() as u32))
+/// What Windows gave us, closed by itself when we let go of it.
+fn owned(h: HANDLE) -> io::Result<OwnedHandle> {
+    check((!h.is_null() && h != INVALID_HANDLE_VALUE).into())?;
+    Ok(unsafe { OwnedHandle::from_raw_handle(h) })
 }
 
-/// Which file this is: its drive and its number there. All its names and handles have the same one. `None`: this drive has no numbers.
-#[cfg(windows)]
-pub fn number(file: &File) -> Option<(u64, u64)> {
-    let mut m: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
-    check(unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut m) }).ok()?;
-    let n = u64::from(m.nFileIndexHigh) << 32 | u64::from(m.nFileIndexLow);
-    (n != 0 && n != u64::MAX).then_some((m.dwVolumeSerialNumber.into(), n))
-}
-#[cfg(not(windows))]
-pub fn number(file: &File) -> Option<(u64, u64)> {
-    use std::os::unix::fs::MetadataExt;
-    file.metadata().ok().map(|m| (m.dev(), m.ino()))
-}
-
-/// The same stamp: the same file with the same bytes (F156). `None`: changed less than a second ago, or this drive can not say.
-/// Only for a file that nobody can write into right now.
-pub fn stamp(file: &File) -> Option<String> {
-    let at = changed_at(file).ok()?;
-    let old = at.elapsed().is_ok_and(|age| age > Duration::from_secs(1));
-    let known = old && at > SystemTime::UNIX_EPOCH;
-    let ((drive, n), size) = (number(file)?, file.metadata().ok()?.len());
-    let at = at.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_nanos();
-    known.then(|| format!("{drive:x}-{n:x}-{size:x}-{at:x}"))
+/// Windows counts from 1601, in steps of 100 ns.
+fn time(steps: u64) -> SystemTime {
+    let since_1970 = steps.saturating_sub(116_444_736_000_000_000);
+    SystemTime::UNIX_EPOCH + Duration::from_nanos(since_1970 * 100)
 }
 
 /// A path as Windows wants it: 16-bit letters and a zero. A long one needs a mark in front, or it does not exist for Windows.
-#[cfg(windows)]
-pub fn wide(path: &Path) -> Vec<u16> {
-    use std::os::windows::ffi::OsStrExt;
+fn wide(path: &Path) -> Vec<u16> {
     let network = path.to_string_lossy().starts_with(r"\\");
     let long = path.as_os_str().len() > 240 && path.is_absolute() && !network;
     let whole = std::path::absolute(path).ok().filter(|_| long); // only \ behind the mark
@@ -93,31 +48,71 @@ pub fn wide(path: &Path) -> Vec<u16> {
     let path = whole.as_deref().unwrap_or(path);
     mark.encode_utf16().chain(path.as_os_str().encode_wide()).chain([0]).collect()
 }
-#[cfg(windows)]
-fn check(ok: BOOL) -> io::Result<()> {
-    if ok == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+
+/// Opens a file for reading so that nobody can write into it, replace it or take it away meanwhile. An error while a writer has it.
+pub fn open_unwritten(path: &Path) -> io::Result<File> {
+    OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(path)
+}
+
+/// A file to `try_lock`. While somebody has it open, nobody can take it away and put another one in its place, or two would hold the lock.
+pub fn lock_file(path: &Path) -> io::Result<File> {
+    let mut how = OpenOptions::new();
+    how.write(true).create(true).truncate(false);
+    how.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE).open(path)
+}
+
+/// Is this the error of a file that somebody else has in his hand just now?
+pub fn is_held(e: &io::Error) -> bool {
+    matches!(e.raw_os_error(), Some(5 | 32 | 33 | 1224 | 6800))
+}
+
+/// Somebody has it open and lets nobody else read or write it.
+pub fn is_shut(e: &io::Error) -> bool {
+    matches!(e.raw_os_error(), Some(32 | 33))
+}
+
+/// When a file was last changed in any way. Its time of writing can be old though somebody has just put it there (F156).
+pub fn changed(path: &Path) -> io::Result<SystemTime> {
+    changed_at(&OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES).open(path)?)
+}
+pub fn changed_at(file: &File) -> io::Result<SystemTime> {
+    let mut info = FILE_BASIC_INFO::default();
+    let (to, size) = ((&raw mut info).cast(), size_of::<FILE_BASIC_INFO>() as u32);
+    check(unsafe { GetFileInformationByHandleEx(file.as_raw_handle(), FileBasicInfo, to, size) })?;
+    Ok(time(info.ChangeTime.max(0) as u64))
+}
+
+fn info(file: &File) -> Option<BY_HANDLE_FILE_INFORMATION> {
+    let mut m = BY_HANDLE_FILE_INFORMATION::default();
+    (unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut m) } != 0).then_some(m)
+}
+
+/// Which file this is: its drive and its number there. All its names and handles have the same one. `None`: this drive has no numbers.
+pub fn number(file: &File) -> Option<(u64, u64)> {
+    let m = info(file)?;
+    let n = u64::from(m.nFileIndexHigh) << 32 | u64::from(m.nFileIndexLow);
+    (n != 0 && n != u64::MAX).then_some((m.dwVolumeSerialNumber.into(), n))
+}
+
+/// Bytes that would be free without this name: a file with four names counts a quarter for each.
+pub fn size(file: &Path) -> u64 {
+    let Some(m) = File::open(file).ok().and_then(|f| info(&f)) else { return 0 };
+    let bytes = u64::from(m.nFileSizeHigh) << 32 | u64::from(m.nFileSizeLow);
+    bytes / u64::from(m.nNumberOfLinks.max(1))
 }
 
 /// Several files written in one move: until `commit` nobody else sees a byte of it, and nobody else can write to these files.
 /// Dropped, or the program killed: nothing has happened. An old interface of NTFS; `save.rs` has the test that turns red when
-/// Windows drops it. The stand-in for other systems writes at once.
-#[cfg(windows)]
+/// Windows drops it.
 pub struct Transaction(OwnedHandle);
-#[cfg(not(windows))]
-pub struct Transaction;
 
 impl Transaction {
-    #[cfg(windows)]
     pub fn new() -> io::Result<Transaction> {
-        let h = unsafe { CreateTransaction(null_mut(), null_mut(), 0, 0, 0, 0, null()) };
-        if h == INVALID_HANDLE_VALUE {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(Transaction(unsafe { OwnedHandle::from_raw_handle(h) }))
+        owned(unsafe { CreateTransaction(null_mut(), null_mut(), 0, 0, 0, 0, null()) })
+            .map(Transaction)
     }
 
     /// `new`: the file must not exist yet; else it must. Close it before `commit`.
-    #[cfg(windows)]
     pub fn file(&self, path: &Path, new: bool) -> io::Result<File> {
         let h = unsafe {
             CreateFileTransactedW(
@@ -133,14 +128,10 @@ impl Transaction {
                 null(),
             )
         };
-        if h == INVALID_HANDLE_VALUE {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(unsafe { File::from_raw_handle(h) })
+        owned(h).map(File::from)
     }
 
     /// The folders this file will lie in, as far as they are missing.
-    #[cfg(windows)]
     pub fn folders_for(&self, file: &Path) -> io::Result<()> {
         let missing: Vec<&Path> = file.ancestors().skip(1).take_while(|d| !d.exists()).collect();
         for dir in missing.into_iter().rev() {
@@ -153,150 +144,65 @@ impl Transaction {
         Ok(())
     }
 
-    #[cfg(windows)]
     pub fn delete(&self, path: &Path) -> io::Result<()> {
         check(unsafe { DeleteFileTransactedW(wide(path).as_ptr(), self.0.as_raw_handle()) })
     }
 
-    #[cfg(windows)]
     pub fn commit(self) -> io::Result<()> {
         check(unsafe { CommitTransaction(self.0.as_raw_handle()) })
-    }
-
-    #[cfg(not(windows))]
-    pub fn new() -> io::Result<Transaction> {
-        Ok(Transaction)
-    }
-    #[cfg(not(windows))]
-    pub fn file(&self, path: &Path, new: bool) -> io::Result<File> {
-        File::options().read(true).write(true).create_new(new).open(path)
-    }
-    #[cfg(not(windows))]
-    pub fn folders_for(&self, file: &Path) -> io::Result<()> {
-        file.parent().map_or(Ok(()), std::fs::create_dir_all)
-    }
-    #[cfg(not(windows))]
-    pub fn delete(&self, path: &Path) -> io::Result<()> {
-        std::fs::remove_file(path)
-    }
-    #[cfg(not(windows))]
-    pub fn commit(self) -> io::Result<()> {
-        Ok(())
     }
 }
 
 /// Does the drive of this folder know transactions? NTFS does; a USB stick or a network folder does not.
-#[cfg(windows)]
 pub fn has_transactions(dir: &Path) -> bool {
-    let (mut root, mut flags) = ([0u16; 261], 0u32);
-    let (dir, no) = (wide(dir), null_mut());
+    let (mut root, mut flags, name, no) = ([0u16; 261], 0, null_mut(), null_mut());
     unsafe {
-        GetVolumePathNameW(dir.as_ptr(), root.as_mut_ptr(), 261) != 0
-            && GetVolumeInformationW(
-                root.as_ptr(),
-                no,
-                0,
-                null_mut(),
-                null_mut(),
-                &mut flags,
-                no,
-                0,
-            ) != 0
+        GetVolumePathNameW(wide(dir).as_ptr(), root.as_mut_ptr(), 261) != 0
+            && GetVolumeInformationW(root.as_ptr(), name, 0, no, no, &mut flags, name, 0) != 0
             && flags & 0x0020_0000 != 0 // FILE_SUPPORTS_TRANSACTIONS
     }
 }
-#[cfg(not(windows))]
-pub fn has_transactions(_: &Path) -> bool {
-    true
-}
 
 /// GB free on the drive of `dir`.
-#[cfg(windows)]
 pub fn disk(dir: &Path) -> f64 {
     let mut free = 0;
     unsafe { GetDiskFreeSpaceExW(wide(dir).as_ptr(), &mut free, null_mut(), null_mut()) };
     free as f64 / GB
 }
-#[cfg(not(windows))]
-pub fn disk(_: &Path) -> f64 {
-    1000.0
-}
 
-/// Bytes that would be free without this name: a file with four names counts a quarter for each.
-#[cfg(windows)]
-pub fn size(file: &Path) -> u64 {
-    let Ok(f) = File::open(file) else { return 0 };
-    let mut m: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
-    unsafe { GetFileInformationByHandle(f.as_raw_handle(), &mut m) };
-    f.metadata().map_or(0, |d| d.len()) / u64::from(m.nNumberOfLinks.max(1))
-}
-#[cfg(not(windows))]
-pub fn size(file: &Path) -> u64 {
-    use std::os::unix::fs::MetadataExt;
-    file.metadata().map_or(0, |d| d.len() / d.nlink().max(1))
-}
-
-/// GB of memory nobody uses, and GB Windows can still promise to programs.
-#[cfg(windows)]
+/// GB of memory nobody uses, and GB Windows can still promise to programs. Unknown counts as none: no Studio starts.
 pub fn memory() -> (f64, f64) {
-    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     let mut m =
         MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
-    if unsafe { GlobalMemoryStatusEx(&mut m) } == 0 {
-        return (0.0, 0.0); // unknown counts as none: no Studio starts
-    }
+    unsafe { GlobalMemoryStatusEx(&mut m) };
     (m.ullAvailPhys as f64 / GB, m.ullAvailPageFile as f64 / GB)
-}
-#[cfg(not(windows))]
-pub fn memory() -> (f64, f64) {
-    (64.0, 64.0)
 }
 
 /// Today where the owner lives, like `2026-12-23`.
-#[cfg(windows)]
 pub fn today() -> String {
     let mut t = SYSTEMTIME::default();
-    unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t) };
+    unsafe { GetLocalTime(&mut t) };
     format!("{}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay)
-}
-#[cfg(not(windows))]
-pub fn today() -> String {
-    "2026-01-01".into()
 }
 
 /// Starts a program that lives on when we end, out of the job of the agent's shell (F146).
-#[cfg(windows)]
 pub fn start_alone(exe: &Path, args: &[&str], cwd: &Path) -> io::Result<()> {
     // Some shells do not let their children out (error 5): then it ends with that shell, and the next call starts another one.
-    let made = create(exe, args, cwd, null_mut(), CREATE_BREAKAWAY_FROM_JOB)
-        .or_else(|_| create(exe, args, cwd, null_mut(), 0))?;
-    for handle in [made.hThread, made.hProcess] {
-        unsafe { CloseHandle(handle) };
-    }
-    Ok(())
+    create(exe, args, cwd, null_mut(), CREATE_BREAKAWAY_FROM_JOB)
+        .or_else(|_| create(exe, args, cwd, null_mut(), 0))
+        .map(drop)
 }
-#[cfg(not(windows))]
-pub fn start_alone(exe: &Path, args: &[&str], cwd: &Path) -> io::Result<()> {
-    std::process::Command::new(exe).args(args).current_dir(cwd).spawn().map(drop)
-}
+
+/// Itself, its first thread, its number.
+type New = (OwnedHandle, OwnedHandle, u32);
 
 /// A program without a window, behind everything else on the processor, that gets none of our handles: one of them can be the output of
 /// some other call, and whoever reads that would wait for this program, too (F147; 59 of 72 calls sent at once hung).
-#[cfg(windows)]
-fn create(
-    exe: &Path,
-    args: &[&str],
-    cwd: &Path,
-    desktop: *mut u16,
-    how: u32,
-) -> io::Result<PROCESS_INFORMATION> {
-    let mut line = format!("\"{}\"", exe.display());
-    for a in args {
-        line += &format!(" \"{a}\"");
-    }
-    let mut line = wide(line.as_ref());
+fn create(exe: &Path, args: &[&str], cwd: &Path, desktop: *mut u16, how: u32) -> io::Result<New> {
+    let args: String = args.iter().map(|a| format!(" \"{a}\"")).collect();
+    let mut line = wide(format!("\"{}\"{args}", exe.display()).as_ref());
     unsafe {
-        let mut start: STARTUPINFOEXW = std::mem::zeroed();
+        let mut start = STARTUPINFOEXW::default();
         start.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
         start.StartupInfo.lpDesktop = desktop;
         // All desktops share one mouse pointer, and a game would hold the owner's (F169). So Studio gets one handle after all, and that one
@@ -316,7 +222,7 @@ fn create(
             check(UpdateProcThreadAttribute(list, 0, which, what, long, none, null()))?;
             start.lpAttributeList = list;
         }
-        let mut made = std::mem::zeroed();
+        let mut made = PROCESS_INFORMATION::default();
         check(CreateProcessW(
             wide(exe).as_ptr(),
             line.as_mut_ptr(),
@@ -329,33 +235,11 @@ fn create(
             (&raw const start).cast(),
             &mut made,
         ))?;
-        Ok(made)
+        Ok((owned(made.hProcess)?, owned(made.hThread)?, made.dwProcessId))
     }
-}
-
-/// Is this the error of a file that somebody else has in his hand just now?
-pub fn is_held(e: &io::Error) -> bool {
-    cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 33 | 1224 | 6800))
-}
-
-/// Somebody has it open and lets nobody else read or write it.
-pub fn is_shut(e: &io::Error) -> bool {
-    cfg!(windows) && matches!(e.raw_os_error(), Some(32 | 33))
-}
-
-/// A file to `try_lock`. While somebody has it open, nobody can take it away and put another one in its place, or two would hold the lock.
-pub fn lock_file(path: &Path) -> io::Result<File> {
-    let mut how = File::options();
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        how.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
-    }
-    how.write(true).create(true).truncate(false).open(path)
 }
 
 /// Studio as `Program::start` made it, in a job object of Windows together with all it starts itself (the crash handler).
-#[cfg(windows)]
 pub struct Program {
     process: OwnedHandle,
     group: OwnedHandle,
@@ -365,7 +249,6 @@ pub struct Program {
     pub part: Mutex<String>,
 }
 
-#[cfg(windows)]
 impl Program {
     /// On a desktop nobody sees, so not even a crash window reaches the owner's screen; behind everything else on the processor;
     /// with `gb` of memory at most. It outlives us until `ends_with_us`: nobody may be killed while it signs in (F24).
@@ -375,262 +258,157 @@ impl Program {
             // It lives as long as somebody holds it (F168), so its handle is never closed.
             let desk = CreateDesktopW(desktop.as_ptr(), null(), null(), 0, GENERIC_ALL, null());
             check((!desk.is_null()).into())?;
-            let group = CreateJobObjectW(null(), null());
-            check((!group.is_null()).into())?;
-            let group = OwnedHandle::from_raw_handle(group);
-            let made = create(exe, args, cwd, desktop.as_mut_ptr(), CREATE_SUSPENDED)?;
-            let thread = OwnedHandle::from_raw_handle(made.hThread);
-            let process = OwnedHandle::from_raw_handle(made.hProcess);
-            let pid = made.dwProcessId;
-            let program = Program { process, group, gb, pid, part: Mutex::default() };
-            let ready = program.limit(false).and_then(|()| {
-                check(AssignProcessToJobObject(program.group.as_raw_handle(), made.hProcess))
-            });
-            if ready.is_err() || ResumeThread(thread.as_raw_handle()) == u32::MAX {
-                TerminateProcess(made.hProcess, 1);
-                return Err(ready.err().unwrap_or_else(io::Error::last_os_error));
+            let group = group(gb, false)?;
+            let new = create(exe, args, cwd, desktop.as_mut_ptr(), CREATE_SUSPENDED)?;
+            let (process, thread, pid) = new;
+            let its = process.as_raw_handle();
+            let grouped = check(AssignProcessToJobObject(group.as_raw_handle(), its));
+            if grouped.is_err() || ResumeThread(thread.as_raw_handle()) == u32::MAX {
+                TerminateProcess(its, 1);
+                return Err(grouped.err().unwrap_or_else(io::Error::last_os_error));
             }
-            Ok(program)
+            Ok(Program { process, group, gb, pid, part: Mutex::default() })
         }
     }
 
     /// From now on Windows ends it when we end, however we end.
     pub fn ends_with_us(&self) -> io::Result<()> {
-        self.limit(true)
+        limit(&self.group, self.gb, true)
     }
 
     /// And now it does not, while programs it has started sign in: nobody may be killed then (F24).
     pub fn outlives_us(&self) -> io::Result<()> {
-        self.limit(false)
-    }
-
-    fn limit(&self, with_us: bool) -> io::Result<()> {
-        limit(&self.group, self.gb, with_us)
+        limit(&self.group, self.gb, false)
     }
 
     pub fn lives(&self) -> bool {
-        unsafe { WaitForSingleObject(self.process.as_raw_handle(), 0) == WAIT_TIMEOUT }
+        lives(&self.process, 0)
     }
 
     /// Ends it and all it started, and waits until its files are free.
     pub fn end(&self) {
-        unsafe {
-            TerminateJobObject(self.group.as_raw_handle(), 1);
-            WaitForSingleObject(self.process.as_raw_handle(), 10_000);
-        }
+        unsafe { TerminateJobObject(self.group.as_raw_handle(), 1) };
+        lives(&self.process, 10_000);
     }
 
     /// Itself and all it has started that still lives.
     pub fn pids(&self) -> Vec<u32> {
         let mut list = [0usize; 65]; // how many, then each
-        let (kind, size) = (JobObjectBasicProcessIdList, size_of_val(&list) as u32);
-        let (group, to) = (self.group.as_raw_handle(), list.as_mut_ptr().cast());
-        unsafe { QueryInformationJobObject(group, kind, to, size, null_mut()) };
+        self.ask(JobObjectBasicProcessIdList, &mut list);
         list[1..].iter().map(|pid| *pid as u32).take_while(|pid| *pid != 0).collect()
-    }
-
-    /// Memory that nobody else can have meanwhile.
-    pub fn gb(&self) -> f64 {
-        let mut m: PROCESS_MEMORY_COUNTERS_EX = unsafe { std::mem::zeroed() };
-        let size = size_of_val(&m) as u32;
-        unsafe { K32GetProcessMemoryInfo(self.process.as_raw_handle(), (&raw mut m).cast(), size) };
-        m.PrivateUsage as f64 / GB
     }
 
     /// Seconds of one core it has used since it was started.
     pub fn cpu(&self) -> f64 {
-        let mut a: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = unsafe { std::mem::zeroed() };
-        let (kind, size) = (JobObjectBasicAccountingInformation, size_of_val(&a) as u32);
-        unsafe {
-            QueryInformationJobObject(
-                self.group.as_raw_handle(),
-                kind,
-                (&raw mut a).cast(),
-                size,
-                null_mut(),
-            );
-        }
+        let mut a = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+        self.ask(JobObjectBasicAccountingInformation, &mut a);
         (a.TotalUserTime + a.TotalKernelTime) as f64 / 1e7
     }
-}
-#[cfg(windows)]
-fn limit(group: &OwnedHandle, gb: f64, with_us: bool) -> io::Result<()> {
-    let mut l: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
-    l.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_JOB_MEMORY;
-    if with_us {
-        l.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+
+    fn ask<T>(&self, kind: JOBOBJECTINFOCLASS, to: &mut T) {
+        let (group, size) = (self.group.as_raw_handle(), size_of::<T>() as u32);
+        unsafe { QueryInformationJobObject(group, kind, (&raw mut *to).cast(), size, null_mut()) };
     }
-    l.JobMemoryLimit = (gb * GB) as usize;
-    let (kind, size) = (JobObjectExtendedLimitInformation, size_of_val(&l) as u32);
-    check(unsafe {
-        SetInformationJobObject(group.as_raw_handle(), kind, (&raw const l).cast(), size)
-    })
+
+    /// Memory that nobody else can have meanwhile.
+    pub fn gb(&self) -> f64 {
+        let mut m = PROCESS_MEMORY_COUNTERS_EX::default();
+        let size = size_of_val(&m) as u32;
+        unsafe { K32GetProcessMemoryInfo(self.process.as_raw_handle(), (&raw mut m).cast(), size) };
+        m.PrivateUsage as f64 / GB
+    }
 }
 
-/// Runs a small program of our own to its end. It gets no more than `gb` of memory (not on Linux), and ends when we end.
-pub fn output_within(command: &mut std::process::Command, _gb: f64) -> io::Result<Output> {
+/// Does it still live after so many milliseconds?
+fn lives(process: &OwnedHandle, ms: u32) -> bool {
+    unsafe { WaitForSingleObject(process.as_raw_handle(), ms) == WAIT_TIMEOUT }
+}
+
+/// Programs that have `gb` of memory together. `with_us`: Windows ends them when we end.
+fn group(gb: f64, with_us: bool) -> io::Result<OwnedHandle> {
+    let group = owned(unsafe { CreateJobObjectW(null(), null()) })?;
+    limit(&group, gb, with_us).map(|()| group)
+}
+fn limit(group: &OwnedHandle, gb: f64, with_us: bool) -> io::Result<()> {
+    let mut l = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    let ends = if with_us { JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE } else { 0 };
+    l.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_JOB_MEMORY | ends;
+    l.JobMemoryLimit = (gb * GB) as usize;
+    let (kind, size) = (JobObjectExtendedLimitInformation, size_of_val(&l) as u32);
+    let group = group.as_raw_handle();
+    check(unsafe { SetInformationJobObject(group, kind, (&raw const l).cast(), size) })
+}
+
+/// Runs a small program of our own to its end. It gets no more than `gb` of memory, and ends when we end.
+pub fn output_within(command: &mut Command, gb: f64) -> io::Result<Output> {
     let command = no_window(command).stdin(Stdio::null()).stdout(Stdio::piped());
     let child = command.stderr(Stdio::piped()).spawn()?;
-    #[cfg(windows)]
-    let _group = unsafe {
-        let group = CreateJobObjectW(null(), null());
-        check((!group.is_null()).into())?;
-        let group = OwnedHandle::from_raw_handle(group);
-        limit(&group, _gb, true)?;
-        // It may have ended already.
-        let _ = AssignProcessToJobObject(group.as_raw_handle(), child.as_raw_handle());
-        group
-    };
+    let group = group(gb, true)?;
+    unsafe { AssignProcessToJobObject(group.as_raw_handle(), child.as_raw_handle()) }; // it may have ended already
     child.wait_with_output()
 }
 
-#[cfg(windows)]
-const GB: f64 = (1u64 << 30) as f64;
-
-#[cfg(not(windows))]
-pub struct Program {
-    child: Mutex<std::process::Child>,
-    pub pid: u32,
-    pub part: Mutex<String>,
-}
-#[cfg(not(windows))]
-impl Program {
-    pub fn start(exe: &Path, args: &[&str], cwd: &Path, _gb: f64) -> io::Result<Program> {
-        let child = std::process::Command::new(exe).args(args).current_dir(cwd).spawn()?;
-        let pid = child.id();
-        Ok(Program { child: child.into(), pid, part: Mutex::default() })
-    }
-    pub fn ends_with_us(&self) -> io::Result<()> {
-        Ok(())
-    }
-    pub fn lives(&self) -> bool {
-        matches!(self.child.lock().unwrap().try_wait(), Ok(None))
-    }
-    pub fn end(&self) {
-        let mut child = self.child.lock().unwrap();
-        let _ = child.kill();
-        let _ = child.wait();
-    }
-    pub fn pids(&self) -> Vec<u32> {
-        vec![self.pid]
-    }
-    pub fn gb(&self) -> f64 {
-        0.0
-    }
-    pub fn cpu(&self) -> f64 {
-        0.0
-    }
+/// A console program that opens no window.
+pub fn no_window(command: &mut Command) -> &mut Command {
+    command.creation_flags(CREATE_NO_WINDOW)
 }
 
-/// One at a time on the whole PC, whoever it is. Windows gives a lock back when its holder dies.
-pub struct Lock(#[cfg(windows)] HANDLE);
+/// One at a time on the whole PC, whoever it is. Windows gives a lock back when its holder dies. Only the thread that took it can give it
+/// back, so it can not be sent to another one.
+pub struct Lock(OwnedHandle, PhantomData<*const ()>);
 /// A Studio starts (F20).
 pub const START: &str = "Local\\kit-lab-one-start";
 /// A new Studio looks for its number on the link.
 pub const WHOSE: &str = "Local\\kit-whose-number";
 
 impl Lock {
-    #[cfg(windows)]
     pub fn take(name: &str, limit: Duration) -> io::Result<Lock> {
-        unsafe {
-            let h = CreateMutexW(null(), 0, wide(name.as_ref()).as_ptr());
-            check((!h.is_null()).into())?;
-            match WaitForSingleObject(h, limit.as_millis() as u32) {
-                WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(Lock(h)),
-                _ => {
-                    CloseHandle(h);
-                    Err(io::ErrorKind::TimedOut.into())
-                }
-            }
+        let h = owned(unsafe { CreateMutexW(null(), 0, wide(name.as_ref()).as_ptr()) })?;
+        match unsafe { WaitForSingleObject(h.as_raw_handle(), limit.as_millis() as u32) } {
+            WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(Lock(h, PhantomData)),
+            _ => Err(io::ErrorKind::TimedOut.into()),
         }
-    }
-    #[cfg(not(windows))]
-    pub fn take(_: &str, _: Duration) -> io::Result<Lock> {
-        Ok(Lock())
     }
 }
-#[cfg(windows)]
 impl Drop for Lock {
     fn drop(&mut self) {
-        unsafe {
-            ReleaseMutex(self.0);
-            CloseHandle(self.0);
-        }
+        unsafe { ReleaseMutex(self.0.as_raw_handle()) };
     }
 }
 
 /// The program started next gets this end of the pipe, too, and holds it for as long as it lives.
-#[cfg(windows)]
 pub fn inherited(end: &io::PipeWriter) -> io::Result<()> {
     let flag = HANDLE_FLAG_INHERIT;
     check(unsafe { SetHandleInformation(end.as_raw_handle(), flag, flag) })
 }
-#[cfg(not(windows))]
-pub fn inherited(_: &io::PipeWriter) -> io::Result<()> {
-    Ok(())
-}
 
-/// A console program that opens no window.
-pub fn no_window(command: &mut std::process::Command) -> &mut std::process::Command {
-    #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(command, CREATE_NO_WINDOW);
-    command
+fn process(pid: u32, rights: u32) -> Option<OwnedHandle> {
+    owned(unsafe { OpenProcess(rights, 0, pid) }).ok()
 }
 
 /// All programs of this PC that we may ask about: number and path.
-#[cfg(windows)]
 pub fn programs() -> Vec<(u32, PathBuf)> {
-    use std::os::windows::ffi::OsStringExt;
     let (mut all, mut bytes) = (vec![0u32; 16384], 0);
     unsafe { K32EnumProcesses(all.as_mut_ptr(), (all.len() * 4) as u32, &mut bytes) };
     all.truncate(bytes as usize / 4);
-    let path = |pid: u32| unsafe {
-        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if h.is_null() {
-            return None;
-        }
-        let h = OwnedHandle::from_raw_handle(h);
-        let (mut name, mut n) = ([0u16; 1024], 1024);
-        let ok = QueryFullProcessImageNameW(h.as_raw_handle(), 0, name.as_mut_ptr(), &mut n);
-        (ok != 0).then(|| std::ffi::OsString::from_wide(&name[..n as usize]).into())
+    let path = |pid: u32| {
+        let h = process(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
+        let (h, mut name, mut n) = (h.as_raw_handle(), [0u16; 1024], 1024);
+        check(unsafe { QueryFullProcessImageNameW(h, 0, name.as_mut_ptr(), &mut n) }).ok()?;
+        Some((pid, OsString::from_wide(&name[..n as usize]).into()))
     };
-    all.into_iter().filter_map(|p| Some((p, path(p)?))).collect()
-}
-#[cfg(not(windows))]
-pub fn programs() -> Vec<(u32, PathBuf)> {
-    let all = std::fs::read_dir("/proc").into_iter().flatten().flatten();
-    let one = |d: std::fs::DirEntry| {
-        Some((
-            d.file_name().to_str()?.parse().ok()?,
-            std::fs::read_link(d.path().join("exe")).ok()?,
-        ))
-    };
-    all.filter_map(one).collect()
+    all.into_iter().filter_map(path).collect()
 }
 
 /// When a program was started. `None`: it is gone, or not ours to ask.
-#[cfg(windows)]
 pub fn born(pid: u32) -> Option<SystemTime> {
-    unsafe {
-        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if h.is_null() {
-            return None;
-        }
-        let h = OwnedHandle::from_raw_handle(h);
-        let [mut born, mut a, mut b, mut c] = std::mem::zeroed::<[FILETIME; 4]>();
-        check(GetProcessTimes(h.as_raw_handle(), &mut born, &mut a, &mut b, &mut c)).ok()?;
-        let at = (born.dwHighDateTime as u64) << 32 | born.dwLowDateTime as u64;
-        let since_1970 = at.saturating_sub(116_444_736_000_000_000);
-        Some(SystemTime::UNIX_EPOCH + Duration::from_nanos(since_1970 * 100))
-    }
-}
-#[cfg(not(windows))]
-pub fn born(pid: u32) -> Option<SystemTime> {
-    std::fs::metadata(format!("/proc/{pid}")).ok()?.modified().ok()
+    let h = process(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
+    let [mut born, mut a, mut b, mut c] = [FILETIME::default(); 4];
+    check(unsafe { GetProcessTimes(h.as_raw_handle(), &mut born, &mut a, &mut b, &mut c) }).ok()?;
+    Some(time(u64::from(born.dwHighDateTime) << 32 | u64::from(born.dwLowDateTime)))
 }
 
 /// The program that listens on this port of the PC.
-#[cfg(windows)]
 pub fn listener(port: u16) -> Option<u32> {
     use windows_sys::Win32::NetworkManagement::IpHelper::*;
     // How many, then six numbers for each: state, address, port, the other side's address and port, the program
@@ -643,49 +421,25 @@ pub fn listener(port: u16) -> Option<u32> {
     let mut rows = all[1..].as_chunks::<6>().0.iter().take(all[0] as usize);
     rows.find(|r| u16::from_be(r[2] as u16) == port).map(|r| r[5])
 }
-#[cfg(not(windows))]
-pub fn listener(_: u16) -> Option<u32> {
-    None
-}
 
 /// A program that nobody holds any more. While we have this, its number belongs to nobody else.
-#[cfg(windows)]
 pub struct Left(OwnedHandle);
-#[cfg(windows)]
 impl Left {
     pub fn hold(pid: u32) -> Option<Left> {
-        let h = unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, 0, pid) };
-        (!h.is_null()).then(|| Left(unsafe { OwnedHandle::from_raw_handle(h) }))
+        process(pid, PROCESS_TERMINATE | PROCESS_SYNCHRONIZE).map(Left)
     }
     pub fn lives(&self) -> bool {
-        unsafe { WaitForSingleObject(self.0.as_raw_handle(), 0) == WAIT_TIMEOUT }
+        lives(&self.0, 0)
     }
     /// Ends it, and waits until it is gone.
     pub fn end(&self) {
-        unsafe {
-            TerminateProcess(self.0.as_raw_handle(), 1);
-            WaitForSingleObject(self.0.as_raw_handle(), 10_000);
-        }
-    }
-}
-#[cfg(not(windows))]
-pub struct Left(u32);
-#[cfg(not(windows))]
-impl Left {
-    pub fn hold(pid: u32) -> Option<Left> {
-        Some(Left(pid))
-    }
-    pub fn lives(&self) -> bool {
-        true
-    }
-    pub fn end(&self) {
-        let _ = std::process::Command::new("kill").arg(self.0.to_string()).status();
+        unsafe { TerminateProcess(self.0.as_raw_handle(), 1) };
+        lives(&self.0, 10_000);
     }
 }
 
 /// The piece `[x, y, wide, high]` (shares of the whole) of a JPEG or PNG in its own size, or all of it, `most` wide at most, as a new file: a PNG
 /// when its name ends so, else a JPEG. By GDI+, which every Windows has. Gives the new size and the mean brightness of 16 x 9 dots, 0 to 255.
-#[cfg(windows)]
 pub fn picture(
     from: &Path,
     piece: Option<[f64; 4]>,
@@ -694,7 +448,6 @@ pub fn picture(
 ) -> Result<(i32, i32, u32), String> {
     use std::result::Result::Ok; // GDI+ has an `Ok` of its own
     use windows_sys::Win32::Graphics::GdiPlus::*;
-    use windows_sys::core::GUID;
     const RGB24: i32 = 0x21808;
     let png = to.extension().is_some_and(|e| e.eq_ignore_ascii_case("png"));
     // Windows' own numbers for its two writers.
@@ -753,29 +506,9 @@ pub fn picture(
         }
     }
 }
-#[cfg(not(windows))]
-pub fn picture(_: &Path, _: Option<[f64; 4]>, _: f64, _: &Path) -> Result<(i32, i32, u32), String> {
-    Err("pictures need Windows".into())
-}
-
-// windows-sys has these behind one more feature; Cargo.toml is not ours to change
-#[cfg(windows)]
-#[link(name = "ole32", kind = "raw-dylib")]
-unsafe extern "system" {
-    fn CoInitializeEx(none: *const c_void, how: u32) -> i32;
-    fn CoCreateInstance(
-        class: &GUID,
-        outer: *const c_void,
-        where_: u32,
-        as_: &GUID,
-        to: *mut *mut c_void,
-    ) -> i32;
-}
 
 /// An object of Windows' sound service: a table of functions that take whole words.
-#[cfg(windows)]
 struct Com(*mut c_void);
-#[cfg(windows)]
 impl Com {
     /// Function `n` of its table. All of them take fewer than these four words; Windows does not look at the others.
     unsafe fn call(&self, n: usize, w: [usize; 4]) -> bool {
@@ -795,7 +528,6 @@ impl Com {
         out
     }
 }
-#[cfg(windows)]
 impl Drop for Com {
     fn drop(&mut self) {
         unsafe { self.call(2, [0; 4]) };
@@ -804,7 +536,6 @@ impl Drop for Com {
 
 /// Switches a program's sound off in Windows' own mixer. Windows keeps that for its path: every later Studio from our folder, a player's
 /// copy too, is silent from its first second, and the owner's keeps its sound (F264). `false`: it has no switch there yet.
-#[cfg(windows)]
 pub fn silence(pid: u32) -> bool {
     const DEVICES: GUID = GUID::from_u128(0xBCDE0395_E52F_467C_8E3D_C4579291692E);
     const LIST: GUID = GUID::from_u128(0xA95664D2_9614_4F35_A746_DE8DB63617E6);
@@ -824,7 +555,7 @@ pub fn silence(pid: u32) -> bool {
     };
     unsafe {
         CoInitializeEx(null(), 0);
-        if CoCreateInstance(&DEVICES, null(), 23, &LIST, &mut list) < 0 {
+        if CoCreateInstance(&DEVICES, null_mut(), CLSCTX_ALL, &LIST, &mut list) < 0 {
             return false;
         }
         let Some(devices) = Com(list).get(3, &[0, 1]) else {
@@ -835,14 +566,11 @@ pub fn silence(pid: u32) -> bool {
         all == 0 || (0..all).filter_map(|n| off(devices.get(4, &[n])?)).sum::<usize>() > 0
     }
 }
-#[cfg(not(windows))]
-pub fn silence(_: u32) -> bool {
-    true
-}
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use super::*;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetDoubleClickTime, SetDoubleClickTime};
 
     /// Breaks: another program taken for the one that listens, so that a link helper goes on which the Studios of others hang.
     #[test]
@@ -865,12 +593,6 @@ mod tests {
         let began = std::time::Instant::now();
         io::Read::read_to_end(&mut reader, &mut vec![]).unwrap();
         assert!(began.elapsed() < Duration::from_secs(2), "{:?}", began.elapsed());
-    }
-
-    #[link(name = "user32", kind = "raw-dylib")]
-    unsafe extern "system" {
-        fn GetDoubleClickTime() -> u32;
-        fn SetDoubleClickTime(ms: u32) -> BOOL;
     }
 
     /// Red when a Studio could hold the owner's mouse (F169). This test starts itself like a Studio, and there asks Windows to set the time

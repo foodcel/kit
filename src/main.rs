@@ -21,6 +21,10 @@ mod shot;
 mod studio;
 mod surfaces;
 mod tree;
+#[cfg(windows)]
+mod win;
+#[cfg(not(windows))]
+#[path = "linux.rs"]
 mod win;
 mod window;
 
