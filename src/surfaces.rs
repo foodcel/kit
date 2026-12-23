@@ -57,11 +57,10 @@ impl<'a> Surfaces<'a> {
         let chunks = chunks(bytes)?;
         let (count, columns) = (BTreeMap::new(), BTreeMap::new());
         let mut found = Surfaces { bytes, chunks, count, trusted: None, columns };
-        for chunk in found.chunks.iter().filter(|c| is(c, b"INST")) {
-            let data = unpack(chunk)?;
-            let (class, name, rest) = head(&data)?;
-            if SURFACES.contains(&name) {
-                found.count.insert(class, number(rest, 1)?);
+        for chunk in found.chunks.iter().filter(|c| is(c, b"INST") || is(c, b"PROP")) {
+            let (class, name) = peek(chunk)?;
+            if is(chunk, b"INST") && SURFACES.contains(&name.as_str()) {
+                found.count.insert(class, number(head(&unpack(chunk)?)?.2, 1)?);
                 found.trusted = found.trusted.or((name == TRUSTED).then_some(class));
             }
         }
@@ -317,7 +316,7 @@ fn restored(bytes: &[u8]) -> Result<Surfaces<'_>, String> {
     Ok(all)
 }
 
-/// Could `quiet` have anything to hide? Asked in the hub itself, for most places have no surfaces and a child costs 40 to 100 ms. In doubt yes.
+/// Could `quiet` have anything to hide, or a damaged name to refuse? Asked in the hub itself, for most places have no surfaces and a child costs 40 to 100 ms. In doubt yes.
 pub fn any(path: &Path) -> bool {
     let small = std::fs::metadata(path).is_ok_and(|m| m.len() < 100 << 20);
     let Ok(bytes) = std::fs::read(if small { path } else { "".as_ref() }) else { return true };
@@ -327,11 +326,12 @@ pub fn any(path: &Path) -> bool {
     }
     let named = |chunk: &&[u8]| match number(chunk, 8) {
         Ok(plain) if plain < 50 << 20 => {
-            unpack(chunk).and_then(|data| Ok(SURFACES.contains(&head(&data)?.1))).unwrap_or(true)
+            peek(chunk).map_or(true, |(_, name)| SURFACES.contains(&name.as_str()))
         }
         _ => true, // a damaged one may ask for gigabytes
     };
-    chunks(&bytes).map_or(true, |all| all.iter().filter(|c| is(c, b"INST")).any(named))
+    chunks(&bytes)
+        .map_or(true, |all| all.iter().filter(|c| is(c, b"INST") || is(c, b"PROP")).any(named))
 }
 
 /// The child's side: writes `out` only if there is something to hide, or if the place is XML. Answers how many.
@@ -373,7 +373,7 @@ mod tests {
             any(&file)
         };
         for (class, there) in [("Part", false), ("SurfaceAppearance", true)] {
-            let child = InstanceBuilder::new(class);
+            let child = InstanceBuilder::new(class).with_property("Anchored", true);
             let dom = WeakDom::new(InstanceBuilder::new("DataModel").with_child(child));
             let all = dom.root().children();
             let (mut binary, mut xml) = (vec![], vec![]);
@@ -381,6 +381,14 @@ mod tests {
             rbx_xml::to_writer_default(&mut xml, &dom, all).unwrap();
             assert_eq!((says(&binary), says(&xml)), (there, there), "{class}");
             assert!(says(&binary[..binary.len() - 9]), "a damaged one goes to the child");
+            // Studio opens such a file without a word, and those things are gone.
+            for name in [class, "Anchored"].map(str::as_bytes) {
+                let mut bad = binary.clone();
+                let Some(at) = bad.windows(name.len()).position(|w| w == name) else { continue };
+                bad[at + 1] = b';';
+                assert!(says(&bad));
+                assert!(quiet(&bad, &mut Packs::new(), true).unwrap_err().contains("damaged"));
+            }
         }
         std::fs::remove_file(&file).unwrap();
         assert!(any(&file));

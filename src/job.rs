@@ -83,6 +83,7 @@ pub enum Kind {
     Diff {
         other: PathBuf,
     },
+    Tree,
     Pull {
         place: PathBuf,
         dry: bool,
@@ -125,6 +126,7 @@ noerrors|errors error log logs console output||--@ noerrors
 save|store write|to|--@ save out.rbxl
 keep|stay hold||--@ keep
 diff|compare||--@ diff other.rbxl
+tree|list ls outline contents explorer dump read source sources scripts hierarchy||--@ tree
 pull|sync|dry|--@ pull edited.rbxl dry
 publish|upload deploy|draft|--@ publish 123456 draft
 cloud|||--@ cloud 123456, its code on the lines under it
@@ -250,6 +252,10 @@ fn misfits(at: usize, before: &[Part], parts: &[Part]) -> Vec<(usize, String)> {
             say("this needs a player, and `players=0` is the server alone. Right: --@ game without it".into())
         }
         match &part.kind {
+            Kind::Tree if n >= before.len() && parts.len() > 1 => {
+                say("`tree` reads the file as it lies there and stands alone in its job. Right: --@ job of its own; in a changed place or a game ask with Luau: --@ server"
+                    .into())
+            }
             Kind::Game { players: p, .. } => {
                 players = players.max(*p);
                 match game.replace(n) {
@@ -332,7 +338,7 @@ impl Line {
         let [web, dry, draft, light] = ["web", "dry", "draft", "light"].map(|o| self.flag(o));
         let [go_on, measure] = ["try", "measure"].map(|o| self.flag(o));
         let mut own = Duration::ZERO;
-        let takes_none = has("edit server client noerrors keep", word);
+        let takes_none = has("edit server client noerrors keep tree", word);
         let mut left = if takes_none { &text } else { "" };
         let kind = match word {
             "type" => Kind::Type { text: self.words(bare) },
@@ -419,6 +425,7 @@ impl Line {
             "client" => Kind::Client { until },
             "edit" => Kind::Edit,
             "keep" => Kind::Keep,
+            "tree" => Kind::Tree,
             _ => Kind::NoErrors,
         };
         let usual = (own + Duration::from_secs(30)).min(Duration::from_secs(1800));
@@ -702,12 +709,12 @@ mod tests {
         Duration::from_secs(n)
     }
 
-    /// The example of PAGE.md, and every heredoc and one-line call of fifteen agents who knew one of its forms.
+    /// The example of PAGE.md, and every heredoc and one-line call of seventeen agents who knew one of its forms.
     /// Wrong are 9 times `test`, 4 times two games in one job, 2 times code under `noerrors`, once a remark in the text.
     #[test]
     fn what_agents_wrote() {
         let (mut good, mut bad) = (0, vec![]);
-        for name in "../../PAGE w1 w2 w3 w4 w5 x1 x2 x3 x4 y1 y2 y3 z1 z2 z3".split(' ') {
+        for name in "../../PAGE w1 w2 w3 w4 w5 x1 x2 x3 x4 y1 y2 y3 z1 z2 z3 p1 p2".split(' ') {
             let page = std::fs::read_to_string(format!("tests/texts/{name}.md"))
                 .unwrap()
                 .replace("\r\n", "\n");
@@ -745,7 +752,7 @@ mod tests {
         println!("{good} right, wrong:\n{}", bad.join("\n"));
         let count = |what: &str| bad.iter().filter(|b| b.contains(what)).count();
         let found = ["no part `test`", "a second game", "`assert(", "`why: "].map(count);
-        assert_eq!((found, bad.len(), good), ([9, 4, 2, 1], 16, 249));
+        assert_eq!((found, bad.len(), good), ([9, 4, 2, 1], 16, 293));
     }
 
     #[test]
@@ -903,6 +910,8 @@ mod tests {
                 "--@ game size=9x9\n--@ job a\n--@ game players=2\n--@ shot player=2",
                 &["line 3: a second game in one job"],
             ),
+            ("--@ tree\n--@ shot", &["line 1: `tree` reads the file"]),
+            ("--@ tree Workspace", &["`Workspace` does not belong here"]),
             ("--@ banana", &["There are: job, edit"]),
             ("return 1\n--@ shot", &["line 1: `return 1` stands under no part"]),
             (

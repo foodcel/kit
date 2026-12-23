@@ -794,6 +794,77 @@ fn studio_sees_no_maps_and_all_come_back() {
     assert!(!none.exists());
 }
 
+/// What is folded away must say so: red when a script, a value or a text is only counted while there is room, or vanishes when
+/// there is none; and when the name of a script leads out of the folder.
+#[test]
+fn a_tree_hides_no_script_and_no_value() {
+    let project = Project::new("tree");
+    let coin = |n: i64, worth: i64| {
+        let worth = new("IntValue", "Worth").with_property("Value", worth);
+        new("Folder", &format!("Coin{n}")).with_child(worth)
+    };
+    let script = |name: &str, source: &str| new("Script", name).with_property("Source", source);
+    let door = part("Door", 1.0);
+    let mut inside: Vec<_> = (1..=60).map(|n| part(&format!("Block{n}"), 1.0)).collect();
+    inside.extend([coin(1, 5), coin(2, 5), coin(3, 7), coin(4, 5), coin(5, 5), coin(6, 5)]);
+    inside.push(new("ObjectValue", "Link").with_property("Value", door.referent()));
+    inside.push(door.with_property("Attributes", Attributes::new().with("Open", true)));
+    inside.push(new("Model", "House").with_child(part("Wall", 1.0)).with_child(part("Wall", 2.0)));
+    let main = script("Main", "a()\nb()").with_property("Disabled", true);
+    let deep =
+        new("Folder", "Deep").with_children([main, script("main", "c()"), script("..", "d()")]);
+    let buy = new("TextButton", "Buy").with_property("Text", "Buy 50");
+    let shop = new("ScreenGui", "Shop").with_child(buy.with_property("Visible", false));
+    let service = |class: &str, all: Vec<InstanceBuilder>| new(class, class).with_children(all);
+    let file = project.0.join("tree.rbxl");
+    let all = [("StarterGui", vec![shop]), ("Workspace", inside), ("ServerStorage", vec![deep])];
+    store(&place(all.map(|(class, all)| service(class, all)).into()), &file);
+    let dir = project.0.join("out");
+    fs::create_dir(&dir).unwrap();
+    let ask =
+        |room: &str| answer(&mut project.kit("tree", &[&file, &dir, Path::new(room)])).unwrap();
+    let text = ask("6000").as_str().unwrap().to_owned();
+    let wanted = "\
+Workspace
+  Block1 to Block60: 60 Part
+  Coin1, Coin2, Coin4 to Coin6: 5 Folder
+    Worth IntValue = 5
+  Coin3 Folder
+    Worth IntValue = 7
+  Link ObjectValue = Workspace.Door
+  Door Part [Open = true]
+  House Model
+    Wall x2: 2 Part
+StarterGui
+  Shop ScreenGui
+    Buy TextButton \"Buy 50\" (hidden)
+ServerStorage
+  Deep Folder
+    Main Script, 2 lines (off)
+    main Script, 1 lines
+    .. Script, 1 lines
+";
+    assert!(text.starts_with(wanted), "{text}");
+    has(
+        &text,
+        &["\n3 scripts, 4 lines: ", "--- code/ServerStorage/Deep/Main.server.luau\na()\nb()"],
+    );
+    let code = dir.join("code/ServerStorage/Deep");
+    for (name, source) in [("Main", "a()\nb()"), ("main.server~", "c()"), ("_", "d()")] {
+        let name =
+            if name.contains('~') { format!("{name}.luau") } else { format!("{name}.server.luau") };
+        assert_eq!(fs::read_to_string(code.join(name)).unwrap(), source);
+    }
+    let whole = fs::read_to_string(dir.join("tree.txt")).unwrap();
+    has(&whole, &["\nWorkspace.Block7 Part at [", "\nWorkspace.Coin3.Worth IntValue = 7\n"]);
+    let short = ask("500");
+    has(short.as_str().unwrap(), &["6 IntValue", "3 Script", "TextButton", "/tree.txt"]);
+
+    let hub = Hub::over(&project);
+    has(&hub.job("--@ tree"), &["1 OK", "code/ReplicatedStorage/A.luau"]);
+    has(&hub.job("--@ tree\n--@ shot"), &["BAD", "stands alone"]);
+}
+
 #[test]
 fn a_bad_file_ends_in_one_sentence() {
     let project = Project::new("bad");
