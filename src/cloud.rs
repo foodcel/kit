@@ -297,19 +297,32 @@ impl Web<'_> {
         if self.job.join("no").exists() {
             return Err("the owner said no.".into());
         }
+        self.still_here(&text(&self.job.join("once")))?; // after a crash: nobody is asked about what is out already
         // The print is of the whole question, so a late click on an old one cannot count for this one. With the line: the
         // same part twice in a job is two questions.
         sent.extend(format!("{} {what} {place} {say}", self.part.line).bytes());
         let print = SharedString::new(sent).hash().to_string();
         let asks = json!({"what": what, "place": place, "say": say, "file": print}).to_string();
         let asked = fs::read_to_string(self.job.join("asks")).is_ok_and(|a| a == asks);
-        if asked && text(&self.job.join("yes")) == print {
+        let yes = self.job.join("yes");
+        let answered = yes.exists();
+        if asked && text(&yes) == print {
             return Ok(true);
         }
-        // A yes to something else. The board hides a question that has a `yes`: the job would wait for ever.
-        self.use_up_yes()?;
-        tell("ask the owner", fs::write(self.job.join("asks"), asks))?;
+        // Asked and not answered: nothing is touched, his yes may come this very moment. Else it was a yes to something else, and
+        // the board hides a question that has a `yes`: the job would wait for ever.
+        if answered || !asked {
+            self.use_up_yes()?;
+            tell("ask the owner", fs::write(self.job.join("asks"), asks))?;
+        }
         Ok(false)
+    }
+
+    /// `once`: what stands in that file. An error if this part went out before.
+    fn still_here(&self, once: &str) -> Result<(), String> {
+        let line = format!("line {}: ", self.part.line);
+        let before = once.lines().find(|l| l.starts_with(&line));
+        before.map_or(Ok(()), |b| Err(format!("this part went out before. {b}.")))
     }
 
     fn use_up_yes(&self) -> Result<(), String> {
@@ -325,11 +338,9 @@ impl Web<'_> {
     /// when it finds the job after a crash.
     fn once(&mut self, doubt: String) -> Result<(), String> {
         let (mut once, text) = self.notes(&self.job.join("once"))?;
-        let line = format!("line {}: ", self.part.line);
-        if let Some(before) = text.lines().find(|l| l.starts_with(&line)) {
-            return Err(format!("this part went out before. {before}."));
-        }
-        tell("write `once`", writeln!(once, "{line}{doubt}").and_then(|()| once.sync_all()))?;
+        self.still_here(&text)?;
+        let line = writeln!(once, "line {}: {doubt}", self.part.line);
+        tell("write `once`", line.and_then(|()| once.sync_all()))?;
         self.doubt = doubt;
         self.use_up_yes()
     }
@@ -653,7 +664,8 @@ mod tests {
         assert_eq!(fake.with_yes(1, LIVE).unwrap().unwrap(), "version 41 is live (was 40)");
         has(&fake.sent(), &[r#""published":true"#, "application/octet-stream", "<roblox!"]);
         assert!(!fake.job(1).join("yes").exists(), "the yes counts once");
-        fails(fake.with_yes(1, LIVE), &["Nothing was sent", "went out before", "was 40"]);
+        fails(fake.send(1, LIVE), &["Nothing was sent", "went out before", "was 40"]);
+        assert!(!fake.job(1).join("asks").exists(), "nobody is asked about what is out already");
         assert_eq!(fake.writes(), 1);
         let draft = fake.with_yes(2, DRAFT).unwrap().unwrap();
         assert_eq!(draft, "saved as version 42, not live (newest before: 41)");
@@ -688,6 +700,10 @@ mod tests {
     fn only_a_yes_to_exactly_this_counts() {
         let fake = Fake::new("yes", &[]);
         assert!(fake.send(1, LIVE).unwrap().is_none());
+        // The board is reading the question: it is not taken away and asked anew, a yes that comes meanwhile would go with it.
+        let board = win::open_unwritten(&fake.job(1).join("asks")).unwrap();
+        assert!(fake.send(1, LIVE).unwrap().is_none());
+        drop(board);
         fake.yes(1);
         let late = fake.read(1, "yes");
         for (bytes, text) in [(place(&[]), DRAFT), (place(&["Folder"]), LIVE)] {
@@ -831,22 +847,30 @@ mod tests {
         }
     }
 
-    /// Not when the server repeats it in a refusal, not to who lists the programs of this PC, not into a job's folder.
+    /// Not when the server repeats it in a refusal, not to who lists the programs of this PC, not into kit's folder.
     #[test]
     fn the_key_never_gets_out() {
         let echo = "400 No\r\n\r\n{\"message\":\"RBX-secret/key+0123456789== is odd\"}";
         let fake = Fake::new("leak", &[("PATCH", "hang"), ("POST", echo)]);
-        fails(fake.with_yes(2, CLOUD), &["(key) is odd"]);
-        fake.stopped("PATCH", || {
+        let error = fake.with_yes(2, CLOUD).unwrap_err();
+        assert!(error.contains("(key) is odd") && !error.contains(KEY), "{error}");
+        let error = fake.stopped("PATCH", || {
             let all = "(Get-CimInstance Win32_Process -Filter \"name='curl.exe'\").CommandLine";
             let all = Command::new("powershell").args(["-NoProfile", "-Command", all]).output();
             let all = String::from_utf8_lossy(&all.unwrap().stdout).to_string();
             assert!(all.contains("-q -K -") && !all.contains(KEY), "{all}");
         });
-        for file in [1, 2].iter().flat_map(|n| fs::read_dir(fake.job(*n)).unwrap()) {
-            let file = file.unwrap().path();
-            let text = fs::read(&file).unwrap();
-            assert!(!String::from_utf8_lossy(&text).contains(KEY), "{}", file.display());
+        assert!(!error.contains(KEY), "{error}");
+        let mut folders = vec![fake.home.clone()];
+        while let Some(folder) = folders.pop() {
+            for file in fs::read_dir(folder).unwrap().map(|f| f.unwrap().path()) {
+                if file.is_dir() {
+                    folders.push(file);
+                } else if !file.ends_with("key") {
+                    let text = fs::read(&file).unwrap();
+                    assert!(!String::from_utf8_lossy(&text).contains(KEY), "{}", file.display());
+                }
+            }
         }
     }
 }
