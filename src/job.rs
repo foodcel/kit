@@ -431,6 +431,7 @@ impl Line {
         let foreign = !bare && !has("job type click hover studio", self.row[0]);
         let foreign = foreign && key.chars().all(char::is_alphanumeric);
         let luau = value.starts_with('=') || value.ends_with([')', '}', ']']);
+        let luau = luau && self.row[0] != "shot"; // `of=Workspace.Post[1]` is a path
         // These have a value, all others are one bare word
         let is_one = own && bare != has("max player players size of to", &key) || foreign;
         (is_one && !luau).then(|| (key, value.into()))
@@ -721,6 +722,10 @@ mod tests {
         shot("shot lamp of=Workspace.Town.Street Light try", "lamp", &lamp, None);
         shot("shot Workspace.Door", "", &door[..1], None);
         shot("shot a.png", "", &[], Some("a.png"));
+        let posts = ["Workspace.Post[1]", "Workspace.Post[2]"];
+        shot("shot posts of=Workspace.Post[1],Workspace.Post[2]", "posts", &posts, None);
+        let front = ["Workspace.House[\"Front Door\"]"];
+        shot("shot of=Workspace.House[\"Front Door\"] to=a.png", "", &front, Some("a.png"));
         is("type  a = b, \"c\"", Kind::Type { text: "a = b, \"c\"".into() });
         let studio = Kind::Studio { tool: "find".into(), args: serde_json::json!({"a": "max=1"}) };
         is("studio find {\"a\": \"max=1\"} max=5s", studio);
