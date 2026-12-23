@@ -140,13 +140,15 @@ The board is a Cloudroom plugin (`board/`). It never talks to the hub: it reads 
 
 Found by the reviews, judged, and left on purpose: rare, harmless or not worth their lines. Each may come back when it hurts.
 
-- A picture: a camera that a game has set to `Scriptable` may come back as `Custom`. The repair is in, not yet tried in a real Studio.
 - Something the game prints can look like a line of Studio's log, and a job's code can destroy or imitate our scripts. The job harms only its own answer.
 - `RenderSettings.QualityLevel` belongs to the whole Studio: a job that sets it changes the pictures of the next one there.
 - Every start of a Studio with a window leaves one handle open; while a Studio starts, the folder of logs is read ten times a second.
 - The same call sent again while its answer is unread copies the place (or builds the project) before it finds its old job.
 - Half a line in `days/` after a power cut takes the next line with it. Job folders are not flushed to the disk: a power cut can take the last seconds.
 - When Roblox's own limit is reached (429), each job waits for itself.
+- A surface with maps that an agent's own edit part makes is shown to Studio. Whether Studio uploads a pack of it at once nobody has measured: that would make assets on the owner's account.
+- An `.rbxlx` (XML) with such surfaces can be played, not saved: the answer says "save it as .rbxl once".
+- `pull`: a map somebody cleared on purpose comes back; a package that updates itself on opening can bring its maps along; a stale copy of a place looks fresh, so the answer names every file it changed, and the old texts stay in the job's folder.
 
 Ideas for later, each measured once: a job that only reads the file answered without Studio (66 ms small, 242 ms at 19 MB); a game that already runs when the next call comes; two starts at once while the login is young.
 
