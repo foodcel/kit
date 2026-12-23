@@ -1,6 +1,6 @@
 # The climb for an hour when the owner gives the PC alone: from 6 Studios to as many as fit. Ends everything by itself at the end time.
 #   night.py 03:00                       from now until 03:00
-#   night.py 03:00 steps=6,8,10 sec=90 flags=fps60 low=2 floor=2
+#   night.py 03:00 steps=6,8,10 sec=90 flags=fps60+norest low=2 floor=2
 # A step stops when free memory falls under `low` GB, the climb when jobs an hour grew by less than 3 % twice, or when no more Studio fits.
 import sys,os; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
 from fit import *
@@ -9,7 +9,7 @@ def left(end): return end-time.time()
 def main():
     o=dict(x.split('=',1) for x in sys.argv[2:]); h,m=map(int,sys.argv[1].split(':')); n=time.localtime(); end=time.mktime((n.tm_year,n.tm_mon,n.tm_mday,h,m,0,0,0,-1)); end+=86400*(end<time.time())
     assert left(end)<=3*3600,'the end time is more than 3 hours away: is it right?'
-    steps=[int(x) for x in o.get('steps','6,8,10,12,14,16,18,20').split(',')]; sec=float(o.get('sec',90)); low=float(o.get('low',2)); one=float(o.get('gb',1.3)); cfg={k:o[k] for k in ('flags','prio','cpus','close') if k in o}
+    steps=[int(x) for x in o.get('steps','6,8,10,12,14,16,18,20').split(',')]; sec=float(o.get('sec',90)); low=float(o.get('low',2)); one=float(o.get('gb',1.3)); cfg={'flags':'fps60+norest'}|{k:o[k] for k in ('flags','prio','cpus','close') if k in o}
     minutes=left(end)/60; print(time.strftime('%d %b %H:%M:%S'),' '.join(sys.argv[1:]),f'| {minutes:.0f} minutes | free',[round(x,1) for x in room()],flush=True)
     if 'floor' in o: desk.FLOOR=float(o['floor'])          # only with the owner's word: he gave the PC
     if minutes>15 and o.get('word')!='yes': sys.exit("more than 15 minutes with several Studios need the owner's word: add word=yes when he gave it")
