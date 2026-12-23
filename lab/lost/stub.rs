@@ -18,8 +18,7 @@ pub fn quoted(s: &str) -> String {
     format!("{s:?}")
 }
 pub fn of_the_hub(k: &Kind) -> bool {
-    use Kind::*;
-    matches!(k, Save { .. } | Diff { .. } | Pull { .. } | Publish { .. } | Cloud { .. } | Keep | Game { .. })
+    crate::finish::takes_time(k) || matches!(k, Kind::Save { .. } | Kind::Keep | Kind::Game { .. })
 }
 pub fn clean(home: &Home) {
     let _ = fs::remove_dir_all(home.dir.join("open"));
