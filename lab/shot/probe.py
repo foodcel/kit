@@ -8,7 +8,7 @@ OUT = 'C:/tmp/kit-new/shot/'; T = time.time()
 def say(*a): print(f'{time.time() - T:6.2f}', *a, flush=True)
 CAM = 'local c=workspace.CurrentCamera local p=c.CFrame.Position return string.format("%s | %.2f %.2f %.2f | fov %.1f | focus %s | subject %s | view %s",c.CameraType.Name,p.X,p.Y,p.Z,c.FieldOfView,tostring(c.Focus.Position),tostring(c.CameraSubject),tostring(c.ViewportSize))'
 with turn(gb=2.1, minutes=4, who='shot'):
-    T = time.time(); J = Job(3500, minutes=4); J.x = flags.exe('fps60'); L = Link(J.x)
+    T = time.time(); J = Job(3500, minutes=4); J.x = flags.exe('fps60+norest'); L = Link(J.x)
     try:
         host = J.empty(L, 'shot'); i = json.loads(L.call('open_place', {'studio_id': host, 'file_path': copy('saved.rbxl', f'shot{os.getpid()}')}))['studio_id']
         def lua(code, world='Edit', t=30): return L.call('execute_luau', {'studio_id': i, 'datamodel_type': world, 'code': code}, t)

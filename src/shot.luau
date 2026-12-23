@@ -1,5 +1,5 @@
 -- Where the camera has to stand, or which piece of the screen is meant. shot.rs sends it into the world that is looked at, with `OF` (a list of paths) before it.
--- It only looks, and turns the camera back afterwards. It answers with JSON: { error } or { from, to, piece, say, first, whole }; piece = x, y, wide, high as shares of the view.
+-- It looks, hides the menus for the one picture, and puts everything back. It answers with JSON: { error } or { from, to, piece, say, first, whole }; piece = x, y, wide, high as shares of the view.
 local GRID, MOST = 7, 1000 -- 7 x 7 rays for each thing and view; a model of more parts is measured by its first 1,000
 local http, players = game:GetService("HttpService"), game:GetService("Players")
 local me, camera = players.LocalPlayer, workspace.CurrentCamera
@@ -8,6 +8,12 @@ local view = camera.ViewportSize
 local out = { first = not _G.kit_drawn, say = {} }
 _G.kit_drawn = true
 local function no(...) error({ string.format(...) }, 0) end
+
+-- The full name of a thing, with the account's name taken out: it must not get into an answer (F27).
+local function called(o)
+	local name = o:GetFullName()
+	return me and (string.gsub(name, me.Name, "LocalPlayer")) or name
+end
 
 -- Finding ------------------------------------------------------------------------------------------------------------------------
 -- Names may hold dots and spaces, siblings may share one: every child that fits is tried. Also gives the deepest one it reached, and the rest of the path.
@@ -44,7 +50,7 @@ local function nearest(root, word)
 			local his, n = pairsOf(o.Name)
 			local same = 0
 			for p in his do if mine[p] then same += 1 end end
-			if same * 2 / (n + m) > 0.4 then table.insert(best, { same * 2 / (n + m), o:GetFullName() }) end
+			if same * 2 / (n + m) > 0.4 then table.insert(best, { same * 2 / (n + m), called(o) }) end
 		end
 	end
 	table.sort(best, function(a, b) return a[1] > b[1] end)
@@ -62,7 +68,7 @@ local function thing(path)
 	local got = root and find(root, rest, deep)
 	if got then return got end
 	local at = root and (deep.at == game and workspace or deep.at) or game
-	no("There is no %s: %s has no %s. %s.", path, at:GetFullName(), deep.rest, nearest(at, string.match(deep.rest, "^[^.%[]+") or deep.rest))
+	no("There is no %s: %s has no %s. %s.", path, called(at), deep.rest, nearest(at, string.match(deep.rest, "^[^.%[]+") or deep.rest))
 end
 
 -- A piece of the screen ----------------------------------------------------------------------------------------------------------
@@ -83,8 +89,8 @@ end
 local function piece(o, path)
 	local up = o
 	while up and up ~= game do
-		if up:IsA("GuiObject") and not up.Visible then no("%s is not on the screen: %s.Visible is false.", path, up:GetFullName()) end
-		if up:IsA("LayerCollector") and not up.Enabled then no("%s is not on the screen: %s.Enabled is false.", path, up:GetFullName()) end
+		if up:IsA("GuiObject") and not up.Visible then no("%s is not on the screen: %s.Visible is false.", path, called(up)) end
+		if up:IsA("LayerCollector") and not up.Enabled then no("%s is not on the screen: %s.Enabled is false.", path, called(up)) end
 		up = up.Parent
 	end
 	local box = {}
@@ -152,7 +158,7 @@ local function seen(it, eye)
 				first = workspace:Raycast(eye.Position, way, others)
 			end
 			if first and first.Distance < hit.Distance - 0.01 then
-				local name = first.Instance:GetFullName()
+				local name = called(first.Instance)
 				by[name] = (by[name] or 0) + 1
 			elseif math.abs(x) <= FLAT and math.abs(y) <= TALL then
 				free += 1
@@ -183,20 +189,16 @@ local function ways(things, frame, half)
 	local list = {}
 	for k, up in { 25, 50, 8 } do
 		for _, side in { 35, -35, 145, -145, 90, -90, 0, 180 } do
-			table.insert(list, { way(frame, side, up), 0.12 - 0.04 * k - math.abs(side) / 3000 })
+			table.insert(list, { way(frame, side, up), 0.13 - 0.03 * k - 0.001 * #list })
 		end
 	end
-	-- A sign or a door: from its front, and that is the side with something on it.
-	local thin = half.X < half.Z and "X" or "Z"
-	if #things == 1 and half[thin] < 0.2 * math.min(half.Y, half[thin == "X" and "Z" or "X"]) then
-		local axis = thin == "X" and Vector3.xAxis or Vector3.zAxis
-		for _, side in { -1, 1 } do
-			local better = side == -1 and 0.31 or 0.3
-			for _, d in things[1].root:GetDescendants() do
-				if (d:IsA("Decal") or d:IsA("SurfaceGui")) and Vector3.fromNormalId(d.Face):Dot(axis * side) > 0.9 then better = 0.8 end
-			end
-			local to = frame:VectorToWorldSpace(axis * side)
-			if math.abs(to.Y) < 0.5 then table.insert(list, { to, better }) end
+	-- A sign or a door: straight from its front.
+	local thin, broad = half.X < half.Z and "X" or "Z", half.X < half.Z and "Z" or "X"
+	if #things == 1 and half[thin] < 0.2 * math.min(half.Y, half[broad]) then
+		local to = frame:VectorToWorldSpace(thin == "X" and Vector3.xAxis or Vector3.zAxis)
+		if math.abs(to.Y) < 0.5 then
+			table.insert(list, { -to, 0.31 })
+			table.insert(list, { to, 0.3 })
 		end
 	end
 	return list
@@ -208,6 +210,9 @@ local function aim(list)
 		local only = RaycastParams.new()
 		only.FilterType, only.FilterDescendantsInstances = Enum.RaycastFilterType.Include, own
 		local it = { path = path, root = root, only = only, corners = {} }
+		for _, d in root:GetDescendants() do -- something is to be read on it: its front is there
+			if (d:IsA("Decal") or d:IsA("SurfaceGui")) and d.Parent:IsA("BasePart") then it.front = d.Parent.CFrame:VectorToWorldSpace(Vector3.fromNormalId(d.Face)) end
+		end
 		local cf, half = around(own, #list == 1 and root:GetPivot().Rotation or CFrame.identity)
 		corners(cf, half, it.corners)
 		corners(cf, half, points)
@@ -224,6 +229,7 @@ local function aim(list)
 			for i, it in things do
 				local s, who = seen(it, eye)
 				shares[i], by[i] = s or -1, who or ""
+				if it.front and it.front:Dot(eye.Position - it.root:GetPivot().Position) < 0 then sum -= 0.5 end
 				sum += s or 1
 				least = math.min(least, s or 1)
 			end
@@ -266,6 +272,19 @@ local function whole()
 	return stand(points, cf.Position, way(CFrame.identity, 35, 35), 0.9), cf.Position
 end
 
+-- Studio's picture gives the camera only its place back: not its direction in Edit, not its `Scriptable` in a game (measured). And the
+-- menus would cover the thing. So: menus off, wait until Studio has come to `eye` and gone again, all back as it was.
+local function putBack(eye)
+	local was, menus, frame, start = {}, {}, game:GetService("RunService").Heartbeat, os.clock()
+	for _, k in { "CameraType", "CameraSubject", "FieldOfView", "Focus", "CFrame" } do was[k] = (camera :: any)[k] end
+	for _, m in gui:GetChildren() do if m:IsA("ScreenGui") and m.Enabled then m.Enabled = false; table.insert(menus, m) end end
+	local function there() return camera.CFrame.Position:FuzzyEq(eye, 0.001) end
+	while not there() and os.clock() - start < 5 do frame:Wait() end
+	while there() and os.clock() - start < 5 do frame:Wait() end
+	for k, v in was do (camera :: any)[k] = v end
+	for _, m in menus do m.Enabled = true end
+end
+
 local ok, wrong = pcall(function()
 	local eye, middle
 	if #OF == 0 then
@@ -280,15 +299,9 @@ local ok, wrong = pcall(function()
 		end
 	end
 	if eye then
-		-- Studio gives the camera its place back, but not its direction (measured): turn it back the moment it stands there again.
-		local was, focus, back = camera.CFrame, camera.Focus, nil
-		back = camera:GetPropertyChangedSignal("CFrame"):Connect(function()
-			if not camera.CFrame.Position:FuzzyEq(was.Position) then return end
-			back:Disconnect()
-			camera.CFrame, camera.Focus = was, focus
-		end)
+		out.from, out.to = { eye.X, eye.Y, eye.Z }, { middle.X, middle.Y, middle.Z }
+		task.spawn(putBack, eye.Position)
 	end
-	if eye then out.from, out.to = { eye.X, eye.Y, eye.Z }, { middle.X, middle.Y, middle.Z } end
 end)
 if not ok then out.error = type(wrong) == "table" and wrong[1] or tostring(wrong) end
 return http:JSONEncode(out)

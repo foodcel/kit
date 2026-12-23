@@ -39,10 +39,7 @@ mod gdi {
         pub fn new(wide: i32, high: i32) -> Result<Canvas, String> {
             static START: Once = Once::new();
             START.call_once(|| {
-                let how = GdiplusStartupInput {
-                    GdiplusVersion: 1,
-                    ..Default::default()
-                };
+                let how = GdiplusStartupInput { GdiplusVersion: 1, ..Default::default() };
                 // No error here: without it the next call says 18, "not started".
                 unsafe { GdiplusStartup(&mut 0, &how, null_mut()) };
             });
@@ -72,10 +69,7 @@ mod gdi {
         fn with(&mut self, draw: impl FnOnce(*mut GpGraphics) -> Status) -> Result<(), String> {
             let mut on = null_mut();
             unsafe {
-                ok(
-                    GdipGetImageGraphicsContext(self.bitmap.cast(), &mut on),
-                    "draw",
-                )?;
+                ok(GdipGetImageGraphicsContext(self.bitmap.cast(), &mut on), "draw")?;
                 let status = draw(on);
                 GdipDeleteGraphics(on);
                 ok(status, "draw")
@@ -116,12 +110,8 @@ mod gdi {
             y: i32,
             wide_at_most: i32,
         ) -> Result<(), String> {
-            let place = RectF {
-                X: x as f32,
-                Y: y as f32,
-                Width: wide_at_most as f32,
-                Height: 22.0,
-            };
+            let place =
+                RectF { X: x as f32, Y: y as f32, Width: wide_at_most as f32, Height: 22.0 };
             let (mut family, mut font, mut brush, mut format) =
                 (null_mut(), null_mut(), null_mut(), null_mut());
             self.with(|on| unsafe {
@@ -150,15 +140,8 @@ mod gdi {
 
         /// Every pixel's three colours, row by row.
         pub fn pixels(&self) -> Result<Vec<u8>, String> {
-            let (all, mut held) = (
-                Rect {
-                    X: 0,
-                    Y: 0,
-                    Width: self.wide,
-                    Height: self.high,
-                },
-                BitmapData::default(),
-            );
+            let (all, mut held) =
+                (Rect { X: 0, Y: 0, Width: self.wide, Height: self.high }, BitmapData::default());
             unsafe {
                 let status = GdipBitmapLockBits(
                     self.bitmap,
@@ -180,9 +163,7 @@ mod gdi {
 
         /// PNG when the name ends so, else JPEG: at quality 88 text of 12 pixels stays clean, at the 75 of GDI+ it gets a halo.
         pub fn save(&self, to: &Path) -> Result<(), String> {
-            let png = to
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("png"));
+            let png = to.extension().is_some_and(|e| e.eq_ignore_ascii_case("png"));
             let mut quality = 88u32;
             let one = EncoderParameter {
                 Guid: EncoderQuality,
@@ -190,15 +171,8 @@ mod gdi {
                 Type: 4,
                 Value: (&raw mut quality).cast(),
             };
-            let how = EncoderParameters {
-                Count: 1,
-                Parameter: [one],
-            };
-            let (kind, how) = if png {
-                (PNG, null())
-            } else {
-                (JPEG, &raw const how)
-            };
+            let how = EncoderParameters { Count: 1, Parameter: [one] };
+            let (kind, how) = if png { (PNG, null()) } else { (JPEG, &raw const how) };
             let status =
                 unsafe { GdipSaveImageToFile(self.bitmap.cast(), wide(to).as_ptr(), &kind, how) };
             ok(status, &format!("write the picture {}", to.display()))

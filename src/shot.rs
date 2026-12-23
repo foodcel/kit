@@ -14,32 +14,29 @@ type Ask<'a> = &'a dyn Fn(&str, Value) -> Result<Value, String>;
 
 /// Under this mean brightness a picture is as good as black: not drawn yet, or the game fades in (F109, F231).
 const DARK: u32 = 4;
-/// Two pictures are alike when their dots differ less than this in the mean.
-const ALIKE: f32 = 1.0;
-
 /// One picture into the file `to`; gives the line for the answer.
 /// `light` and a phone's screen will need a Studio with a window; the same call works there.
 pub fn take(ask: Ask, game: bool, of: &[String], to: &Path) -> Result<String, String> {
-    let end = Instant::now() + Duration::from_secs(3);
+    let start = Instant::now();
     let (plan, mut full) = look(ask, game, of, to)?;
-    let mut dots = picture::dots(&full)?;
-    // The first one of a place or a game can be black or half drawn. Later ones are right at once.
-    while plan["first"] == true && Instant::now() < end {
+    let mut now = picture::fields(&full)?;
+    // The first one of a place or a game can be black or half drawn; later ones are right at once. A clock or a menu that moves
+    // never gives two pictures quite alike, so a dozen fields of brightness have to do, and 1 s once there is something to see.
+    while plan["first"] == true
+        && start.elapsed() < Duration::from_secs(if picture::bright(&now) < DARK { 3 } else { 1 })
+    {
         full = look(ask, game, of, to)?.1;
-        let before = std::mem::replace(&mut dots, picture::dots(&full)?);
-        if picture::apart(&before, &dots) < ALIKE && picture::bright(&dots) >= DARK {
+        let before = std::mem::replace(&mut now, picture::fields(&full)?);
+        if picture::bright(&now) >= DARK
+            && before.iter().zip(&now).all(|(a, b)| a.abs_diff(*b) < 10)
+        {
             break;
         }
     }
     let piece = plan["piece"].as_array().map(|p| {
         let share = |n: usize, of: i32| (p[n].as_f64().unwrap_or(0.0) * of as f64).round() as i32;
         let (w, h) = (full.wide, full.high);
-        [
-            share(0, w),
-            share(1, h),
-            share(2, w).max(1),
-            share(3, h).max(1),
-        ]
+        [share(0, w), share(1, h), share(2, w).max(1), share(3, h).max(1)]
     });
     let out = picture::cut(&full, piece)?;
     out.save(to)?;
@@ -47,7 +44,7 @@ pub fn take(ask: Ask, game: bool, of: &[String], to: &Path) -> Result<String, St
     for more in plan["say"].as_array().into_iter().flatten() {
         said += &format!("; {}", more.as_str().unwrap_or_default());
     }
-    let bright = picture::bright(&picture::dots(&out)?);
+    let bright = picture::bright(&picture::fields(&out)?);
     if bright < DARK {
         said += &format!("; nearly black (brightness {bright} of 255)");
     }
@@ -83,17 +80,10 @@ fn aim(ask: Ask, world: &str, of: &[String]) -> Result<Value, String> {
         json!(of).to_string().trim_matches(['[', ']']),
         include_str!("shot.luau")
     );
-    let answer = ask(
-        "execute_luau",
-        json!({ "datamodel_type": world, "code": code }),
-    )?;
+    let answer = ask("execute_luau", json!({ "datamodel_type": world, "code": code }))?;
     let text = answer["content"][0]["text"].as_str().unwrap_or_default();
-    let why = || {
-        format!(
-            "The camera could not be aimed: {}",
-            text.chars().take(300).collect::<String>()
-        )
-    };
+    let why =
+        || format!("The camera could not be aimed: {}", text.chars().take(300).collect::<String>());
     serde_json::from_str(text).map_err(|_| why())
 }
 
@@ -108,10 +98,7 @@ mod tests {
     fn lab() {
         let lines = std::cell::RefCell::new(std::io::stdin().lock().lines());
         let next = || {
-            lines
-                .borrow_mut()
-                .next()
-                .map(|l| serde_json::from_str::<Value>(&l.unwrap()).unwrap())
+            lines.borrow_mut().next().map(|l| serde_json::from_str::<Value>(&l.unwrap()).unwrap())
         };
         let say = |v: Value| {
             println!("\n@{v}");
@@ -128,12 +115,8 @@ mod tests {
         while let Some(wish) = next() {
             let of: Vec<String> = serde_json::from_value(wish["of"].clone()).unwrap();
             let start = Instant::now();
-            let got = take(
-                &ask,
-                wish["game"] == true,
-                &of,
-                Path::new(wish["to"].as_str().unwrap()),
-            );
+            let got =
+                take(&ask, wish["game"] == true, &of, Path::new(wish["to"].as_str().unwrap()));
             say(json!({ "ms": start.elapsed().as_millis() as u64, "said": format!("{got:?}") }));
         }
     }

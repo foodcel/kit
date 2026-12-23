@@ -57,11 +57,7 @@ mod tests {
     use super::*;
 
     fn wait(n: u32, chat: &str, after: Option<u32>) -> Wait {
-        Wait {
-            n,
-            chat: chat.into(),
-            after,
-        }
+        Wait { n, chat: chat.into(), after }
     }
 
     #[test]
@@ -78,11 +74,7 @@ mod tests {
         let all = [wait(1, "a", None), wait(2, "b", Some(7))];
         assert_eq!(next(&all, Some(7), &[], &[]), Some(1));
         assert_eq!(next(&all, Some(8), &[7], &[]), None);
-        assert_eq!(
-            next(&all[1..], None, &[7], &[]),
-            None,
-            "somebody else holds its game"
-        );
+        assert_eq!(next(&all[1..], None, &[7], &[]), None, "somebody else holds its game");
         assert_eq!(
             next(&all[1..], None, &[], &[]),
             Some(0),
@@ -93,11 +85,7 @@ mod tests {
     #[test]
     fn a_studio_that_only_starts_counts_with_what_it_will_need() {
         assert!(room(7.7, 40.0, &[]).is_ok());
-        assert!(
-            room(7.7, 40.0, &[0.4])
-                .unwrap_err()
-                .contains("0.5 to give; 1 work")
-        );
+        assert!(room(7.7, 40.0, &[0.4]).unwrap_err().contains("0.5 to give; 1 work"));
         assert!(room(20.0, 7.0, &[]).is_err(), "the promise runs out first");
         assert!(room(9.4, 40.0, &[2.9, 1.6]).is_ok());
     }

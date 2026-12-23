@@ -41,21 +41,13 @@ impl Log {
         if !from_start {
             file.seek(SeekFrom::End(0)).map_err(no)?;
         }
-        Ok(Log {
-            file,
-            rest: vec![],
-            said: false,
-        })
+        Ok(Log { file, rest: vec![], said: false })
     }
 
     /// What has been said since the last look.
     pub fn more(&mut self) -> Vec<Line> {
         let _ = self.file.read_to_end(&mut self.rest); // what a failed read misses comes with the next one
-        let whole = self
-            .rest
-            .iter()
-            .rposition(|b| *b == b'\n')
-            .map_or(0, |end| end + 1);
+        let whole = self.rest.iter().rposition(|b| *b == b'\n').map_or(0, |end| end + 1);
         let bytes: Vec<u8> = self.rest.drain(..whole).collect();
         let text = String::from_utf8_lossy(&bytes);
         text.lines().filter_map(|l| self.read(l)).collect()
@@ -66,10 +58,7 @@ impl Log {
             return self.said.then(|| Line::More(l.into()));
         }
         let line = line(l);
-        self.said = matches!(
-            line,
-            Some(Line::Print(_) | Line::Warning(_) | Line::Error(_))
-        );
+        self.said = matches!(line, Some(Line::Print(_) | Line::Warning(_) | Line::Error(_)));
         line
     }
 }
@@ -86,21 +75,16 @@ fn line(l: &str) -> Option<Line> {
         return Some(said(kind, text));
     }
     match kind {
-        "FLog::LoginController" => text
-            .contains("Login ready to enter User scope")
-            .then_some(Line::SignedIn),
+        "FLog::LoginController" => {
+            text.contains("Login ready to enter User scope").then_some(Line::SignedIn)
+        }
         "FLog::AssetsUploadApiFlow" => Some(Line::Upload),
         "FLog::HeadlessMcp" => {
             if let Some(id) = text.strip_prefix("Closed headless session ") {
                 return Some(Line::Closed(id.trim().into()));
             }
-            let (file, id) = text
-                .strip_prefix("Opened ")?
-                .split_once(" in headless session ")?;
-            Some(Line::Opened {
-                file: file.into(),
-                id: id.trim().into(),
-            })
+            let (file, id) = text.strip_prefix("Opened ")?.split_once(" in headless session ")?;
+            Some(Line::Opened { file: file.into(), id: id.trim().into() })
         }
         _ => None,
     }
@@ -147,20 +131,10 @@ mod tests {
             log.more()
         };
         let own = format!("{head},Info [FLog::Output] the account's name\r\nits second line\r\n");
-        assert_eq!(
-            say(own),
-            vec![],
-            "nothing but what games say leaves the log"
-        );
-        assert_eq!(
-            say(format!("{head} [FLog::CreatorOutput] KIT7|1|o")),
-            vec![]
-        );
+        assert_eq!(say(own), vec![], "nothing but what games say leaves the log");
+        assert_eq!(say(format!("{head} [FLog::CreatorOutput] KIT7|1|o")), vec![]);
         assert_eq!(say("k|\r\n".into()), vec![Line::Print("KIT7|1|ok|".into())]);
-        assert_eq!(
-            say("and more\r\n".into()),
-            vec![Line::More("and more".into())]
-        );
+        assert_eq!(say("and more\r\n".into()), vec![Line::More("and more".into())]);
         let error = format!("{head},Error [FLog::CreatorError] Error: Workspace.Shop:4: nil\r\n");
         let stack = format!("{head},Info [FLog::CreatorOutput] Info: Stack Begin\r\n");
         assert_eq!(
@@ -170,10 +144,7 @@ mod tests {
         let open = format!(
             "{head},Info [FLog::HeadlessMcp] Opened C:\\a b\\1.rbxl in headless session 1D-2\r\n"
         );
-        let opened = Line::Opened {
-            file: "C:\\a b\\1.rbxl".into(),
-            id: "1D-2".into(),
-        };
+        let opened = Line::Opened { file: "C:\\a b\\1.rbxl".into(), id: "1D-2".into() };
         assert_eq!(say(open), vec![opened]);
         let pack = format!(
             "{head},Warning [FLog::CreatorWarning] Warning: Failed to upload TexturePack\r\n"
