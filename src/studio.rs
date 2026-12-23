@@ -108,7 +108,7 @@ impl Studio {
         fs::create_dir_all(&dir).map_err(no)?;
         let link = link::shared(&folder)?;
         all_signed_in(secs(90))?;
-        let others = numbers(&link, window)?;
+        let others = numbers(&link, window).inspect_err(|_| link::forget())?;
         let args: &[&str] = if window { &[] } else { &["--headless"] };
         let program: Arc<Program> =
             Program::start(&folder.join(STUDIO), args, &dir, gb).map_err(no)?.into();
@@ -141,18 +141,15 @@ impl Studio {
         }
         drop(one);
         studio.program.ends_with_us().map_err(no)?;
-        studio.host = studio.our_number(&others)?;
+        let program = studio.program.clone();
+        let anew = || {
+            link::forget();
+            link::shared(&folder)
+        };
+        let (way, log) = (&mut studio.link, &mut studio.logs[0]);
+        studio.host = our_number(way, log, window, &others, || program.lives(), anew)
+            .inspect_err(|_| link::forget())?;
         Ok(studio)
-    }
-
-    fn our_number(&mut self, others: &[String]) -> Result<String, String> {
-        let end = Instant::now() + secs(60);
-        while Instant::now() < end && self.program.lives() {
-            if let Some(id) = whose(&self.link, &mut self.logs[0], self.window, others)? {
-                return Ok(id);
-            }
-        }
-        Err("the new Studio does not show up on Studio's own link".into())
     }
 
     /// `from` lies open as it is on the disk, no game runs. The place of the job before is used again if it is the same and that job had
@@ -402,6 +399,30 @@ impl Studio {
 pub fn lock() -> Result<Lock, String> {
     Lock::take(win::START, secs(180))
         .map_err(|e| format!("another Studio has been starting for 3 minutes: {e}"))
+}
+
+/// The number of the new Studio that writes this log. 99 of 100 are on the link 9 s after their sign-in. Is ours not, another helper looks: one
+/// was deaf from its birth and saw no Studio for minutes, while all others did (F316).
+fn our_number(
+    link: &mut Arc<Link>,
+    log: &mut Log,
+    window: bool,
+    others: &[String],
+    lives: impl Fn() -> bool,
+    anew: impl Fn() -> Result<Arc<Link>, String>,
+) -> Result<String, String> {
+    let patience = secs(if cfg!(test) { 0 } else { 10 });
+    let (end, mut late) = (Instant::now() + secs(60), Instant::now() + patience);
+    while Instant::now() < end && lives() {
+        if let Some(id) = whose(link, log, window, others)? {
+            return Ok(id);
+        }
+        if Instant::now() > late {
+            (*link, late) = (anew()?, Instant::now() + patience);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Err("the new Studio does not show up on Studio's own link".into())
 }
 
 /// Which of the new numbers has the Studio that writes this log? Nothing says it (F250), and those of strangers must not be harmed: one that
@@ -656,7 +677,7 @@ pub fn clean(home: &Home) {
             aside(*pid, born, left, |l| l.lives(), |l| l.end());
         }
     }
-    let (host, helpers) = (win::listener(13469), programs("StudioMCP"));
+    let (host, helpers) = (win::listener(link::PORT), programs("StudioMCP"));
     let idle = |h: &&(u32, PathBuf)| studios.is_empty() || host.is_some_and(|host| host != h.0);
     let old = helpers.iter().filter(ours).filter(idle);
     old.filter_map(|h| win::Left::hold(h.0)).for_each(|h| h.end());
@@ -697,6 +718,13 @@ mod tests {
         assert!(!asked.iter().any(|(id, _)| id == "old" || id == "window"));
         assert!(asked.iter().any(|(id, _)| id == "stranger"));
         assert_eq!(whose(&link, &mut log, true, &["old".into()]), Ok(Some("window".into())));
+
+        // A helper that sees no Studio is not kept: nothing would ever start again
+        let deaf = |_: &str, _: &Value| "No Roblox Studio instances are connected.".to_string();
+        let (mut deaf, link) = (Arc::new(Link::stand_in(deaf)), std::cell::Cell::new(Some(link)));
+        let anew = || link.take().map(Arc::new).ok_or("one new helper is enough".to_string());
+        let found = our_number(&mut deaf, &mut log, false, &["old".into()], || true, anew);
+        assert_eq!(found, Ok("ours".into()));
         let _ = fs::remove_file(path);
     }
 

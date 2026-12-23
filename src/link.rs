@@ -28,6 +28,8 @@ pub struct Trip {
     answer: Option<Value>,
 }
 
+/// Where Studios and helpers meet.
+pub const PORT: u16 = 13469;
 const ENDED: &str = "Studio's link helper has ended";
 
 /// So begins the error of a trip that nobody answered.
@@ -64,15 +66,32 @@ pub fn text(answer: &Value) -> String {
     parts.filter_map(|p| p["text"].as_str()).collect()
 }
 
+static ONE: Mutex<Option<Arc<Link>>> = Mutex::new(None);
+
 /// The hub's one helper. Is it gone, the next Studio starts a new one; the Studios of the old one end with their next trip.
 pub fn shared(studio: &Path) -> Result<Arc<Link>, String> {
-    static ONE: Mutex<Option<Arc<Link>>> = Mutex::new(None);
     let mut one = ONE.lock().unwrap();
     let lives = |l: &&Arc<Link>| matches!(l.helper.lock().unwrap().try_wait(), Ok(None));
     if one.as_ref().filter(lives).is_none() {
         *one = Some(Arc::new(Link::start(studio)?));
     }
     Ok(one.clone().expect("it was there, or has just been made"))
+}
+
+/// The next Studio gets a new helper; this one ends with the last Studio that uses it.
+pub fn forget() {
+    let old = ONE.lock().unwrap().take();
+    drop(old);
+}
+
+impl Drop for Link {
+    /// All Studios of the PC hang on the one that listens (F254, F266): is it ours, it stays, and `studio::clean` ends it one day.
+    fn drop(&mut self) {
+        let helper = self.helper.get_mut().unwrap_or_else(|e| e.into_inner());
+        if win::listener(PORT).is_some_and(|host| host != helper.id()) {
+            let _ = helper.kill();
+        }
+    }
 }
 
 impl Link {
