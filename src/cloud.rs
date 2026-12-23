@@ -709,7 +709,6 @@ mod tests {
 
     /// He said yes to one file; another one lies there before curl reads it.
     #[test]
-    #[cfg(windows)]
     fn the_file_under_the_yes_cannot_be_changed() {
         let fake = Fake::new("held", &[("GET", "hang")]);
         let place = fake.job(1).join("place.rbxl");
@@ -839,12 +838,10 @@ mod tests {
         let fake = Fake::new("leak", &[("PATCH", "hang"), ("POST", echo)]);
         fails(fake.with_yes(2, CLOUD), &["(key) is odd"]);
         fake.stopped("PATCH", || {
-            if cfg!(target_os = "linux") {
-                let all = Command::new("ps").args(["eww", "-eo", "args"]).output().unwrap().stdout;
-                let all = String::from_utf8_lossy(&all).to_string();
-                let curls: Vec<_> = all.lines().filter(|l| l.starts_with("curl -q")).collect();
-                assert!(!curls.is_empty() && !curls.concat().contains(KEY));
-            }
+            let all = "(Get-CimInstance Win32_Process -Filter \"name='curl.exe'\").CommandLine";
+            let all = Command::new("powershell").args(["-NoProfile", "-Command", all]).output();
+            let all = String::from_utf8_lossy(&all.unwrap().stdout).to_string();
+            assert!(all.contains("-q -K -") && !all.contains(KEY), "{all}");
         });
         for file in [1, 2].iter().flat_map(|n| fs::read_dir(fake.job(*n)).unwrap()) {
             let file = file.unwrap().path();

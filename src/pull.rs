@@ -142,7 +142,7 @@ pub fn pull(home: &Home, project: &Path, place: &Path, dir: &Path) -> Result<Pul
     Ok(out)
 }
 
-/// Has Rojo left this copy as it was? A copy keeps the time of its file (not on Linux: there each one is read).
+/// Has Rojo left this copy as it was? A copy keeps the time of its file.
 fn same_time(copy: &Path, file: &Path) -> bool {
     let of = |path| fs::metadata(path).and_then(|m| Ok((m.len(), m.modified()?))).ok();
     of(copy).is_some_and(|copy| of(file) == Some(copy))

@@ -24,7 +24,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{Scope, sleep};
 use std::time::{Duration, Instant};
 
-/// An empty Studio goes after this time without a job, and with the last one the hub.
+/// An empty Studio goes after this time without a job, and the hub so long after the last Studio.
 const EMPTY: Duration = Duration::from_secs(600);
 /// `--@ keep`: a game is held for the next call. Does somebody else wait for a Studio, then only as long as its job took (after that it
 /// is cheaper to play it once more), but time enough to look at a picture.

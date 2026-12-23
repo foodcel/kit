@@ -8,6 +8,6 @@ The owner wants a stranger to understand all of it in one evening, and the faste
 4. **Errors are `Result<_, String>`** with a sentence an agent can act on: what is wrong, where, what is there instead. Never a word that could be read as "done" when it was not.
 5. **What guards the login, somebody's work or the truth has a test** that turns red when the guard is taken out. Show that once. Other code gets the few tests that find real mistakes. No test of what the compiler proves.
 6. **Comments say why, never what.** A fact somebody paid for is named by its number in `FACTS.md` (`F114`).
-7. **Only `win.rs` calls Windows.** All the rest builds and passes its tests on Linux too.
+7. **kit is a Windows program, and only `win.rs` calls Windows.**
 8. No new library without the lead. `cargo fmt`, `cargo clippy -- -D warnings`, all tests in under 10 s.
 9. Never in git: keys, tokens, the account name, somebody's map, e-mail addresses.

@@ -1,4 +1,4 @@
-//! Every call to Windows, one small function each. `linux.rs` stands in for it where the rest is built and tested without Windows.
+//! Every call to Windows, one small function each.
 
 use std::ffi::{OsString, c_void};
 use std::fs::{File, OpenOptions};
