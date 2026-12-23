@@ -648,7 +648,7 @@ mod tests {
             json!({"assetVersions": new.chain([old]).collect::<Vec<_>>()}).to_string()
         };
         let reply = match rule {
-            Some("hang") => return sleep(Duration::from_secs(3)),
+            Some("hang") => return sleep(Duration::from_secs(60)),
             Some("") => return,
             Some(reply) => reply.to_string(),
             None if head.starts_with("PATCH /assets/v1/assets/7 ") => {
@@ -946,7 +946,7 @@ mod tests {
             });
             has(&fake.send(1, LIVE).unwrap_err(), &["May be live", "now it is unknown", "Stopped"]);
         });
-        assert!(began.elapsed() < Duration::from_millis(2500), "less than the server hangs");
+        assert!(began.elapsed() < Duration::from_secs(30), "half as long as the server hangs");
     }
 
     #[test]

@@ -7,6 +7,7 @@ use std::io;
 #[cfg(windows)]
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
+use std::process::{Output, Stdio};
 #[cfg(windows)]
 use std::ptr::{null, null_mut};
 use std::sync::Mutex;
@@ -404,16 +405,7 @@ impl Program {
     }
 
     fn limit(&self, with_us: bool) -> io::Result<()> {
-        let mut l: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
-        l.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_JOB_MEMORY;
-        if with_us {
-            l.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        }
-        l.JobMemoryLimit = (self.gb * GB) as usize;
-        let (kind, size) = (JobObjectExtendedLimitInformation, size_of_val(&l) as u32);
-        check(unsafe {
-            SetInformationJobObject(self.group.as_raw_handle(), kind, (&raw const l).cast(), size)
-        })
+        limit(&self.group, self.gb, with_us)
     }
 
     pub fn lives(&self) -> bool {
@@ -461,6 +453,37 @@ impl Program {
         (a.TotalUserTime + a.TotalKernelTime) as f64 / 1e7
     }
 }
+#[cfg(windows)]
+fn limit(group: &OwnedHandle, gb: f64, with_us: bool) -> io::Result<()> {
+    let mut l: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+    l.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_JOB_MEMORY;
+    if with_us {
+        l.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    }
+    l.JobMemoryLimit = (gb * GB) as usize;
+    let (kind, size) = (JobObjectExtendedLimitInformation, size_of_val(&l) as u32);
+    check(unsafe {
+        SetInformationJobObject(group.as_raw_handle(), kind, (&raw const l).cast(), size)
+    })
+}
+
+/// Runs a small program of our own to its end. It gets no more than `gb` of memory (not on Linux), and ends when we end.
+pub fn output_within(command: &mut std::process::Command, _gb: f64) -> io::Result<Output> {
+    let command = no_window(command).stdin(Stdio::null()).stdout(Stdio::piped());
+    let child = command.stderr(Stdio::piped()).spawn()?;
+    #[cfg(windows)]
+    let _group = unsafe {
+        let group = CreateJobObjectW(null(), null());
+        check((!group.is_null()).into())?;
+        let group = OwnedHandle::from_raw_handle(group);
+        limit(&group, _gb, true)?;
+        // It may have ended already.
+        let _ = AssignProcessToJobObject(group.as_raw_handle(), child.as_raw_handle());
+        group
+    };
+    child.wait_with_output()
+}
+
 #[cfg(windows)]
 const GB: f64 = (1u64 << 30) as f64;
 

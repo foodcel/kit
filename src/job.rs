@@ -132,13 +132,13 @@ studio|tool mcp||--@ studio tool {\"name\": \"value\"}";
 /// Options with a value. All others are one bare word.
 const VALUED: &str = "max player players size of to";
 
-/// All jobs of a text. An error has a line for each mistake: where, what stands there, what is right.
 #[cfg(test)]
 pub fn read(text: &str) -> Result<Vec<Job>, String> {
     read_on(&[], text)
 }
 
-/// The same for `kit do j812`: `before` are j812's parts. Its edits can be saved, its players are there.
+/// All jobs of a text. An error has a line for each mistake: where, what stands there, what is right.
+/// `before` are j812's parts for `kit do j812`: its edits can be saved, its players are there.
 pub fn read_on(before: &[Part], text: &str) -> Result<Vec<Job>, String> {
     let (mut wrong, mut unknown) = (vec![], false);
     let job = |title| Job { title, parts: vec![] };

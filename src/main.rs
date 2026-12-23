@@ -19,6 +19,7 @@ mod pull;
 mod save;
 mod shot;
 mod studio;
+mod surfaces;
 mod win;
 mod window;
 
@@ -77,8 +78,8 @@ fn child(op: &str, paths: &[&Path]) -> Value {
         ("build", [project, out]) => {
             Home::open().and_then(|h| pull::build(&h, project, out)).map(|notes| json!(notes))
         }
-        ("pull", [project, place, job]) => {
-            Home::open().and_then(|h| pull::pull(&h, project, place, job)).map(|p| {
+        ("pull", [project, place, dir]) => {
+            Home::open().and_then(|h| pull::pull(&h, project, place, dir)).map(|p| {
                 let writes: Vec<_> = p.writes.iter().map(|w| json!([w.to, w.old, w.new])).collect();
                 json!({"writes": writes, "emptied": p.emptied, "left": p.left, "notes": p.notes})
             })
@@ -112,7 +113,12 @@ fn ask(args: &[String]) -> Done {
         for (nth_job, job) in job::read_on(&before, &text)?.iter().enumerate() {
             let call =
                 Call { what: what.clone(), nth_place, nth_job, text: text.clone(), ..caller()? };
-            plans.push(plan(&home, call, job)?);
+            let mut plan = plan(&home, call, job)?;
+            if whats.len() > 1 {
+                // Which place does this block of the answer speak of?
+                plan.call.title = format!("{what}: {}", plan.call.title);
+            }
+            plans.push(plan);
         }
     }
     // First every copy, then every promise: a place that can not be read is BAD, and nothing of the call is in the line.
