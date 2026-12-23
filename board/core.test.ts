@@ -86,3 +86,47 @@ test("a day of 30,000 lines is read in under a second, then only its new end, an
   assert.ok(performance.now() - again < first / 4, "the whole day was read again");
   t.diagnostic(`first ${first.toFixed(0)} ms, the new end ${(performance.now() - again).toFixed(1)} ms`);
 });
+
+/** A day with these lines: a passed job of Town in chat a, unless said otherwise. */
+async function dayOf(t: TestContext, ...lines: object[]) {
+  const file = join(home(t).dir, "day.jsonl");
+  writeFileSync(file, lines.map((l, i) => `${JSON.stringify({ job: i + 1, chat: "a", title: "coins", place: "Town.rbxl", verdict: "OK", sent: NOW, ended: NOW + i, ...l })}\n`).join(""));
+  const day = new Day(file);
+  await day.read();
+  return day;
+}
+
+test("a failed job is fixed only by the same job in the same place", async (t) => {
+  const failed = { verdict: "FAIL", why: "no coins" };
+  assert.equal((await dayOf(t, failed, { place: "Other.rbxl" })).today().errors[0]!.fixed, false);
+  assert.equal((await dayOf(t, failed, {})).today().errors[0]!.fixed, true);
+});
+
+test("what is counted is the whole day, also where the list is cut", async (t) => {
+  const many = (n: number, more: (i: number) => object) => Array.from({ length: n }, (_, i) => more(i));
+  const { count, ...lists } = (await dayOf(t, ...many(21, (i) => ({ verdict: "FAIL", why: `fault ${"x".repeat(i)}` })), ...many(51, (i) => ({ saved: `C:/${i}` })),
+    ...many(51, () => ({ published: 7 })), ...many(51, () => ({ verdict: "BROKEN" })))).today();
+  assert.deepEqual(count, { failed: 21, errors: 21, published: 51, drafts: 0, saved: 51, lost: 51 });
+  assert.deepEqual([lists.errors.length, lists.saved.length, lists.published.length, lists.lost.length], [20, 50, 50, 50]);
+});
+
+test("a draft is not published", async (t) => {
+  const { published, drafts } = (await dayOf(t, { published: 7 }, { published: 123456, draft: true })).today();
+  assert.deepEqual([published.map((j) => j.to), drafts.map((j) => j.to)], [[7], [123456]]);
+});
+
+test("a job that plays says what it does, or that it plays", async (t) => {
+  const h = home(t), part = async (s: object) => { h.says(NOW, { studios: [{ state: "plays", job: 1, since: NOW, gb: 1, cpu: 1, ...s }] }); return (await live(h.dir, NOW)).running[0]!.part; };
+  h.job(1, NOW);
+  assert.deepEqual([await part({}), await part({ part: "3 of 5: click Buy" }), await part({ state: "starts" })], ["plays", "3 of 5: click Buy", "Studio starts"]);
+});
+
+test("a line too long to read is counted once and the day goes on behind it", { timeout: 5000 }, async (t) => {
+  const file = join(home(t).dir, "day.jsonl"), good = `${JSON.stringify({ job: 1, chat: "a", verdict: "OK", sent: NOW, ended: NOW })}\n`, day = new Day(file);
+  writeFileSync(file, good + "x".repeat(2_500_000));
+  await day.read();
+  assert.deepEqual([day.done, day.unread], [1, 1]);
+  appendFileSync(file, `yy\n${good}`);
+  await day.read();
+  assert.deepEqual([day.done, day.unread], [2, 1]);
+});

@@ -411,7 +411,9 @@ impl Hub {
     /// The thread of one Studio, from its start to its end.
     fn seat(&self, id: usize) {
         let seat = Chair { hub: self, id }; // whatever happens below, its job is free again and the seat is gone
-        let mut studio = match Studio::start(&self.home) {
+        // Started without Roblox it hangs for a minute, and signs in at some moment after that. So we look first.
+        let started = if roblox_answers() { Studio::start(&self.home) } else { Err(AWAY.into()) };
+        let mut studio = match started {
             Ok(s) => s,
             Err(e) => {
                 let away = e.starts_with("login:") && !roblox_answers();
@@ -465,8 +467,12 @@ impl Hub {
             json!({"pid": s.studio.as_ref().map(|p| p.pid), "state": s.state, "job": s.job.as_ref().map(|j| j.n).or(s.held),
                                        "since": s.since, "gb": s.gb, "cpu": s.burns, "needs": s.needs})
         };
+        let starts = st.seats.values().filter(|s| s.state == "starts");
+        let since = starts.map(|s| now_ms().saturating_sub(s.since) / 1000).max().unwrap_or(0);
+        let slow = format!("its Studio starts since {since} s: Roblox is slow to answer it");
         let why = st.closed.unwrap_or(match () {
             () if st.away() => "no Studio can start",
+            () if since > 20 => &slow,
             () if st.full.is_empty() => "its Studio starts",
             () => &st.full,
         });
@@ -802,7 +808,11 @@ fn roblox_answers() -> bool {
     let names = "apis.roblox.com:443 www.roblox.com:443 auth.roblox.com:443";
     let names = std::env::var("KIT_ROBLOX").unwrap_or(names.into());
     let takes = |a| TcpStream::connect_timeout(&a, Duration::from_secs(3)).is_ok();
-    names.split(' ').all(|n| n.to_socket_addrs().is_ok_and(|all| all.take(2).any(takes)))
+    let one = |n: &str| n.to_socket_addrs().is_ok_and(|all| all.take(2).any(takes));
+    std::thread::scope(|threads| {
+        let all: Vec<_> = names.split(' ').map(|n| threads.spawn(move || one(n))).collect();
+        all.into_iter().all(|t| t.join().unwrap_or(false))
+    })
 }
 
 /// Written down for the answer of a job that fails three times. While Roblox is away it is no fault of the job, and costs it no try.
