@@ -115,7 +115,7 @@ fn who(home: &Home, me: &Folder, w: &Write) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::folder::{Call, Made};
+    use crate::folder::Call;
 
     fn home(name: &str) -> Home {
         let dir = std::env::temp_dir().join(format!("kit-test-save-{name}-{}", std::process::id()));
@@ -136,10 +136,9 @@ mod tests {
             saves: saves.clone(),
             ..Call::default()
         };
-        let fill = |d: &Path| {
-            fs::write(d.join("place.rbxl"), old.unwrap_or("")).map_err(|e| e.to_string())
-        };
-        let Ok(Made::New(f)) = h.make(&call, fill) else { panic!() };
+        let f = h.new_folder().unwrap();
+        fs::write(f.path("place.rbxl"), old.unwrap_or("")).unwrap();
+        h.make(&call, &f).unwrap();
         fs::write(f.path("saved.rbxl"), text).unwrap();
         (f, saves)
     }

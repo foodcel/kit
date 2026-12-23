@@ -7,13 +7,16 @@
 
 mod answer;
 mod cloud;
+mod finish;
 mod folder;
 mod hub;
 mod job;
 mod line;
 mod link;
 mod log;
+mod place;
 mod play;
+mod pull;
 mod save;
 mod studio;
 mod win;
@@ -21,7 +24,7 @@ mod win;
 use answer::{Answer, Shown, Verdict};
 use folder::{Call, Folder, Home, Made, Write, copy_whole, now_ms};
 use job::{Job, Kind};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::fs::{self, File};
 use std::io::{IsTerminal, Read, Write as _};
 use std::path::{Path, PathBuf};
@@ -39,6 +42,14 @@ fn main() -> ExitCode {
         ["wait", ..] => numbers(&args[1..]).and_then(|(home, jobs)| wait(&home, jobs, "")),
         ["stop", ..] => numbers(&args[1..]).and_then(|(home, jobs)| stop(&home, jobs)),
         ["list"] => Home::open().map(|home| (Verdict::Ok, list(&home), vec![])),
+        // A child of our own that reads a place file: it may die of a broken one, we do not (place.rs).
+        ["_file", op, ref paths @ ..] => {
+            let paths: Vec<&Path> = paths.iter().map(Path::new).collect();
+            let answer = place::answer(op, &paths)
+                .map_or_else(|e| json!({"error": e}), |ok| json!({"ok": ok}));
+            println!("{answer}");
+            return ExitCode::SUCCESS;
+        }
         ["hub", source] => {
             return Home::open()
                 .and_then(|h| hub::run(h, Path::new(source)))
@@ -79,20 +90,32 @@ fn ask(args: &[String]) -> Done {
     let mut plans = Vec::new();
     for (nth_place, what) in whats.iter().enumerate() {
         // `kit do j812`: its text is read as the rest of j812's.
-        let before =
-            number(what).and_then(|n| home.job(n)).map(|old| hub::ran(&home, &old)).transpose()?;
-        for (nth_job, job) in job::read_on(&before.unwrap_or_default(), &text)?.iter().enumerate() {
+        let after = Call { after: number(what), ..Call::default() };
+        let before = hub::levels(&home, &after)?.concat();
+        for (nth_job, job) in job::read_on(&before, &text)?.iter().enumerate() {
             let call =
                 Call { what: what.clone(), nth_place, nth_job, text: text.clone(), ..caller()? };
             plans.push(plan(&home, call, job)?);
         }
     }
-    let (mut made, mut notes) = (Vec::new(), Vec::new());
-    for p in plans {
-        let fill = |dir: &Path| {
-            p.copies.iter().try_for_each(|(from, name)| copy_whole(from, &dir.join(name)))
-        };
-        made.push(match home.make(&p.call, fill)? {
+    // First every copy, then every promise: a place that can not be read is BAD, and nothing of the call is in the line.
+    let (mut ready, mut laid, mut made, mut notes) = (vec![], vec![], vec![], vec![]);
+    let lay_all = || {
+        for p in plans {
+            let job = home.new_folder()?;
+            ready.push((p.call, job.clone()));
+            for (from, name) in p.copies {
+                lay(&home, &from, &job.path(&name), &mut laid, &mut notes)?;
+            }
+        }
+        Ok(())
+    };
+    if let Err(why) = lay_all() {
+        ready.iter().for_each(|(_, job)| _ = fs::remove_dir_all(&job.dir));
+        return Err(why);
+    }
+    for (call, job) in ready {
+        made.push(match home.make(&call, &job)? {
             Made::New(job) => job,
             Made::Same { job, older } => {
                 let ago = now_ms().saturating_sub(job.call()?.sent) / 1000;
@@ -112,6 +135,30 @@ fn ask(args: &[String]) -> Done {
     wait(&home, made, &notes.join("\n"))
 }
 
+/// One copy into a job's folder. Nobody ever writes into it, so jobs of one call share the copy of their place: a project of 346 MB is not
+/// copied eight times.
+fn lay(
+    home: &Home,
+    from: &Path,
+    to: &Path,
+    laid: &mut Vec<(PathBuf, PathBuf)>,
+    notes: &mut Vec<String>,
+) -> Result<(), String> {
+    if laid.iter().any(|(f, copy)| f == from && fs::hard_link(copy, to).is_ok()) {
+        return Ok(());
+    }
+    laid.push((from.into(), to.into()));
+    if from == "blank" {
+        return fs::write(to, include_bytes!("blank.rbxl"))
+            .map_err(|e| format!("{}: {e}", to.display()));
+    }
+    if from.is_dir() {
+        notes.extend(pull::build(home, from, to)?);
+        return Ok(());
+    }
+    copy_whole(from, to)
+}
+
 fn caller() -> Result<Call, String> {
     let chat = ["ROOM_THREAD_ID", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"]
         .iter()
@@ -127,6 +174,7 @@ fn split(args: &[String]) -> Result<(Vec<String>, String), String> {
         a == "blank"
             || number(a).is_some()
             || !a.contains('\n')
+                && !a.trim_start().starts_with("--") // `--@ save out.rbxl` ends like a place, too
                 && (["rbxl", "rbxlx", "rbx"].iter().any(|e| end == *e) || Path::new(a).is_dir())
     };
     let (mut places, mut texts) = (Vec::new(), Vec::new());
@@ -153,9 +201,14 @@ fn split(args: &[String]) -> Result<(Vec<String>, String), String> {
             );
         }
         [] => {
-            let mut bytes = Vec::new();
-            std::io::stdin().read_to_end(&mut bytes).map_err(|e| format!("standard input: {e}"))?;
-            words(bytes)?
+            // Some shells leave it open and never write: a call must not hang there for ever.
+            let (send, come) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let mut bytes = Vec::new();
+                send.send(std::io::stdin().read_to_end(&mut bytes).map(|_| bytes))
+            });
+            let bytes = come.recv_timeout(Duration::from_secs(10)).map_err(|_| "no text came through standard input within 10 s")?;
+            words(bytes.map_err(|e| format!("standard input: {e}"))?)?
         }
         [one] if Path::new(one).is_file() => {
             words(fs::read(one).map_err(|e| format!("{one}: {e}"))?)?
@@ -228,7 +281,12 @@ fn plan(home: &Home, call: Call, job: &Job) -> Result<Plan, String> {
         });
         (call.after, call.copy, call.place) = (Some(n), was.copy, was.place);
     } else if call.what == "blank" || Path::new(&call.what).is_dir() {
-        return Err(format!("{}: projects and blank places are not built yet", call.what));
+        call.copy = "place.rbxl".into();
+        copies.push((
+            if call.what == "blank" { "blank".into() } else { call.cwd.join(&call.what) },
+            call.copy.clone(),
+        ));
+        own = None;
     } else {
         let place = call.cwd.join(&call.what);
         let end = place.extension().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
@@ -246,8 +304,8 @@ fn plan(home: &Home, call: Call, job: &Job) -> Result<Plan, String> {
             (None, Some(own)) => own.clone(),
             (None, None) => {
                 return Err(format!(
-                    "line {}: a project has no place file to save into: --@ save out.rbxl",
-                    part.line
+                    "line {}: {} has no place file of its own. Right: --@ save out.rbxl",
+                    part.line, call.what
                 ));
             }
             (Some(to), _) => {
@@ -274,6 +332,8 @@ fn plan(home: &Home, call: Call, job: &Job) -> Result<Plan, String> {
         }
         let no = match () {
             () if save::read_only(&to) => "is read-only",
+            // One file there can be the untouched copy of many jobs, and of the next build of a project.
+            () if to.ancestors().any(|d| same_file(d, &home.dir)) => "lies in kit's own folder",
             () if !win::has_transactions(&to) => {
                 "lies on a drive without NTFS, where a save is not safe"
             }
@@ -321,7 +381,10 @@ fn numbers(args: &[String]) -> Result<(Home, Vec<Folder>), String> {
 
 fn wait(home: &Home, jobs: Vec<Folder>, note: &str) -> Done {
     let (start, mut look) = (Instant::now(), Instant::now());
-    while start.elapsed() < PATIENCE && jobs.iter().any(|j| !j.has("answer.json")) {
+    // What only waits for the owner's yes may take hours.
+    while start.elapsed() < PATIENCE
+        && jobs.iter().any(|j| !j.has("answer.json") && !finish::asks(&j.dir))
+    {
         if Instant::now() >= look {
             wake(home)?;
             look = Instant::now() + Duration::from_secs(1); // it may end, or be ended, at any moment
@@ -351,6 +414,9 @@ fn wait(home: &Home, jobs: Vec<Folder>, note: &str) -> Done {
 
 /// What the hub says about a job without an answer.
 fn where_is(now: &Value, job: &Folder) -> String {
+    if finish::asks(&job.dir) {
+        return "it waits for the owner's yes on his board".into();
+    }
     let of = |list: &str| {
         now[list].as_array().into_iter().flatten().find(|x| x["job"] == job.n).cloned()
     };
@@ -401,11 +467,12 @@ fn wake(home: &Home) -> Result<(), String> {
 
 fn stop(home: &Home, jobs: Vec<Folder>) -> Done {
     for j in &jobs {
+        let said = |e| format!("{}: {e}", j.dir.display());
         // The first answer stands: a job that saves in this very moment is not stopped, and says so.
-        let ended = j
-            .end(&Answer::short(Verdict::Fail, hub::STOPPED))
-            .and_then(|first| if first { j.mark("stop") } else { Ok(()) });
-        ended.map_err(|e| format!("{}: {e}", j.dir.display()))?;
+        let why = j.once().map_or(hub::STOPPED.into(), |once| format!("{}. {once}", hub::STOPPED));
+        if j.end(&Answer::short(Verdict::Fail, why)).map_err(said)? {
+            j.mark("stop", "").map_err(said)?;
+        }
         home.off_the_line(j.n);
     }
     wait(home, jobs, "")

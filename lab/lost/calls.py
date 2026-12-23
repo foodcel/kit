@@ -13,7 +13,9 @@ from pathlib import Path
 
 EXE, HOME, SEC, AGENTS, GAP = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), float(sys.argv[3]), int(sys.argv[4]), float(sys.argv[5])
 SEED = int(sys.argv[6]) if len(sys.argv) > 6 else int(time.time())
+WORK = HOME.with_name(HOME.name + "-work")  # kit saves nothing into its own folder
 (HOME / "line").mkdir(parents=True)  # must be new
+WORK.mkdir()
 ENV = {**os.environ, "KIT_HOME": str(HOME)}
 NICE = subprocess.BELOW_NORMAL_PRIORITY_CLASS | subprocess.CREATE_NO_WINDOW
 until, lock = time.time() + SEC, threading.Lock()
@@ -27,7 +29,7 @@ def tick(what):
 
 def call(agent, args):
     """One call of the agent; None: it was killed (it may have been answered, nobody read it)."""
-    p = subprocess.Popen([str(EXE), *args], env={**ENV, "ROOM_THREAD_ID": f"agent{agent}"}, cwd=HOME, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, creationflags=NICE)
+    p = subprocess.Popen([str(EXE), *args], env={**ENV, "ROOM_THREAD_ID": f"agent{agent}"}, cwd=WORK, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, creationflags=NICE)
     with lock:
         live[p.pid] = p
     out = p.communicate()[0].decode("utf8", "replace")
@@ -38,7 +40,7 @@ def call(agent, args):
 
 def agent(me):
     dice, n = random.Random(SEED * 1000 + me), 0
-    place = f"p{me // 2 if me % 4 < 2 else me}.rbxl"  # two of four share one
+    place = f"p{me - me % 4 if me % 4 < 2 else me}.rbxl"  # two of four share one
     while time.time() < until:
         n += 1
         word, kind = f"w{me}x{n}", dice.choice(["", "", "", "slow 300", "slow 40", "die", "error", "keep", "stop", "twice"])
@@ -116,8 +118,8 @@ def attacker():
 
 
 for i in range(AGENTS):
-    if not (HOME / f"p{i}.rbxl").exists():
-        (HOME / f"p{i}.rbxl").write_text("base")
+    if not (WORK / f"p{i}.rbxl").exists():
+        (WORK / f"p{i}.rbxl").write_text("base")
 crew = [threading.Thread(target=agent, args=(i,)) for i in range(AGENTS)]
 threading.Thread(target=attacker, daemon=True).start()
 [t.start() for t in crew]
@@ -125,7 +127,7 @@ threading.Thread(target=attacker, daemon=True).start()
 if any(t.is_alive() for t in crew):
     wrong.append("an agent still waits for an answer")
 
-files = {f.name: f.read_text().split() for f in HOME.glob("p*.rbxl")}
+files = {f.name: f.read_text().split() for f in WORK.glob("p*.rbxl")}
 for place, word, verdict, out in said:
     there = files[place].count(word)
     if there != (verdict == "OK") or verdict in ("NONE", "BAD"):

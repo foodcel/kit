@@ -1,0 +1,161 @@
+//! The end of a job, all of it without a Studio: `diff`, `cloud`, `publish`, `pull`, and then the save together with the answer.
+//! `hub.rs` calls it when every part that needs a Studio has passed; a job that needs none comes here at once.
+//!
+//! The one idea: `played.json` is the answer so far, written again behind each part that must not run twice. Whoever finds the job
+//! later, after a kill or after the owner's yes, goes on behind it. What `cloud.rs` had begun and not ended, it says itself.
+
+use crate::answer::{Answer, Ended, Verdict};
+use crate::folder::{Call, Folder, Home, Write, copy_whole};
+use crate::job::{Kind, Part};
+use crate::{cloud, place, pull, save};
+use std::fs;
+use std::path::Path;
+use std::time::Instant;
+
+/// Does this part need more than a moment, or the owner's yes? Then it is not for the thread of a Studio.
+pub fn takes_time(kind: &Kind) -> bool {
+    use Kind::*;
+    matches!(kind, Diff { .. } | Pull { .. } | Publish { .. } | Cloud { .. })
+}
+
+/// The answer of what has been played, for whoever goes on.
+pub fn note(job: &Folder, so_far: &Answer) -> Result<(), String> {
+    let (new, file) = (job.path("played.new"), job.path("played.json"));
+    fs::write(&new, so_far.to_json().to_string())
+        .and_then(|()| fs::rename(&new, &file))
+        .map_err(|e| format!("{}: {e}", file.display()))
+}
+
+/// Ends the job. `false`: it waits for the owner's yes; ask again when his word lies there.
+pub fn finish(
+    home: &Home,
+    job: &Folder,
+    call: &Call,
+    parts: &[Part],
+    so_far: Answer,
+) -> Result<bool, String> {
+    let (mut a, mut files, mut emptied) = (so_far, call.saves.clone(), vec![]);
+    if a.verdict != Verdict::Ok {
+        files.clear();
+    }
+    let saved = call.saved();
+    if !job.has(&saved) && !files.is_empty() {
+        copy_whole(&job.path(&call.copy), &job.path(&saved))?; // no part changed the place
+    }
+    let place = if job.has(&saved) { &saved } else { &call.copy };
+    // `pull` comes last: it runs again after a kill, what stands before it does not.
+    let (last, first): (Vec<_>, Vec<_>) = (1..)
+        .zip(parts)
+        .filter(|(_, p)| takes_time(&p.kind))
+        .partition(|(_, p)| matches!(p.kind, Kind::Pull { .. }));
+    for (n, part) in first.into_iter().chain(last) {
+        if a.verdict != Verdict::Ok || a.parts.iter().any(|p| p.n == n) {
+            continue;
+        }
+        let began = Instant::now();
+        let done = match &part.kind {
+            Kind::Diff { other } => {
+                let all = place::list("diff", &[&job.path(place), &call.cwd.join(other)]);
+                all.map(|l| if l.is_empty() { "no difference".into() } else { l.join("\n") })
+            }
+            Kind::Pull { place: from, dry } => {
+                match pull::pull(home, &call.cwd.join(&call.what), &call.cwd.join(from), &job.dir) {
+                    Err(e) => Err(e),
+                    Ok(p) => {
+                        let mut say = p.writes.iter().map(word).chain(p.notes).collect::<Vec<_>>();
+                        if say.is_empty() {
+                            say.push("nothing to take back".into());
+                        }
+                        if !dry {
+                            files.extend(p.writes);
+                            emptied = p.emptied;
+                        }
+                        if !p.left.is_empty() {
+                            // What has a home goes there all the same, and the answer says what has none.
+                            a.verdict = Verdict::Fail;
+                            let n = p.left.len();
+                            a.why = format!(
+                                "line {}: {n} edits have no file to go to, see below",
+                                part.line
+                            );
+                            say.push(format!("no file for these:\n{}", p.left.join("\n")));
+                        }
+                        Ok(say.join("\n"))
+                    }
+                }
+            }
+            _ => match cloud::send(&home.dir, &job.dir, part, place, &values(&a, n)) {
+                Ok(None) => return Ok(false),
+                Err(e) => Err(e),
+                Ok(Some(s)) => {
+                    let say = [s.say].into_iter().chain(s.prints);
+                    let say = say.chain(s.values.iter().map(|v| v.to_string())).collect::<Vec<_>>();
+                    s.error.map_or(Ok(say.join("\n")), Err)
+                }
+            },
+        };
+        let line = call.text.lines().nth(part.line - 1).unwrap_or_default();
+        let what = line.trim().trim_start_matches("--@").trim().to_string();
+        if let Err(e) = &done
+            && !part.go_on
+        {
+            a.verdict = Verdict::Fail;
+            a.why = format!("line {}: {e}", part.line);
+            files.clear();
+        }
+        let ms = began.elapsed().as_millis() as u64;
+        a.ms += ms;
+        a.parts.push(Ended {
+            n,
+            line: part.line,
+            what,
+            ms,
+            value: done.as_ref().ok().cloned(),
+            error: done.err(),
+            files: vec![],
+        });
+        a.parts.sort_by_key(|p| p.n);
+        if matches!(part.kind, Kind::Cloud { .. } | Kind::Publish { .. }) {
+            note(job, &a)?;
+        }
+    }
+    if files.is_empty() { job.end(&a).map(drop) } else { save::commit(home, job, &files, &a) }
+        .map_err(|e| format!("{}: {e}", job.dir.display()))?;
+    for dir in emptied {
+        let _ = fs::remove_dir(dir); // Windows takes away an empty folder only
+    }
+    Ok(true)
+}
+
+fn word(w: &Write) -> String {
+    let what = match (&w.old, &w.new) {
+        (None, _) => "new",
+        (_, None) => "gone",
+        _ => "changed",
+    };
+    format!("{what}: {}", w.to.display())
+}
+
+/// `R` for code on Roblox's servers: what the parts before `n` have said last. JSON comes back as the value it was, all else as a text.
+fn values(a: &Answer, n: usize) -> Vec<String> {
+    let of = |k: usize| a.parts.iter().find(|p| p.n == k)?.value.as_ref()?.lines().last();
+    let luau = |text: &str| {
+        let quoted = format!("{text:?}"); // Rust and Luau write a text alike
+        match serde_json::from_str::<serde_json::Value>(text) {
+            Ok(_) => format!("game:GetService(\"HttpService\"):JSONDecode({quoted})"),
+            Err(_) => quoted,
+        }
+    };
+    (1..n).map(|k| of(k).map_or("nil".into(), luau)).collect()
+}
+
+/// Reads what `note` wrote. `None`: nothing was played yet.
+pub fn so_far(job: &Folder) -> Option<Answer> {
+    Answer::from_json(&serde_json::from_slice(&fs::read(job.path("played.json")).ok()?).ok()?)
+}
+
+/// Is somebody asked, and has not said yes or no?
+pub fn asks(job: &Path) -> bool {
+    let has = |name: &str| job.join(name).exists();
+    has("asks") && !has("yes") && !has("no")
+}

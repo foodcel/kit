@@ -45,8 +45,6 @@ struct Play<'a> {
     /// The agent's text, for the words of a part.
     text: Vec<String>,
     name: String,
-    /// In front of the agent's line 1 stand so many lines in our two scripts.
-    shift: usize,
     ear: Ear,
     ended: Vec<Ended>,
     saved: Option<PathBuf>,
@@ -55,6 +53,9 @@ struct Play<'a> {
 /// What the game has said so far.
 struct Ear {
     name: String,
+    /// In front of the agent's line 1 stand so many lines in our two scripts, and his text has so many.
+    shift: usize,
+    lines: usize,
     pieces: String,
     said: Vec<u8>,
     errors: Vec<String>,
@@ -77,18 +78,19 @@ impl Studio {
         self.forget();
         let name = format!("KIT{:x}", RandomState::new().build_hasher().finish());
         let text = fs::read_to_string(job.path("job.luau")).unwrap_or_default();
+        let text: Vec<String> = text.lines().map(String::from).collect();
+        let (shift, lines) = (INSIDE.matches('\n').count(), text.len());
         let ear = Ear {
             name: name.clone(),
+            shift,
+            lines,
             pieces: String::new(),
             said: vec![],
             errors: vec![],
             warnings: 0,
             noise: 0,
         };
-        let text = text.lines().map(String::from).collect();
-        let shift = INSIDE.matches('\n').count();
-        let mut play =
-            Play { studio: self, job, text, name, shift, ear, ended: vec![], saved: None };
+        let mut play = Play { studio: self, job, text, name, ear, ended: vec![], saved: None };
         let end = play.run(parts);
         let _ = fs::write(job.path("prints.txt"), &play.ear.said);
         let (verdict, why) = match end {
@@ -96,6 +98,9 @@ impl Studio {
             Err(Stop::Over(verdict, why)) => (verdict, why),
             Err(Stop::Dead(why)) => return End::Dead(why),
         };
+        if let Some(e) = play.ear.errors.iter().find(|e| e.contains(OURS)) {
+            return End::Dead(format!("kit's own code failed: {e}"));
+        }
         let Ear { errors, warnings, noise, .. } = play.ear;
         let ms = began.elapsed().as_millis() as u64;
         let answer = Answer { verdict, why, ms, parts: play.ended, errors, warnings, noise };
@@ -106,7 +111,7 @@ impl Studio {
 }
 
 /// These start the game. What stands behind the first of them belongs to the game, too.
-fn starts(kind: &Kind) -> bool {
+pub fn starts(kind: &Kind) -> bool {
     use Kind::*;
     matches!(
         kind,
@@ -115,7 +120,7 @@ fn starts(kind: &Kind) -> bool {
 }
 
 /// These are not played: the hub does them before or behind the play.
-fn of_the_hub(kind: &Kind) -> bool {
+pub fn of_the_hub(kind: &Kind) -> bool {
     use Kind::*;
     matches!(
         kind,
@@ -247,7 +252,7 @@ impl Play<'_> {
         let v: Value = serde_json::from_str(&answer)
             .map_err(|_| Stop::Dead(format!("Studio answers the edit parts with: {answer}")))?;
         if let Some(e) = v["spelling"].as_str() {
-            return Err(Stop::Over(Verdict::Bad, self.words(e).0));
+            return Err(Stop::Over(Verdict::Bad, self.ear.words(e).0));
         }
         for one in v["out"].as_array().into_iter().flatten() {
             let n = one["n"].as_u64().unwrap_or(0) as usize;
@@ -427,7 +432,9 @@ impl Play<'_> {
                 if word == "begins" {
                     now = Some(*n);
                     began = Instant::now();
-                    limit = part.max + Duration::from_secs(20);
+                    // The game itself says when `max` is over. The player's side may first wait 5 s for the character, and 10 for its answer
+                    let more = if matches!(part.kind, Kind::Client { .. }) { 18 } else { 5 };
+                    limit = part.max + Duration::from_secs(more);
                     let mine = !matches!(
                         part.kind,
                         Kind::Server { .. } | Kind::Client { .. } | Kind::Wait { .. }
@@ -512,10 +519,10 @@ impl Play<'_> {
         let mut cut = text.splitn(3, '\0');
         let (prints, error, way) =
             (cut.next().unwrap_or(""), cut.next().unwrap_or(text), cut.next().unwrap_or(""));
-        let (error, line) = self.words(error);
+        let (error, line) = self.ear.words(error);
         // Where it came from: the agent's own lines and the game's modules, our own frames left out
         let frames =
-            way.lines().map(|l| self.words(l).0).filter(|l| !l.is_empty() && !l.contains(OURS));
+            way.lines().map(|l| self.ear.words(l).0).filter(|l| !l.is_empty() && !l.contains(OURS));
         let mut frames: Vec<String> = frames.collect();
         frames.dedup();
         let error = match (line, frames.as_slice()) {
@@ -549,10 +556,6 @@ impl Play<'_> {
             Some(e) if !part.go_on => Err(Stop::Over(Verdict::Fail, format!("part {n}, {e}"))),
             _ => Ok(()),
         }
-    }
-
-    fn words(&self, text: &str) -> (String, Option<usize>) {
-        own_words(&self.name, self.shift, self.text.len(), text)
     }
 
     /// The next word of our scripts, or the answer of the trip. `None`: nothing within `limit`.
@@ -598,31 +601,6 @@ impl Play<'_> {
 
 const OURS: &str = "kit's own line";
 
-/// An error in the agent's own words: `line 12:` for our names of his code. Gives his first line, too. Our own lines become `OURS`.
-fn own_words(name: &str, shift: usize, lines: usize, text: &str) -> (String, Option<usize>) {
-    let (mut out, mut rest, mut first) = (String::new(), text, None);
-    while let Some(at) = rest.find(name) {
-        let head = rest[..at].trim_end_matches("[string \"").trim_end_matches("TestService.");
-        out += head;
-        rest = &rest[at + name.len()..];
-        let game = rest.strip_prefix("Server").or(rest.strip_prefix("Client"));
-        let tail = game.unwrap_or(rest);
-        let tail = tail.strip_prefix("\"]").unwrap_or(tail);
-        let Some(number) = tail.strip_prefix(':') else { continue };
-        let digits = number.len() - number.trim_start_matches(|c: char| c.is_ascii_digit()).len();
-        let line: usize = number[..digits].parse().unwrap_or(0);
-        let line = line.saturating_sub(if game.is_some() { shift + 1 } else { 0 });
-        rest = &number[digits..];
-        if (1..=lines + 1).contains(&line) {
-            first = first.or(Some(line));
-            out += &format!("line {line}");
-        } else {
-            out += OURS;
-        }
-    }
-    ((out + rest).trim().to_string(), first)
-}
-
 /// One trip into Edit.
 #[derive(Default)]
 struct Edit<'a> {
@@ -646,6 +624,7 @@ impl Ear {
                 self.write("warning: ", &t);
             }
             Line::Error(t) => {
+                let t = self.words(&t).0;
                 self.write("error: ", &t);
                 if !self.errors.contains(&t) && self.errors.len() < 50 {
                     self.errors.push(t);
@@ -655,6 +634,32 @@ impl Ear {
             _ => {}
         }
         None
+    }
+
+    /// An error in the agent's own words: `line 12:` for our names of his code. Gives his first line, too. Our own lines become `OURS`.
+    fn words(&self, text: &str) -> (String, Option<usize>) {
+        let (mut out, mut rest, mut first) = (String::new(), text, None);
+        while let Some(at) = rest.find(&self.name) {
+            let head = rest[..at].trim_end_matches("[string \"").trim_end_matches("TestService.");
+            out += head;
+            rest = &rest[at + self.name.len()..];
+            let game = rest.strip_prefix("Server").or(rest.strip_prefix("Client"));
+            let tail = game.unwrap_or(rest);
+            let tail = tail.strip_prefix("\"]").unwrap_or(tail);
+            let Some(number) = tail.strip_prefix(':') else { continue };
+            let digits =
+                number.len() - number.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+            let line: usize = number[..digits].parse().unwrap_or(0);
+            let line = line.saturating_sub(if game.is_some() { self.shift + 1 } else { 0 });
+            rest = &number[digits..];
+            if (1..=self.lines + 1).contains(&line) {
+                first = first.or(Some(line));
+                out += &format!("line {line}");
+            } else {
+                out += OURS;
+            }
+        }
+        ((out + rest).trim().to_string(), first)
     }
 
     fn write(&mut self, kind: &str, text: &str) {
@@ -721,6 +726,8 @@ mod tests {
     fn ear() -> Ear {
         Ear {
             name: "KITab".into(),
+            shift: 200,
+            lines: 9,
             pieces: String::new(),
             said: vec![],
             errors: vec![],
@@ -758,7 +765,8 @@ mod tests {
     /// Red when our own code could be taken for the agent's: every number that is none of his lines is called ours.
     #[test]
     fn an_error_speaks_of_the_agents_own_lines() {
-        let words = |t: &str| own_words("KITab", 200, 9, t);
+        let ear = ear();
+        let words = |t: &str| ear.words(t);
         assert_eq!(
             words("TestService.KITabServer:205: attempt to index nil"),
             ("line 4: attempt to index nil".into(), Some(4))

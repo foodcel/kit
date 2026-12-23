@@ -1,13 +1,13 @@
 //! Every call to Windows, one small function each, with a stand-in for other systems so that the rest builds and passes its tests there.
 
 use std::fs::File;
-use std::io::{self, ErrorKind};
+use std::io;
 #[cfg(windows)]
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 #[cfg(windows)]
 use std::ptr::{null, null_mut};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 #[cfg(windows)]
 use windows_sys::Win32::{
     Foundation::*,
@@ -26,6 +26,24 @@ pub fn open_unwritten(path: &Path) -> io::Result<File> {
 #[cfg(not(windows))]
 pub fn open_unwritten(path: &Path) -> io::Result<File> {
     File::open(path)
+}
+
+/// When a file was last changed in any way. Its time of writing can be old though somebody has just put it there (F156).
+#[cfg(windows)]
+pub fn changed(path: &Path) -> io::Result<SystemTime> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES).open(path)?;
+    let mut info: FILE_BASIC_INFO = unsafe { std::mem::zeroed() };
+    let (to, size) = ((&raw mut info).cast(), size_of::<FILE_BASIC_INFO>() as u32);
+    check(unsafe { GetFileInformationByHandleEx(file.as_raw_handle(), FileBasicInfo, to, size) })?;
+    let since_1970 = (info.ChangeTime - 116_444_736_000_000_000).max(0) as u64; // Windows counts from 1601, in 100 ns
+    Ok(SystemTime::UNIX_EPOCH + Duration::from_nanos(since_1970 * 100))
+}
+#[cfg(not(windows))]
+pub fn changed(path: &Path) -> io::Result<SystemTime> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::metadata(path)?;
+    Ok(SystemTime::UNIX_EPOCH + Duration::new(meta.ctime() as u64, meta.ctime_nsec() as u32))
 }
 
 /// A path as Windows wants it: 16-bit letters and a zero.
@@ -367,7 +385,7 @@ impl StartLock {
                 WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(StartLock(h)),
                 _ => {
                     CloseHandle(h);
-                    Err(ErrorKind::TimedOut.into())
+                    Err(io::ErrorKind::TimedOut.into())
                 }
             }
         }
