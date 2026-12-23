@@ -223,19 +223,25 @@ impl Studio {
     /// Ends the game, if there is one.
     fn stop(&mut self) -> Result<(), String> {
         if self.plays() {
-            // A game that has only just begun can not be stopped yet (F90). One whose player was thrown out takes 60 s to end, also by
-            // closing the place (F301): a new Studio is there sooner
-            let said = self.again(secs(20), &["hasn't finished yet"], |s| {
-                let trip = s.send("start_stop_play", json!({"is_start": false}))?;
-                s.over(trip, Line::Stopped)
-            });
-            self.hangs |= said.as_ref().is_err_and(|e| e.contains("hasn't finished yet"));
+            self.ends("start_stop_play", json!({"is_start": false}), Line::Stopped)?;
             if let Some(p) = &mut self.place {
                 p.plays = false;
             }
-            said?;
         }
         Ok(())
+    }
+
+    /// Ends a game, or the place with it. Studio refuses while a game is still coming up (F90). One whose player was thrown out may take 60 s
+    /// to end (F301): a new Studio is there sooner.
+    fn ends(&mut self, tool: &str, args: Value, line: Line) -> Result<(), String> {
+        const NOT_YET: [&str; 2] = ["hasn't finished yet", "is busy"];
+        let mb = self.file().and_then(|f| f.metadata().ok()).map_or(0, |m| m.len() >> 20);
+        let said = self.again(secs(20 + mb / 4), &NOT_YET, |s| {
+            let trip = s.send(tool, args.clone())?;
+            s.over(trip, line.clone())
+        });
+        self.hangs |= said.as_ref().is_err_and(|e| NOT_YET.iter().any(|no| e.contains(no)));
+        said
     }
 
     /// The trip has done its work: the log says so with this line, or the link does.
@@ -282,19 +288,18 @@ impl Studio {
 
     /// Back to an empty Studio. Refused while a game still starts, so it is asked again. An error: this Studio is of no use any more.
     pub fn close(&mut self) -> Result<(), String> {
-        // Closing ends the game, too, but takes longer to say that it can not yet: so whatever else the stop says, the place closes
-        if self.hangs || self.stop().is_err() && self.hangs {
+        if self.hangs {
             return Err("Studio hangs".into());
         }
-        let Some(place) = self.place.take() else {
+        let Some(id) = self.place.as_ref().map(|p| p.id.clone()) else {
             return Ok(());
         };
-        self.again(secs(60), &["hasn't finished yet", "is busy"], |s| {
-            let trip = s.link.send("close_place", json!({"studio_id": place.id}))?;
-            s.over(trip, Line::Closed(place.id.clone()))
-        })
-        .map_err(|e| format!("the place does not close: {e}"))?;
-        away(&place.file);
+        // A game that still runs is not stopped first: Studio takes no stop for a second after the game is up, but it closes at once (F306)
+        self.ends("close_place", json!({}), Line::Closed(id))
+            .map_err(|e| format!("the place does not close: {e}"))?;
+        if let Some(place) = self.place.take() {
+            away(&place.file);
+        }
         Ok(())
     }
 
