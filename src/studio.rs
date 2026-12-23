@@ -40,7 +40,7 @@ if not was then return true end
 for _, s in was.ours do s:Destroy() end
 was.ours, was.n = {}, nil
 game:GetService("HttpService").HttpEnabled = was.web
-return #game:GetDescendants() == was.count"#;
+return was.count() == was.before"#;
 const STUDIO: &str = "RobloxStudioBeta.exe";
 /// What one Studio may take at most, so that a job that eats memory ends itself and not the PC.
 const MOST_GB: f64 = 8.0;
@@ -69,6 +69,8 @@ struct Place {
     /// Our private copy; a save lands here.
     file: PathBuf,
     plays: bool,
+    /// A job has had it since it was opened or tidied.
+    used: bool,
     /// Edit is no longer what the file holds.
     changed: bool,
 }
@@ -161,7 +163,8 @@ impl Studio {
     /// no edit parts (F288); else a copy of `from` is opened. A missing file would open as an empty place (F2), so the copy is made here.
     pub fn open(&mut self, from: &Path) -> Result<(), String> {
         let same = |p: &Place| !p.changed && alike(from, &p.file).unwrap_or(false);
-        if self.place.as_ref().is_some_and(same) && self.tidy() == Ok(true) {
+        let same = self.place.as_ref().is_some_and(same);
+        if same && (self.place.as_ref().is_some_and(|p| !p.used) || self.tidy() == Ok(true)) {
             return Ok(());
         }
         self.close()?;
@@ -188,7 +191,7 @@ impl Studio {
             s.wait(secs(120), Some(&mut trip), opened)?
                 .ok_or("the place was not open after 2 minutes")?
         })?;
-        self.place = Some(Place { id, file, plays: false, changed: false });
+        self.place = Some(Place { id, file, plays: false, used: false, changed: false });
         // The link learns of the new number a moment later
         self.again(secs(60), "not connected", |s| s.luau("Edit", "return 42", secs(60)))
             .map_err(|e| format!("the open place does not answer: {e}"))?;
@@ -215,16 +218,37 @@ impl Studio {
 
     /// Stops the game and takes our scripts out of Edit. Does it then hold as many things as before our first trip?
     fn tidy(&mut self) -> Result<bool, String> {
+        self.stop()?;
+        let clean = self.luau("Edit", TIDY, secs(30))? == "true";
+        if let Some(p) = &mut self.place {
+            p.used = !clean;
+        }
+        Ok(clean)
+    }
+
+    /// Ends the game, if there is one.
+    fn stop(&mut self) -> Result<(), String> {
         if self.plays() {
             // A game that has only just begun can not be stopped yet (F90)
-            self.again(secs(15), "hasn't finished yet", |s| {
-                s.tool("start_stop_play", json!({"is_start": false}))
+            self.again(secs(60), "hasn't finished yet", |s| {
+                let trip = s.send("start_stop_play", json!({"is_start": false}))?;
+                s.over(trip, Line::Stopped)
             })?;
         }
         if let Some(p) = &mut self.place {
             p.plays = false;
         }
-        Ok(self.luau("Edit", TIDY, secs(30))? == "true")
+        Ok(())
+    }
+
+    /// The trip has done its work: the log says so with this line, or the link does.
+    fn over(&mut self, mut trip: Trip, line: Line) -> Result<(), String> {
+        let over = |h: Heard| match h {
+            Heard::Log(l) => (l == line).then_some(Ok(())),
+            Heard::Link(v) if v["isError"] == true => Some(Err(link::text(&v))),
+            Heard::Link(_) => Some(Ok(())),
+        };
+        self.wait(secs(30), Some(&mut trip), over)?.ok_or("Studio does not say that it is done")?
     }
 
     pub fn plays(&self) -> bool {
@@ -249,22 +273,16 @@ impl Studio {
 
     /// Back to an empty Studio. Refused while a game still starts, so it is asked again. An error: this Studio is of no use any more.
     pub fn close(&mut self) -> Result<(), String> {
-        let Some(place) = self.place.take() else {
-            return Ok(());
-        };
         if self.hangs {
             return Err("Studio hangs".into());
         }
+        let _ = self.stop(); // closing ends the game, too, but takes longer to say that it can not yet
+        let Some(place) = self.place.take() else {
+            return Ok(());
+        };
         self.again(secs(60), "", |s| {
-            let mut trip = s.link.send("close_place", json!({"studio_id": place.id}))?;
-            let closed = |h: Heard| match h {
-                Heard::Log(Line::Closed(id)) if id == place.id => Some(Ok(())),
-                Heard::Link(v) if v["isError"] != true => Some(Ok(())),
-                Heard::Link(v) => Some(Err(link::text(&v))),
-                Heard::Log(_) => None,
-            };
-            s.wait(secs(30), Some(&mut trip), closed)?
-                .ok_or("Studio does not say that the place is closed")?
+            let trip = s.link.send("close_place", json!({"studio_id": place.id}))?;
+            s.over(trip, Line::Closed(place.id.clone()))
         })
         .map_err(|e| format!("the place does not close: {e}"))?;
         let _ = fs::remove_file(place.file);
@@ -328,8 +346,11 @@ impl Studio {
         }
     }
 
-    /// What was said until now belongs to nobody.
-    pub fn forget(&mut self) {
+    /// A job begins: what was said until now belongs to nobody.
+    pub fn begin(&mut self) {
+        if let Some(p) = &mut self.place {
+            p.used = true;
+        }
         self.lines.extend(self.log.more());
         let _ = self.wait(Duration::ZERO, None, |_| None::<()>);
     }
