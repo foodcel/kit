@@ -499,7 +499,9 @@ fn compare(old_file: &Path, new_file: &Path, all: bool) -> Result<Vec<String>, S
     let (x, y) = (unread(old_file, &in_old)?, unread(new_file, &in_new)?);
     if !all {
         // So `tidy` takes all packs out: `pull` leaves an old one behind on purpose.
-        [&mut in_old, &mut in_new].map(|set| set.retain(|(_, name)| !is_pack(name)));
+        for set in [&mut in_old, &mut in_new] {
+            set.retain(|(_, name)| !is_pack(name));
+        }
     }
     let names = x.keys().chain(y.keys()).filter(|name| x.get(*name) != y.get(*name));
     let cannot = |name| format!("{name}: differs, but kit cannot read it: look at it in Studio");
