@@ -11,7 +11,7 @@ out = subprocess.run(['cargo', 'test', '--no-run', '--message-format=json'], cwd
 exe = next(d['executable'] for d in map(json.loads, out.splitlines()) if d.get('executable') and d['profile']['test'] and 'bin' in d['target']['kind']); mine = f'C:/tmp/kit-new/short/run/{os.getpid()}.exe'
 os.makedirs(os.path.dirname(mine), exist_ok=True); shutil.copy(exe, mine)
 try:
-    with turn(gb=1.8, minutes=4, who='hub', core=True, alone='alone' in sys.argv): sys.exit(subprocess.run([mine, name, '--ignored', '--nocapture', '--test-threads=1'], cwd=ROOT, env=env).returncode)
+    with turn(gb=2.4 if 'big' in place else 1.8, minutes=4, who='hub', core=True, alone='alone' in sys.argv): sys.exit(subprocess.run([mine, name, '--ignored', '--nocapture', '--test-threads=1'], cwd=ROOT, env=env).returncode)
 finally:
     os.remove(mine)
     # Our link helper outlives us, so that nobody loses his link. Here we can look: it goes unless it owns the port of the PC (F254)
