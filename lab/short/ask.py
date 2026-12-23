@@ -18,10 +18,16 @@ Q = {
  'errors3': ('--@ edit\nlocal x = 1\nworkspace.Nope.Size = 3\n', None), 'spelling': ('--@ edit\nreturn 1\n--@ server\nlocal x = = 2\n', None), 'spelling2': ('--@ edit\nlocal x = (\n--@ server\nreturn 2\n', None),
  'values': ('--@ server\nreturn nil, false, 1/0, 0/0, 0.1, 2^53, "é\\0\\n|%25", "\\255\\254", {1, 2, {a = {b = 1}}}, Vector3.new(1, 2, 3), workspace, {}, Enum.Material.Grass, nil\n', None),
  'long': ('--@ server\nreturn string.rep("0123456789|é%", 30000)\n', None),
- 'limit': ('--@ server max=2s\ntask.wait(60) return 1\n', None), 'until': ('--@ server until workspace:GetAttribute("n") == 3\nreturn workspace:GetAttribute("n")\n', None),
- 'flood': ('--@ edit\nlocal s = Instance.new("Script") s.Source = "for k = 1, 200 do for i = 1, 100 do print(\'flood \' .. k .. \' \' .. i .. string.rep(\'y\', 200)) end task.wait() end" s.Parent = game.ServerScriptService\n' + ''.join(f'--@ server\nreturn {k}, string.rep("z", 5000)\n--@ client\nreturn {k}\n' for k in range(20)), None),
- 'same line': ('--@ server\nfor _ = 1, 2000 do print("the same") end return "a"\n--@ server\nfor _ = 1, 2000 do print("the same") end return "b"\n', None),
- 'endless game': ('--@ server\nreturn 1\n--@ server max=5s\nwhile true do end\n', None),
+ 'megabyte': ('--@ server\nreturn string.rep("0123456789|é%", 72000)\n--@ client\nreturn string.rep("0123456789|é%", 72000)\n', None),
+ 'limit': ('--@ server max=2s\ntask.wait(60) return 1\n', None), 'until': ('--@ server until workspace:GetAttribute("n") == 3\nreturn workspace:GetAttribute("n")\n'.replace('until', 'max=2s until'), None),
+ # three noisy scripts, two on the server and one on the client, 200 letters a line, all the time; 40 answers of 5,000 letters between them
+ 'flood': ('--@ edit\nlocal src = "local me = script.Name for k = 1, 400 do for i = 1, 100 do print(\'flood \' .. me .. k .. \' \' .. i .. string.rep(\'y\', 200)) end task.wait() end"\nfor n, ctx in {"Server", "Server", "Client"} do local s = Instance.new("Script") s.Name = "Noise" .. n s.Source = src s.RunContext = Enum.RunContext[ctx] s.Parent = game.ReplicatedStorage end\n' + ''.join(f'--@ server\nreturn {k}, string.rep("z", 5000)\n--@ client\nreturn {k}, string.rep("w", 5000)\n' for k in range(20)), None),
+ 'same line': ('--@ server\nfor _ = 1, 10000 do print("the same") end return "a"\n--@ server\nfor _ = 1, 10000 do print("the same") end return "b"\n', None),
+ # the game's own scripts against the planted ones: who is first? a loader that takes every module it finds; a look through the whole game
+ 'game': ('--@ edit\nlocal s = Instance.new("Script") s.Name = "Loader" s.Source = [[_G.clock = time() _G.first = _G.kit == nil local n = 0 for _, r in {game.ReplicatedStorage, game.ServerScriptService, workspace} do for _, m in r:GetDescendants() do if m:IsA("ModuleScript") then require(m).Init() n += 1 end end end _G.loaded = n]] s.Parent = game.ServerScriptService\nlocal m = Instance.new("ModuleScript") m.Name = "Own" m.Source = "return {Init = function() end}" m.Parent = game.ReplicatedStorage\n--@ server now\n_G.kit = true return time(), _G.clock, _G.first, _G.loaded, #game.Players:GetPlayers()\n--@ server\nreturn time(), _G.loaded, #game.ReplicatedStorage:GetChildren(), #game.ServerScriptService:GetChildren()\n', None),
+ 'nobody': ('--@ edit\ngame.Players.CharacterAutoLoads = false\n--@ server\nreturn time(), #game.Players:GetPlayers(), game.Players:GetPlayers()[1].Character\n--@ client\nreturn game.Players.LocalPlayer.Character\n', None),
+ 'late script': ('--@ server\nreturn 1\n--@ wait 1\n', """local s = Instance.new("Script") s.Name = "Late" s.Source = 'workspace:SetAttribute("late", "runs, server " .. tostring(game:GetService("RunService"):IsServer()))' s.RunContext = Enum.RunContext[game:GetService("RunService"):IsServer() and "Server" or "Client"] s.Parent = workspace task.wait(.3) return tostring(workspace:GetAttribute("late")) .. " / source " .. #s.Source"""),
+ 'endless game': ('--@ server\nreturn 1\n--@ server max=5s\nwhile true do end\n', None), 'endless edit': ('--@ edit max=3s\nwhile true do end\n', None), 'after': ('--@ edit\nreturn "a new Studio works"\n', None),
 }
 if __name__ == '__main__':
     want = sys.argv[1:] or list(Q)
@@ -37,8 +43,9 @@ if __name__ == '__main__':
                     S.close = real; real()
                 S.behind and S.behind.join(); S.close = close if S.ready else S.close
             a = S.run(raw.HERE + 'saved.rbxl', text)
-            for p in a['parts']:
-                if len(json.dumps(p['value'])) > 3000: p['value'] = [f'{len(p["value"][0])} letters, right: {p["value"][0] == "0123456789|é%" * 30000}']
-            tell(a) if name != 'flood' else print(a['word'], a.get('why', ''), len(a['parts']), 'answers, right:', [(p['value'][0], len(p['value'])) for p in a['parts']] == [x for k in range(20) for x in ((k, 2), (k, 1))], 'log lines', len(a['log']), a['line'][-1])
+            whole = {'long': "0123456789|é%" * 30000, 'megabyte': "0123456789|é%" * 72000}.get(name)
+            if whole: print('  letters', [len(p['value'][0]) for p in a['parts']], 'right', [p['value'][0] == whole for p in a['parts']], a['line'][-4:])
+            elif name == 'flood': print(' ', a['word'], a.get('why', ''), len(a['parts']), 'answers, all right:', [p['value'] for p in a['parts'][1:]] == [x for k in range(20) for x in ([k, 'z' * 5000], [k, 'w' * 5000])], '| noise', len(a['log']), a['line'][-1], '| noise lines cut:', sum(not re.fullmatch(r'flood Noise\d\d+ \d+y{200}', x) for _, x in a['log'] if x.startswith('flood')))
+            else: tell(a)
             S.behind.join() if S.behind else None
             if S.why: print('  close refused', len(S.why), 'times:', S.why[0]); S.why = []

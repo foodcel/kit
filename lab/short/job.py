@@ -165,7 +165,7 @@ class Fly(Link):
     def fly(s, tool, **a):
         with s.ev: s.n += 1; i = s.n
         c = s.flying[i] = Call(); s.send({'jsonrpc': '2.0', 'id': i, 'method': 'tools/call', 'params': {'name': tool, 'arguments': a}}); return c
-    def lua(s, i, code, world='Edit'): return s.fly('execute_luau', studio_id=i, datamodel_type=world, code=code)
+    def lua(s, i, code, world='Edit'): return s.fly('execute_luau', studio_id=i, datamodel_type=world, code=code, timeout=900)      # its own limit would also kill what the code has started
 class RMP(ctypes.Structure): _fields_ = [('pid', w.DWORD), ('t', w.FILETIME), ('app', w.WCHAR * 256), ('svc', w.WCHAR * 64), ('kind', ctypes.c_int), ('st', w.ULONG), ('ses', w.DWORD), ('re', w.BOOL)]
 def holders(f):
     "the processes that have file f open, asked from Windows' Restart Manager (it only looks)"
