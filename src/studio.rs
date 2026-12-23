@@ -405,7 +405,16 @@ fn whose(link: &Link, log: &mut Log, others: &[String]) -> Result<Option<String>
 
 /// The empty Studios on the link, all of the PC. A place that is open has a number of its own.
 fn numbers(link: &Link) -> Result<Vec<String>, String> {
-    let text = link::text(&link.send("list_roblox_studios", json!({}))?.wait(secs(20))?);
+    let ask = || {
+        let trip = link.send("list_roblox_studios", json!({}))?;
+        trip.wait(secs(20)).map(|v| link::text(&v))
+    };
+    let mut text = ask()?;
+    for _ in 0..5 {
+        if text.contains("Request timeout") {
+            text = ask()?; // any Studio of the PC that is busy for 5 s makes the link give up the whole list (F303)
+        }
+    }
     if text.contains("No Roblox Studio instances") {
         return Ok(vec![]);
     }
@@ -631,7 +640,11 @@ mod tests {
         let ours = fs::File::create(&path).unwrap();
         let mut log = Log::follow(&path).unwrap();
         let (tell, asked) = std::sync::mpsc::channel();
+        let busy = std::cell::Cell::new(true);
         let link = Link::stand_in(move |tool, args| {
+            if busy.replace(false) {
+                return "the link refuses: Request timeout".into(); // some Studio was slow: that is nobody's end
+            }
             let id = args["studio_id"].as_str().unwrap_or_default().to_string();
             if id.is_empty() || id == "ours" {
                 writeln!(&ours, "2026-12-23T15:41:36.372Z,0.372715,647c,7 [DFLog::WebSocketTrace] ws: 1 received type: 2").unwrap();

@@ -499,7 +499,7 @@ impl Play<'_> {
         if let Some(e) = said["spelling"].as_str() {
             return Err(Stop::Over(Verdict::Bad, self.ear.words(e).0));
         }
-        if let Some(why) = said["alone"].as_str() {
+        if let Some(why) = said["fail"].as_str() {
             return Err(Stop::Over(Verdict::Fail, why.into()));
         }
         if v["isError"] == true || edit && !said.is_object() {

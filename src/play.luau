@@ -160,12 +160,13 @@ local function run(p)
 			return whole(v)
 		end, function(e)
 			left = 20000
-			return `{prints()}\0{cut(if type(e) == "string" then safe(e) else show(e, {}))}\0{cut(safe(debug.traceback(nil, 2)))}`
+			local text = `{prints()}\0{cut(if type(e) == "string" then safe(e) else show(e, {}))}\0{cut(safe(debug.traceback(nil, 2)))}`
+			return (string.gsub(text, "AssistantCommand:%d+", "kit's own line")) -- so Studio calls the trip into Edit
 		end)
 		if good and KEEP then
 			KIT.R[p.n], left, lost = if v.n > 1 then v else v[1], 20000, 0
 			packed[p.n] = pack(KIT.R[p.n], {}, 0)
-			if lost > 0 then text ..= `\n(in other worlds R[{p.n}] lacks {lost} of its things: {if probe then "a kind that no attribute can hold" else "a function"}, a table inside itself or 100 deep, or more than 20,000 things)` end
+			if lost > 0 then text = `(in other worlds R[{p.n}] lacks {lost} of its things: {if probe then "a kind that no attribute can hold" else "a function"}, a table inside itself or 100 deep, or more than 20,000 things)\n{text}` end
 		end
 		over = true
 	end)
@@ -224,7 +225,7 @@ if SIDE == "Edit" then
 			end
 			if why then who = safe(s:GetFullName()) break end
 		end
-		if why then return HttpService:JSONEncode({ alone = `with the server alone {who} {why}. Right: leave out players=0` }) end
+		if why then return HttpService:JSONEncode({ fail = `with the server alone {who} {why}. Right: leave out players=0` }) end
 		for _, c in if starts then still else {} do c[1][c[2]] = c[3] end
 		return nil
 	end
@@ -275,7 +276,12 @@ if SIDE == "Edit" then
 		say(p.n, if good then "good" else "bad", text)
 		if not good and not p.try then return "{}" end
 	end
-	if SAVE then Instance.new("Folder", workspace):Destroy() end -- else a change of attributes only is not written (F114)
+	if SAVE then
+		for _, x in was.all() do
+			if not x.Archivable then return HttpService:JSONEncode({ fail = `{safe(x:GetFullName())} would be missing from the saved file: its Archivable is false. Right: set it to true, or destroy it in the edit part` }) end
+		end
+		Instance.new("Folder", workspace):Destroy() -- else a change of attributes only is not written (F114)
+	end
 	if #PLANT > 0 then HttpService.HttpEnabled = WEB end -- a copy never reaches the web (F240); saved before, so the file keeps its own
 	no = ALONE and #PARTS > 0 and notices(#PLANT > 0) -- the edits may have brought such a script
 	if no then return no end

@@ -55,7 +55,6 @@ local function report(title, heard)
 			-- The agent's lines stand behind ours: with their own number, as play.rs shows them
 			shown = string.gsub(shown, '%[string "KITabServer"%]:(%d+)', "<his line %1>")
 			shown = string.gsub(shown, '%[string "KITabServer.Ours"%]:(%d+)', "<KIT'S OWN LINE %1>")
-			shown = string.gsub(shown, '%[string "=?EDIT"%]:(%d+)', "<KIT'S OWN LINE %1>")
 			print(`   part {n} {word} {k}/{of}: {short(shown)}`)
 		elseif not word then -- not a line of ours
 			print("   kit's script breaks off: " .. short(l))
@@ -90,7 +89,7 @@ local function edit(title, code, plant)
 	local text = `local SIDE, N, PARTS, KEEP, COUNT, CHECK, PLANT, SAVE, WEB, OURS = "Edit", "KITab", \{\{n=1,max=3,line=1,try=false,code={string.format("%q", code)}}}, true, 1, \{\{0,{string.format("%q", code)}}}, \{{if plant then '{"Server","' .. string.rep("-", 28000) .. '",""}' else ""}}, false, false, "ours"\n{INSIDE}`
 	local heard = {}
 	local env = world(heard)
-	local f, wrong = env.loadstring(text, "=EDIT")
+	local f, wrong = env.loadstring(text, "=AssistantCommand") -- as Studio names it
 	assert(f, wrong)
 	local good, e = pcall(f)
 	if not good then
@@ -114,7 +113,7 @@ for i = 1, 199 do names[i] = "a" .. i end
 server("control: an error at the first line => his line 2", { 'error("boom")' })
 server("D01 error with level 2 at the top => no laser", { 'error("no laser", 2)' })
 server("D02 a helper that blames who called its caller => bad thing", { 'local function need(x) if not x then error("bad thing", 3) end end need(false)' })
-edit("D03 error with level 2 in an edit part => no laser", 'error("no laser", 2)')
+edit("D03 error with level 2 in an edit part => kit's own line: no laser, and no other word of kit", 'error("no laser", 2)')
 server("D04 table is now a thing of the map => 1, then 2", { "table = workspace return 1", "return 2" })
 server("D05 type is now a text => Fire", { 'type = "Fire" return type' })
 server("D06 string is now a text => abc", { 'string = "abc" return string' })
