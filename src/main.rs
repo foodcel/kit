@@ -11,8 +11,10 @@ mod link;
 mod log;
 mod paint;
 mod picture;
+mod play;
 mod save;
 mod shot;
+mod studio;
 mod win;
 
 fn main() {

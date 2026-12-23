@@ -22,6 +22,8 @@ pub enum Line {
         id: String,
     },
     Closed(String),
+    /// Studio could not open a file; the text ends with its name.
+    Refused(String),
     Print(String),
     Warning(String),
     Error(String),
@@ -29,7 +31,7 @@ pub enum Line {
     More(String),
     /// Studio about itself, in the middle of what games say.
     Noise,
-    /// Studio tries to send something to the owner's account by itself (F271).
+    /// Studio tries to send something to the owner's account by itself (F271). An alarm, not the guard: that is the copy it opens.
     Upload,
 }
 
@@ -101,7 +103,7 @@ fn said(kind: &str, text: &str) -> Line {
         "Disconnect from 127.0.0.1|",
         "Loading Lua Ribbon",
     ];
-    if text.contains("TexturePack") && kind != "FLog::CreatorOutput" {
+    if text.contains("Failed to upload TexturePack") && kind != "FLog::CreatorOutput" {
         Line::Upload
     } else if of_studio.iter().any(|s| text.starts_with(s)) {
         Line::Noise
