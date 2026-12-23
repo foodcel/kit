@@ -7,6 +7,7 @@ pub struct Studio {
     file: Option<PathBuf>,
     home: PathBuf,
     plays: bool,
+    pub uploads: u32,
     pub program: Arc<Program>,
 }
 pub enum End {
@@ -25,6 +26,7 @@ pub fn clean(home: &Home) -> Result<(), String> {
     let _ = fs::remove_dir_all(home.dir.join("open"));
     Ok(())
 }
+pub fn old_versions(_: &Home) {}
 fn sleep(ms: u64) {
     std::thread::sleep(Duration::from_millis(ms))
 }
@@ -34,7 +36,7 @@ impl Studio {
         let program = Program::start(ping, &["-n", "900", "127.0.0.1"], &home.dir, 1.0).map_err(|e| e.to_string())?;
         sleep(80);
         program.ends_with_us().map_err(|e| e.to_string())?;
-        Ok(Studio { file: None, home: home.dir.clone(), plays: false, program: program.into() })
+        Ok(Studio { file: None, home: home.dir.clone(), plays: false, uploads: 0, program: program.into() })
     }
     pub fn open(&mut self, from: &Path) -> Result<(), String> {
         self.close()?;

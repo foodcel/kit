@@ -55,6 +55,8 @@ struct State {
     closed: Option<&'static str>,
     /// Why no job more begins, for those who wait.
     full: String,
+    /// How often a Studio has tried to send something to the owner's account by itself. It never should (F271).
+    uploads: u32,
     /// The last start of a Studio failed.
     trouble: Option<(String, u64)>,
 }
@@ -352,7 +354,11 @@ impl Hub {
             .closed
             .filter(|c| *c == DISK)
             .map(|say| json!({"what": "disk", "say": say, "since": now_ms()}));
-        let trouble: Vec<Value> = trouble.into_iter().chain(disk).collect();
+        let say =
+            format!("Studio has tried {} times to upload textures of a map by itself", st.uploads);
+        let uploads =
+            (st.uploads > 0).then(|| json!({"what": "uploads", "say": say, "since": now_ms()}));
+        let trouble: Vec<Value> = trouble.into_iter().chain(disk).chain(uploads).collect();
         let exe = std::env::current_exe().unwrap_or_default();
         let now = json!({"at": now_ms(), "pid": std::process::id(), "exe": exe, "studios": st.seats.values().map(studio).collect::<Vec<_>>(),
                          "waiting": waiting, "trouble": trouble});
@@ -482,6 +488,7 @@ impl Chair<'_> {
                     && job.has(&saved_as);
                 let file = job.path(if saved { &saved_as } else { &call.copy });
                 last = Some((file.clone(), lies(&call, &file)));
+                self.hub.state().uploads += std::mem::take(&mut studio.uploads);
                 (took, free) = (free.elapsed(), Instant::now());
             }
             self.set(|s| s.job = None);
