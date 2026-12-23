@@ -1,5 +1,5 @@
 # Our own copy of Studio's folder with Roblox's own switch file in it (ClientSettings/ClientAppSettings.json, what Studio's Flag Editor writes).
-#   import flags; J=Job(...); J.x=flags.exe('fps60+nopack')      then Link(J.x), J.empty(...) as always
+#   import flags; J=Job(...); J.x=flags.exe('fps60')      then Link(J.x), J.empty(...) as always
 # Each set gets its own folder of hard links: no space, about 20 s once. The installed Studio and its folder are never touched.
 import sys,os,json,contextlib; HERE=os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0,os.path.dirname(HERE))
 import raw,link
@@ -7,7 +7,7 @@ HOME='C:/tmp/kit-new/fit/rs/'                                     # one place fo
 SETS={
  'fps60':{'DFIntTaskSchedulerTargetFps':'60','FFlagGameBasicSettingsFramerateCap5':'False'},          # else the owner's own setting counts (240 on this PC)
  'fps30':{'DFIntTaskSchedulerTargetFps':'30','FFlagGameBasicSettingsFramerateCap5':'False'},
- 'nopack':{'FFlagEnableTexturePackGeneratorOnClient2':'False'},
+ 'nopack':{'FFlagEnableTexturePackGeneratorOnClient2':'False'},           # does NOT stop the uploads: 302 lines of tries on the 19 MB map with it on
  'noup':{'FFlagTexturePackUploadUnpublished':'False'},
  'tear':{'DFIntMiddleTeardownTimeoutSeconds':'1'},
  'throttle':{'FFlagStudioNoRenderThrottleWhileMcpActive':'False','FFlagStudioKeepDisplayAwakeWhileMcpActive':'False','DFIntStudioMcpRenderThrottleExemptionSeconds':'0','DFIntStudioMcpPlaytestRenderThrottleExemptionSeconds':'0','DFIntStudioMcpToolCallRenderThrottleExemptionSeconds':'0'},
