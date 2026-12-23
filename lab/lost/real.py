@@ -49,7 +49,7 @@ return v.X, v.Y, game:GetService("UserInputService").TouchEnabled
 (WORK / 'bad.rbxl').write_bytes((WORK / 'a.rbxl').read_bytes()[:20000])
 now = lambda: json.loads((HOME / 'now.json').read_bytes())
 def held():
-    "how the owner's Studio will hold a simulated phone at its next start (F312)"
+    "how the owner's Studio will hold a simulated phone at its next start (F314)"
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r'Software\Roblox\RobloxStudio') as k:
         try: return winreg.QueryValueEx(k, 'rbxEmulationDeviceOrientationMode')[0]
         except FileNotFoundError: return None

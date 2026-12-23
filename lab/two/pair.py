@@ -67,7 +67,7 @@ def watch():
         if f < 3 and s and not state.get('hit'): state['hit'] = True; print(f'!!! {f:.1f} GB free: its job is stopped', flush=True); [kit('stop', f"j{x['job']}") for x in now()['studios'] if x.get('job')]
         time.sleep(max(0, 1 - (time.time() - t)))
 def rob():
-    "a game of another Studio empties the folder just when a player has taken his picture (F311): once"
+    "a game of another Studio empties the folder just when a player has taken his picture (F313): once"
     while not state['over']:
         for f in (LOCAL / 'tmp-capture-storage').glob('wob-*'):
             try: f.unlink(); print('        robbed of a picture', flush=True); return
