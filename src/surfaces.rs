@@ -219,8 +219,8 @@ fn put_attributes(all: Attributes) -> Result<Vec<u8>, String> {
 
 /// The place Studio may see. A surface that names the pack of its maps stays as it is, and one whose pack is known from
 /// another gets it. Of all others the maps and packs are empty and stand in a note among the attributes. And how many surfaces
-/// are other than before.
-fn quiet(bytes: &[u8], packs: &mut Packs, trust: bool) -> Result<(Vec<u8>, usize), String> {
+/// are other than before, how many of them show no image now, and how many have maps at all.
+fn quiet(bytes: &[u8], packs: &mut Packs, trust: bool) -> Result<(Vec<u8>, [usize; 3]), String> {
     let mut place = Surfaces::find(bytes, false)?;
     let old_name = |class| place.columns.contains_key(&(class, PACK.to_owned()));
     let trusted = place.trusted.filter(|class| trust && !old_name(*class));
@@ -234,12 +234,13 @@ fn quiet(bytes: &[u8], packs: &mut Packs, trust: bool) -> Result<(Vec<u8>, usize
             packs.entry(maps).or_insert(pack);
         }
     }
-    let mut changed = 0;
+    let [mut changed, mut bare, mut all] = [0; 3];
     for surface in &mut place.all {
         let maps = surface.maps();
         if maps.is_empty() {
             continue; // nothing to make a pack of
         }
+        all += 1;
         let old = surface.list(|name| name != ATTRIBUTES);
         let trusted = Some(surface.class) == trusted;
         match (old.get(PACK_NOW), packs.get(&maps)) {
@@ -251,11 +252,12 @@ fn quiet(bytes: &[u8], packs: &mut Packs, trust: bool) -> Result<(Vec<u8>, usize
                 let own = surface.says.remove(ATTRIBUTES).unwrap_or_default();
                 let own = attributes(&own)?.with(NOTE, json!(old).to_string());
                 surface.says = [(ATTRIBUTES.into(), put_attributes(own)?)].into();
+                bare += 1;
             }
         }
         changed += 1;
     }
-    Ok((place.write(), changed))
+    Ok((place.write(), [changed, bare, all]))
 }
 
 /// The number of an asset, however the address is written; of a file of Studio's own the whole address.
@@ -338,8 +340,8 @@ pub fn any(path: &Path) -> bool {
     })
 }
 
-/// The child's side: writes `out` only if there is something to hide, or if the place is XML. Answers how many.
-pub fn write_quiet(path: &Path, out: &Path, packs: &Path) -> Result<usize, String> {
+/// The child's side: writes `out` only if there is something to hide, or if the place is XML. Answers the numbers of `quiet`.
+pub fn write_quiet(path: &Path, out: &Path, packs: &Path) -> Result<[usize; 3], String> {
     let mut bytes = bytes_of(path)?;
     let binary = bytes.starts_with(b"<roblox!");
     if !binary {
@@ -349,13 +351,13 @@ pub fn write_quiet(path: &Path, out: &Path, packs: &Path) -> Result<usize, Strin
     let old = std::fs::read(packs).ok().and_then(|b| serde_json::from_slice::<Packs>(&b).ok());
     let mut known = old.clone().unwrap_or_default();
     // XML is never saved with surfaces (`hub.rs`), so none of its maps may be shown and edited.
-    let (quiet, count) = quiet(&bytes, &mut known, binary)?;
+    let (quiet, counts) = quiet(&bytes, &mut known, binary)?;
     if !known.is_empty() && old.as_ref() != Some(&known) {
         let new = packs.with_extension(format!("{}", std::process::id()));
         let _ = std::fs::write(&new, json!(known).to_string());
         let _ = std::fs::rename(&new, packs);
     }
-    if count == 0 && binary { Ok(0) } else { write_file(out, &quiet).map(|()| count) }
+    if counts[0] == 0 && binary { Ok(counts) } else { write_file(out, &quiet).map(|()| counts) }
 }
 
 #[cfg(test)]

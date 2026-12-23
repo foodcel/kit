@@ -5,10 +5,13 @@ What calls the tool of today (`kit`, often through the alias `STUDIO`), and what
 ## Order
 1. The old exe stays as `kit-old.exe`; `KIT_EXE` still points scripts to it. The old home `%LOCALAPPDATA%/kit` is left alone. The new one lives in `kit-jobs`.
 2. The new exe takes the name `kit`. An old call (`kit '{"action":...}'`, `kit open`, `--steps`) is refused with one line that shows the new form. That line reaches agents whose pages are old.
-3. The pages: one page (`kit help` prints it) takes the place of the text in the skills. The skills keep only what is about Roblox, not about the tool.
-4. The scripts below.
-5. The old config holds `open_gate`: `todo-gate.mjs` ran before each open and refused it to an agent without a to-do list. The new tool has no open and no such gate. Ask the owner whether he wants it somewhere else (a hook of Cloudroom fits better).
-6. The loop `kit eye` reads the old tool's log and would stay quiet for ever: replace it by the board, or end it.
+3. The packs, once, before the first job: kit shows a surface's image only when it knows the texture pack Roblox made of it, and learns packs from places that name them. Four copies saved by Studio teach 139, without a Studio. In Git Bash:
+   `mkdir -p "$LOCALAPPDATA/kit-jobs"; for f in c1 cw1_1 cw4_1 ea8; do kit _file quiet C:/tmp/kit-final/lab/rs/$f.rbxl C:/tmp/kit-new/out.rbxl "$LOCALAPPDATA/kit-jobs/packs.json"; done`
+   Measured on 23 Dec: of the 2,405 surfaces with maps in the 16 maps of CoolPuzzleGame (`build/places`) 1,143 are known then, before that none; 1,262 stay plain (Chapter7 12 of 151, Chapter1 149 of 217), and each answer with a picture says how many. The four copies lie in a folder that is cleaned by itself: if they are gone, the result lies in `C:/tmp/kit-new/short/packs/packs.json`.
+4. The pages: one page (`kit help` prints it) takes the place of the text in the skills. The skills keep only what is about Roblox, not about the tool.
+5. The scripts below.
+6. The old config holds `open_gate`: `todo-gate.mjs` ran before each open and refused it to an agent without a to-do list. The new tool has no open and no such gate. Ask the owner whether he wants it somewhere else (a hook of Cloudroom fits better).
+7. The loop `kit eye` reads the old tool's log and would stay quiet for ever: replace it by the board, or end it.
 
 ## Scripts that call it
 

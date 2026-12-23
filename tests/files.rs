@@ -684,7 +684,8 @@ fn studio_sees_no_maps_and_all_come_back() {
     ];
     store_world(surfaces, &mine);
     let n = project.kit("quiet", &[&mine, &quiet, &packs]).unwrap();
-    assert_eq!(n, 6, "all but the bare one and those with their own pack");
+    let why = "all but the bare one and those with their own pack; the one that got a pack shows its image; eight have maps";
+    assert_eq!(n, serde_json::json!([6, 5, 8]), "{why}");
     let known = fs::read_to_string(&packs).unwrap();
     assert_eq!(known, r#"{"ColorMap=3":"rbxassetid://4"}"#, "not the old pack beside new maps");
     let wanted = "Anew, Bare, Goes, Known C3 T4, Mud, Packed C3 T4, Plain, Side, Swap C3 T4, Trap";
@@ -748,7 +749,10 @@ fn studio_sees_no_maps_and_all_come_back() {
     has(&error, &["take the place itself"]);
     let none = project.at("none.rbxl");
     store_world(vec![], &mine);
-    assert_eq!(project.kit("quiet", &[&mine, &none, &packs]).unwrap(), 0);
+    assert_eq!(
+        project.kit("quiet", &[&mine, &none, &packs]).unwrap(),
+        serde_json::json!([0, 0, 0])
+    );
     assert!(!none.exists());
 }
 

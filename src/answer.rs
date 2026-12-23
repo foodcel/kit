@@ -73,6 +73,20 @@ impl Answer {
     }
 }
 
+impl Answer {
+    /// Says it once, at the first picture: else an agent "repairs" a map that is right. `bare` of `all` surfaces show no image.
+    pub fn bare(&mut self, bare: usize, all: usize) {
+        let picture = self.parts.iter_mut().find(|p| !p.files.is_empty());
+        if let Some(p) = picture.filter(|_| bare > 0) {
+            let said = format!(
+                "{bare} of {all} surfaces show plain colour in pictures, and the place is not at fault: \
+                kit hides every image of which Studio would upload a texture pack"
+            );
+            p.value = Some(p.value.take().into_iter().chain([said]).collect::<Vec<_>>().join("; "));
+        }
+    }
+}
+
 /// One job as the text shows it.
 pub struct Shown {
     pub n: u32,
@@ -121,7 +135,7 @@ fn block(j: &Shown, room: usize) -> String {
         let told = k + 1 == a.parts.len() && p.error.as_ref().is_some_and(|e| a.why.contains(e));
         let error = p.error.as_ref().filter(|_| !told).map(|e| format!("error: {e}"));
         let files = p.files.iter().map(|f| f.display().to_string());
-        let said: Vec<String> = error.or(p.value.clone()).into_iter().chain(files).collect();
+        let said: Vec<String> = error.into_iter().chain(p.value.clone()).chain(files).collect();
         if !said.is_empty() {
             lines.push(format!("R[{}] {}: {}", p.n, p.what, said.join("  ")));
         }
@@ -195,6 +209,29 @@ mod tests {
         assert!(t.trim_end().ends_with("= 1 OK, 1 FAIL (j8 FAIL)"), "{t}");
         assert!(t.contains("whole: C:/kit/jobs/7/answer.json") && t.len() < 9_000, "{}", t.len());
         assert!(t.contains("j8 FAIL does it open?: part 2, line 9: oh (4.2 s)"), "{t}");
+    }
+
+    /// Red when an agent takes the plain colour of a hidden image for a fault of the map: not said, said twice, or said where nothing is hidden.
+    #[test]
+    fn the_first_picture_says_that_images_are_hidden() {
+        let mut a = answer(Verdict::Ok, "");
+        a.parts.push(Ended { n: 3, ..a.parts[0].clone() });
+        a.parts.rotate_left(1); // the first part has no picture
+        let plain = a.clone();
+        a.bare(0, 3);
+        assert_eq!(a, plain);
+        a.bare(2, 3);
+        assert_eq!([&a.parts[0], &a.parts[2]], [&plain.parts[0], &plain.parts[2]]);
+        assert!(a.parts[1].value.as_ref().unwrap().starts_with("[1,2]; 2 of 3 surfaces show "));
+        // The picture of a click that failed, on the way and as the end.
+        a = plain.clone();
+        (a.parts[1].value, a.parts[1].error) = (None, Some("nothing to click".into()));
+        a.bare(2, 3);
+        let t = text(&[shown(7, a)], "");
+        assert!(
+            t.contains("error: nothing to click  2 of 3 surfaces show ") && t.contains("a.jpg"),
+            "{t}"
+        );
     }
 
     /// The error of a `try` part on the way is not the reason at the end, and is shown.

@@ -41,12 +41,15 @@ const AWAY: &str = "Roblox does not answer from this PC";
 /// All jobs together may take so much of the disk, and so much stays free for others.
 const MOST_GB: u64 = 20;
 
+/// The file Studio may open, and how many of its surfaces show no image, of how many.
+type Quiet = (PathBuf, [usize; 2]);
+
 struct Hub {
     home: Home,
     state: Mutex<State>,
     bell: Condvar,
     /// Places we have looked at, and what Studio may see of each: see `quiet`.
-    quiets: Mutex<Vec<(PathBuf, PathBuf)>>,
+    quiets: Mutex<Vec<(PathBuf, Quiet)>>,
 }
 
 #[derive(Default)]
@@ -270,20 +273,24 @@ impl Hub {
 
     /// The file that Studio may open for this one: without the maps of its surfaces, for of those it makes packs and uploads them by itself
     /// (F271). `surfaces::put_back` brings them back. The same path: there is nothing to hide. The next job on the same bytes asks for nothing new.
-    fn quiet(&self, place: &Path) -> Result<PathBuf, String> {
+    fn quiet(&self, place: &Path) -> Result<Quiet, String> {
         let known = || self.quiets.lock().unwrap_or_else(|e| e.into_inner());
         let all = known().clone();
-        let same = |k: &&(PathBuf, PathBuf)| k.1.exists() && alike(&k.0, place).unwrap_or(false);
+        let same = |k: &&(PathBuf, Quiet)| k.1.0.exists() && alike(&k.0, place).unwrap_or(false);
         let old = all.iter().rev().find(same);
         let quiet = match old {
-            Some((old, quiet)) if old == quiet => place.into(),
+            Some((old, (quiet, bare))) if old == quiet => (place.into(), *bare),
             Some((_, quiet)) => quiet.clone(),
             None => {
                 let out = place.with_extension("quiet.rbxl");
                 let packs = self.home.dir.join("packs.json");
-                let hidden = surfaces::any(place)
-                    && place::ask("quiet", &[place, &out, &packs]).map(|count| count != 0)?;
-                if hidden { out } else { place.into() }
+                let [changed, bare, all] = if surfaces::any(place) {
+                    let counts = place::ask("quiet", &[place, &out, &packs])?;
+                    serde_json::from_value(counts).map_err(|e| e.to_string())?
+                } else {
+                    [0; 3]
+                };
+                (if changed > 0 { out } else { place.into() }, [bare, all])
             }
         };
         // One line for each content, with the newest copy: the next job most likely has that very file under another name.
@@ -426,7 +433,7 @@ impl Hub {
             None => Studio::start(&self.home),
             Some(job) => job.call().and_then(|c| {
                 let (before, own) = self.parts(&c);
-                let quiet = self.quiet(&job.path(&c.copy))?;
+                let (quiet, _) = self.quiet(&job.path(&c.copy))?;
                 window::start(&self.home, &quiet, &[before, own].concat())
             }),
         };
@@ -684,7 +691,7 @@ impl Chair<'_> {
                     studio.close()?;
                     self.set(|s| s.place.clear());
                     self.is("empty");
-                } else if let Ok(quiet) = self.hub.quiet(&file) {
+                } else if let Ok((quiet, _)) = self.hub.quiet(&file) {
                     // Nobody waits: the next call is mostly about the same place, so it is opened ahead.
                     self.is("opens");
                     self.set(|s| s.place = place); // from now on its jobs are for us
@@ -753,7 +760,7 @@ impl Chair<'_> {
         let mut file = None;
         let place = job.path(&call.copy);
         let fail = |why: String| self.end(job, &Answer::short(Verdict::Fail, why));
-        let quiet = match self.hub.quiet(&place) {
+        let (quiet, [bare, all]) = match self.hub.quiet(&place) {
             Ok(quiet) => quiet,
             Err(e) => return fail(format!("{} is not shown to Studio: {e}", call.what)),
         };
@@ -814,6 +821,7 @@ impl Chair<'_> {
             End::Dead(why) => return Err(why),
             End::Done { answer, saved, held } => (answer, saved.or(file), held),
         };
+        answer.bare(bare, all);
         let edits = before.iter().flatten().chain(&own).any(is(|k| *k == Kind::Edit));
         if !edits {
             self.set(|s| s.place = lies(call, &job.path(&call.copy)));
