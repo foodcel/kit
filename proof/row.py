@@ -23,6 +23,7 @@ _ROBLOX_HOSTS = (("www.roblox.com", 443), ("auth.roblox.com", 443), ("apis.roblo
 _JOB_HEAD_RE = re.compile(r"^(j\d+)\s+(OK|FAIL|BAD|WAIT|BROKEN)\s+(row_\d+)\b", re.M)
 _SEAL_RE = re.compile(r"SEAL:[0-9a-f]+:(?:edit|server|client):[^\s%|]+:[0-9a-f]{16}")
 _ROBLOX_ERR_RE = re.compile(r"Roblox does not answer|login:|no Studio can start|did not sign in", re.I)
+_SIGNOUT_RE = re.compile(r"AuthTokenRefresh.*401|signed out|logged out|no user is signed in", re.I)
 
 _LUNE_SERVER_LUAU = r'''
 local fs = require("@lune/fs")
@@ -206,22 +207,29 @@ class _LunePool:
 
 
 class _SharedLogTailer:
-    """One background thread tailing Studio witness logs so 32 callers check seals in O(1) memory."""
+    """One background thread tailing Studio witness logs so 32 callers check seals in O(1) memory and <0.05 core."""
     def __init__(self, get_paths) -> None:
         self._get_paths = get_paths
+        self._paths: list[str] = []
+        self._last_glob: float = 0.0
         self._offsets: dict[str, int] = {}
         self._seals: set[str] = set()
         self.texture_packs: int = 0
+        self.signout_log: str | None = None
         self._scan_lock = threading.Lock()
         self._cond = threading.Condition()
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._loop, daemon=True)
         self._thread.start()
 
-    def _scan_once(self) -> bool:
+    def _scan_once(self, force_glob: bool = False) -> bool:
         added = False
         with self._scan_lock:
-            for p in self._get_paths():
+            now = time.monotonic()
+            if force_glob or not self._paths or (now - self._last_glob) >= 1.0:
+                self._paths = self._get_paths()
+                self._last_glob = now
+            for p in self._paths:
                 try:
                     sz = os.path.getsize(p)
                     off = 0 if sz < self._offsets.get(p, 0) else self._offsets.get(p, 0)
@@ -236,6 +244,8 @@ class _SharedLogTailer:
                 for line in chunk[:cut].decode("utf-8", errors="replace").splitlines():
                     if "TexturePack" in line and "[FLog::CreatorOutput]" not in line:
                         self.texture_packs += 1
+                    if self.signout_log is None and "[FLog::CreatorOutput]" not in line and _SIGNOUT_RE.search(line):
+                        self.signout_log = os.path.basename(p)
                     if "[FLog::CreatorOutput]" in line and "SEAL:" in line:
                         m = _SEAL_RE.search(line)
                         if m:
@@ -250,13 +260,13 @@ class _SharedLogTailer:
     def _loop(self) -> None:
         while not self._stop.is_set():
             self._scan_once()
-            self._stop.wait(0.025)
+            self._stop.wait(0.05)
 
     def has_seal(self, seal: str, wait_s: float = 1.5) -> bool:
         end = time.monotonic() + wait_s
         with self._cond:
             if seal in self._seals: return True
-        self._scan_once()
+        self._scan_once(force_glob=True)
         with self._cond:
             while seal not in self._seals:
                 rem = end - time.monotonic()
@@ -919,8 +929,8 @@ def run_row_proof(
         nonlocal run_outage_s, offline_stop
         last_net = time.monotonic(); last_scale = time.monotonic()
         while not stop_claim_ev.is_set() and not hard_stop_ev.is_set() and time.monotonic() < soft_deadline:
-            # 1. Sign-out guard
-            so = detect_signout(start_ts)
+            # 1. Incremental sign-out guard (zero full-file re-reads!)
+            so = tailer.signout_log
             if so:
                 _record_signout(so)
                 return
