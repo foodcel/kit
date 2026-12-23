@@ -638,6 +638,9 @@ mod tests {
         };
         let _ =
             write!(stream, "HTTP/1.1 {}", reply.replacen("\r\n", "\r\nConnection: close\r\n", 1));
+        // Windows turns a plain close into a reset now and then, and curl calls that a failure
+        let _ = stream.shutdown(std::net::Shutdown::Write);
+        let _ = std::io::copy(&mut input, &mut std::io::sink());
     }
 
     fn has(text: &str, parts: &[&str]) {
