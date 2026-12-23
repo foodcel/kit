@@ -576,21 +576,32 @@ pub fn folder(home: &Home) -> Result<PathBuf, String> {
     Ok(to)
 }
 
+/// 23,000 links: eight at a time took 4 to 6 s where one after the other took 8 to 20, and the first job of a new Studio waits for them.
 fn mirror(from: &Path, to: &Path) -> std::io::Result<()> {
-    fs::create_dir_all(to)?;
-    for f in fs::read_dir(from)? {
-        let f = f?;
-        let goal = to.join(f.file_name());
-        if f.file_type()?.is_dir() {
-            // Not the owner's own switches: a link to that file would change it for his Studio, too.
-            if f.file_name() != "ClientSettings" {
-                mirror(&f.path(), &goal)?;
+    let (mut links, mut folders) = (vec![], vec![(from.to_path_buf(), to.to_path_buf())]);
+    while let Some((from, to)) = folders.pop() {
+        fs::create_dir_all(&to)?;
+        for f in fs::read_dir(from)? {
+            let f = f?;
+            let goal = to.join(f.file_name());
+            if !f.file_type()?.is_dir() {
+                links.push((f.path(), goal));
+            } else if f.file_name() != "ClientSettings" {
+                // Not the owner's own switches: a link to that file would change it for his Studio, too.
+                folders.push((f.path(), goal));
             }
-        } else if !goal.exists() && fs::hard_link(f.path(), &goal).is_err() {
-            fs::copy(f.path(), &goal)?;
         }
     }
-    Ok(())
+    let link =
+        |(from, to): &(PathBuf, PathBuf)| match to.exists() || fs::hard_link(from, to).is_ok() {
+            true => Ok(()),
+            false => fs::copy(from, to).map(drop),
+        };
+    std::thread::scope(|s| {
+        let some = links.chunks(links.len() / 8 + 1);
+        let all: Vec<_> = some.map(|l| s.spawn(move || l.iter().try_for_each(link))).collect();
+        all.into_iter().try_for_each(|t| t.join().expect("a link does not panic"))
+    })
 }
 
 /// Our folders of older Studios: their hard links would keep the 1 to 2 GB of a version that Roblox has long taken away.

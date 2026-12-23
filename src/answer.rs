@@ -126,8 +126,8 @@ pub struct Shown {
     pub file: PathBuf,
 }
 
-/// Letters for one job, and for a whole call: more than that an agent cuts away itself, and not where we would (F195).
-const ONE: usize = 2000;
+/// Letters for a whole call, its jobs share them: more than that an agent cuts away itself, and not where we would (F195). Two of four
+/// fresh agents had to ask again when a job alone got no more than 2,000.
 const ALL: usize = 8000;
 
 /// The whole answer to a call. `note` stands under line 1: "your same call from 10:31", for instance.
@@ -151,7 +151,7 @@ pub fn text(jobs: &[Shown], note: &str) -> String {
     if !note.is_empty() {
         out += &format!("{note}\n");
     }
-    let room = (ALL / jobs.len().max(1)).min(ONE);
+    let room = ALL / jobs.len().max(1);
     for j in jobs {
         out += &block(j, room);
     }
@@ -272,11 +272,11 @@ mod tests {
     fn many_errors_are_counted_and_none_is_hidden() {
         let mut a = answer(Verdict::Fail, "line 9: oh nil");
         a.parts[0].error = Some("nil".into());
-        a.errors = (0..40).map(|k| format!("Shop:{k}: {}", "x".repeat(300))).collect();
+        a.errors = (0..90).map(|k| format!("Shop:{k}: {}", "x".repeat(300))).collect();
         let t = text(&[shown(7, a)], "");
         assert!(t.contains("R[1] server: error: nil") && !t.contains("error: line 9"), "{t}");
         assert!(
-            t.contains("lines more") && t.contains("whole: ") && t.len() < 2_300,
+            t.contains("lines more") && t.contains("whole: ") && t.len() < 8_300,
             "{} {t}",
             t.len()
         );

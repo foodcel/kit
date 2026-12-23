@@ -10,6 +10,7 @@ RULES={
  'promise':'a job counts from one move on: its file in line/, made when its folder is whole',
  'same':'the same call finds the job whose answer nobody has read yet, and puts it into the line again',
  'read':'an answer that was printed gives the key back: the same call after it is a new job',
+ 'late':'a call that had begun before that answer was read gets it too, no new job',
  'own key':'a call takes away only the key of its own job',
  'older':'the job was found, but the place is neither as the job saw it nor as it left it: the answer says that it is from before the change',
  'left':'"as it left it": what its own save made is no change by somebody else',
@@ -36,11 +37,11 @@ TWO=[k for k in KINDS if k[:3]=='two']
 TROUBLES={'kill':'the hub is killed','studio':'Studio dies','x':'somebody saves the place','y':'somebody saves the other or new file','again':'the agent\'s shell dies, it sends the same call again','twin':'the same call comes a second time while the first still runs',
  'fix':'the shell dies, the agent repairs the place and sends again','stop':'the agent stops its job','hub':'a second hub is started','switch':'the other job goes on','yes':'the owner says yes; the next time he clicks once more on the same old page'}
 class Call:
-    def __init__(c,text,must=(),on=None,more=False,wish=0): c.text=text; c.wish=wish or object(); c.must=must; c.on=on; c.more=more; c.job=c.answer=None; c.older=c.read=False
+    def __init__(c,text,must=(),on=None,more=False,wish=0): c.text=text; c.wish=wish or object(); c.must=must; c.on=on; c.more=more; c.job=c.answer=None; c.older=False; c.read=c.born=0
 class World:
     def __init__(w,kind,yes,lost):
         w.kind=kind; w.no=not yes; w.lost=lost; w.disk={'a':('old',),'b':('old b',)}; w.jobs={}; w.same={}; w.line={}                                    # the disk
-        w.live=[]; w.web=Counter(); w.runs=Counter(); w.calls=[Call('tree',more=kind=='twice on purpose')]+([Call('bush')] if kind in TWO else []); w.gone=[]; w.hubs=[Hub(w)]; w.n=0; w.turn=w.dead=False
+        w.live=[]; w.web=Counter(); w.runs=Counter(); w.calls=[Call('tree',more=kind=='twice on purpose')]+([Call('bush')] if kind in TWO else []); w.gone=[]; w.hubs=[Hub(w)]; w.n=w.now=0; w.last={}; w.turn=w.dead=False
         w.theirs=[]; w.newest={}; w.kills=0; w.bad=[]; w.may=Counter(tree=1,bush=1); w.asked=[]; w.saw=None; w.was=set(); w.stopped=False; w.open=set(); w.doubt=set()    # only the judge and the owner read these
     def someone(w,t,word):
         if w.disk.get(t) in w.theirs: w.theirs.remove(w.disk[t])                                       # what people overwrite themselves is not the tool's doing
@@ -78,25 +79,26 @@ def agent(w,c):
     over=J['copy'] if on('copy') else w.disk['a']
     if c.on: O=w.jobs[c.on]; J['copy'],J['marks']=O['copy'],O['marks']+J['marks']; over=O.get('left',O['copy']) if on('goes on') else O['copy']
     J['over']=over if target in('a','') else w.disk.get(target); yield
-    if on('same') and c.text in w.same:
-        old=w.same[c.text]; del w.jobs[j]; w.line.pop(j,0); O=w.jobs[old]
+    late=on('late') and w.last.get(c.text,(0,0))[1]>=c.born                                             # somebody read that answer while this call was on its way
+    if on('same') and (c.text in w.same or late):
+        old=w.last[c.text][0] if late else w.same[c.text]; del w.jobs[j]; w.line.pop(j,0); O=w.jobs[old]
         if 'answer' not in O: w.line[old]=1
         c.older=on('older') and not c.on and J['copy'] not in(O['copy'],O.get('left') if on('left') and target=='a' else None); j,J=old,O
     else:
         its={o.job for o in w.calls+w.gone if o.wish is c.wish}
-        if any(o.read and o.job in its for o in w.calls+w.gone): w.may[c.text]+=1                      # somebody has read its answer before this one came: a new wish
+        if any(0<o.read<c.born and o.job in its for o in w.calls+w.gone): w.may[c.text]+=1                      # somebody has read its answer before this one came: a new wish
         w.same[c.text]=j; yield
         w.line[j]=1
     c.job=j; yield
     while 'answer' not in J: yield 'wait'
     c.answer=J['answer']; yield
-    if on('read') and (w.same.get(c.text)==j or not on('own key')): w.same.pop(c.text,0)
-    c.read=True
+    if on('read') and (w.same.get(c.text)==j or not on('own key')): w.same.pop(c.text,0); w.last[c.text]=j,w.now
+    c.read=w.now
     if c.older: w.may[c.text]+=1; w.calls.append(Call(c.text,c.must,c.on))                              # it was told: from before your change. So it sends again
     if c.more: w.may[c.text]+=1; w.calls.insert(0,Call(c.text)); w.calls[0].after=j           # quicker than a twin that still prints
 class stop:
     "`kit stop`: a program of its own beside the hub"
-    text='stop'; wish=None; must=(); on=None; more=older=read=False; job=None; answer='-'
+    text='stop'; wish=None; must=(); on=None; more=older=read=False; born=1; job=None; answer='-'
     def __init__(s,w,j): s.road=s.go(w,j)
     def go(s,w,j):
         J=w.jobs[j]
@@ -205,7 +207,8 @@ def play_all(kind,yes,lost,events):
         w.jobs[1]={'text':'old one','marks':('old one 1',),'tries':1,'once':set(),'copy':('old',),'over':('old',),'answer':'OK','left':('old','old one 1')}; w.disk['a']=('old','old one 1'); w.was.add(1); w.calls=[Call('tree',(),1)]
     while n<400:
         while ev and ev[0][0]<=n: w.happens(ev.pop(0)[1])
-        n+=1; busy=False
+        n+=1; w.now=n; busy=False
+        for c in w.calls: c.born=c.born or n
         for c in list(w.calls):                                                                         # the calls go first: they are quicker than Studio
             if not hasattr(c,'road'): c.road=agent(w,c)
             r=next(c.road,'over')
@@ -245,6 +248,7 @@ def many(a):
     seed,sec,off,first=a; OFF.clear(); OFF.update(off); R=random.Random(seed); C=cases(); runs=0; found={}; t=time.time()
     while time.time()-t<sec and not(first and STOP.is_set()):
         k,yes,lost=R.choice(C); E=troubles(k); s=0; ev=[]
+        if R.random()<.2: E=[R.choice(E)]                                                                  # the same trouble again and again: only this finds a job that is begun for ever
         for _ in range(R.randint(3,6)): s+=R.choice((0,0,1,1,2,3,5,8)); ev.append((s,R.choice(E)))
         runs+=1; bad=play_all(k,yes,lost,ev)[0]
         while bad:
