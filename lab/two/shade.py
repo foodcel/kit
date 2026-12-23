@@ -1,5 +1,5 @@
-# Do shadows stand in a picture without a window, at Studio's own level and at 21? One Studio per level, three light settings, sun and lamp.
-# usage: python -I -X utf8 lab/two/shade.py q0|q21 <folder with shade-*.rbxl>      half a minute; pictures beside the places
+# Do shadows stand in a picture without a window, at Studio's own level and at 21? One Studio per level, three light styles, sun and lamp.
+# usage: python -I -X utf8 lab/two/shade.py q0|q21 <folder with shade-*.rbxl, made by shade.luau>      half a minute; pictures beside the places
 import sys,os,json,time,base64
 HERE=os.path.dirname(os.path.abspath(__file__)); sys.path[:0]=[os.path.join(HERE,'..'),os.path.join(HERE,'..','fit')]
 import turn,link,flags; from link import *
@@ -14,7 +14,7 @@ X=flags.exe('fps60+norest'+('+q21' if Q=='q21' else '')); link.own_folder=lambda
 with turn.turn(gb=2,minutes=3,who='window'):
     J=Job(6000,minutes=2.5); J.x=X; L=Link(X); host=J.empty(L,f'shade{os.getpid()}')      # its number while no place is open
     try:
-        for tech in 'Voxel','ShadowMap','Future':
+        for tech in 'Soft','Realistic','RealisticBest':
             p=copy(os.path.join(DIR,f'shade-{tech}.rbxl'),f'shade{os.getpid()}-{tech}')
             i=json.loads(L.call('open_place',{'studio_id':host,'file_path':p}))['studio_id']
             lua=lambda c:L.call('execute_luau',{'studio_id':i,'datamodel_type':'Edit','code':c},30)
