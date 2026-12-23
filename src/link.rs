@@ -23,23 +23,33 @@ pub struct Link {
 }
 
 /// A trip on its way. What comes back is the `result` of the call.
-pub struct Trip(Receiver<Value>);
+pub struct Trip {
+    way: Receiver<Value>,
+    answer: Option<Value>,
+}
 
 const ENDED: &str = "Studio's link helper has ended";
 
 impl Trip {
-    /// Its answer, if it is there.
-    pub fn look(&self) -> Result<Option<Value>, String> {
-        match self.0.try_recv() {
-            Ok(v) => Ok(Some(v)),
-            Err(TryRecvError::Empty) => Ok(None),
-            Err(TryRecvError::Disconnected) => Err(ENDED.into()),
+    /// Has it been answered?
+    pub fn is_there(&mut self) -> Result<bool, String> {
+        if self.answer.is_none() {
+            match self.way.try_recv() {
+                Ok(v) => self.answer = Some(v),
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => return Err(ENDED.into()),
+            }
         }
+        Ok(self.answer.is_some())
+    }
+
+    pub fn take(&mut self) -> Option<Value> {
+        self.answer.take()
     }
 
     /// An answer that is an error comes as one.
-    pub fn wait(&self, limit: Duration) -> Result<Value, String> {
-        match self.0.recv_timeout(limit) {
+    pub fn wait(mut self, limit: Duration) -> Result<Value, String> {
+        match self.take().map_or_else(|| self.way.recv_timeout(limit), Ok) {
             Ok(v) if v["isError"] == true => Err(text(&v)),
             Ok(v) => Ok(v),
             Err(RecvTimeoutError::Timeout) => Err(format!("Studio gave no answer in {limit:?}")),
@@ -58,9 +68,8 @@ pub fn text(answer: &Value) -> String {
 pub fn shared(studio: &Path) -> Result<Arc<Link>, String> {
     static ONE: Mutex<Option<Arc<Link>>> = Mutex::new(None);
     let mut one = ONE.lock().unwrap();
-    if let Some(link) = one
-        .as_ref()
-        .filter(|l| matches!(l.helper.lock().unwrap().try_wait(), Ok(None)))
+    if let Some(link) =
+        one.as_ref().filter(|l| matches!(l.helper.lock().unwrap().try_wait(), Ok(None)))
     {
         return Ok(link.clone());
     }
@@ -77,18 +86,9 @@ impl Link {
         let (reader, writer) = std::io::pipe().map_err(no)?;
         win::inherited(&writer).map_err(no)?;
         let mut command = Command::new(studio.join("StudioMCP.exe"));
-        command
-            .arg("--stdio")
-            .stdin(reader)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+        command.arg("--stdio").stdin(reader).stdout(Stdio::piped()).stderr(Stdio::null());
         let mut helper = win::no_window(&mut command).spawn().map_err(no)?;
-        let out = BufReader::new(
-            helper
-                .stdout
-                .take()
-                .ok_or("the link helper has no output")?,
-        );
+        let out = BufReader::new(helper.stdout.take().ok_or("the link helper has no output")?);
         let waiting = Waiting::default();
         let list = waiting.clone();
         std::thread::spawn(move || {
@@ -96,9 +96,7 @@ impl Link {
                 let Ok(mut v) = serde_json::from_str::<Value>(&line) else {
                     continue;
                 };
-                let who = v["id"]
-                    .as_u64()
-                    .and_then(|n| list.lock().unwrap().remove(&n));
+                let who = v["id"].as_u64().and_then(|n| list.lock().unwrap().remove(&n));
                 let answer = match v["error"]["message"].as_str() {
                     Some(e) => {
                         json!({"isError": true, "content": [{"text": format!("the link refuses: {e}")}]})
@@ -117,8 +115,7 @@ impl Link {
         };
         let us = json!({"name": "kit", "version": env!("CARGO_PKG_VERSION")});
         let hello = json!({"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": us});
-        link.ask("initialize", hello)?
-            .wait(Duration::from_secs(20))?;
+        link.ask("initialize", hello)?.wait(Duration::from_secs(20))?;
         link.write(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))?;
         Ok(link)
     }
@@ -133,7 +130,7 @@ impl Link {
         let (tell, hear) = channel();
         self.waiting.lock().unwrap().insert(n, tell);
         self.write(&json!({"jsonrpc": "2.0", "id": n, "method": method, "params": params}))?;
-        Ok(Trip(hear))
+        Ok(Trip { way: hear, answer: None })
     }
 
     fn write(&self, v: &Value) -> Result<(), String> {

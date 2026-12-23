@@ -21,10 +21,7 @@ use windows_sys::core::BOOL;
 #[cfg(windows)]
 pub fn open_unwritten(path: &Path) -> io::Result<File> {
     use std::os::windows::fs::OpenOptionsExt;
-    std::fs::OpenOptions::new()
-        .read(true)
-        .share_mode(FILE_SHARE_READ)
-        .open(path)
+    std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(path)
 }
 #[cfg(not(windows))]
 pub fn open_unwritten(path: &Path) -> io::Result<File> {
@@ -39,11 +36,7 @@ pub fn wide(path: &Path) -> Vec<u16> {
 }
 #[cfg(windows)]
 fn check(ok: BOOL) -> io::Result<()> {
-    if ok == 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
+    if ok == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
 }
 
 /// Several files written in one move: until `commit` nobody else sees a byte of it, and nobody else can write to these files.
@@ -91,11 +84,7 @@ impl Transaction {
     #[cfg(windows)]
     pub fn folders_for(&self, file: &Path) -> io::Result<()> {
         use std::os::windows::io::AsRawHandle;
-        let missing: Vec<&Path> = file
-            .ancestors()
-            .skip(1)
-            .take_while(|d| !d.exists())
-            .collect();
+        let missing: Vec<&Path> = file.ancestors().skip(1).take_while(|d| !d.exists()).collect();
         for dir in missing.into_iter().rev() {
             let (dir, h) = (wide(dir), self.0.as_raw_handle());
             match check(unsafe { CreateDirectoryTransactedW(null(), dir.as_ptr(), null(), h) }) {
@@ -123,11 +112,7 @@ impl Transaction {
     }
     #[cfg(not(windows))]
     pub fn file(&self, path: &Path, new: bool) -> io::Result<File> {
-        File::options()
-            .read(true)
-            .write(true)
-            .create_new(new)
-            .open(path)
+        File::options().read(true).write(true).create_new(new).open(path)
     }
     #[cfg(not(windows))]
     pub fn folders_for(&self, file: &Path) -> io::Result<()> {
@@ -172,10 +157,8 @@ pub fn has_transactions(_: &Path) -> bool {
 #[cfg(windows)]
 pub fn memory() -> (f64, f64) {
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-    let mut m = MEMORYSTATUSEX {
-        dwLength: size_of::<MEMORYSTATUSEX>() as u32,
-        ..Default::default()
-    };
+    let mut m =
+        MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
     if unsafe { GlobalMemoryStatusEx(&mut m) } == 0 {
         return (0.0, 0.0); // unknown counts as none: no Studio starts
     }
@@ -208,17 +191,11 @@ pub fn start_alone(command: &mut std::process::Command) -> io::Result<()> {
     for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
         unsafe { SetHandleInformation(GetStdHandle(which), HANDLE_FLAG_INHERIT, 0) };
     }
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+    command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     let quiet = CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS;
     // Some shells do not let their children out (error 5): then it ends with that shell, and the next call starts another one.
-    let out = command
-        .creation_flags(quiet | CREATE_BREAKAWAY_FROM_JOB)
-        .spawn();
-    out.or_else(|_| command.creation_flags(quiet).spawn())
-        .map(drop)
+    let out = command.creation_flags(quiet | CREATE_BREAKAWAY_FROM_JOB).spawn();
+    out.or_else(|_| command.creation_flags(quiet).spawn()).map(drop)
 }
 #[cfg(not(windows))]
 pub fn start_alone(command: &mut std::process::Command) -> io::Result<()> {
@@ -277,17 +254,9 @@ impl Program {
             let thread = OwnedHandle::from_raw_handle(made.hThread);
             let process = OwnedHandle::from_raw_handle(made.hProcess);
             let pid = made.dwProcessId;
-            let program = Program {
-                process,
-                group,
-                gb,
-                pid,
-            };
+            let program = Program { process, group, gb, pid };
             let ready = program.limit(false).and_then(|()| {
-                check(AssignProcessToJobObject(
-                    program.group.as_raw_handle(),
-                    made.hProcess,
-                ))
+                check(AssignProcessToJobObject(program.group.as_raw_handle(), made.hProcess))
             });
             if ready.is_err() || ResumeThread(thread.as_raw_handle()) == u32::MAX {
                 TerminateProcess(made.hProcess, 1);
@@ -311,12 +280,7 @@ impl Program {
         l.JobMemoryLimit = (self.gb * GB) as usize;
         let (kind, size) = (JobObjectExtendedLimitInformation, size_of_val(&l) as u32);
         check(unsafe {
-            SetInformationJobObject(
-                self.group.as_raw_handle(),
-                kind,
-                (&raw const l).cast(),
-                size,
-            )
+            SetInformationJobObject(self.group.as_raw_handle(), kind, (&raw const l).cast(), size)
         })
     }
 
@@ -360,25 +324,25 @@ impl Program {
 const GB: f64 = (1u64 << 30) as f64;
 
 #[cfg(not(windows))]
-pub struct Program(std::sync::Mutex<std::process::Child>, pub u32);
+pub struct Program {
+    child: std::sync::Mutex<std::process::Child>,
+    pub pid: u32,
+}
 #[cfg(not(windows))]
 impl Program {
     pub fn start(exe: &Path, args: &[&str], cwd: &Path, _gb: f64) -> io::Result<Program> {
-        let child = std::process::Command::new(exe)
-            .args(args)
-            .current_dir(cwd)
-            .spawn()?;
+        let child = std::process::Command::new(exe).args(args).current_dir(cwd).spawn()?;
         let pid = child.id();
-        Ok(Program(child.into(), pid))
+        Ok(Program { child: child.into(), pid })
     }
     pub fn ends_with_us(&self) -> io::Result<()> {
         Ok(())
     }
     pub fn lives(&self) -> bool {
-        matches!(self.0.lock().unwrap().try_wait(), Ok(None))
+        matches!(self.child.lock().unwrap().try_wait(), Ok(None))
     }
     pub fn end(&self) {
-        let mut child = self.0.lock().unwrap();
+        let mut child = self.child.lock().unwrap();
         let _ = child.kill();
         let _ = child.wait();
     }
@@ -397,11 +361,7 @@ impl StartLock {
     #[cfg(windows)]
     pub fn take(limit: Duration) -> io::Result<StartLock> {
         unsafe {
-            let h = CreateMutexW(
-                null(),
-                0,
-                wide("Local\\kit-lab-one-start".as_ref()).as_ptr(),
-            );
+            let h = CreateMutexW(null(), 0, wide("Local\\kit-lab-one-start".as_ref()).as_ptr());
             check((!h.is_null()).into())?;
             match WaitForSingleObject(h, limit.as_millis() as u32) {
                 WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(StartLock(h)),
@@ -462,9 +422,7 @@ pub fn programs() -> Vec<(u32, PathBuf)> {
         let ok = QueryFullProcessImageNameW(h.as_raw_handle(), 0, name.as_mut_ptr(), &mut n);
         (ok != 0).then(|| std::ffi::OsString::from_wide(&name[..n as usize]).into())
     };
-    all.into_iter()
-        .filter_map(|p| Some((p, path(p)?)))
-        .collect()
+    all.into_iter().filter_map(|p| Some((p, path(p)?))).collect()
 }
 #[cfg(not(windows))]
 pub fn programs() -> Vec<(u32, PathBuf)> {
@@ -492,7 +450,5 @@ pub fn end(pid: u32) {
 }
 #[cfg(not(windows))]
 pub fn end(pid: u32) {
-    let _ = std::process::Command::new("kill")
-        .arg(pid.to_string())
-        .status();
+    let _ = std::process::Command::new("kill").arg(pid.to_string()).status();
 }

@@ -6,6 +6,7 @@
 
 use crate::job::{Kind, Part};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{Read, Write};
 use std::path::Path;
@@ -28,6 +29,9 @@ const UPLOAD: Duration = Duration::from_secs(600);
 const RIGHTS: &str = "asset:read, universe:publish, universe-places:write, universe.place.luau-execution-session:write";
 /// curl's exits before anything has left (F192).
 const NOT_LEFT: [i32; 8] = [1, 3, 5, 6, 7, 26, 35, 60];
+/// These and all classes under them (F190).
+const ONLY_STUDIO: [&str; 5] =
+    ["PartOperation", "SurfaceAppearance", "EditableMesh", "EditableImage", "BaseWrap"];
 const DONE: [&str; 3] = ["COMPLETE", "FAILED", "CANCELLED"];
 
 /// A test talks to its own server, or to none.
@@ -39,8 +43,15 @@ fn server(home: &Path) -> String {
 }
 
 /// Plays a `publish` or `cloud` part; `file` is the name of the place in the job's folder. `None`: it waits for the
-/// owner's yes. An error is the whole sentence for the agent.
-pub fn send(home: &Path, job: &Path, part: &Part, file: &str) -> Result<Option<Sent>, String> {
+/// owner's yes. `r` is what the parts before returned, for `R` in the code: each a Luau expression on one line, `nil` for
+/// none. An error is the whole sentence for the agent.
+pub fn send(
+    home: &Path,
+    job: &Path,
+    part: &Part,
+    file: &str,
+    r: &[String],
+) -> Result<Option<Sent>, String> {
     let mut web = Web {
         home,
         job,
@@ -53,7 +64,7 @@ pub fn send(home: &Path, job: &Path, part: &Part, file: &str) -> Result<Option<S
     let result = match part.kind {
         _ if web.key.is_empty() => Err(format!("there is no Roblox key. {}", web.owner())),
         Kind::Publish { place, draft } => web.publish(file, place, draft),
-        Kind::Cloud { place } => web.cloud(place),
+        Kind::Cloud { place } => web.cloud(place, r),
         _ => Err("this part is not for Roblox's servers.".into()),
     };
     let doubt = &web.doubt;
@@ -98,6 +109,32 @@ fn words(answer: &Value) -> &str {
     word.unwrap_or("no reason given")
 }
 
+/// Half a sentence on what stays as it was when a place is not published by Studio (F190); empty if it has none of that.
+fn left_out(place: &[u8]) -> String {
+    let dom = match place.starts_with(b"<roblox!") {
+        true => rbx_binary::from_reader(place).ok(),
+        false => rbx_xml::from_reader_default(place).ok(),
+    };
+    let Some(dom) = dom else {
+        return ". kit could not look for unions in it, which only Studio can publish".into();
+    };
+    let known = rbx_reflection_database::get_bundled();
+    let mut found = BTreeMap::new();
+    for thing in dom.descendants() {
+        let class = known.classes.get(thing.class.as_str());
+        let mut above = class.into_iter().flat_map(|c| known.superclasses_iter(c));
+        if above.any(|c| ONLY_STUDIO.contains(&c.name)) {
+            *found.entry(thing.class.as_str()).or_insert(0) += 1;
+        }
+    }
+    if found.is_empty() {
+        return String::new();
+    }
+    let found: Vec<_> = found.iter().map(|(class, n)| format!("{n} {class}")).collect();
+    let found = found.join(", ");
+    format!(". Roblox does not take changes to its {found} this way: publish those from Studio")
+}
+
 /// One part on its way. No `Debug`: the key must not be printable.
 struct Web<'a> {
     home: &'a Path,
@@ -137,9 +174,10 @@ impl Web<'_> {
             _ => return Err(format!("{file} is no .rbxl or .rbxlx.")),
         };
         let state = if draft { "saved, not live" } else { "live" };
+        let studio = left_out(&bytes);
         let mb = bytes.len() as f64 / 1e6;
-        let say = format!("Send the tested place ({mb:.1} MB) to place {place}: {state}");
-        if !self.allowed("publish", place, &say, bytes)? {
+        let say = format!("Send the tested place ({mb:.1} MB) to place {place}: {state}{studio}");
+        if !self.allowed(if draft { "draft" } else { "publish" }, place, &say, bytes)? {
             return Ok(None);
         }
 
@@ -157,8 +195,10 @@ impl Web<'_> {
         }
         let version = version?;
         let say = match draft {
-            true => format!("saved as version {version}, not live (newest before: {before})"),
-            false => format!("version {version} is live (was {before})"),
+            true => {
+                format!("saved as version {version}, not live (newest before: {before}){studio}")
+            }
+            false => format!("version {version} is live (was {before}){studio}"),
         };
         Ok(Some(Sent { say, ..Sent::default() }))
     }
@@ -190,12 +230,15 @@ impl Web<'_> {
         Ok(version)
     }
 
-    fn cloud(&mut self, place: u64) -> Result<Option<Sent>, String> {
-        let code = &self.part.code;
+    fn cloud(&mut self, place: u64, r: &[String]) -> Result<Option<Sent>, String> {
+        let code = format!("local R={{{}}} {}", r.join(","), self.part.code);
+        if r.iter().any(|value| value.contains(['\n', '\r'])) {
+            return Err("a value in R has a line break, the line numbers would be wrong.".into());
+        }
         let tests = text(&self.home.join("test-places"));
         let is_test = tests.lines().any(|l| l.trim().parse() == Ok(place));
         let say = format!("Run in place {place}, with the game's real saved data:\n{code}");
-        if !is_test && !self.allowed("cloud", place, &say, code.clone().into_bytes())? {
+        if !is_test && !self.allowed("cloud", place, &say, vec![])? {
             return Ok(None);
         }
 
@@ -243,16 +286,28 @@ impl Web<'_> {
         }))
     }
 
-    /// Is the owner's yes there, for exactly this? If he was not asked yet, or something else, this asks him.
-    fn allowed(&self, what: &str, place: u64, say: &str, sent: Vec<u8>) -> Result<bool, String> {
+    /// Is the owner's yes there, for exactly this: does it hold the print of what is asked now? If he was not asked yet, or something else, this asks him.
+    fn allowed(
+        &self,
+        what: &str,
+        place: u64,
+        say: &str,
+        mut sent: Vec<u8>,
+    ) -> Result<bool, String> {
         if self.job.join("no").exists() {
             return Err("the owner said no.".into());
         }
-        let print = rbx_dom_weak::types::SharedString::new(sent).hash();
-        let print = print.to_string();
+        // The print is of the whole question, so a late click on an old one cannot count for this one.
+        sent.extend(format!("{what} {place} {say}").bytes());
+        let print = rbx_dom_weak::types::SharedString::new(sent).hash().to_string();
         let asks = json!({"what": what, "place": place, "say": say, "file": print}).to_string();
         if fs::read_to_string(self.job.join("asks")).is_ok_and(|a| a == asks) {
-            return Ok(self.job.join("yes").exists());
+            let yes = text(&self.job.join("yes"));
+            if !yes.is_empty() && yes != print {
+                // The board hides a question that has a `yes`, so a wrong one would keep the job waiting for ever.
+                tell("take away a wrong `yes`", fs::remove_file(self.job.join("yes")))?;
+            }
+            return Ok(yes == print);
         }
         self.use_up_yes()?; // it was for something else
         tell("ask the owner", fs::write(self.job.join("asks"), asks))?;
@@ -406,6 +461,7 @@ impl Web<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rbx_dom_weak::{InstanceBuilder, WeakDom};
     use std::io::{BufRead, BufReader};
     use std::net::{TcpListener, TcpStream};
     use std::path::PathBuf;
@@ -452,19 +508,32 @@ mod tests {
             let job = self.home.join(format!("jobs/{number}"));
             if !job.exists() {
                 fs::create_dir(&job).unwrap();
-                fs::write(job.join("place.rbxl"), "<roblox!one").unwrap();
+                fs::write(job.join("place.rbxl"), place(&[])).unwrap();
             }
             job
         }
 
         fn send(&self, number: u32, kind: Kind) -> Result<Option<Sent>, String> {
-            send(&self.home, &self.job(number), &part(kind), "place.rbxl")
+            send(
+                &self.home,
+                &self.job(number),
+                &part(kind),
+                "place.rbxl",
+                &["Vector3.new(1, 2, 3)".into(), "nil".into()],
+            )
+        }
+
+        /// What the board does: the print of the question goes into `yes`.
+        fn yes(&self, number: u32) {
+            let asks = fs::read_to_string(self.job(number).join("asks")).unwrap();
+            let asks: Value = serde_json::from_str(&asks).unwrap();
+            fs::write(self.job(number).join("yes"), asks["file"].as_str().unwrap()).unwrap();
         }
 
         /// Asks, gets the yes, sends.
         fn with_yes(&self, number: u32, kind: Kind) -> Result<Sent, String> {
             assert!(self.send(number, kind.clone())?.is_none());
-            fs::write(self.job(number).join("yes"), "").unwrap();
+            self.yes(number);
             self.send(number, kind).map(|sent| sent.expect("the yes was there"))
         }
 
@@ -481,6 +550,16 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.home);
         }
+    }
+
+    fn place(classes: &[&str]) -> Vec<u8> {
+        let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+        for class in classes {
+            dom.insert(dom.root_ref(), InstanceBuilder::new(*class));
+        }
+        let mut bytes = Vec::new();
+        rbx_binary::to_writer(&mut bytes, &dom, dom.root().children()).unwrap();
+        bytes
     }
 
     fn part(kind: Kind) -> Part {
@@ -559,6 +638,9 @@ mod tests {
         };
         let _ =
             write!(stream, "HTTP/1.1 {}", reply.replacen("\r\n", "\r\nConnection: close\r\n", 1));
+        // Windows turns a plain close into a reset now and then, and curl calls that a failure
+        let _ = stream.shutdown(std::net::Shutdown::Write);
+        let _ = std::io::copy(&mut input, &mut std::io::sink());
     }
 
     fn has(text: &str, parts: &[&str]) {
@@ -579,12 +661,7 @@ mod tests {
         let sent = seen.iter().find(|r| r.starts_with("PATCH")).unwrap();
         has(
             sent,
-            &[
-                "multipart/form-data",
-                r#""published":true"#,
-                "application/octet-stream",
-                "<roblox!one",
-            ],
+            &["multipart/form-data", r#""published":true"#, "application/octet-stream", "<roblox!"],
         );
     }
 
@@ -604,6 +681,8 @@ mod tests {
         let sent = seen.iter().find(|r| r.starts_with("POST")).unwrap();
         let body: Value = serde_json::from_str(sent.split("\r\n\r\n").nth(1).unwrap()).unwrap();
         assert_eq!(body["script"].as_str().unwrap().lines().nth(11), Some("error('boom')"));
+        let first = body["script"].as_str().unwrap().lines().nth(10);
+        assert_eq!(first, Some("local R={Vector3.new(1, 2, 3),nil} local a = 1"));
         assert_eq!(body["timeout"], "2s");
     }
 
@@ -617,7 +696,7 @@ mod tests {
         fs::write(fake.job(2).join("yes"), "").unwrap(); // nobody was asked yet
         assert!(fake.send(2, LIVE).unwrap().is_none());
         assert!(fake.send(2, LIVE).unwrap().is_none());
-        fs::write(fake.job(2).join("yes"), "").unwrap();
+        fake.yes(2);
         fs::write(fake.job(2).join("no"), "").unwrap();
         has(&fake.send(2, LIVE).unwrap_err(), &["Nothing was sent", "said no"]);
         fs::write(fake.home.join("test-places"), "77\r\n70\r\n").unwrap();
@@ -635,12 +714,47 @@ mod tests {
         for (bytes, kind) in [("<roblox!two", LIVE), ("<roblox!one", DRAFT)] {
             fs::write(&place, "<roblox!one").unwrap();
             assert!(fake.send(1, LIVE).unwrap().is_none());
-            fs::write(fake.job(1).join("yes"), "").unwrap();
+            fake.yes(1);
             fs::write(&place, bytes).unwrap();
             assert!(fake.send(1, kind.clone()).unwrap().is_none());
             assert!(fake.send(1, kind).unwrap().is_none(), "the old yes is gone");
         }
         assert_eq!(fake.writes(), 0);
+    }
+
+    /// The owner clicks on what his board still shows, while something else is asked already.
+    #[test]
+    fn a_late_yes_does_not_count() {
+        let fake = Fake::new("late-yes", &[]);
+        assert!(fake.send(1, LIVE).unwrap().is_none());
+        fake.yes(1);
+        let late = fs::read(fake.job(1).join("yes")).unwrap();
+        assert!(fake.send(1, DRAFT).unwrap().is_none());
+        for wrong in [b"", late.as_slice()] {
+            fs::write(fake.job(1).join("yes"), wrong).unwrap();
+            assert!(fake.send(1, DRAFT).unwrap().is_none());
+        }
+        assert!(!fake.job(1).join("yes").exists(), "the board must show the question again");
+        assert_eq!(fake.writes(), 0);
+        let asks = fs::read_to_string(fake.job(1).join("asks")).unwrap();
+        has(&asks, &[r#""what":"draft""#]); // for "publish" the board says "It goes live"
+        fake.yes(1);
+        assert!(fake.send(1, DRAFT).unwrap().is_some());
+        assert!(fake.send(2, LIVE).unwrap().is_none());
+        has(&fs::read_to_string(fake.job(2).join("asks")).unwrap(), &[r#""what":"publish""#]);
+    }
+
+    #[test]
+    fn what_only_studio_can_publish_is_named() {
+        let fake = Fake::new("unions", &[]);
+        let classes = ["UnionOperation", "Part", "WrapLayer", "UnionOperation"];
+        fs::write(fake.job(1).join("place.rbxl"), place(&classes)).unwrap();
+        let end = "is live (was 40). Roblox does not take changes to its 2 UnionOperation, 1 WrapLayer this way: publish those from Studio";
+        has(&fake.with_yes(1, LIVE).unwrap().say, &[end]);
+        let xml =
+            r#"<roblox version="4"><Item class="SurfaceAppearance" referent="a"></Item></roblox>"#;
+        has(&left_out(xml.as_bytes()), &["1 SurfaceAppearance"]);
+        has(&left_out(b"<roblox!hm"), &["could not look"]);
     }
 
     #[test]
@@ -709,7 +823,7 @@ mod tests {
     fn a_stop_ends_every_wait() {
         let fake = Fake::new("stop", &[("PATCH", "hang")]);
         assert!(fake.send(1, LIVE).unwrap().is_none());
-        fs::write(fake.job(1).join("yes"), "").unwrap();
+        fake.yes(1);
         let began = Instant::now();
         std::thread::scope(|s| {
             s.spawn(|| {
@@ -760,7 +874,7 @@ mod tests {
         has(&error, &["(key) is odd"]);
         assert!(!error.contains(KEY));
         assert!(fake.send(1, LIVE).unwrap().is_none());
-        fs::write(fake.job(1).join("yes"), "").unwrap();
+        fake.yes(1);
         std::thread::scope(|s| {
             let sending = s.spawn(|| fake.send(1, LIVE));
             while fake.count("PATCH") == 0 {
