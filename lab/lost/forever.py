@@ -2,6 +2,7 @@
 # usage: forever.py          starts it if none of ours lives, prints its number     forever.py end   ends it, if no Studio hangs on it
 import sys,os,msvcrt; sys.path.insert(0,os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from link import *
+sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))+'/fit'); import flags
 from turn import born
 NOTE='C:/tmp/kit-new/forever.txt'
 def ours():
@@ -14,7 +15,7 @@ def start():
     os.write(wr,b'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"kit","version":"1"}}}\n{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
     a=subprocess.STARTUPINFO(); a.lpAttributeList={'handle_list':[msvcrt.get_osfhandle(r),msvcrt.get_osfhandle(wr)]}
     for flags in (0x08000000|0x01000000|0x4000,0x08000000|0x4000):          # out of the shell's job (F146); Windows may refuse that
-        try: p=subprocess.Popen([os.path.join(os.path.dirname(raw.exe()[1]),'StudioMCP.exe'),'--stdio'],stdin=r,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,creationflags=flags,close_fds=True,startupinfo=a); break
+        try: p=subprocess.Popen([os.path.join(os.path.dirname(flags.exe('fps60+nopack')),'StudioMCP.exe'),'--stdio'],stdin=r,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,creationflags=flags,close_fds=True,startupinfo=a); break
         except PermissionError: print('stays in the job of this shell: Windows refuses to let it out')
     os.close(r); os.close(wr); open(NOTE,'w').write(f'{p.pid} {born(p.pid)}'); return p.pid
 if __name__=='__main__':
