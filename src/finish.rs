@@ -27,13 +27,14 @@ pub fn note(job: &Folder, so_far: &Answer) -> Result<(), String> {
         .map_err(|e| format!("{}: {e}", file.display()))
 }
 
-/// Ends the job. `false`: it waits for the owner's yes; ask again when his word lies there.
+/// Ends the job. `edits`: a part has changed the place. `false`: it waits for the owner's yes; ask again when his word lies there.
 pub fn finish(
     home: &Home,
     job: &Folder,
     call: &Call,
     parts: &[Part],
     so_far: Answer,
+    edits: bool,
 ) -> Result<bool, String> {
     let (mut a, mut files, mut emptied) = (so_far, call.saves.clone(), vec![]);
     if a.verdict != Verdict::Ok {
@@ -43,6 +44,16 @@ pub fn finish(
     let saved = call.saved();
     let place = if job.has(&saved) { &saved } else { &call.copy };
     files.iter_mut().for_each(|w| w.new = Some(place.into()));
+    let keeps = |p: &Part| matches!(p.kind, Kind::Diff { .. } | Kind::Publish { .. });
+    if a.verdict == Verdict::Ok && (!files.is_empty() || parts.iter().any(keeps)) {
+        let whole = fs::metadata(job.path(place)).is_ok_and(|m| m.len() > 0);
+        if !whole || edits && place != &saved {
+            return Err(format!(
+                "{} is gone or empty, so nothing was saved",
+                job.path(&saved).display()
+            ));
+        }
+    }
     // What reaches the web comes last: only when all else has passed. After a kill or the owner's yes it is not done again, the rest is.
     let web = |k: &Kind| matches!(k, Kind::Cloud { .. } | Kind::Publish { .. });
     let (last, first): (Vec<_>, Vec<_>) =
