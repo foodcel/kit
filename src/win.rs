@@ -71,7 +71,7 @@ impl Transaction {
             CreateFileTransactedW(
                 wide(path).as_ptr(),
                 GENERIC_READ | GENERIC_WRITE,
-                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                 null(),
                 if new { CREATE_NEW } else { OPEN_EXISTING },
                 FILE_ATTRIBUTE_NORMAL,
@@ -85,6 +85,31 @@ impl Transaction {
             return Err(io::Error::last_os_error());
         }
         Ok(unsafe { File::from_raw_handle(h) })
+    }
+
+    /// The folders this file will lie in, as far as they are missing.
+    #[cfg(windows)]
+    pub fn folders_for(&self, file: &Path) -> io::Result<()> {
+        use std::os::windows::io::AsRawHandle;
+        let missing: Vec<&Path> = file
+            .ancestors()
+            .skip(1)
+            .take_while(|d| !d.exists())
+            .collect();
+        for dir in missing.into_iter().rev() {
+            let (dir, h) = (wide(dir), self.0.as_raw_handle());
+            match check(unsafe { CreateDirectoryTransactedW(null(), dir.as_ptr(), null(), h) }) {
+                Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
+                _ => {} // made for the file before this one
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    pub fn delete(&self, path: &Path) -> io::Result<()> {
+        use std::os::windows::io::AsRawHandle;
+        check(unsafe { DeleteFileTransactedW(wide(path).as_ptr(), self.0.as_raw_handle()) })
     }
 
     #[cfg(windows)]
@@ -103,6 +128,14 @@ impl Transaction {
             .write(true)
             .create_new(new)
             .open(path)
+    }
+    #[cfg(not(windows))]
+    pub fn folders_for(&self, file: &Path) -> io::Result<()> {
+        file.parent().map_or(Ok(()), std::fs::create_dir_all)
+    }
+    #[cfg(not(windows))]
+    pub fn delete(&self, path: &Path) -> io::Result<()> {
+        std::fs::remove_file(path)
     }
     #[cfg(not(windows))]
     pub fn commit(self) -> io::Result<()> {
@@ -133,6 +166,63 @@ pub fn has_transactions(dir: &Path) -> bool {
 #[cfg(not(windows))]
 pub fn has_transactions(_: &Path) -> bool {
     true
+}
+
+/// GB of memory nobody uses, and GB Windows can still promise to programs.
+#[cfg(windows)]
+pub fn memory() -> (f64, f64) {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut m = MEMORYSTATUSEX {
+        dwLength: size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
+    if unsafe { GlobalMemoryStatusEx(&mut m) } == 0 {
+        return (0.0, 0.0); // unknown counts as none: no Studio starts
+    }
+    (m.ullAvailPhys as f64 / GB, m.ullAvailPageFile as f64 / GB)
+}
+#[cfg(not(windows))]
+pub fn memory() -> (f64, f64) {
+    (64.0, 64.0)
+}
+
+/// Today where the owner lives, like `2026-12-23`.
+#[cfg(windows)]
+pub fn today() -> String {
+    let mut t = SYSTEMTIME::default();
+    unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t) };
+    format!("{}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay)
+}
+#[cfg(not(windows))]
+pub fn today() -> String {
+    "2026-01-01".into()
+}
+
+/// Starts a program that lives on when we end: no window, below normal priority, out of the job of the agent's shell (F146),
+/// and without our own output, else whoever reads that would wait for this program too (F147).
+#[cfg(windows)]
+pub fn start_alone(command: &mut std::process::Command) -> io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    use std::process::Stdio;
+    use windows_sys::Win32::System::{Console::*, Threading::*};
+    for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        unsafe { SetHandleInformation(GetStdHandle(which), HANDLE_FLAG_INHERIT, 0) };
+    }
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let quiet = CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS;
+    // Some shells do not let their children out (error 5): then it ends with that shell, and the next call starts another one.
+    let out = command
+        .creation_flags(quiet | CREATE_BREAKAWAY_FROM_JOB)
+        .spawn();
+    out.or_else(|_| command.creation_flags(quiet).spawn())
+        .map(drop)
+}
+#[cfg(not(windows))]
+pub fn start_alone(command: &mut std::process::Command) -> io::Result<()> {
+    command.spawn().map(drop)
 }
 
 /// Is this the error of a file that somebody else has in his hand just now?

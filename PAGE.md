@@ -20,17 +20,17 @@ EOF
 The text comes from standard input, from a file, or stands in the call: kit do Town.rbxl '--@ shot of=Workspace.Door'. In PowerShell use a file.
 **A job is one question. Put all you want to know into one call, each as a job of its own:** every job gets its own fresh copy and its own Studio, side by side.
 
---@ lines cut a job into parts. They run in order; the first error ends this job, not the others. Code is plain Luau and stands only under edit, server, client and cloud. It runs at once: what needs time, wait for it with `until`. `return` puts its values into the answer, `print` a line. A failed `assert` fails the job, a returned false does not. R[1] is what this job's first part returned; locals do not cross parts. Parts above the first --@ job line belong to every job.
+--@ lines cut a job into parts. They run in order; the first error ends this job, not the others. Code is plain Luau and stands only under edit, server, client and cloud. It runs at once: what the game does later (a map loads, a gui or a hat appears) needs `until`. `return` puts its values into the answer, `print` a line. A failed `assert` fails the job, a returned false does not. R[1] is what this job's first part returned; locals do not cross parts.
 
---@ job title [in=Town2.rbxl]
+--@ job title
 --@ edit                      changes the place before the game runs
---@ server     --@ client     code in the running game, like a script of its own. onscreen(x) in client: can the player see the middle of x?
+--@ server     --@ client     code in the running game, like a script of its own; tests go here. onscreen(x) in client: can the player see the middle of x?
 --@ server until <Luau>       waits until this is true (an error in it counts as not yet), then runs the code under it, if any; FAIL when max is over. Same for client
 --@ key W 2s                  holds a key         --@ type hello world      text into the focused box
 --@ click "Buy"               scrolls to the button with these words, clicks it, waits until the game has answered. Or by path: --@ click PlayerGui.Shop.Buy     --@ hover works the same
 --@ wait 3s
---@ shot [name] [of=Workspace.A,Workspace.B] [to=file.png] [light]     a picture. of= turns the camera to these things (the rest stays visible), or cuts out a piece of the screen (of=PlayerGui.Shop); without it: what the player sees, or the place if no game runs. light: true light and shadow, 10 s longer
---@ noerrors                  fails if the game has logged an error (the answer lists errors anyway)
+--@ shot [name] [of=Workspace.A,Workspace.B] [to=file.png] [light]     a picture. of= turns the camera to these things (the rest stays visible: destroy it in an edit part to see one thing alone), or cuts out a piece of the screen (of=PlayerGui.Shop); without it: what the player sees, or the place if no game runs. light: true light and shadow, 10 s longer
+--@ noerrors                  the job fails if the game logs an error at any time (the answer lists errors anyway)
 --@ save [out.rbxl]           keeps what the edit parts changed, in the place file or in another one
 --@ keep                      the game stays for 2 minutes after the answer, for a next call that must look first: kit do j812 '--@ click "Next"'. Later than that, kit plays j812 once more and then your new parts. After you changed the file or project yourself, send a new job instead
 --@ diff other.rbxl           what differs between the two

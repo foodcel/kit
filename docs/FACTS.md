@@ -359,6 +359,14 @@ Counted in 387 chats, 16 Oct to 22 Dec.
 - F275 The link's own time limit kills what the code had spawned, too. Send `timeout` 900 and wait inside for a few seconds only. [M lab/lost]
 - F276 A save can be one move: a Windows file transaction writes the target and the answer together, 240 of 240 kills right, and while a second program saved the same file all the time none of its 805 saves was lost. With a look and a rename 11 of 563 were. 12 ms small, 110 ms at 19 MB; NTFS only. [M lab/lost]
 - F277 One in five windowless places waited over 0.5 s, one in twenty over 2.5 s, for an answer of Studio's own assistant service. [M lab/short, 800 places in two days' logs]
+- F278 Roblox refuses the assistant service (F277) for nearly every place opened when many are opened in an hour: at 10:46 on 23 Dec 30 places opened, 29 refused (429). The refused call waits about 5.3 s before the place answers, so an open costs 6.5 s, not 1.1. `FFlagAssistantSkillsCloudSync` False does not help. [M lab/short, 14 of 14 calls]
+- F279 A value or a print that is not valid UTF-8 (`string.char(255,254)`, a binary attribute) makes `execute_luau` never answer. [M attack]
+- F280 `open_place` on a missing file says `opened=true` with an empty place. A damaged file fails in 0.57 s with an error. `.rbxlx` took 6.8 s even at 200 bytes. [M attack]
+- F281 Four pictures in Edit pushed an empty warm Studio from 432 to 876 MB of promised memory. [M attack]
+- F282 A log line of Studio is cut at about 940 letters. [M lab/short]
+- F283 The surfaces' packs (F271) are type 63, made by the login of this PC, not for sale, no price. `TexturePackContent` of a SurfaceAppearance holds the number; `rbx_binary` reads and writes it. 146 of 151 surfaces of the 19 MB map already have a known one. The switch `FFlagEnableTexturePackGeneratorOnClient2` does not stop the uploads. A copy without the surfaces (`lab/fit/nopbr.py`): 0 tries, and it closes in 3.0 s, not 5 to 12. [M lab/fit]
+- F284 Today's tool gives such wrong answers (F270) with an OK: the game's scripts printed 299 and 76, both of its `run` steps returned 0. [M exam job 41]
+- F285 `rojo build` on this PC: 169 files 2.6 s (one 25 MB model in XML), 878 files 0.45 s, 3,969 files (451 MB) 3.2 to 4.0 s. Looking at size and time of all those files: 1, 39 and 83 ms. [M]
 
 ## Sources disagree
 - D1. How long may `execute_luau` run? 60 s whatever you ask [S rules-2 A1, older Studio], or 300 s by default and 900 at most [O tools.json]. Test: `timeout` 120 with `task.wait(90)`.

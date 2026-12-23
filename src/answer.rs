@@ -132,8 +132,9 @@ pub struct Shown {
     pub file: PathBuf,
 }
 
-/// About what an agent reads without cutting it itself; shared by the jobs of a call.
-const ROOM: usize = 6000;
+/// Letters for one job, and for a whole call: more than that an agent cuts away itself, and not where we would (F195).
+const ONE: usize = 2000;
+const ALL: usize = 8000;
 
 /// The whole answer to a call. `note` stands under line 1: "your same call from 10:31", for instance.
 pub fn text(jobs: &[Shown], note: &str) -> String {
@@ -156,7 +157,7 @@ pub fn text(jobs: &[Shown], note: &str) -> String {
     if !note.is_empty() {
         out += &format!("{note}\n");
     }
-    let room = (ROOM / jobs.len().max(1)).max(200);
+    let room = (ALL / jobs.len().max(1)).min(ONE);
     for j in jobs {
         out += &block(j, room);
     }
@@ -175,40 +176,58 @@ fn block(j: &Shown, room: usize) -> String {
             head += more;
         }
     }
-    let mut lines = vec![format!("{head} ({:.1} s)", a.ms as f64 / 1000.0)];
-    for p in &a.parts {
-        let what = format!("  R[{}] {}", p.n, p.what);
-        // The first error is the reason of a FAIL and stands in line 1 of the block already.
-        let said = p
+    let mut lines = Vec::new();
+    for (k, p) in a.parts.iter().enumerate() {
+        // The error that ended the job is its reason and stands in the head already.
+        let told = k + 1 == a.parts.len() && p.error.as_ref().is_some_and(|e| a.why.contains(e));
+        let error = p
             .error
-            .as_deref()
-            .filter(|e| !a.why.contains(e))
-            .map(|e| format!("error: {e}"))
-            .or(p.value.clone());
+            .as_ref()
+            .filter(|_| !told)
+            .map(|e| format!("error: {e}"));
         let files = p.files.iter().map(|f| f.display().to_string());
-        let rest: Vec<String> = said.into_iter().chain(files).collect();
-        if !rest.is_empty() {
-            lines.push(format!("{what}: {}", rest.join("  ")));
+        let said: Vec<String> = error.or(p.value.clone()).into_iter().chain(files).collect();
+        if !said.is_empty() {
+            lines.push(format!("R[{}] {}: {}", p.n, p.what, said.join("  ")));
         }
     }
-    lines.extend(a.errors.iter().map(|e| format!("  game error: {e}")));
-    if a.warnings > 0 {
-        lines.push(format!("  {} warnings", a.warnings));
+    lines.extend(a.errors.iter().map(|e| format!("game error: {e}")));
+    if a.warnings + a.noise > 0 {
+        lines.push(format!(
+            "{} warnings, {} lines of Studio itself",
+            a.warnings, a.noise
+        ));
     }
-    let each = (room / lines.len()).max(160);
-    let mut cut = false;
-    let mut out = String::new();
-    for l in lines {
-        let l = l.trim_end().replace('\n', "\n    ");
-        let short: String = l.chars().take(each).collect();
-        cut |= short.len() < l.len();
-        out += &short;
-        out += if short.len() < l.len() { "…\n" } else { "\n" };
+    // The head keeps 600 letters whatever else there is: verdict and reason stand in it. The rest shares what is left.
+    let short = cut(&head, 600);
+    let mut whole = short.len() == head.len();
+    let mut out = format!("{short} ({:.1} s)\n", a.ms as f64 / 1000.0);
+    let each = (room.saturating_sub(out.len()) / lines.len().max(1)).max(120);
+    let mut left = lines.len();
+    for l in &lines {
+        if out.len() + 120 > room.max(720) {
+            break;
+        }
+        let short = cut(l, each);
+        whole &= short.len() == l.len();
+        out += &format!("  {short}\n");
+        left -= 1;
     }
-    if cut {
+    if left > 0 {
+        out += &format!("  and {left} lines more\n");
+    }
+    if left > 0 || !whole {
         out += &format!("  whole: {}\n", j.file.display());
     }
     out
+}
+
+/// Not more than so many letters; further lines of a text stand further in.
+fn cut(text: &str, most: usize) -> String {
+    let text = text.trim_end();
+    let short: String = text.chars().take(most).collect();
+    let end = if short.len() < text.len() { "…" } else { "" };
+    short + end
 }
 
 #[cfg(test)]
@@ -278,6 +297,27 @@ mod tests {
         assert!(
             t.contains("j8 FAIL does it open?: part 2, line 9: oh (4.2 s)"),
             "{t}"
+        );
+        assert!(t.contains("3 warnings, 70 lines of Studio itself"), "{t}");
+    }
+
+    /// The error of a `try` part on the way is not the reason at the end, and is shown.
+    #[test]
+    fn many_errors_are_counted_and_none_is_hidden() {
+        let mut a = answer(Verdict::Fail, "line 9: oh nil");
+        a.parts[0].error = Some("nil".into());
+        a.errors = (0..40)
+            .map(|k| format!("Shop:{k}: {}", "x".repeat(300)))
+            .collect();
+        let t = text(&[shown(7, a)], "");
+        assert!(
+            t.contains("R[1] server: error: nil") && !t.contains("error: line 9"),
+            "{t}"
+        );
+        assert!(
+            t.contains("lines more") && t.contains("whole: ") && t.len() < 2_300,
+            "{} {t}",
+            t.len()
         );
     }
 }
