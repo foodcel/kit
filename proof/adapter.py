@@ -1,6 +1,6 @@
 """Pluggable `kit do` call table (PAGE.md CLI + answer.rs parser), real `.rbxl` Lune helpers, Luau/Python seals, and OS-verified PID controls."""
 from __future__ import annotations
-import ctypes, dataclasses, glob, importlib, json, os, re, secrets, shutil, subprocess, sys, time
+import ctypes, dataclasses, glob, importlib, json, os, re, secrets, shutil, socket, subprocess, sys, time
 from typing import Callable
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -162,6 +162,37 @@ def studio_signing_in() -> bool:
         if not h or h == ctypes.c_void_p(-1).value: return True
         _K32.CloseHandle(h)
     return False
+
+
+def wait_roblox_online(
+    deadline: float,
+    host: str = "apis.roblox.com",
+    port: int = 443,
+    poll_s: float = 30.0,
+    connect_timeout_s: float = 5.0,
+) -> tuple[bool, float]:
+    """One plain TCP connect; if unreachable, pause and retry every `poll_s` (30 s) until online or deadline. Returns (online, lost_s)."""
+    def _probe() -> bool:
+        rem = deadline - time.monotonic()
+        if rem <= 0: return False
+        try:
+            with socket.create_connection((host, port), timeout=min(connect_timeout_s, max(0.2, rem))):
+                return True
+        except OSError:
+            return False
+
+    if _probe(): return True, 0.0
+    out_start = time.monotonic()
+    print(f"ROBLOX_OFFLINE {host}:{port} unreachable; retrying every {poll_s:.0f}s", flush=True)
+    while True:
+        rem = deadline - time.monotonic()
+        if rem <= 0:
+            return False, time.monotonic() - out_start
+        time.sleep(min(poll_s, rem))
+        if _probe():
+            lost = time.monotonic() - out_start
+            print(f"ROBLOX_ONLINE {host}:{port} back after {lost:.1f}s", flush=True)
+            return True, lost
 
 
 def detect_signout(since_ts: float) -> str | None:
