@@ -1,12 +1,13 @@
 -- What runs inside Studio. kit sends it into Edit, and plants it as one script on the server and one on the client; it is the same
--- text, so a value looks the same wherever it comes from. `SIDE, N, PARTS, KEEP, START, ALONE` are given to it. In the game it is a module
+-- text, so a value looks the same wherever it comes from. `SIDE, N, PARTS, KEEP, START, COUNT` are given to it. In the game it is a module
 -- under each of the two scripts: they hold the agent's code alone, on its own lines, and share no global with us.
 --   Edit    checks the spelling of all parts, runs the edit parts, plants the two scripts: one trip
 --   Server  goes through the parts of the game in their order, and writes each answer into Studio's log
 --   Client  runs a part when the server asks for it
--- ALONE (players=0): nobody joins. Edit itself then runs as the server, for a quarter of what a whole game costs.
--- PARTS: { n = its number, kind = "edit|server|client|wait|out", max = seconds, stand = it needs a character, try = go on after an error, measure = frame times }
+-- COUNT: so many players. ALONE (players=0): nobody joins. Edit itself then runs as the server, for a quarter of what a whole game costs.
+-- PARTS: { n = its number, kind = "edit|server|client|wait|out", max = seconds, stand = it needs a character, try = go on after an error, measure = frame times, player = whose }
 local HttpService, Players = game:GetService("HttpService"), game:GetService("Players")
+local ALONE = COUNT == 0
 local HOME = game:GetService("TestService") -- where our scripts live: games do not look there, and both sides run them there
 local big = {} -- values of edit parts that do not fit into a script: an error for who asks for one, never something else in its place
 local KIT = { F = {}, UNTIL = {}, INPUT = INPUT } -- all the agent's code can see of us: values, its parts, their `until`
@@ -301,17 +302,13 @@ end
 function KIT.go()
 	local ask = Instance.new("RemoteFunction")
 	ask.Name, ask.Parent = N .. "ask", HOME
-	local function wait(seconds, f)
-		local began = os.clock()
-		while not f() and os.clock() - began < seconds do task.wait() end
-		return f()
-	end
-	local function player() return Players:GetPlayers()[1] end
-	if not ALONE and not wait(START, player) then return say(0, "nobody", "") end
-	local stands = Players.CharacterAutoLoads
+	-- One player has the owner's name; more are Player1, Player2 in any order
+	local function player(p) return if COUNT > 1 then Players:FindFirstChild("Player" .. p.player) else Players:GetPlayers()[1] end
+	if not wait_for(START, function() return #Players:GetPlayers() >= COUNT end) then return say(0, "nobody", "") end
+	local stands = Players.CharacterAutoLoads and not ALONE
 	for _, p in PARTS do
 		if p.stand and stands then -- a game may spawn nobody, for ever: that is asked for once
-			stands = wait(5, function() local me = player() return me and me.Character and me.Character:IsDescendantOf(workspace) end)
+			stands = wait_for(5, function() local me = player(p) return me and me.Character and me.Character:IsDescendantOf(workspace) end)
 		end
 		say(p.n, "begins", "")
 		local good, text = true, ""
@@ -324,9 +321,9 @@ function KIT.go()
 			task.spawn(function()
 				local values = {}
 				for k, v in packed do values[tostring(k)] = v end
-				got = table.pack(pcall(ask.InvokeClient, ask, player(), p.n, values))
+				got = table.pack(pcall(ask.InvokeClient, ask, player(p), p.n, values))
 			end)
-			if not wait(p.max + 10, function() return got end) then
+			if not wait_for(p.max + 10, function() return got end) then
 				good, text = false, "\0the player's side does not answer any more: does its code run for ever without a task.wait()?\0"
 			elseif not got[1] then
 				good, text = false, "\0the player's side broke off: " .. safe(tostring(got[2])) .. "\0"

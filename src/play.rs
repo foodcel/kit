@@ -8,6 +8,7 @@
 //! What we can not tell from the agent's code is `Dead`, and the hub plays the job again in another Studio.
 
 use crate::answer::{Answer, Ended, Verdict};
+use crate::finish::takes_time;
 use crate::folder::Folder;
 use crate::input;
 use crate::job::{Kind, Part, starts};
@@ -45,7 +46,6 @@ struct Play<'a> {
     job: &'a Folder,
     /// The agent's text, for the words of a part.
     text: Vec<String>,
-    name: String,
     ear: Ear,
     /// `players=0`: the server alone. The trip into Edit that starts it goes on while the game already speaks.
     alone: bool,
@@ -55,7 +55,9 @@ struct Play<'a> {
 }
 
 /// What the game has said so far.
+#[derive(Default)]
 struct Ear {
+    /// The random word of this try.
     name: String,
     /// So many has the agent's text.
     lines: usize,
@@ -79,7 +81,7 @@ enum Got {
 const INSIDE: &str = concat!(include_str!("input.luau"), include_str!("play.luau"));
 /// The same as the module `Ours` under our scripts.
 fn ours() -> String {
-    quoted(&format!("return function(SIDE, N, PARTS, KEEP, START, ALONE, script) {INSIDE}\nend"))
+    quoted(&format!("return function(SIDE, N, PARTS, KEEP, START, COUNT, script) {INSIDE}\nend"))
 }
 
 impl Studio {
@@ -90,21 +92,11 @@ impl Studio {
         let name = format!("KIT{:x}", RandomState::new().build_hasher().finish());
         let text = fs::read_to_string(job.path("job.luau")).unwrap_or_default();
         let text: Vec<String> = text.lines().map(String::from).collect();
-        let ear = Ear {
-            name: name.clone(),
-            lines: text.len(),
-            pieces: String::new(),
-            open: (String::new(), 0),
-            said: vec![],
-            errors: vec![],
-            open_error: false,
-            warnings: 0,
-            noise: 0,
-        };
+        let ear = Ear { name, lines: text.len(), ..Ear::default() };
         let alone = self.is_alone()
             || parts.iter().any(|p| matches!(p.kind, Kind::Game { players: 0, .. }));
         let (asked, ended, saved) = (None, vec![], None);
-        let mut play = Play { studio: self, job, text, name, ear, alone, asked, ended, saved };
+        let mut play = Play { studio: self, job, text, ear, alone, asked, ended, saved };
         let end = play.run(parts);
         let _ = fs::write(job.path("prints.txt"), &play.ear.said);
         let (verdict, why) = match end {
@@ -131,17 +123,7 @@ impl Studio {
 
 /// These are not played: the hub does them before or behind the play.
 pub fn of_the_hub(kind: &Kind) -> bool {
-    use Kind::*;
-    matches!(
-        kind,
-        Save { .. }
-            | Diff { .. }
-            | Pull { .. }
-            | Publish { .. }
-            | Cloud { .. }
-            | Keep
-            | Game { .. }
-    )
+    takes_time(kind) || matches!(kind, Kind::Save { .. } | Kind::Keep | Kind::Game { .. })
 }
 
 impl Play<'_> {
@@ -200,12 +182,11 @@ impl Play<'_> {
             self.edit(parts, &mut trip)?;
             self.save()?;
         }
-        trip.scripts = scripts;
         if on {
-            let scripts = std::mem::take(&mut trip.scripts);
             self.edit(parts, &mut trip)?;
             self.plant_in_game(&scripts)?;
         } else {
+            trip.scripts = scripts;
             self.edit(parts, &mut trip)?;
         }
         // 2. the game
@@ -244,11 +225,11 @@ impl Play<'_> {
         });
         let web = parts.iter().any(|p| matches!(p.kind, Kind::Game { web: true, .. }));
         let code = format!(
-            "local SIDE, N, PARTS, KEEP, ALONE, CHECK, PLANT, SAVE, WEB, OURS = \"Edit\", \"{}\", {{{}}}, {}, {}, {{{}}}, {{{}}}, {save}, {web}, {}\n{INSIDE}",
-            self.name,
+            "local SIDE, N, PARTS, KEEP, COUNT, CHECK, PLANT, SAVE, WEB, OURS = \"Edit\", \"{}\", {{{}}}, {}, {}, {{{}}}, {{{}}}, {save}, {web}, {}\n{INSIDE}",
+            self.ear.name,
             join(list),
             keeps(parts),
-            self.alone,
+            u8::from(!self.alone),
             join(check),
             join(plant),
             if scripts.is_empty() { "nil".into() } else { ours() }
@@ -333,8 +314,8 @@ impl Play<'_> {
                 || needs.iter().any(|w| p.code.contains(w) || until.contains(w));
             let (max, go_on) = (p.max.as_secs_f64(), p.go_on);
             format!(
-                "{{n={n},kind=\"{kind}\",max={max},seconds={seconds},stand={stand},try={go_on},measure={}}}",
-                p.measure
+                "{{n={n},kind=\"{kind}\",max={max},seconds={seconds},stand={stand},try={go_on},measure={},player={}}}",
+                p.measure, p.player
             )
         });
         let (list, keep) = (join(list), keeps(parts));
@@ -342,9 +323,9 @@ impl Play<'_> {
         for side in ["Server", "Client"].into_iter().filter(|s| !self.alone || *s == "Server") {
             let mut before = format!(
                 "local KIT = require(script:WaitForChild(\"Ours\"))(\"{side}\", \"{}\", {{{list}}}, {keep}, {}, {}, script) local R, onscreen = KIT.R, KIT.INPUT.onscreen ",
-                self.name,
+                self.ear.name,
                 self.start(),
-                self.alone
+                u8::from(!self.alone)
             );
             // A click or a key is ours, so it stands on our side of the agent's line 1
             for n in in_game.iter().filter(|_| side == "Client") {
@@ -393,7 +374,7 @@ impl Play<'_> {
             let code = format!(
                 "local s, ours = Instance.new(\"Script\"), Instance.new(\"ModuleScript\") ours.Name, ours.Source, ours.Parent = \"Ours\", {}, s s.Name = \"{}{side}\" s.RunContext = Enum.RunContext.{side} s.Source = {} s.Parent = game:GetService(\"TestService\") return 42",
                 ours(),
-                self.name,
+                self.ear.name,
                 quoted(&format!("{before}{after}"))
             );
             self.in_game(side, &code)?;
@@ -483,7 +464,7 @@ impl Play<'_> {
                             };
                             let code = format!(
                                 "game:GetService(\"{home}\")[\"{}Server\"]:SetAttribute(\"over\", {n}) return 42",
-                                self.name
+                                self.ear.name
                             );
                             self.in_game(world, &code)?;
                         }
@@ -852,17 +833,7 @@ mod tests {
     use super::*;
 
     fn ear() -> Ear {
-        Ear {
-            name: "KITab".into(),
-            lines: 9,
-            pieces: String::new(),
-            open: (String::new(), 0),
-            said: vec![],
-            errors: vec![],
-            open_error: false,
-            warnings: 0,
-            noise: 0,
-        }
+        Ear { name: "KITab".into(), lines: 9, ..Ear::default() }
     }
 
     /// Red when a word is taken before its last piece, or when an escaped sign is not put back.
@@ -959,7 +930,7 @@ mod real {
             for one in list {
                 let copy = job.path("place").with_extension(place.extension().unwrap());
                 fs::copy(&place, &copy).unwrap();
-                let (cpu, began) = (studio.cpu(), Instant::now());
+                let (cpu, began) = (studio.program.cpu(), Instant::now());
                 if !held {
                     opened = studio.open(&copy);
                 }
@@ -980,8 +951,8 @@ mod real {
                 let all = began.elapsed().as_secs_f64();
                 println!(
                     "ready after {ready:.2} s, over after {all:.2} s, {:.1} core-s, {:.2} GB, {} uploads",
-                    studio.cpu() - cpu,
-                    studio.gb(),
+                    studio.program.cpu() - cpu,
+                    studio.program.gb(),
                     studio.uploads
                 );
                 if dead || studio.hangs {

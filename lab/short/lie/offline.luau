@@ -4,14 +4,21 @@
 -- the agent's becomes `kit's own line`, and that is Dead; no word at all is Dead, too.
 local fs, luau, task, serde, roblox = require("@lune/fs"), require("@lune/luau"), require("@lune/task"), require("@lune/serde"), require("@lune/roblox")
 local INSIDE = fs.readFile("src/input.luau") .. fs.readFile("src/play.luau")
-local OURS = "return function(SIDE, N, PARTS, KEEP, START, ALONE, script) " .. INSIDE .. "\nend"
+local OURS = "return function(SIDE, N, PARTS, KEEP, START, COUNT, script) " .. INSIDE .. "\nend"
 
 local function world(heard)
 	local signal = { Connect = function() return { Disconnect = function() end } end }
 	local any = setmetatable({}, { __index = function() return signal end })
 	local services = {
 		HttpService = { HttpEnabled = false, JSONEncode = function(_, v) return serde.encode("json", v) end },
-		Players = { CharacterAutoLoads = false, GetPlayers = function() return { {} } end },
+		Players = {
+			CharacterAutoLoads = heard.spawns == true,
+			GetPlayers = function() return heard.players or { {} } end,
+			FindFirstChild = function(_, name)
+				for _, p in heard.players or {} do if p.Name == name then return p end end
+				return nil
+			end,
+		},
 	}
 	local game = {
 		GetService = function(_, n) return services[n] or any end,
@@ -22,6 +29,7 @@ local function world(heard)
 		Instance = { new = function(class)
 			local o = { ClassName = class, Attributes = 0 }
 			function o.SetAttribute(me) me.Attributes += 1 end
+			function o.InvokeClient(_, who) return true, "played by " .. who.Name end
 			if class == "Script" then heard.scripts = heard.scripts or {} table.insert(heard.scripts, o) end
 			return o
 		end },
@@ -63,7 +71,7 @@ local function server(title, codes, keep)
 		local _, count = string.gsub(after, "\n", "")
 		line = count
 	end
-	local text = `local KIT = require(script:WaitForChild("Ours"))("Server", "KITab", \{{table.concat(list, ",")}}, {keep == true}, 15, false, script) local R, onscreen = KIT.R, KIT.INPUT.onscreen ` .. after .. "\nKIT.go()"
+	local text = `local KIT = require(script:WaitForChild("Ours"))("Server", "KITab", \{{table.concat(list, ",")}}, {keep == true}, 15, 1, script) local R, onscreen = KIT.R, KIT.INPUT.onscreen ` .. after .. "\nKIT.go()"
 	local heard = {}
 	local env, apart = world(heard), world(heard) -- a module has globals of its own
 	env.script = { WaitForChild = function() return "Ours" end }
@@ -79,7 +87,7 @@ local function server(title, codes, keep)
 end
 
 local function edit(title, code, plant)
-	local text = `local SIDE, N, PARTS, KEEP, ALONE, CHECK, PLANT, SAVE, WEB, OURS = "Edit", "KITab", \{\{n=1,max=3,line=1,try=false,code={string.format("%q", code)}}}, true, false, \{\{0,{string.format("%q", code)}}}, \{{if plant then '{"Server","' .. string.rep("-", 28000) .. '",""}' else ""}}, false, false, "ours"\n{INSIDE}`
+	local text = `local SIDE, N, PARTS, KEEP, COUNT, CHECK, PLANT, SAVE, WEB, OURS = "Edit", "KITab", \{\{n=1,max=3,line=1,try=false,code={string.format("%q", code)}}}, true, 1, \{\{0,{string.format("%q", code)}}}, \{{if plant then '{"Server","' .. string.rep("-", 28000) .. '",""}' else ""}}, false, false, "ours"\n{INSIDE}`
 	local heard = {}
 	local env = world(heard)
 	local f, wrong = env.loadstring(text, "=EDIT")
@@ -127,3 +135,19 @@ server("L2 a late print of part 1 => part 2 says only 2", { 'task.delay(0.1, fun
 server("L1 a caught error in a value and a print => his line 2, twice", { 'local _, e = pcall(function() error("boom") end) print(e) return e' })
 edit("L4 a buffer and a function from edit => they are missing, and the answer says so", "return { a = 1, b = buffer.create(4), f = print }", true)
 edit("L15 80,000 numbers => too big, an error for who asks", "local t = {} for i = 1, 19000 do t[i] = i / 7 end return t", true)
+
+-- Whose screen a part runs on, and what a game without players waits for. These two say themselves whether they are right.
+local function go(count, heard, part)
+	local env = world(heard)
+	local began = os.clock()
+	local KIT = assert(env.loadstring(OURS, "ours"))()("Server", "KITab", { part }, false, 1, count, {})
+	KIT.F[1] = function() return "Character" end
+	KIT.go()
+	return heard, os.clock() - began
+end
+local two = go(2, { players = { { Name = "Player1" }, { Name = "Player2" } } }, { n = 1, kind = "client", max = 3, seconds = 0, player = 2 })
+print("\nplayer=2 => " .. tostring(two[2]))
+local alone, seconds = go(0, { players = {}, spawns = true }, { n = 1, kind = "server", max = 3, seconds = 0, player = 1, stand = true })
+print(string.format("players=0 and the word Character => %s, after %.1f s", tostring(alone[2]), seconds))
+assert(two[2] == "KITab|1|good|1|1|played by Player2", "a part of player 2 ran at somebody else's")
+assert(alone[2] == "KITab|1|good|1|1|Character" and seconds < 1, "waited for a character that never comes")

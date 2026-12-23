@@ -118,7 +118,7 @@ impl Studio {
         };
         let mut studio = Studio {
             link,
-            log: Log::follow(&log, true)?,
+            log: Log::follow(&log)?,
             program,
             host: String::new(),
             dir,
@@ -365,19 +365,6 @@ impl Studio {
 
     pub fn file(&self) -> Option<&Path> {
         self.place.as_ref().map(|p| p.file.as_path())
-    }
-
-    pub fn pid(&self) -> u32 {
-        self.program.pid
-    }
-
-    pub fn gb(&self) -> f64 {
-        self.program.gb()
-    }
-
-    /// Seconds of one core since it was started.
-    pub fn cpu(&self) -> f64 {
-        self.program.cpu()
     }
 
     pub fn end(&mut self) {
@@ -640,7 +627,7 @@ mod tests {
     fn our_number_is_found_and_no_stranger_is_harmed() {
         let path = std::env::temp_dir().join(format!("kit-test-whose-{}", std::process::id()));
         let ours = fs::File::create(&path).unwrap();
-        let mut log = Log::follow(&path, true).unwrap();
+        let mut log = Log::follow(&path).unwrap();
         let (tell, asked) = std::sync::mpsc::channel();
         let link = Link::stand_in(move |tool, args| {
             let id = args["studio_id"].as_str().unwrap_or_default().to_string();
@@ -742,14 +729,18 @@ mod real {
         folder(&home).unwrap();
         lap("our folder is there".into());
         let mut studio = Studio::start(&home).unwrap();
-        lap(format!("started: {}, {:.2} GB", studio.host, studio.gb()));
+        lap(format!("started: {}, {:.2} GB", studio.host, studio.program.gb()));
         for n in 1..=10 {
             studio.open(&place).unwrap();
             lap(format!("open {n}"));
             let said = studio.luau("Edit", "return #workspace:GetChildren()", secs(9)).unwrap();
             lap(format!("asked: {said}"));
             studio.close().unwrap();
-            lap(format!("closed, {:.2} GB, {:.1} core-s", studio.gb(), studio.cpu()));
+            lap(format!(
+                "closed, {:.2} GB, {:.1} core-s",
+                studio.program.gb(),
+                studio.program.cpu()
+            ));
         }
         studio.end();
         lap("ended".into());
