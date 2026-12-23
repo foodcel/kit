@@ -12,8 +12,8 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path: sys.path.insert(0, _HERE)
 
 from adapter import (
-    CREATE_NO_WINDOW, JobSpec, KitCliAdapter, SealSpec, WitnessLogReader,
-    build_job_text, check_rbxl, compute_seal, detect_signout, fresh_seal_spec,
+    ALARM_HOLD_S, CREATE_NO_WINDOW, DAY_ALARM_GB, JobSpec, KitCliAdapter, SealSpec, WitnessLogReader,
+    build_job_text, check_rbxl, compute_seal, configure_home_floor, detect_signout, fresh_seal_spec,
     load_adapter, make_rbxl, safe_kill_pid, seal_luau, studio_signing_in,
 )
 
@@ -540,7 +540,7 @@ def run_row_proof(
     adapter_spec: str, count: int = 30000, state_path: str | None = None, resume: bool = False,
     stop_after: int | None = None, seed: int = 1, minutes: float = 480.0, out_path: str | None = None,
     callers: int | None = None, max_callers: int | None = None, no_scale: bool = False,
-    until_str: str | None = None, offline_ok: bool = False,
+    until_str: str | None = None, offline_ok: bool = False, floor_file: str | None = None,
 ) -> tuple[bool, str]:
     t0, start_ts = time.monotonic(), time.time()
     cpu0 = _proc_cpu_s(os.getpid())
@@ -950,20 +950,34 @@ def run_row_proof(
 
     zero_saved: str | None = None
     run_t0 = time.monotonic()
+    floor_gb, alarm_gb = (None, DAY_ALARM_GB)
 
     def _monitor_loop() -> None:
         nonlocal run_outage_s, offline_stop, low_ram_stop, zero_saved
-        last_net = time.monotonic(); last_scale = time.monotonic()
+        last_net = time.monotonic(); last_scale = time.monotonic(); last_floor_touch = time.monotonic()
+        low_ram_since: float | None = None
         while not stop_claim_ev.is_set() and not hard_stop_ev.is_set() and time.monotonic() < soft_deadline:
             # 1. Incremental sign-out guard (zero full-file re-reads!)
             so = tailer.signout_log
             if so:
                 _record_signout(so)
                 return
-            # 1b. Night safety floor: below 2.5 GB free everybody stops
-            if not offline_ok and _free_ram_gb() < 2.5:
-                print(f"HALT_LOW_RAM free={_free_ram_gb():.2f} GB < 2.5 GB -> stopping", flush=True)
-                low_ram_stop = True; stop_claim_ev.set(); hard_stop_ev.set(); return
+            # 1b. Sustained RAM alarm: < 1.5 GB for 5 s in a row at night (< 6.0 GB by day)
+            if not offline_ok:
+                fg = _free_ram_gb()
+                if fg < alarm_gb:
+                    if low_ram_since is None: low_ram_since = time.monotonic()
+                    elif time.monotonic() - low_ram_since >= ALARM_HOLD_S:
+                        print(f"HALT_LOW_RAM free={fg:.2f} GB < {alarm_gb:g} GB for {ALARM_HOLD_S:g}s -> stopping", flush=True)
+                        low_ram_stop = True; stop_claim_ev.set(); hard_stop_ev.set(); return
+                else:
+                    low_ram_since = None
+            # 1c. Refresh <home>/floor TTL hourly on long slots
+            if floor_gb is not None and time.monotonic() - last_floor_touch >= 3600.0:
+                last_floor_touch = time.monotonic()
+                try:
+                    with open(os.path.join(home, "floor"), "w", encoding="utf-8") as f: f.write(f"{floor_gb:g}\n")
+                except OSError: pass
             # 2. Roblox www/auth/apis connectivity check every 30 s
             if not offline_ok and time.monotonic() - last_net >= 30.0:
                 last_net = time.monotonic()
@@ -995,7 +1009,7 @@ def run_row_proof(
                 with lock: still_zero = (ran_this_session == 0)
                 if still_zero:
                     zero_saved = _snapshot_zero_home("60s")
-            stop_claim_ev.wait(1.0)
+            stop_claim_ev.wait(0.5 if low_ram_since is not None else 1.0)
 
     try:
         # Initial Roblox check BEFORE starting any Studio
@@ -1005,6 +1019,10 @@ def run_row_proof(
             if not ok:
                 offline_stop = True
         if not offline_stop:
+            if not offline_ok or floor_file:
+                floor_gb, alarm_gb = configure_home_floor(home, floor_file)
+                if floor_gb is not None:
+                    print(f"HOME_FLOOR {floor_gb:g} GB -> {os.path.join(home, 'floor')} (alarm < {alarm_gb:g} GB for {ALARM_HOLD_S:g}s)", flush=True)
             kit_cli.start(home)
             run_t0 = time.monotonic()
             mon = threading.Thread(target=_monitor_loop, daemon=True)
@@ -1075,7 +1093,7 @@ def run_row_proof(
     if halt_msg:
         ok, head = False, f"FAIL adapter={adapter.name} {stats} | {halt_msg}"
     elif low_ram_stop:
-        ok, head = False, f"STOPPED_LOW_RAM adapter={adapter.name} {stats} | free RAM < 2.5 GB"
+        ok, head = False, f"STOPPED_LOW_RAM adapter={adapter.name} {stats} | free RAM < {alarm_gb:g} GB for {ALARM_HOLD_S:g}s"
     elif offline_stop:
         ok, head = False, f"STOPPED_OFFLINE adapter={adapter.name} {stats} | www/auth/apis unreachable"
     elif row_n >= count:
@@ -1107,9 +1125,10 @@ if __name__ == "__main__":
     ap.add_argument("--until", default=None, help="local wall-clock stop time HH:MM (e.g. 08:00)")
     ap.add_argument("--out", default=None)
     ap.add_argument("--offline-ok", action="store_true", help="skip roblox.com TCP probes (for offline stand-in tests)")
+    ap.add_argument("--floor-file", default=None, help="override floor file to write <home>/floor")
     a = ap.parse_args()
     ok, msg = run_row_proof(
         a.adapter, a.count, a.state, a.resume, a.stop_after, a.seed, a.minutes, a.out,
-        a.callers, a.max_callers, a.no_scale, a.until, a.offline_ok,
+        a.callers, a.max_callers, a.no_scale, a.until, a.offline_ok, a.floor_file,
     )
     print(msg, flush=True); sys.exit(0 if ok else 1)

@@ -12,6 +12,46 @@ _CF = CREATE_NO_WINDOW if os.name == "nt" else 0
 _P_TERM, _P_QUERY, _STILL_ACTIVE, _TH32CS_SNAPPROCESS = 0x0001, 0x1000, 259, 0x00000002
 _ROBLOX_LOGS = os.path.expandvars(r"%LOCALAPPDATA%\Roblox\logs")
 _RBXL_LUAU = os.path.join(_HERE, "rbxl.luau")
+NIGHT_FLOOR_FILE = r"C:\tmp\kit-new\exe\floor.txt"
+NIGHT_FLOOR_DEFAULT = 3.5
+NIGHT_ALARM_GB = 1.5
+DAY_ALARM_GB = 6.0
+ALARM_HOLD_S = 5.0
+
+
+def is_night_window() -> bool:
+    return time.strftime("%Y-%m-%d") >= "2026-12-24" and time.strftime("%H") < "08"
+
+
+def read_floor_gb(path: str = NIGHT_FLOOR_FILE, default: float = NIGHT_FLOOR_DEFAULT) -> float:
+    try:
+        txt = open(path, encoding="utf-8", errors="replace").read().strip()
+        val = float(txt.split()[0])
+        if 0.5 <= val <= 64.0:
+            return val
+    except Exception:
+        pass
+    return default
+
+
+def configure_home_floor(home: str, floor_file: str | None = None) -> tuple[float | None, float]:
+    """Write `<home>/floor` before kit's first call; returns (written_floor_or_None, alarm_gb).
+    Night (2026-12-24+ 00:00..08:00): reads `floor_file` or `NIGHT_FLOOR_FILE` (default 3.5), alarm = 1.5 GB for 5 s.
+    Day: leaves `<home>/floor` absent unless `floor_file` is explicitly passed (e.g. daytime test with 6), alarm = 6.0 GB for 5 s.
+    """
+    night = is_night_window()
+    f_path = os.path.join(home, "floor")
+    if night:
+        val = read_floor_gb(floor_file or NIGHT_FLOOR_FILE, NIGHT_FLOOR_DEFAULT)
+        with open(f_path, "w", encoding="utf-8") as f: f.write(f"{val:g}\n")
+        return val, NIGHT_ALARM_GB
+    if floor_file:
+        val = read_floor_gb(floor_file, DAY_ALARM_GB)
+        with open(f_path, "w", encoding="utf-8") as f: f.write(f"{val:g}\n")
+        return val, DAY_ALARM_GB
+    try: os.remove(f_path)
+    except OSError: pass
+    return None, DAY_ALARM_GB
 
 
 class _FT(ctypes.Structure):

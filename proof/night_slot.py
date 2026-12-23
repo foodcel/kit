@@ -3,7 +3,7 @@
 Enforces:
 - Verified copy of C:/tmp/kit-new/exe/kit-night.exe against kit-night.txt (SHA-256), or --exe for dry runs. Fails loudly if missing.
 - Never starts before its scheduled slot wall-clock time (handles midnight wrap e.g. 23:57 -> 00:00).
-- Books through lab/turn.py, checks www/auth/apis:443 + free RAM >= 2.5 GB, checks Studio logs for TexturePack.
+- Books through lab/turn.py, writes <home>/floor from C:/tmp/kit-new/exe/floor.txt at night (default 3.5), checks www/auth/apis:443 + sustained free RAM alarm (<1.5 GB for 5 s at night, 6 GB by day), checks Studio logs for TexturePack.
 """
 from __future__ import annotations
 import argparse, datetime, glob, hashlib, os, re, shutil, sys, time
@@ -103,6 +103,7 @@ def main() -> int:
     ap.add_argument("--gb", type=float, default=None)
     ap.add_argument("--out", default="")
     ap.add_argument("--state", default=r"C:\tmp\kit-new\attack\row_state.json")
+    ap.add_argument("--floor-file", default="", help="override floor file (default C:/tmp/kit-new/exe/floor.txt at night)")
     a = ap.parse_args()
 
     exe, digest = verify_and_copy_exe(a.exe)
@@ -127,6 +128,7 @@ def main() -> int:
             ok, msg = kill.run_kill_proof(
                 f"kit:{exe}", rounds=a.rounds, seed=int(time.time()) % 100000,
                 minutes=mins, out_path=out, keep_going=True, forensics_dir=fdir,
+                floor_file=a.floor_file or None,
             )
             print("NIGHT_KILL:", ok, "\n" + msg, flush=True)
         print("TEXTUREPACK_LINES:", check_tp(t0), flush=True)
@@ -146,7 +148,7 @@ def main() -> int:
             ok, msg = row.run_row_proof(
                 f"kit:{exe}", count=a.count, state_path=a.state, resume=not a.fresh, seed=1,
                 minutes=mins, out_path=out, callers=a.callers, no_scale=a.no_scale,
-                until_str=until_val,
+                until_str=until_val, floor_file=a.floor_file or None,
             )
             print("NIGHT_ROW:", ok, "\n" + msg, flush=True)
         print("TEXTUREPACK_LINES:", check_tp(t0), flush=True)
