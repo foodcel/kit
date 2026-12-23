@@ -682,6 +682,9 @@ fn studio_sees_no_maps_and_all_come_back() {
             .with_property("ColorMapContent", uri(3))
             .with_property("TexturePackContent", uri(4)),
         look("Known").with_property("ColorMapContent", uri(3)),
+        look("Swap")
+            .with_property("ColorMapContent", uri(3))
+            .with_property("TexturePackContent", uri(4)),
         look("Anew")
             .with_property("ColorMapContent", uri(5))
             .with_property("RoughnessMapContent", uri(6))
@@ -697,7 +700,7 @@ fn studio_sees_no_maps_and_all_come_back() {
     ];
     store(&place(vec![new("Workspace", "Workspace").with_children(surfaces)]), &mine);
     let n = answer(&mut project.kit("quiet", &[&mine, &quiet, &packs])).unwrap();
-    assert_eq!(n, 6, "all but the bare one and the one with its own pack");
+    assert_eq!(n, 6, "all but the bare one and those with their own pack");
     let known = fs::read_to_string(&packs).unwrap();
     assert_eq!(known, r#"{"ColorMap=3":"rbxassetid://4"}"#, "not the old pack beside new maps");
     let maps = |file: &Path| {
@@ -715,7 +718,10 @@ fn studio_sees_no_maps_and_all_come_back() {
         all.sort();
         all.join(", ")
     };
-    assert_eq!(maps(&quiet), "Anew, Bare, Goes, Known C3 T4, Mud, Packed C3 T4, Plain, Side, Trap");
+    assert_eq!(
+        maps(&quiet),
+        "Anew, Bare, Goes, Known C3 T4, Mud, Packed C3 T4, Plain, Side, Swap C3 T4, Trap"
+    );
 
     let mut dom = load(&quiet);
     let twin = dom.clone_within(find(&dom, "Workspace.Plain"));
@@ -723,10 +729,19 @@ fn studio_sees_no_maps_and_all_come_back() {
     dom.transfer_within(twin, find(&dom, "Workspace"));
     dom.destroy(find(&dom, "Workspace.Goes"));
     set(&mut dom, "Workspace.Anew", "ColorMapContent", uri(50));
+    // The old pack would go on showing the old picture: of a surface that kept it, of the copy of one that got it, and one
+    // set by hand.
+    set(&mut dom, "Workspace.Swap", "ColorMapContent", uri(61));
+    let copy = dom.clone_within(find(&dom, "Workspace.Known"));
+    dom.get_by_ref_mut(copy).unwrap().name = "Copy".into();
+    dom.transfer_within(copy, find(&dom, "Workspace"));
+    set(&mut dom, "Workspace.Copy", "NormalMapContent", uri(62));
+    let hand = look("Hand").with_property("ColorMapContent", uri(1));
+    dom.insert(find(&dom, "Workspace"), hand.with_property("TexturePackContent", uri(4)));
     store(&dom, &saved);
-    answer(&mut project.kit("put_back", &[&saved, &back])).unwrap();
-    let wanted = "Anew C50 R6, Bare, Known C3 T4, Mud M9 T12, Packed C3 T4, Plain C1 N2, Side C10, \
-                  Trap, Twin C1 N2";
+    answer(&mut project.kit("put_back", &[&saved, &quiet, &back])).unwrap();
+    let wanted = "Anew C50 R6, Bare, Copy C3 N62, Hand C1, Known C3 T4, Mud M9 T12, Packed C3 T4, \
+                  Plain C1 N2, Side C10, Swap C61, Trap, Twin C1 N2";
     assert_eq!(maps(&back), wanted);
     let dom = load(&back);
     for i in dom.descendants() {
@@ -736,8 +751,25 @@ fn studio_sees_no_maps_and_all_come_back() {
         assert_eq!(left, had.then(|| note.clone().into()), "{}", i.name);
     }
 
+    // A pull must not take the old pack into the project either, nor name it as left.
+    let looks = |maps: [u32; 2]| {
+        let look = |n: u32| {
+            let look = new("SurfaceAppearance", ["One", "Two"][usize::from(n > 0)]);
+            let look = look.with_property("ColorMapContent", uri(maps[n as usize]));
+            look.with_property("TexturePackContent", uri(80 + n))
+        };
+        place(vec![new("Workspace", "Workspace").with_children([look(0), look(1)])])
+    };
+    let [base, edited, a, b] =
+        ["base.rbxl", "edited.rbxl", "ta.rbxl", "tb.rbxl"].map(|n| project.0.join(n));
+    store(&looks([70, 71]), &base);
+    store(&looks([70, 72]), &edited);
+    answer(&mut project.kit("tidy", &[&base, &edited, &a, &b])).unwrap();
+    assert_eq!([maps(&a), maps(&b)], ["One C70 T80, Two C71 T81", "One C70 T80, Two C72"]);
+    assert_eq!(answer(&mut project.kit("left", &[&b, &edited])).unwrap().to_string(), "[]");
+
     // Nothing edited: the same place. Somebody changed the note, or copied it to a part: nothing may be saved.
-    answer(&mut project.kit("put_back", &[&quiet, &back])).unwrap();
+    answer(&mut project.kit("put_back", &[&quiet, &quiet, &back])).unwrap();
     let lines = answer(&mut project.kit("diff", &[&mine, &back])).unwrap();
     let lines = texts(&lines);
     assert!(lines.len() == 1 && lines[0].starts_with("Workspace.Known: TexturePack"), "{lines:?}");
@@ -749,7 +781,7 @@ fn studio_sees_no_maps_and_all_come_back() {
         let bad = Attributes::new().with(NOTE, text.to_owned());
         set(&mut dom, &format!("Workspace.{item}"), "Attributes", bad);
         store(&dom, &saved);
-        has(&answer(&mut project.kit("put_back", &[&saved, &back])).unwrap_err(), &[words]);
+        has(&answer(&mut project.kit("put_back", &[&saved, &quiet, &back])).unwrap_err(), &[words]);
     }
     // A copy made for Studio is no place to begin with.
     has(

@@ -8,7 +8,7 @@
 use crate::place::*;
 use rbx_dom_weak::types::{Attributes, Variant};
 use serde_json::json;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
 const SURFACES: [&str; 3] = ["SurfaceAppearance", "MaterialVariant", "TerrainDetail"];
@@ -46,7 +46,7 @@ fn is_map(name: &str) -> bool {
     MAPS.contains(&name.trim_end_matches("Content"))
 }
 
-fn is_pack(name: &str) -> bool {
+pub fn is_pack(name: &str) -> bool {
     name.trim_end_matches("Content") == PACK
 }
 
@@ -202,11 +202,12 @@ fn put_attributes(all: Attributes) -> Result<Vec<u8>, String> {
 /// The place Studio may see. A surface that names the pack of its maps stays as it is, and one whose pack is known from
 /// another gets it. Of all others the maps and packs are empty and stand in a note among the attributes. And how many surfaces
 /// are other than before. `None`: none is.
-fn quiet(bytes: &[u8], packs: &mut Packs) -> Result<Option<(Vec<u8>, usize)>, String> {
+fn quiet(bytes: &[u8], packs: &mut Packs, trust: bool) -> Result<Option<(Vec<u8>, usize)>, String> {
     let Some(mut all) = Surfaces::find(bytes, false)? else { return Ok(None) };
     // A pack belongs to the maps it was first seen with: who sets another map may leave the old pack beside it.
     let mut maps_of: HashMap<_, _> = packs.iter().map(|(k, p)| (p.clone(), k.clone())).collect();
-    let trusted = all.trusted.filter(|c| !all.columns.contains_key(&(*c, PACK.to_owned())));
+    let trusted =
+        all.trusted.filter(|c| trust && !all.columns.contains_key(&(*c, PACK.to_owned())));
     for (class, i) in all.each().into_iter().filter(|(class, _)| Some(*class) == trusted) {
         let (maps, mut pack) = (all.has(class, i, is_map), all.has(class, i, is_pack));
         if let (false, Some(pack)) = (maps.is_empty(), pack.remove(PACK_NOW)) {
@@ -243,23 +244,53 @@ fn quiet(bytes: &[u8], packs: &mut Packs) -> Result<Option<(Vec<u8>, usize)>, St
     Ok((changed > 0).then(|| (all.write(), changed)))
 }
 
-/// The numbers of its maps: what a pack is made of, however the address is written.
+/// The number of an asset, however the address is written; of a file of Studio's own the whole address.
+fn id(uri: &str) -> &str {
+    let last = uri.rsplit(['/', '=']).next().unwrap_or(uri);
+    let number = !last.is_empty() && last.bytes().all(|b| b.is_ascii_digit());
+    if number && !uri.contains('&') { last } else { uri }
+}
+
+/// The maps of a surface: what its pack is made of.
 fn key(maps: &BTreeMap<String, String>) -> String {
-    let id = |uri: &str| uri.chars().filter(char::is_ascii_digit).collect::<String>();
     let all =
         maps.iter().map(|(name, uri)| format!("{}={}", name.trim_end_matches("Content"), id(uri)));
     all.collect::<Vec<_>>().join(",")
 }
 
-/// What Studio saved of a quiet place, with the maps in it again. A map that was set anew meanwhile stays, and then the
-/// old pack is wrong and stays away. An error means: do not save.
-pub fn put_back(bytes: &[u8]) -> Result<Vec<u8>, String> {
+/// Each pack with the maps it stands beside.
+fn pairs(all: &Surfaces) -> HashSet<(String, String)> {
+    let of = |(class, i)| {
+        let maps = key(&all.has(class, i, is_map));
+        all.has(class, i, is_pack)
+            .into_values()
+            .map(move |pack| (maps.clone(), id(&pack).to_owned()))
+    };
+    all.each().into_iter().flat_map(of).collect()
+}
+
+/// What Studio saved of a place, with its maps in it again; `shown` is the file it had opened. An error means: do not save.
+/// Who edits a map leaves the old pack beside it, and the game may show the old picture: so a pack stays only beside maps it
+/// stood beside in `shown`. Studio makes a new one when somebody opens the place there.
+pub fn put_back(bytes: &[u8], shown: &[u8]) -> Result<Vec<u8>, String> {
+    let (mut all, before) = (restored(bytes)?, pairs(&restored(shown)?));
+    for (class, i) in all.each() {
+        let maps = key(&all.has(class, i, is_map));
+        for (name, pack) in all.has(class, i, is_pack) {
+            if !before.contains(&(maps.clone(), id(&pack).to_owned())) {
+                all.value(class, i, &name).clear();
+            }
+        }
+    }
+    Ok(all.write())
+}
+
+/// The surfaces with what their notes say. A map that was set anew meanwhile stays.
+fn restored(bytes: &[u8]) -> Result<Surfaces<'_>, String> {
     let mut all = Surfaces::find(bytes, true)?.expect("it looked anyway");
     for (class, i) in all.each() {
-        let value = all.value(class, i, ATTRIBUTES);
-        if !noted(value) {
-            continue;
-        }
+        let value = all.columns.get(&(class, ATTRIBUTES.to_owned())).map(|c| &c.values[i]);
+        let Some(value) = value.filter(|v| noted(v)) else { continue };
         let mut rest = attributes(value)?;
         let old = match rest.remove(NOTE) {
             Some(Variant::BinaryString(text)) => serde_json::from_slice(text.as_ref()).ok(),
@@ -268,12 +299,12 @@ pub fn put_back(bytes: &[u8]) -> Result<Vec<u8>, String> {
         let old: BTreeMap<String, String> = old.ok_or(format!(
             "the attribute `{NOTE}` of a surface was changed, so kit cannot put its maps back"
         ))?;
-        *value = put_attributes(rest)?;
+        *all.value(class, i, ATTRIBUTES) = put_attributes(rest)?;
         let new = all.has(class, i, is_map);
         let set = |name: &str| new.keys().any(|n| n.trim_end_matches("Content") == name);
         for (name, map) in old {
             let short = name.trim_end_matches("Content");
-            if set(short) || short == PACK && !new.is_empty() {
+            if set(short) {
                 continue;
             }
             // Studio may have saved it under the newer name.
@@ -283,7 +314,7 @@ pub fn put_back(bytes: &[u8]) -> Result<Vec<u8>, String> {
             *all.value(class, i, &name) = map.into();
         }
     }
-    Ok(all.write())
+    Ok(all)
 }
 
 /// Could `quiet` have anything to hide? Asked in the hub itself, for most places have no surfaces and a child costs 40 to 100 ms. In doubt yes.
@@ -313,7 +344,8 @@ pub fn write_quiet(path: &Path, out: &Path, packs: &Path) -> Result<usize, Strin
     // Only a help: a broken file of packs is as good as none.
     let old = std::fs::read(packs).ok().and_then(|b| serde_json::from_slice::<Packs>(&b).ok());
     let mut known = old.clone().unwrap_or_default();
-    let quiet = quiet(&bytes, &mut known)?;
+    // XML is never saved with surfaces (`hub.rs`), so none of its maps may be shown and edited.
+    let quiet = quiet(&bytes, &mut known, binary)?;
     if !known.is_empty() && old.as_ref() != Some(&known) {
         let new = packs.with_extension(format!("{}", std::process::id()));
         let _ = std::fs::write(&new, json!(known).to_string());
