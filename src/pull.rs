@@ -280,8 +280,9 @@ impl Used {
         if path.is_dir() {
             // Rojo makes an item of a `.git` folder too, so the folder counts, but not its files.
             let git = path.iter().any(|part| part == ".git");
-            let mut all = entries(path)?.into_iter().filter(|p| !git || p.is_dir());
-            return all.try_for_each(|p| self.add(&p));
+            let mut all = entries(path)?;
+            all.sort_by_key(|p| !name_of(p).contains(".project.json")); // it says what the folders beside it ignore
+            return all.iter().filter(|p| !git || p.is_dir()).try_for_each(|p| self.add(p));
         }
         let name = name_of(path);
         if name.ends_with(".project.json") || name.ends_with(".project.jsonc") {
