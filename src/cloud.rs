@@ -771,7 +771,10 @@ mod tests {
         fs::write(fake.job(8).join("place.rbxl"), "PK").unwrap();
         has(&fake.send(8, LIVE).unwrap_err(), &["no .rbxl"]);
         fs::write(fake.home.join("server"), "http://127.0.0.1:1").unwrap(); // nobody listens there
-        has(&fake.with_yes(9, LIVE).unwrap_err(), &["Nothing was sent", "failed (curl: (7)"]);
+        has(
+            &fake.with_yes(9, LIVE).unwrap_err(),
+            &["Nothing was sent", "failed (curl: (7)"],
+        );
     }
 
     #[test]
