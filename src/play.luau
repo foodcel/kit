@@ -3,6 +3,8 @@
 --   Edit    checks the spelling of all parts, runs the edit parts, plants the two scripts: one trip
 --   Server  goes through the parts of the game in their order, and writes each answer into Studio's log
 --   Client  runs a part when the server asks for it
+-- `ours` in play.rs gives SIDE, N (the random word of this try), PARTS, KEEP, START (seconds for the players to come) and COUNT; INPUT and
+-- `wait_for` come from input.luau, which stands in front of this text.
 -- COUNT: so many players. ALONE (players=0): nobody joins. Edit itself then runs as the server, for a quarter of what a whole game costs.
 -- PARTS: { n = its number, kind = "edit|server|client|wait|out", max = seconds, stand = it needs a character, try = go on after an error, measure = frame times, player = whose }
 local HttpService, Players = game:GetService("HttpService"), game:GetService("Players")
@@ -145,14 +147,14 @@ end
 
 -- Runs one part with its time limit: is it right, what it says. Its value is then R[n].
 local function run(p)
-	local began, over, good, text, met = os.clock(), false, false, "", not KIT.UNTIL[p.n]
+	local began, over, good, text, met, why = os.clock(), false, false, "", not KIT.UNTIL[p.n], nil
 	table.clear(said)
 	now, size = p.n, 0
 	local frames = p.measure and INPUT.frames()
 	local thread = task.spawn(function()
 		while not met do
-			local fine, v = pcall(KIT.UNTIL[p.n]) -- an error in it counts as not yet
-			met = fine and v
+			local fine, v, more = pcall(KIT.UNTIL[p.n]) -- an error in it counts as not yet, and `onscreen` says why not
+			met, why = fine and v, if fine then more else v
 			if not met then task.wait() end
 		end
 		local v
@@ -175,7 +177,8 @@ local function run(p)
 	if over and good and frames then text ..= (if text == "" then "" else "\n") .. frames() end
 	if over then return good, text end
 	pcall(task.cancel, thread)
-	return false, prints() .. "\0" .. (if met then `not over after {p.max} s` else `not true within {p.max} s`) .. "\0"
+	why = if why == nil then "" else ": " .. string.gsub(words(why), "^[^:]*:%d+: ", "")
+	return false, prints() .. "\0" .. (if met then `not over after {p.max} s` else `not true within {p.max} s{why}`) .. "\0"
 end
 
 if SIDE == "Edit" then

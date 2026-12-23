@@ -114,10 +114,10 @@ impl Studio {
             Program::start(&folder.join(STUDIO), args, &dir, gb).map_err(no)?.into();
         let (pid, born) = (program.pid, SystemTime::now());
         let left = program.clone();
-        let aside = || aside(pid, born, left, |p| p.lives(), |p| p.end());
+        let end_after_sign_in = || aside(pid, born, left, |p| p.lives(), |p| p.end());
         let Some(log) = our_log(&program, born) else {
             if program.lives() {
-                aside();
+                end_after_sign_in();
             }
             return Err("login: the new Studio did not come as far as its sign-in: most likely Roblox does not answer this PC".into());
         };
@@ -136,7 +136,7 @@ impl Studio {
         };
         let line = |h| matches!(h, Heard::Log(Line::SignedIn)).then_some(());
         if studio.wait(secs(180), None, line)?.is_none() {
-            aside();
+            end_after_sign_in();
             return Err("login: the new Studio has not signed in for 3 minutes. Is the owner signed in to Roblox Studio on this PC?".into());
         }
         drop(one);
