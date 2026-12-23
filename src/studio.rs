@@ -229,11 +229,11 @@ impl Studio {
                 let trip = s.send("start_stop_play", json!({"is_start": false}))?;
                 s.over(trip, Line::Stopped)
             });
-            self.hangs |= said.is_err();
-            said?;
+            self.hangs |= said.as_ref().is_err_and(|e| e.contains("hasn't finished yet"));
             if let Some(p) = &mut self.place {
                 p.plays = false;
             }
+            said?;
         }
         Ok(())
     }
@@ -282,7 +282,7 @@ impl Studio {
 
     /// Back to an empty Studio. Refused while a game still starts, so it is asked again. An error: this Studio is of no use any more.
     pub fn close(&mut self) -> Result<(), String> {
-        // Closing ends the game, too, but takes longer to say that it can not yet
+        // Closing ends the game, too, but takes longer to say that it can not yet: so whatever else the stop says, the place closes
         if self.hangs || self.stop().is_err() && self.hangs {
             return Err("Studio hangs".into());
         }
