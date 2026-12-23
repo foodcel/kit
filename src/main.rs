@@ -121,6 +121,7 @@ fn ask(args: &[String]) -> Done {
             plans.push(plan);
         }
     }
+    // Nobody ever writes into a copy, so jobs share the one of their place: a project of 346 MB is not copied eight times.
     // First every copy, then every promise: a place that can not be read is BAD, and nothing of the call is in the line.
     let jobs = plans.len();
     let (mut ready, mut laid, mut made, mut notes) = (vec![], vec![], vec![], vec![]);
@@ -130,7 +131,11 @@ fn ask(args: &[String]) -> Done {
             let job = home.new_folder()?;
             ready.push((Call { jobs, ..p.call }, job.clone()));
             for (from, name) in p.copies {
-                lay(&home, &from, &job.path(&name), &mut laid, &mut notes)?;
+                let to = job.path(&name);
+                if !laid.iter().any(|(f, copy)| *f == from && fs::hard_link(copy, &to).is_ok()) {
+                    notes.extend(lay(&home, &from, &to)?);
+                    laid.push((from, to));
+                }
             }
         }
         Ok(())
@@ -146,13 +151,13 @@ fn ask(args: &[String]) -> Done {
             Ok(Made::New(job)) => made.push(job),
             Ok(Made::Same { job, older }) => {
                 let ago = now_ms().saturating_sub(job.call().map_or(0, |c| c.sent)) / 1000;
-                let changed =
-                    ". The place has changed since: send it once more to run it on the new one";
-                let more = if older { changed } else { "" };
-                notes.push(format!(
-                    "j{} is your same call from {ago} s ago, nobody had read its answer when this one began{more}",
-                    job.n
-                ));
+                let mut say = format!("j{} is your same call from {ago} s ago", job.n);
+                say += ", nobody had read its answer when this one began";
+                if older {
+                    say +=
+                        ". The place has changed since: send it once more to run it on the new one";
+                }
+                notes.push(say);
                 made.push(job);
             }
             Err(why) => {
@@ -164,28 +169,16 @@ fn ask(args: &[String]) -> Done {
     wait(&home, made, lost, &notes.join("\n"))
 }
 
-/// One copy into a job's folder. Nobody ever writes into it, so jobs of one call share the copy of their place: a project of 346 MB is not
-/// copied eight times.
-fn lay(
-    home: &Home,
-    from: &Path,
-    to: &Path,
-    laid: &mut Vec<(PathBuf, PathBuf)>,
-    notes: &mut Vec<String>,
-) -> Result<(), String> {
-    if laid.iter().any(|(f, copy)| f == from && fs::hard_link(copy, to).is_ok()) {
-        return Ok(());
-    }
-    laid.push((from.into(), to.into()));
+/// One copy into a job's folder, and what is to be said about it.
+fn lay(home: &Home, from: &Path, to: &Path) -> Result<Vec<String>, String> {
     if from == "blank" {
-        return fs::write(to, include_bytes!("blank.rbxl"))
-            .map_err(|e| format!("{}: {e}", to.display()));
+        let done = fs::write(to, include_bytes!("blank.rbxl"));
+        return done.map(|()| vec![]).map_err(|e| format!("{}: {e}", to.display()));
     }
     if from.is_dir() {
-        notes.extend(pull::build(home, from, to)?);
-        return Ok(());
+        return pull::build(home, from, to);
     }
-    home.copy(from, to)
+    home.copy(from, to).map(|()| vec![])
 }
 
 fn caller() -> Result<Call, String> {

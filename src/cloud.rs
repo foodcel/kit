@@ -5,8 +5,8 @@
 //! then on `open` stays true until Roblox has surely refused, and while it is true an error says "may have", never "not".
 
 use crate::job::{Kind, Part};
-use crate::win;
-use rbx_dom_weak::types::SharedString;
+use crate::{place, win};
+use rbx_dom_weak::{WeakDom, types::SharedString};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions, TryLockError};
@@ -39,33 +39,22 @@ fn server(home: &Path) -> String {
     "https://apis.roblox.com".into()
 }
 
-/// What a part returned and printed, or the error of its code.
-type Said = Result<String, String>;
+/// What a part returned and printed, or the error of the agent's own code, with his line number. `None`: it waits for the
+/// owner's yes. The outer error is the whole sentence for the agent.
+type Sent = Result<Option<Result<String, String>>, String>;
 
-/// Plays a `publish` or `cloud` part and gives back what it says; `None`: it waits for the owner's yes. `file` is the name
-/// of the place in the job's folder. `r` is what the parts before returned, for `R` in the code: each a Luau expression on
-/// one line, `nil` for none. The inner error is one of the agent's own code, with his line number.
-pub fn send(
-    home: &Path,
-    job: &Path,
-    part: &Part,
-    file: &str,
-    r: &[String],
-) -> Result<Option<Said>, String> {
-    let mut web = Web {
-        home,
-        job,
-        part,
-        key: read_key(home),
-        end: Instant::now() + part.max,
-        open: false,
-        doubt: String::new(),
+/// Plays a `publish` or `cloud` part; `file` is the name of the place in the job's folder. `r` is what the parts before
+/// returned, for `R` in the code: each a Luau expression on one line, `nil` for none.
+pub fn send(home: &Path, job: &Path, part: &Part, file: &str, r: &[String]) -> Sent {
+    let (Kind::Publish { place, .. } | Kind::Cloud { place }) = part.kind else {
+        return Err("this part is not for Roblox's servers.".into());
     };
+    let (key, end) = (read_key(home), Instant::now() + part.max);
+    let mut web = Web { home, job, part, place, key, end, open: false, doubt: String::new() };
     let result = match part.kind {
         _ if web.key.is_empty() => Err(format!("there is no Roblox key. {}", web.owner())),
-        Kind::Publish { place, draft } => web.publish(file, place, draft),
-        Kind::Cloud { place } => web.cloud(place, r),
-        _ => Err("this part is not for Roblox's servers.".into()),
+        Kind::Publish { draft, .. } => web.publish(file, draft),
+        _ => web.cloud(r),
     };
     let doubt = &web.doubt;
     result.map_err(|why| match web.open {
@@ -117,29 +106,32 @@ fn words(answer: &Value) -> &str {
 }
 
 /// Half a sentence on what stays as it was when a place is not published by Studio (F190); empty if it has none of that.
-fn left_out(place: &[u8]) -> String {
-    let dom = match place.starts_with(b"<roblox!") {
-        true => rbx_binary::from_reader(place).ok(),
-        false => rbx_xml::from_reader_default(place).ok(),
-    };
-    let Some(dom) = dom else {
-        return ". kit could not look for unions in it, which only Studio can publish".into();
-    };
+/// A child reads the file: a damaged one would end the hub at each of its starts (F118).
+fn left_out(place: &Path) -> String {
+    let look = if cfg!(test) { place::answer } else { place::ask };
+    match look("only_studio", &[place]) {
+        Ok(found) if found == "" => String::new(),
+        Ok(found) => format!(
+            ". Roblox does not take changes to its {} this way: publish those from Studio",
+            found.as_str().unwrap_or_default()
+        ),
+        Err(_) => ". kit could not look for unions in it, which only Studio can publish".into(),
+    }
+}
+
+/// `2 UnionOperation, 1 WrapLayer`, for that child.
+pub fn only_studio(place: &WeakDom) -> String {
     let known = rbx_reflection_database::get_bundled();
     let mut found = BTreeMap::new();
-    for thing in dom.descendants() {
+    for thing in place.descendants() {
         let class = known.classes.get(thing.class.as_str());
         let mut above = class.into_iter().flat_map(|c| known.superclasses_iter(c));
         if above.any(|c| ONLY_STUDIO.contains(&c.name)) {
             *found.entry(thing.class.as_str()).or_insert(0) += 1;
         }
     }
-    if found.is_empty() {
-        return String::new();
-    }
     let found: Vec<_> = found.iter().map(|(class, n)| format!("{n} {class}")).collect();
-    let found = found.join(", ");
-    format!(". Roblox does not take changes to its {found} this way: publish those from Studio")
+    found.join(", ")
 }
 
 /// One part on its way. No `Debug`: the key must not be printable.
@@ -147,6 +139,7 @@ struct Web<'a> {
     home: &'a Path,
     job: &'a Path,
     part: &'a Part,
+    place: u64,
     key: String,
     end: Instant,
     open: bool,
@@ -161,8 +154,9 @@ impl Web<'_> {
         )
     }
 
-    fn publish(&mut self, file: &str, place: u64, draft: bool) -> Result<Option<Said>, String> {
+    fn publish(&mut self, file: &str, draft: bool) -> Sent {
         self.end += UPLOAD;
+        let place = self.place;
         let name = self.job.file_name().unwrap_or_default().to_string_lossy();
         let number: u64 = name.parse().map_err(|_| "this job has no number.")?;
         // Two uploads at once can get the same version number (F190). The last line is the last job that sent there.
@@ -188,46 +182,41 @@ impl Web<'_> {
             _ => return Err(format!("{file} is no .rbxl or .rbxlx.")),
         };
         let state = if draft { "saved, not live" } else { "live" };
-        let studio = left_out(&bytes);
+        let studio = left_out(&self.job.join(file));
         let mb = bytes.len() as f64 / 1e6;
         let say = format!("Send this place file ({mb:.1} MB) to place {place}: {state}{studio}");
-        if !self.allowed(if draft { "draft" } else { "publish" }, place, &say, bytes)? {
+        if !self.allowed(if draft { "draft" } else { "publish" }, &say, bytes)? {
             return Ok(None);
         }
 
-        let before = self.versions(place)?[0].0;
+        let before = self.versions()?[0].0;
         self.once(format!("May be {state} in place {place}: its newest version was {before}"))?;
         tell("note the job", writeln!(log, "{number}"))?;
-        let version = self.upload(file, kind, place, draft);
+        let version = self.upload(file, kind, draft);
         if version.is_err() && self.open {
             self.end = Instant::now() + AFTER;
-            let now = self.versions(place).map(|v| v[0].0.to_string());
+            let now = self.versions().map(|v| v[0].0.to_string());
             self.doubt += &format!(", now it is {}", now.unwrap_or("unknown".into()));
         } else if version.is_err() {
             tell("note the job", writeln!(log, "{last}"))?;
         }
         let (version, live) = version?;
-        let say = match draft {
-            true => {
-                format!("saved as version {version}, not live (newest before: {before}){studio}")
-            }
-            false if live != version => format!(
-                "version {version} went live (was {before}), but somebody has sent version {live} since: players get that one{studio}"
-            ),
-            false => format!("version {version} is live (was {before}){studio}"),
+        let say = if draft {
+            format!("saved as version {version}, not live (newest before: {before})")
+        } else if live == version {
+            format!("version {version} is live (was {before})")
+        } else {
+            format!(
+                "version {version} went live (was {before}), but somebody has sent version {live} since: players get that one"
+            )
         };
-        Ok(Some(Ok(say)))
+        Ok(Some(Ok(say + &studio)))
     }
 
     /// Sends the file, waits until Roblox has worked through it, and until the place's list of versions shows it. Its
     /// version, and the newest one that is live.
-    fn upload(
-        &mut self,
-        file: &str,
-        kind: &str,
-        place: u64,
-        draft: bool,
-    ) -> Result<(u64, u64), String> {
+    fn upload(&mut self, file: &str, kind: &str, draft: bool) -> Result<(u64, u64), String> {
+        let place = self.place;
         let request = json!({"assetId": place, "assetType": "Place", "published": !draft});
         let request = format!("request={request}");
         let form = format!(
@@ -247,7 +236,7 @@ impl Web<'_> {
         let version = version.ok_or("Roblox's answer names no version.")?;
         self.end = Instant::now() + AFTER; // the list may lag behind
         loop {
-            let all = self.versions(place).unwrap_or_default();
+            let all = self.versions().unwrap_or_default();
             if all.contains(&(version, !draft)) {
                 return Ok((version, all.iter().find(|v| v.1).map_or(0, |v| v.0)));
             }
@@ -256,13 +245,11 @@ impl Web<'_> {
         }
     }
 
-    fn cloud(&mut self, place: u64, r: &[String]) -> Result<Option<Said>, String> {
+    fn cloud(&mut self, r: &[String]) -> Sent {
+        let place = self.place;
         let code = format!("local R={{{}}} {}", r.join(","), self.part.code);
-        if r.iter().any(|value| value.contains(['\n', '\r'])) {
-            return Err("a value in R has a line break, the line numbers would be wrong.".into());
-        }
         let say = format!("Run in place {place}, with the game's real saved data:\n{code}");
-        if !self.allowed("cloud", place, &say, vec![])? {
+        if !self.allowed("cloud", &say, vec![])? {
             return Ok(None);
         }
 
@@ -307,13 +294,8 @@ impl Web<'_> {
     }
 
     /// Is the owner's yes there, for exactly this: does it hold the print of what is asked now? If he was not asked yet, or something else, this asks him.
-    fn allowed(
-        &self,
-        what: &str,
-        place: u64,
-        say: &str,
-        mut sent: Vec<u8>,
-    ) -> Result<bool, String> {
+    fn allowed(&self, what: &str, say: &str, mut sent: Vec<u8>) -> Result<bool, String> {
+        let place = self.place;
         if self.job.join("no").exists() {
             return Err("the owner said no.".into());
         }
@@ -372,7 +354,8 @@ impl Web<'_> {
     }
 
     /// Number and "is it published", the newest first; never empty.
-    fn versions(&mut self, place: u64) -> Result<Vec<(u64, bool)>, String> {
+    fn versions(&mut self) -> Result<Vec<(u64, bool)>, String> {
+        let place = self.place;
         let answer = self.call(&format!("assets/v1/assets/{place}/versions"), "")?;
         let read = |v: &Value| Some((number(&v["path"])?, v["published"] == true));
         let mut all: Vec<_> = list(&answer["assetVersions"]).filter_map(read).collect();
@@ -479,11 +462,11 @@ impl Web<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rbx_dom_weak::{InstanceBuilder, WeakDom};
+    use rbx_dom_weak::InstanceBuilder;
     use std::io::{BufRead, BufReader};
     use std::net::{TcpListener, TcpStream};
     use std::path::PathBuf;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Mutex;
     use std::thread::{scope, sleep, spawn};
 
     const KEY: &str = "RBX-secret/key+0123456789==";
@@ -495,7 +478,7 @@ mod tests {
     /// agent's line 12. A test puts its own answers in front of these.
     struct Fake {
         home: PathBuf,
-        seen: Arc<Mutex<Vec<String>>>,
+        seen: &'static Mutex<Vec<String>>,
     }
 
     /// Method and path begin with this: then this, and it is used up. "" cuts the connection, "hang" never answers.
@@ -511,12 +494,11 @@ mod tests {
             let address = format!("http://{}", listener.local_addr().unwrap());
             fs::write(home.join("server"), address).unwrap();
             fs::write(home.join("key"), format!("\u{feff}{{\"apiKey\":\"{KEY}\"}}\r\n")).unwrap();
-            let seen = Arc::new(Mutex::new(Vec::new()));
-            let (log, rules) = (seen.clone(), Arc::new(Mutex::new(rules.to_vec())));
+            let seen: &Mutex<Vec<String>> = Box::leak(Box::default());
+            let rules: &Mutex<Vec<Rule>> = Box::leak(Box::new(rules.to_vec().into()));
             spawn(move || {
                 for stream in listener.incoming() {
-                    let (log, rules) = (log.clone(), rules.clone());
-                    spawn(move || answer(stream.unwrap(), &log, &rules));
+                    spawn(move || answer(stream.unwrap(), seen, rules));
                 }
             });
             Fake { home, seen }
@@ -536,20 +518,14 @@ mod tests {
         }
 
         /// This text on line `line` of the agent's, with the file of this name.
-        fn part(
-            &self,
-            job: u32,
-            line: usize,
-            text: &str,
-            file: &str,
-        ) -> Result<Option<Said>, String> {
+        fn part(&self, job: u32, line: usize, text: &str, file: &str) -> Sent {
             let text = "\n".repeat(line - 1) + text;
             let part = crate::job::read(&text).unwrap().remove(0).parts.remove(0);
             let r = ["Vector3.new(1, 2, 3)".into(), "nil".into()];
             send(&self.home, &self.job(job), &part, file, &r)
         }
 
-        fn send(&self, number: u32, text: &str) -> Result<Option<Said>, String> {
+        fn send(&self, number: u32, text: &str) -> Sent {
             self.part(number, 10, text, "place.rbxl")
         }
 
@@ -560,7 +536,7 @@ mod tests {
         }
 
         /// Asks, and nothing goes out; gets the yes, sends.
-        fn with_yes(&self, number: u32, text: &str) -> Result<Said, String> {
+        fn with_yes(&self, number: u32, text: &str) -> Result<Result<String, String>, String> {
             let before = self.writes();
             assert!(self.send(number, text)?.is_none() && self.writes() == before);
             self.yes(number);
@@ -686,9 +662,8 @@ mod tests {
     fn publish_goes_live_or_only_saves_and_never_twice() {
         let fake = Fake::new("good", &[]);
         assert_eq!(fake.with_yes(1, LIVE).unwrap().unwrap(), "version 41 is live (was 40)");
-        let form = ["multipart/form-data", r#""published":true"#, "application/octet-stream"];
-        has(&fake.sent(), &form);
-        has(&fake.sent(), &["<roblox!"]);
+        has(&fake.sent(), &["multipart/form-data", r#""published":true"#, "<roblox!"]);
+        has(&fake.sent(), &["application/octet-stream"]);
         assert!(!fake.job(1).join("yes").exists(), "the yes counts once");
         fails(fake.with_yes(1, LIVE), &["Nothing was sent", "went out before", "was 40"]);
         assert_eq!(fake.writes(), 1);
@@ -783,9 +758,14 @@ mod tests {
         let end = "is live (was 40). Roblox does not take changes to its 2 UnionOperation, 1 WrapLayer this way: publish those from Studio";
         has(&fake.with_yes(1, LIVE).unwrap().unwrap(), &[end]);
         let xml =
-            br#"<roblox version="4"><Item class="SurfaceAppearance" referent="a"></Item></roblox>"#;
-        has(&left_out(xml), &["1 SurfaceAppearance"]);
-        has(&left_out(b"<roblox!hm"), &["could not look"]);
+            r#"<roblox version="4"><Item class="SurfaceAppearance" referent="a"></Item></roblox>"#;
+        for (name, text, said) in
+            [("a.rbxlx", xml, "1 SurfaceAppearance"), ("b.rbxl", "<roblox!hm", "could not look")]
+        {
+            let file = fake.home.join(name);
+            fs::write(&file, text).unwrap();
+            has(&left_out(&file), &[said]);
+        }
         let list = "GET /assets/v1/assets/7/versions";
         let before =
             "200 OK\r\n\r\n{\"assetVersions\":[{\"path\":\"versions/40\",\"published\":true}]}";
