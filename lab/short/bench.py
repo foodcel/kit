@@ -8,7 +8,7 @@ PLACE = SCRATCH + 'real-harmless.rbxl' if big else raw.HERE + 'saved.rbxl'
 TEXT = open(f'{LAB}/short/jobs/{kind}.luau', encoding='utf8').read(); PARTS = parse(TEXT)
 def old(S):
     "(seconds to the answer, seconds until the Studio is free again)"
-    t = now(); c = f'{SCRATCH}old-{os.getpid()}.rbxl'.replace('/', '\\'); shutil.copyfile(PLACE, c); i = json.loads(S.L.fly('open_place', studio_id=S.host, file_path=c).wait())['studio_id']; game = False
+    t = now(); c = f'{SCRATCH}old-{os.getpid()}.rbxl'.replace('/', '\\'); shutil.copyfile(PLACE, c); i = json.loads(S.L.fly('open_place', studio_id=S.host, file_path=c).wait())['studio_id']; game = False; said = ''
     def lua(src, world='Edit'):
         while 'not connected' in (r := S.L.lua(i, src, world).wait()) or 'not available' in r: time.sleep(.02)
         return r
@@ -18,16 +18,17 @@ def old(S):
             S.L.fly('start_stop_play', studio_id=i, is_start=True).wait(); game = True
             if kind != 'd' or not big:
                 while 'true' not in lua('local p=game.Players:GetPlayers()[1] return p~=nil and p.Character~=nil', 'Server'): time.sleep(.05)
-        if p['kind'] == 'edit': lua(p['src'])
-        elif p['kind'] in ('server', 'client'): lua(p['src'], p['kind'].title())
+        if p['kind'] == 'edit': said = lua(p['src'])
+        elif p['kind'] in ('server', 'client'): said = lua(p['src'], p['kind'].title())
         elif p['kind'] == 'shot': S.L.fly('screen_capture', studio_id=i, datamodel_type='Client' if game else 'Edit', capture_id='old').wait()
         elif p['kind'] == 'save': S.L.fly('save_place', studio_id=i).wait(); shutil.copyfile(c, SCRATCH + 'old-kept.rbxl')
     a = now() - t; r = S.L.fly('close_place', studio_id=i).wait(); assert '"closed":true' in r, r
-    return a, now() - t
+    return a, now() - t, said
 def mid(v): v = sorted(v); return f'{v[len(v) // 2]:6.2f} middle {v[-1]:6.2f} slowest {v[0]:6.2f} fastest'
 if __name__ == '__main__':
     with turn(gb=2.1 if big or 'e' in kind else 1.7, minutes=5, who='short', alone=alone), Studio('old', minutes=6, switches='') as S:
         answer, whole, cpu = [], [], []
         for k in range(runs):
-            c = S.J.cpu(); a, b = old(S); answer.append(a); whole.append(b); cpu.append(S.J.cpu() - c)
+            c = S.J.cpu(); a, b, said = old(S); answer.append(a); whole.append(b); cpu.append(S.J.cpu() - c)
+    print('the last answer:', ' '.join(said.split())[:200])
     print(f"RESULT {kind} {'big' if big else 'small'} before | answer {mid(answer)} | free again {mid(whole)} | core-s {mid(cpu)} | {len(answer)} runs")
