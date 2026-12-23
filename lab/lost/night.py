@@ -15,7 +15,7 @@ EXE, MINUTES, AGENTS, GAP = Path(sys.argv[1]).resolve(), float(sys.argv[2]), int
 BOOK = float(sys.argv[5]) if len(sys.argv) > 5 else 2.6; SEED = int(sys.argv[6]) if len(sys.argv) > 6 else int(time.time())
 HOME = Path(f'C:/tmp/kit-new/lost/n{SEED}'); WORK = Path(f'{HOME}-work'); HOME.mkdir(); WORK.mkdir()
 NICE = 0x08004000; lock = threading.Lock(); did, said, hits = collections.Counter(), collections.Counter(), collections.Counter()
-jobs, theirs, live, bad, times = [], [], {}, [], []; T0 = until = 0
+jobs, theirs, live, bad, times, stops = [], [], {}, [], [], set(); T0 = until = 0
 def tick(what):
     with lock: did[what] += 1
 def say(*a): print(f'{time.time() - T0:6.1f}s', *a, flush=True)
@@ -88,7 +88,7 @@ def agent(me):
 def stop(me, J):
     for j in (HOME / 'line').glob('*'):
         try:
-            if json.loads((HOME / 'jobs' / j.name / 'call.json').read_bytes())['chat'] == f'agent{me}': call(me, ['stop', f'j{j.name}']); J['stopped'] = True
+            if json.loads((HOME / 'jobs' / j.name / 'call.json').read_bytes())['chat'] == f'agent{me}': stops.add('j' + j.name); call(me, ['stop', f'j{j.name}'])         # it may be the agent's next job already
         except (OSError, ValueError): pass
 
 def ours(name): return [p for p in psutil.process_iter(['name', 'exe']) if p.info['name'] == name and p.info['exe'] and HOME in Path(p.info['exe']).parents]
@@ -132,7 +132,7 @@ def judge():
         if there != (v == 'OK'): bad.append(f'{uid} {kind}: {v} but {there} times in the file: {out[:300]!r}')
         good = 'FAIL' if kind in ('error', 'endless') else 'OK'
         if v not in (good, 'BROKEN') and not why: bad.append(f'{uid} {kind}: says {v}: {out[:300]!r}')
-        if why == ' stopped' and not J.get('stop') or why == ' changed' and not J.get('his'): bad.append(f'{uid} {kind}:{why}, but nobody did: {out[:300]!r}')
+        if why == ' stopped' and not stops & set(re.findall(r'\bj\d+\b', out)) or why == ' changed' and not J.get('his'): bad.append(f'{uid} {kind}:{why}, but nobody did: {out[:300]!r}')
         if kind == 'error' and v == 'FAIL' and not why and not re.search(r'line \d+: .*oh', out): bad.append(f'{uid}: wrong error: {out[:200]!r}')
         if v == 'OK':
             values = J.get('first', '') + out; right = {'game': values.count('true') == 2, 'long': 'slept' in values, 'web': 'yes' in values, 'on': 'true' in values}.get(kind, True)
