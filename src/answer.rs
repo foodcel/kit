@@ -11,7 +11,8 @@ use std::path::PathBuf;
 pub enum Verdict {
     /// Every part passed, and what was to be saved is saved.
     Ok,
-    /// The agent's code or test did not hold, or somebody else changed the file. Nothing was saved.
+    /// The agent's code or test did not hold, or somebody else changed the file. Nothing was saved, but for one case: a `pull` with edits
+    /// that have no file to go to has written all others, and says so.
     Fail,
     /// The call itself is wrong; nothing ran.
     Bad,

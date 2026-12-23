@@ -54,7 +54,7 @@ struct State {
     /// The jobs without an answer that need a Studio.
     waiting: Vec<Wait>,
     /// What each of them asks of the PC.
-    sorts: BTreeMap<u32, Sort>,
+    sorts: BTreeMap<u32, MemoryKey>,
     /// Jobs that need no Studio any more: each gets a thread of its own. `true`: it has it.
     apart: BTreeMap<u32, bool>,
     seats: BTreeMap<usize, Seat>,
@@ -74,7 +74,7 @@ struct State {
 }
 
 /// Place, world, players, with a picture: what the line learns sizes by.
-type Sort = (String, &'static str, u64, bool);
+type MemoryKey = (String, &'static str, u64, bool);
 
 impl State {
     fn away(&self) -> bool {
@@ -176,21 +176,7 @@ pub fn run(home: Home, source: &Path) -> Result<(), String> {
     }));
     studio::clean(&home);
     fs::create_dir_all(home.dir.join("open")).map_err(|e| format!("open: {e}"))?;
-    let mut state = State::default();
-    let mut days: Vec<_> = fs::read_dir(home.dir.join("days"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|d| d.path())
-        .collect();
-    days.sort();
-    for day in days.iter().rev().take(3).rev() {
-        let text = fs::read_to_string(day).unwrap_or_default();
-        text.lines()
-            .filter_map(|l| serde_json::from_str(l).ok())
-            .for_each(|l| state.sizes.learn(&l));
-    }
-    let hub = Hub { home, state: state.into(), bell: Condvar::new(), quiets: Mutex::default() };
+    let hub = Hub { home, state: Mutex::default(), bell: Condvar::new(), quiets: Mutex::default() };
     let new_kit = std::thread::scope(|threads| hub.lead(threads, source));
     drop(lock);
     if new_kit && !hub.home.line().is_empty() {
@@ -200,7 +186,7 @@ pub fn run(home: Home, source: &Path) -> Result<(), String> {
 }
 
 impl Hub {
-    /// Everything of ours that is of no more use goes: at the start, and every ten minutes.
+    /// Everything of ours that is of no more use goes: half a minute after the start, at once when the disk is full, and every ten minutes.
     fn sweep(&self) {
         let dir = &self.home.dir;
         let held: Vec<u32> = self.state().seats.values().filter_map(|s| s.held).collect();
@@ -231,22 +217,47 @@ impl Hub {
         }
     }
 
+    fn full(&self) -> bool {
+        win::disk(&self.home.dir) < 5.0
+    }
+
+    /// What the jobs of the last three days have asked of the PC. Until this is read, `Sizes` guesses.
+    fn learn(&self) {
+        let days = fs::read_dir(self.home.dir.join("days")).into_iter().flatten().flatten();
+        let mut days: Vec<_> = days.map(|d| d.path()).collect();
+        days.sort();
+        for day in days.iter().rev().take(3).rev() {
+            let text = fs::read_to_string(day).unwrap_or_default();
+            let lines: Vec<Value> =
+                text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+            let sizes = &mut self.state().sizes;
+            lines.iter().for_each(|l| sizes.learn(l));
+        }
+    }
+
     /// The file that Studio may open for this one: without the maps of its surfaces, for of those it makes packs and uploads them by itself
     /// (F271). `place::put_back` brings them back. The same path: there is nothing to hide. The next job on the same bytes asks for nothing new.
     fn quiet(&self, place: &Path) -> Result<PathBuf, String> {
         let known = || self.quiets.lock().unwrap_or_else(|e| e.into_inner());
-        let old = known().clone();
+        let all = known().clone();
         let same = |(old, quiet): &&(PathBuf, PathBuf)| {
             quiet.exists() && alike(old, place).unwrap_or(false)
         };
-        if let Some((old, quiet)) = old.iter().rev().find(same) {
-            return Ok(if old == quiet { place.into() } else { quiet.clone() });
-        }
-        let out = place.with_extension("quiet.rbxl");
-        let hide = || place::ask("quiet", &[place, &out, &self.home.dir.join("packs.json")]);
-        let count = if place::surfaces(place) { hide()? } else { 0.into() };
-        let quiet = if count == 0 { place.into() } else { out };
+        let old = all.iter().rev().find(same);
+        let quiet = match old {
+            Some((old, quiet)) if old == quiet => place.into(),
+            Some((_, quiet)) => quiet.clone(),
+            None => {
+                let out = place.with_extension("quiet.rbxl");
+                let hide =
+                    || place::ask("quiet", &[place, &out, &self.home.dir.join("packs.json")]);
+                let count = if place::surfaces(place) { hide()? } else { 0.into() };
+                if count == 0 { place.into() } else { out }
+            }
+        };
+        // One line for each content, with the newest copy: the next job most likely has that very file under another name.
         let mut known = known();
+        known.retain(|k| Some(k) != old);
         known.push((place.into(), quiet.clone()));
         let more = known.len().saturating_sub(50);
         known.drain(..more);
@@ -262,7 +273,9 @@ impl Hub {
         let (mine, mut next) = (stamp(source), 0);
         let mut told: Option<Instant> = None;
         let (mut busy, mut calm) = (Instant::now(), Instant::now());
-        let mut swept: Option<Instant> = None;
+        threads.spawn(|| self.learn());
+        // Behind the first jobs, unless there is no room for them.
+        let mut sweep = Instant::now() + Duration::from_secs(if self.full() { 0 } else { 30 });
         let (mut line, all): (Vec<u32>, f64) =
             (vec![], std::thread::available_parallelism().map_or(4, |n| n.get()) as f64);
         loop {
@@ -296,7 +309,7 @@ impl Hub {
                 told = Some(Instant::now());
                 st.closed = if stamp(source) != mine {
                     Some(NEW_KIT)
-                } else if win::disk(&self.home.dir) < 5.0 {
+                } else if self.full() {
                     Some(DISK)
                 } else {
                     self.home.dir.join("pause").exists().then_some("the owner has paused kit")
@@ -314,8 +327,8 @@ impl Hub {
                     threads.spawn(|| self.ask_roblox());
                 }
             }
-            if swept.is_none_or(|t| t.elapsed() > EMPTY) && st.closed != Some(NEW_KIT) {
-                swept = Some(Instant::now());
+            if Instant::now() > sweep && st.closed != Some(NEW_KIT) {
+                sweep = Instant::now() + EMPTY;
                 threads.spawn(|| self.sweep());
             }
             let waits = st.open();
@@ -360,7 +373,7 @@ impl Hub {
 
     /// A new job in the line, and what it asks of the PC; `None` there: it needs no Studio (any more).
     /// One whose folder can not be read goes to a Studio, too: there it gets its answer.
-    fn look(&self, n: u32) -> Option<(Wait, Option<Sort>)> {
+    fn look(&self, n: u32) -> Option<(Wait, Option<MemoryKey>)> {
         let Some(job) = self.home.job(n).filter(|j| !j.has("answer.json")) else {
             self.home.off_the_line(n); // the hub before us was ended between the answer and this
             return None;
@@ -398,7 +411,9 @@ impl Hub {
     /// The thread of one Studio, from its start to its end.
     fn seat(&self, id: usize) {
         let seat = Chair { hub: self, id }; // whatever happens below, its job is free again and the seat is gone
-        let mut studio = match Studio::start(&self.home) {
+        // Started without Roblox it hangs for a minute, and signs in at some moment after that. So we look first.
+        let started = if roblox_answers() { Studio::start(&self.home) } else { Err(AWAY.into()) };
+        let mut studio = match started {
             Ok(s) => s,
             Err(e) => {
                 let away = e.starts_with("login:") && !roblox_answers();
@@ -450,10 +465,15 @@ impl Hub {
     fn tell(&self, st: &State) {
         let studio = |s: &Seat| {
             json!({"pid": s.studio.as_ref().map(|p| p.pid), "state": s.state, "job": s.job.as_ref().map(|j| j.n).or(s.held),
-                                       "since": s.since, "gb": s.gb, "cpu": s.burns, "needs": s.needs})
+                                       "since": s.since, "gb": s.gb, "cpu": s.burns, "needs": s.needs,
+                                       "part": (s.state == "plays").then(|| s.studio.as_ref().map(|p| p.part.lock().map_or(String::new(), |t| t.clone())))})
         };
+        let starts = st.seats.values().filter(|s| s.state == "starts");
+        let since = starts.map(|s| now_ms().saturating_sub(s.since) / 1000).max().unwrap_or(0);
+        let slow = format!("its Studio starts since {since} s: Roblox is slow to answer it");
         let why = st.closed.unwrap_or(match () {
             () if st.away() => "no Studio can start",
+            () if since > 20 => &slow,
             () if st.full.is_empty() => "its Studio starts",
             () => &st.full,
         });
@@ -496,9 +516,10 @@ impl Hub {
         let verdict = if a.why.starts_with(STOPPED) { "STOPPED" } else { a.verdict.word() };
         let went = |n: usize| a.parts.iter().any(|p| p.n == n && p.error.is_none());
         let published = (1..).zip(&own).find_map(|(n, p)| match p.kind {
-            Kind::Publish { place, .. } if went(n) => Some(place),
+            Kind::Publish { place, draft } if went(n) => Some((place, draft)),
             _ => None,
         });
+        let (published, draft) = published.unzip();
         let picture = a
             .parts
             .iter()
@@ -507,10 +528,14 @@ impl Hub {
             .map(|f| f.display().to_string())
             .or(picture.then(String::new));
         let mut st = self.state();
-        let most = seat.and_then(|id| st.seats.get(&id)).map(|s| s.most);
+        let most = seat.and_then(|id| st.seats.get_mut(&id)).map(|s| {
+            s.gb = s.studio.as_ref().map_or(s.gb, |p| p.gb()); // the next choice of a job goes by it
+            s.most = s.most.max(s.gb);
+            s.most
+        });
         let line = json!({"job": job.n, "chat": c.chat, "cwd": c.cwd, "title": c.title, "place": place, "verdict": verdict, "why": a.why, "sent": c.sent,
                           "began": began, "ended": now_ms(), "tries": job.tries(), "gb": most, "world": world, "players": players, "picture": picture,
-                          "saved": c.saves.first().filter(|_| ok).map(|s| &s.to), "published": published});
+                          "saved": c.saves.first().filter(|_| ok).map(|s| &s.to), "published": published, "draft": draft});
         st.sizes.learn(&line);
         drop(st);
         let day = self.home.dir.join("days").join(win::today() + ".jsonl");
@@ -561,11 +586,8 @@ impl Chair<'_> {
                     s.job.is_none() && s.held.is_none() && !["starts", "ends"].contains(&s.state)
                 };
                 let spare = held.is_none() && st.seats.values().filter(empty).count() > 1;
-                let mine = st.seats.get(&self.id).map_or(0.0, |s| s.gb); // free for its own next job
-                let free_gb = win::memory().0;
-                let short =
-                    if spare { free_gb < line::FLOOR } else { free_gb + mine < line::ONE_RUNS };
-                let goes = closed || short || free.elapsed() > EMPTY;
+                let floor = if spare { line::FLOOR } else { line::FLOOR_OF_ONE };
+                let goes = closed || win::memory().0 < floor || free.elapsed() > EMPTY;
                 if held.is_some() {
                     if goes
                         || free.elapsed() > if need { took.clamp(HELD_IN_NEED, HELD) } else { HELD }
@@ -783,11 +805,16 @@ impl Chair<'_> {
     }
 }
 
-/// Does Roblox take a connection?
+/// Does Roblox take connections? All three have to: `apis` answered while a Studio waited 21 s for each of the other two, and could not start.
 fn roblox_answers() -> bool {
-    let to = std::env::var("KIT_ROBLOX").unwrap_or("apis.roblox.com:443".into());
+    let names = "apis.roblox.com:443 www.roblox.com:443 auth.roblox.com:443";
+    let names = std::env::var("KIT_ROBLOX").unwrap_or(names.into());
     let takes = |a| TcpStream::connect_timeout(&a, Duration::from_secs(3)).is_ok();
-    to.to_socket_addrs().is_ok_and(|all| all.take(2).any(takes))
+    let one = |n: &str| n.to_socket_addrs().is_ok_and(|all| all.take(2).any(takes));
+    std::thread::scope(|threads| {
+        let all: Vec<_> = names.split(' ').map(|n| threads.spawn(move || one(n))).collect();
+        all.into_iter().all(|t| t.join().unwrap_or(false))
+    })
 }
 
 /// Written down for the answer of a job that fails three times. While Roblox is away it is no fault of the job, and costs it no try.
@@ -824,14 +851,14 @@ pub fn levels(home: &Home, call: &Call) -> Result<Vec<Vec<Part>>, String> {
             || matches!(p.kind, Kind::Shot { .. } | Kind::NoErrors)
             || then.is_none() && !of_the_hub(&p.kind)
         {
-            (p.kind, p.code) = (Kind::Wait { time: Duration::ZERO }, String::new()); // it keeps its number, for `R`
+            (p.kind, p.code) = (Kind::Keep, String::new()); // nothing to play, but it keeps its number, for `R`
         }
     }
     all.push(own);
     Ok(all)
 }
 
-fn sort(call: &Call, parts: &[Part]) -> Sort {
+fn sort(call: &Call, parts: &[Part]) -> MemoryKey {
     let players = |p: &Part| {
         if let Kind::Game { players, .. } = p.kind { Some(players as u64) } else { None }
     };

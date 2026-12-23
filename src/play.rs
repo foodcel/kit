@@ -553,7 +553,8 @@ impl Play<'_> {
         let file = to.unwrap_or_else(|| self.job.path(&format!("{n}-{name}.jpg")));
         let said = file.parent().map_or(Ok(()), fs::create_dir_all);
         said.map_err(|e| format!("{}: {e}", file.display()))?;
-        crate::shot::take(self.studio, game, of, &file).map(|said| (said, vec![file]))
+        crate::shot::take(self.studio, game, of, &self.job.path("picture.raw"), &file)
+            .map(|said| (said, vec![file]))
     }
 
     // ------------------------------------------------------------------------------------------------ what comes back

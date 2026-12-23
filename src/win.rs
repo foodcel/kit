@@ -7,6 +7,7 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 #[cfg(windows)]
 use std::ptr::{null, null_mut};
+use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 #[cfg(windows)]
 use windows_sys::Win32::{
@@ -32,7 +33,10 @@ pub fn open_unwritten(path: &Path) -> io::Result<File> {
 #[cfg(windows)]
 pub fn changed(path: &Path) -> io::Result<SystemTime> {
     use std::os::windows::fs::OpenOptionsExt;
-    let file = std::fs::OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES).open(path)?;
+    changed_at(&std::fs::OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES).open(path)?)
+}
+#[cfg(windows)]
+fn changed_at(file: &File) -> io::Result<SystemTime> {
     let mut info: FILE_BASIC_INFO = unsafe { std::mem::zeroed() };
     let (to, size) = ((&raw mut info).cast(), size_of::<FILE_BASIC_INFO>() as u32);
     check(unsafe { GetFileInformationByHandleEx(file.as_raw_handle(), FileBasicInfo, to, size) })?;
@@ -41,9 +45,38 @@ pub fn changed(path: &Path) -> io::Result<SystemTime> {
 }
 #[cfg(not(windows))]
 pub fn changed(path: &Path) -> io::Result<SystemTime> {
+    changed_at(&File::open(path)?)
+}
+#[cfg(not(windows))]
+fn changed_at(file: &File) -> io::Result<SystemTime> {
     use std::os::unix::fs::MetadataExt;
-    let meta = std::fs::metadata(path)?;
+    let meta = file.metadata()?;
     Ok(SystemTime::UNIX_EPOCH + Duration::new(meta.ctime() as u64, meta.ctime_nsec() as u32))
+}
+
+/// Which file this is: its drive and its number there. All its names and handles have the same one. `None`: this drive has no numbers.
+#[cfg(windows)]
+pub fn number(file: &File) -> Option<(u64, u64)> {
+    let mut m: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    check(unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut m) }).ok()?;
+    let n = u64::from(m.nFileIndexHigh) << 32 | u64::from(m.nFileIndexLow);
+    (n != 0 && n != u64::MAX).then_some((m.dwVolumeSerialNumber.into(), n))
+}
+#[cfg(not(windows))]
+pub fn number(file: &File) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    file.metadata().ok().map(|m| (m.dev(), m.ino()))
+}
+
+/// The same stamp: the same file with the same bytes (F156). `None`: changed less than a second ago, or this drive can not say.
+/// Only for a file that nobody can write into right now.
+pub fn stamp(file: &File) -> Option<String> {
+    let at = changed_at(file).ok()?;
+    let old = at.elapsed().is_ok_and(|age| age > Duration::from_secs(1));
+    let known = old && at > SystemTime::UNIX_EPOCH;
+    let ((drive, n), size) = (number(file)?, file.metadata().ok()?.len());
+    let at = at.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_nanos();
+    known.then(|| format!("{drive:x}-{n:x}-{size:x}-{at:x}"))
 }
 
 /// A path as Windows wants it: 16-bit letters and a zero.
@@ -101,7 +134,6 @@ impl Transaction {
     /// The folders this file will lie in, as far as they are missing.
     #[cfg(windows)]
     pub fn folders_for(&self, file: &Path) -> io::Result<()> {
-        use std::os::windows::io::AsRawHandle;
         let missing: Vec<&Path> = file.ancestors().skip(1).take_while(|d| !d.exists()).collect();
         for dir in missing.into_iter().rev() {
             let (dir, h) = (wide(dir), self.0.as_raw_handle());
@@ -115,7 +147,6 @@ impl Transaction {
 
     #[cfg(windows)]
     pub fn delete(&self, path: &Path) -> io::Result<()> {
-        use std::os::windows::io::AsRawHandle;
         check(unsafe { DeleteFileTransactedW(wide(path).as_ptr(), self.0.as_raw_handle()) })
     }
 
@@ -193,7 +224,8 @@ pub fn size(file: &Path) -> u64 {
 }
 #[cfg(not(windows))]
 pub fn size(file: &Path) -> u64 {
-    file.metadata().map_or(0, |d| d.len())
+    use std::os::unix::fs::MetadataExt;
+    file.metadata().map_or(0, |d| d.len() / d.nlink().max(1))
 }
 
 /// GB of memory nobody uses, and GB Windows can still promise to programs.
@@ -305,6 +337,8 @@ pub struct Program {
     group: OwnedHandle,
     gb: f64,
     pub pid: u32,
+    /// What it plays now, for the board: `play.rs` says it, the hub reads it once a second.
+    pub part: Mutex<String>,
 }
 
 #[cfg(windows)]
@@ -324,7 +358,7 @@ impl Program {
             let thread = OwnedHandle::from_raw_handle(made.hThread);
             let process = OwnedHandle::from_raw_handle(made.hProcess);
             let pid = made.dwProcessId;
-            let program = Program { process, group, gb, pid };
+            let program = Program { process, group, gb, pid, part: Mutex::default() };
             let ready = program.limit(false).and_then(|()| {
                 check(AssignProcessToJobObject(program.group.as_raw_handle(), made.hProcess))
             });
@@ -395,15 +429,16 @@ const GB: f64 = (1u64 << 30) as f64;
 
 #[cfg(not(windows))]
 pub struct Program {
-    child: std::sync::Mutex<std::process::Child>,
+    child: Mutex<std::process::Child>,
     pub pid: u32,
+    pub part: Mutex<String>,
 }
 #[cfg(not(windows))]
 impl Program {
     pub fn start(exe: &Path, args: &[&str], cwd: &Path, _gb: f64) -> io::Result<Program> {
         let child = std::process::Command::new(exe).args(args).current_dir(cwd).spawn()?;
         let pid = child.id();
-        Ok(Program { child: child.into(), pid })
+        Ok(Program { child: child.into(), pid, part: Mutex::default() })
     }
     pub fn ends_with_us(&self) -> io::Result<()> {
         Ok(())

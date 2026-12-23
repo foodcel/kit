@@ -6,6 +6,7 @@
 
 use crate::job::{Kind, Part};
 use crate::win;
+use rbx_dom_weak::types::SharedString;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions, TryLockError};
@@ -36,7 +37,9 @@ const NOT_LEFT: [i32; 8] = [1, 3, 5, 6, 7, 26, 35, 60];
 const ONLY_STUDIO: [&str; 5] =
     ["PartOperation", "SurfaceAppearance", "EditableMesh", "EditableImage", "BaseWrap"];
 /// The owner's rule (F113). It goes when a test place has shown that players can enter such a file.
-const PREVIEW: &str = "`edit` parts let Studio's preview version write the file, and nobody has proven yet that players can play such a file.";
+const PREVIEW: &str = "a job with `edit` parts has saved this file, so Studio's preview version wrote it, and nobody has proven yet that players can play such a file.";
+/// The prints of all such files that ever left a job, one a line: `publish` knows them again in any other job.
+const BY_STUDIO: &str = "by-studio";
 const DONE: [&str; 3] = ["COMPLETE", "FAILED", "CANCELLED"];
 
 /// A test talks to its own server, or to none.
@@ -77,6 +80,13 @@ pub fn send(
         true => format!("{doubt}. {why} kit does not repeat it: look there first."),
         false => format!("Nothing was sent: {why}"),
     })
+}
+
+/// This place, which Studio has written, is about to leave its job for a file of the agent.
+pub fn written_by_studio(home: &Path, place: &Path) -> std::io::Result<()> {
+    let line = format!("{}\n", SharedString::new(fs::read(place)?).hash());
+    let mut list = OpenOptions::new().create(true).append(true).open(home.join(BY_STUDIO))?;
+    list.write_all(line.as_bytes())
 }
 
 /// Empty if there is none. A quote or a line break in it would become an option of its own for curl.
@@ -162,16 +172,13 @@ impl Web<'_> {
 
     fn publish(&mut self, file: &str, place: u64, draft: bool) -> Result<Option<Sent>, String> {
         self.end += UPLOAD;
-        if !draft && file.starts_with("saved") {
-            return Err(format!("{PREVIEW} Right: --@ publish {place} draft"));
-        }
         let name = self.job.file_name().unwrap_or_default().to_string_lossy();
         let number: u64 = name.parse().map_err(|_| "this job has no number.")?;
         // Two uploads at once can get the same version number (F190). The last line is the last job that sent there.
         let folder = self.home.join("published");
         tell("make `published`", fs::create_dir_all(&folder))?;
-        let (mut log, text) = self.notes(&folder.join(place.to_string()))?;
-        let last = text.lines().last().map_or(0, |l| l.parse().unwrap_or(0));
+        let (mut log, jobs) = self.notes(&folder.join(place.to_string()))?;
+        let last = jobs.lines().last().map_or(0, |l| l.parse().unwrap_or(0));
         if last > number {
             return Err(format!("the newer job {last} has sent its file there."));
         }
@@ -179,6 +186,11 @@ impl Web<'_> {
         let mut held = tell("open the place file", win::open_unwritten(&self.job.join(file)))?;
         let mut bytes = Vec::new();
         tell("read the place file", held.read_to_end(&mut bytes))?;
+        let print = SharedString::new(bytes.clone()).hash().to_string();
+        let known = text(&self.home.join(BY_STUDIO)).lines().any(|l| l == print);
+        if !draft && (known || file.starts_with("saved")) {
+            return Err(format!("{PREVIEW} Right: --@ publish {place} draft"));
+        }
         let kind = match &bytes {
             b if b.starts_with(b"<roblox!") => "application/octet-stream",
             b if b.starts_with(b"<roblox") => "application/xml",
@@ -268,7 +280,7 @@ impl Web<'_> {
         let game = game["universeId"].as_u64();
         let game = game.ok_or_else(|| format!("Roblox knows no place {place}."))?;
         // Empty lines in front make Roblox count as the agent does. The comment keeps them from being trimmed.
-        let script = format!("--{}{code}", "\n".repeat(self.part.line - 1));
+        let script = format!("--[[]]{}{code}", "\n".repeat(self.part.line - 1));
         let time = self.part.max.as_secs().clamp(1, 300); // F184
         let body = json!({"script": script, "timeout": format!("{time}s")}).to_string();
         let file = self.job.join("cloud.json");
@@ -321,7 +333,7 @@ impl Web<'_> {
         // The print is of the whole question, so a late click on an old one cannot count for this one. With the line: the
         // same part twice in a job is two questions.
         sent.extend(format!("{} {what} {place} {say}", self.part.line).bytes());
-        let print = rbx_dom_weak::types::SharedString::new(sent).hash().to_string();
+        let print = SharedString::new(sent).hash().to_string();
         let asks = json!({"what": what, "place": place, "say": say, "file": print}).to_string();
         if fs::read_to_string(self.job.join("asks")).is_ok_and(|a| a == asks) {
             let yes = self.job.join("yes");
@@ -701,13 +713,24 @@ mod tests {
         assert_eq!(ran.prints, ["one", "two\nlines"]);
         assert_eq!(fake.with_yes(2, CLOUD).unwrap().error.unwrap(), "TaskScript:12: boom");
         // `error('boom')` is line 12 for the agent; it must be line 12 of what Roblox gets.
-        let seen = fake.seen.lock().unwrap();
-        let sent = seen.iter().find(|r| r.starts_with("POST")).unwrap();
-        let body: Value = serde_json::from_str(sent.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        let sent = || -> Value {
+            let seen = fake.seen.lock().unwrap();
+            let last = seen.iter().rfind(|r| r.starts_with("POST")).unwrap();
+            serde_json::from_str(last.split("\r\n\r\n").nth(1).unwrap()).unwrap()
+        };
+        let body = sent();
         assert_eq!(body["script"].as_str().unwrap().lines().nth(11), Some("error('boom')"));
         let first = body["script"].as_str().unwrap().lines().nth(9);
         assert_eq!(first, Some("local R={Vector3.new(1, 2, 3),nil} "));
         assert_eq!(body["timeout"], "5s");
+        // In the first line of the text the comment stands before it
+        let mut top = part(CLOUD);
+        top.line = 1;
+        let ask = || send(&fake.home, &fake.job(3), &top, "place.rbxl", &["5".into()]).unwrap();
+        assert!(ask().is_none());
+        fake.yes(3);
+        ask();
+        assert!(sent()["script"].as_str().unwrap().starts_with("--[[]]local R={5} \nlocal a"));
     }
 
     #[test]
@@ -804,6 +827,11 @@ mod tests {
         let send = |kind| send(&fake.home, &fake.job(1), &part(kind), "saved.rbxl", &[]);
         has(&send(LIVE).unwrap_err(), &["Nothing was sent", "--@ publish 7 draft"]);
         assert!(send(DRAFT).unwrap().is_none(), "a draft may be asked for");
+        // It went to a file of the agent, who sends that in as a place of its own
+        written_by_studio(&fake.home, &fake.job(1).join("saved.rbxl")).unwrap();
+        has(&fake.send(2, LIVE).unwrap_err(), &["Nothing was sent", "--@ publish 7 draft"]);
+        fs::write(fake.job(3).join("place.rbxl"), place(&["Folder"])).unwrap();
+        assert!(fake.send(3, LIVE).unwrap().is_none(), "no Studio has written this one");
     }
 
     #[test]
@@ -858,8 +886,7 @@ mod tests {
         let fake = Fake::new("lost", &[("GET /assets/v1/operations", "403 No\r\n\r\n{}")]);
         has(&fake.with_yes(1, LIVE).unwrap_err(), &["May be live", "refuses the key"]);
         let unlisted = "200 OK\r\n\r\n{\"assetVersions\":[{\"path\":\"assets/7/versions/41\"}]}";
-        let mut rules = vec![("GET /assets/v1/assets/7/versions", unlisted); 999];
-        rules.push(("GET /none", ""));
+        let rules = vec![("GET /assets/v1/assets/7/versions", unlisted); 999];
         let fake = Fake::new("unlisted", &rules);
         has(&fake.with_yes(1, LIVE).unwrap_err(), &["May be live", "as version 41 but"]);
     }
