@@ -1,0 +1,35 @@
+[package]
+name = "kit"
+version = "1.0.0"
+edition = "2024"
+description = "Jobs in Roblox Studio for many agents at once: one command, one answer"
+
+# The whole list. No new line here without the lead.
+[dependencies]
+rbx_binary = "3"
+rbx_dom_weak = "4"
+rbx_reflection_database = "3"
+rbx_xml = "3"
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_JobObjects",
+    "Win32_System_Pipes",
+    "Win32_System_ProcessStatus",
+    "Win32_System_StationsAndDesktops",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+] }
+
+[profile.release]
+opt-level = 2
+lto = true
+codegen-units = 1
+strip = true
+
+[profile.dev]
+debug = "line-tables-only"
