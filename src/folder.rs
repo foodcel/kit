@@ -331,11 +331,6 @@ impl Folder {
         Call::from_json(&v, text).ok_or_else(|| bad("a field is missing".into()))
     }
 
-    /// The untouched copy of the place. Studio opens a copy of this copy, so each try begins with the same file.
-    pub fn place(&self) -> Result<PathBuf, String> {
-        Ok(self.path(&self.call()?.copy))
-    }
-
     /// Before the first part runs: one letter more. Gives how often this job has begun now, this time counted.
     pub fn begin(&self) -> io::Result<usize> {
         let mut f = OpenOptions::new().append(true).create(true).open(self.path("tries"))?;
