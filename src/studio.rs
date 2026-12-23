@@ -58,6 +58,7 @@ pub struct Studio {
     host: String,
     dir: PathBuf,
     opened: u32,
+    pub window: bool,
     place: Option<Place>,
     /// Lines of the log that nobody has taken yet.
     lines: VecDeque<Line>,
@@ -94,18 +95,11 @@ fn secs(n: u64) -> Duration {
 impl Studio {
     /// Empty, signed in, ours.
     pub fn start(home: &Home) -> Result<Studio, String> {
-        let (mut studio, others) = Studio::launch(home, None, MOST_GB)?;
-        studio.host = studio.our_number(&others)?;
-        Ok(studio)
+        Studio::launch(home, false, MOST_GB)
     }
 
-    /// Signed in, and ours; and the numbers that stood on the link before. With a `place`, a copy that belongs to us, it has a window and
-    /// keeps that place for life (F265).
-    pub fn launch(
-        home: &Home,
-        place: Option<PathBuf>,
-        gb: f64,
-    ) -> Result<(Studio, Vec<String>), String> {
+    /// With a `window` it keeps the first place it opens for life (F265).
+    pub fn launch(home: &Home, window: bool, gb: f64) -> Result<Studio, String> {
         few_aside()?;
         let one = lock()?;
         let folder = folder(home)?;
@@ -115,10 +109,9 @@ impl Studio {
         let link = link::shared(&folder)?;
         all_signed_in(secs(90))?;
         let others = numbers(&link)?;
-        let path = place.as_ref().map(|p| p.to_string_lossy());
-        let args = path.as_ref().map_or(vec!["--headless"], |p| vec!["-localPlaceFile", p]);
+        let args: &[&str] = if window { &[] } else { &["--headless"] };
         let program: Arc<Program> =
-            Program::start(&folder.join(STUDIO), &args, &dir, gb).map_err(no)?.into();
+            Program::start(&folder.join(STUDIO), args, &dir, gb).map_err(no)?.into();
         let (pid, born) = (program.pid, SystemTime::now());
         let (seen, left) = (program.clone(), program.clone());
         let aside = || aside(pid, born, move || seen.lives(), move || left.end());
@@ -135,14 +128,8 @@ impl Studio {
             host: String::new(),
             dir,
             opened: 0,
-            place: place.map(|file| Place {
-                id: String::new(),
-                file,
-                plays: false,
-                used: false,
-                changed: false,
-                alone: false,
-            }),
+            window,
+            place: None,
             lines: VecDeque::new(),
             uploads: 0,
             hangs: false,
@@ -154,7 +141,8 @@ impl Studio {
         }
         drop(one);
         studio.program.ends_with_us().map_err(no)?;
-        Ok((studio, others))
+        studio.host = studio.our_number(&others)?;
+        Ok(studio)
     }
 
     fn our_number(&mut self, others: &[String]) -> Result<String, String> {
@@ -165,19 +153,6 @@ impl Studio {
             }
         }
         Err("the new Studio does not show up on Studio's own link".into())
-    }
-
-    /// With a window: is it on the link's list by now? Ours is the one that names our copy, whose name nobody else has (F29).
-    pub fn is_listed(&mut self) -> Result<bool, String> {
-        let Some(place) = &mut self.place else { return Ok(false) };
-        let name = place.file.file_stem().unwrap_or_default().to_string_lossy();
-        let ours = list(&self.link)?.into_iter().find(|s| s.to_string().contains(&*name));
-        place.id = ours.and_then(|s| Some(s["id"].as_str()?.to_string())).unwrap_or_default();
-        Ok(!place.id.is_empty())
-    }
-
-    pub fn has_window(&self) -> bool {
-        self.host.is_empty()
     }
 
     /// `from` lies open as it is on the disk, no game runs. The place of the job before is used again if it is the same and that job had
@@ -319,7 +294,7 @@ impl Studio {
 
     /// Back to an empty Studio. Refused while a game still starts, so it is asked again. An error: this Studio is of no use any more.
     pub fn close(&mut self) -> Result<(), String> {
-        if self.has_window() {
+        if self.window && self.place.is_some() {
             return Err("a Studio with a window keeps its place for life: end it".into()); // F265
         }
         if self.hangs {

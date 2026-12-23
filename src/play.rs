@@ -135,7 +135,7 @@ impl Play<'_> {
         if let Some((line, why)) = window::misfit(parts) {
             return Err(Stop::Over(Verdict::Bad, format!("line {line}: {why}")));
         }
-        if window::needed(parts) && !self.studio.has_window() {
+        if window::needed(parts) && !self.studio.window {
             let why = "`size=` and more players need a Studio with a window, and this one has none";
             return Err(Stop::Dead(why.into()));
         }
