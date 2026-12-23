@@ -60,7 +60,7 @@ state = {'low': 99, 'most': 0, 'n': 0, 'over': False}
 def watch():
     while not state['over']:
         t = time.time(); s = studios(); f = turn.free()[0]
-        if f < state['low']: state['at'] = where(s)
+        if f < state['low']: state['at'] = where(s); state['each'] = sorted((round(x, 1) for x in s.values()), reverse=True)
         state.update(low=min(state['low'], f), most=max(state['most'], sum(s.values())), n=max(state['n'], len(s)))
         if f < 3 and s and not state.get('hit'): state['hit'] = True; print(f'!!! {f:.1f} GB free: its job is stopped', flush=True); [kit('stop', f"j{x['job']}") for x in now()['studios'] if x.get('job')]
         time.sleep(max(0, 1 - (time.time() - t)))
@@ -89,7 +89,7 @@ with turn.turn(gb=8.5, minutes=5, who='window', one=True):
             while (m := re.search(r'^(j\d+) WAIT', text, re.M)) and time.time() - T < 280: text = kit('wait', m[1])
             took = time.time() - t; end = time.time() + 20
             while studios() and time.time() < end: time.sleep(.2)
-            print('        at the lowest, against the beginning:', ', '.join(f'{k} {state["at"][k] - first[k]:+.1f}' for k in first), 'GB')
+            print('        at the lowest, against the beginning:', ', '.join(f'{k} {state["at"][k] - first[k]:+.1f}' for k in first), 'GB; each of ours', state['each'])
             print(f"{took:6.1f} s  {name}: least free {state['low']:.1f} GB (before it {start:.1f}), most held {state['most']:.1f} GB by {state['n']} Studios; all gone {time.time() - t - took:.1f} s after the answer: {not studios()}\n    " + text.replace('\n', '\n    '), flush=True)
         print('is he still signed in? an edit job without a window:', kit('do', 'a.rbxl', '--@ edit\nreturn "yes"').split('\n')[-1][:80] if time.time() - T < 270 else 'not asked')
     finally:
