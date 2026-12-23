@@ -35,27 +35,25 @@ local function find(at, rest, deep)
 	end
 	return nil
 end
-local function pairsOf(s)
-	local t, n = {}, 0
-	s = " " .. string.lower(s)
-	for i = 1, #s - 1 do local p = string.sub(s, i, i + 1) if not t[p] then t[p], n = true, n + 1 end end
-	return t, n
+-- 1: the same word but for capitals; 0: no two letters in common.
+local function like(a, b)
+	a, b = " " .. string.lower(a), " " .. string.lower(b)
+	local same = 0
+	for i = 1, #a - 1 do if string.find(b, string.sub(a, i, i + 1), 1, true) then same += 1 end end
+	return same * 2 / (#a + #b - 2)
 end
 local function nearest(root, word)
-	local mine, m = pairsOf(word)
-	local best, seen = {}, {}
+	local best, had = {}, {}
 	for _, o in root:GetDescendants() do
-		if not seen[o.Name] then
-			seen[o.Name] = true
-			local his, n = pairsOf(o.Name)
-			local same = 0
-			for p in his do if mine[p] then same += 1 end end
-			if same * 2 / (n + m) > 0.4 then table.insert(best, { same * 2 / (n + m), called(o) }) end
+		if not had[o.Name] then
+			had[o.Name] = true
+			local n = like(o.Name, word)
+			if n > 0.4 then table.insert(best, { n, o }) end
 		end
 	end
 	table.sort(best, function(a, b) return a[1] > b[1] end)
 	local names = {}
-	for i = 1, math.min(3, #best) do names[i] = best[i][2] end
+	for i = 1, math.min(3, #best) do names[i] = called(best[i][2]) end
 	return #names > 0 and "Near it: " .. table.concat(names, ", ") or "Nothing there has a name like it"
 end
 local function thing(path)
@@ -254,20 +252,12 @@ local function whole()
 	end end
 	if not workspace:FindFirstChildWhichIsA("BasePart", true) then return nil end
 	local _, all = parts(workspace, "This place")
-	-- One lost part far away must not make the rest a dot: the middle 96 % count.
-	local lo, hi = {}, {}
+	-- One lost part far away must not make the rest a dot: on each side of each axis the outermost 2 % do not count.
 	for _, axis in { "X", "Y", "Z" } do
-		local at = {}
-		for i, p in all do at[i] = p.Position[axis] end
-		table.sort(at)
-		lo[axis], hi[axis] = at[math.ceil(#at * 0.02)], at[math.ceil(#at * 0.98)]
+		table.sort(all, function(a, b) return a.Position[axis] < b.Position[axis] end)
+		all = table.move(all, 1 + #all // 50, #all - #all // 50, 1, {})
 	end
-	local kept = {}
-	for _, p in all do
-		local q = p.Position
-		if q.X >= lo.X and q.X <= hi.X and q.Y >= lo.Y and q.Y <= hi.Y and q.Z >= lo.Z and q.Z <= hi.Z then table.insert(kept, p) end
-	end
-	local cf, half = around(#kept > 0 and kept or all, CFrame.identity)
+	local cf, half = around(all, CFrame.identity)
 	local points = {}
 	corners(cf, half, points)
 	table.insert(out.say, "the whole place, because its own camera shows nothing")

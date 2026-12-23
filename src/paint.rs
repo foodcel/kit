@@ -50,20 +50,21 @@ mod gdi {
             Ok(Canvas { bitmap, wide, high })
         }
 
-        /// JPEG or PNG. The file stays open as long as the canvas lives.
+        /// JPEG or PNG, as pixels of our own: GDI+ keeps a file open as long as its picture lives.
         pub fn open(path: &Path) -> Result<Canvas, String> {
-            let mut it = Canvas::new(1, 1)?;
+            let mut file = Canvas::new(1, 1)?;
+            let (mut w, mut h) = (0, 0);
             unsafe {
-                GdipDisposeImage(it.bitmap.cast());
-                it.bitmap = null_mut();
-                let status = GdipCreateBitmapFromFile(wide(path).as_ptr(), &mut it.bitmap);
+                GdipDisposeImage(file.bitmap.cast());
+                file.bitmap = null_mut();
+                let status = GdipCreateBitmapFromFile(wide(path).as_ptr(), &mut file.bitmap);
                 ok(status, &format!("read the picture {}", path.display()))?;
-                let (mut w, mut h) = (0, 0);
-                GdipGetImageWidth(it.bitmap.cast(), &mut w);
-                GdipGetImageHeight(it.bitmap.cast(), &mut h);
-                (it.wide, it.high) = (w as i32, h as i32);
+                GdipGetImageWidth(file.bitmap.cast(), &mut w);
+                GdipGetImageHeight(file.bitmap.cast(), &mut h);
             }
-            Ok(it)
+            let all = [0, 0, w as i32, h as i32];
+            let mut own = Canvas::new(all[2], all[3])?;
+            own.draw(&file, all, all).map(|()| own)
         }
 
         fn with(&mut self, draw: impl FnOnce(*mut GpGraphics) -> Status) -> Result<(), String> {
@@ -161,20 +162,12 @@ mod gdi {
             }
         }
 
-        /// PNG when the name ends so, else JPEG: at quality 88 text of 12 pixels stays clean, at the 75 of GDI+ it gets a halo.
+        /// PNG when the name ends so, else JPEG.
         pub fn save(&self, to: &Path) -> Result<(), String> {
             let png = to.extension().is_some_and(|e| e.eq_ignore_ascii_case("png"));
-            let mut quality = 88u32;
-            let one = EncoderParameter {
-                Guid: EncoderQuality,
-                NumberOfValues: 1,
-                Type: 4,
-                Value: (&raw mut quality).cast(),
-            };
-            let how = EncoderParameters { Count: 1, Parameter: [one] };
-            let (kind, how) = if png { (PNG, null()) } else { (JPEG, &raw const how) };
+            let kind = if png { &PNG } else { &JPEG };
             let status =
-                unsafe { GdipSaveImageToFile(self.bitmap.cast(), wide(to).as_ptr(), &kind, how) };
+                unsafe { GdipSaveImageToFile(self.bitmap.cast(), wide(to).as_ptr(), kind, null()) };
             ok(status, &format!("write the picture {}", to.display()))
         }
     }

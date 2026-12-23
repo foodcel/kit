@@ -40,11 +40,7 @@ pub fn bytes(text: &str) -> Result<Vec<u8>, String> {
 pub fn open(sent: &str, to: &Path) -> Result<Canvas, String> {
     let raw = to.with_extension("raw");
     std::fs::write(&raw, bytes(sent)?).map_err(|e| format!("{}: {e}", raw.display()))?;
-    let copy = Canvas::open(&raw).and_then(|from| {
-        let mut own = Canvas::new(from.wide, from.high)?;
-        let all = [0, 0, from.wide, from.high];
-        own.draw(&from, all, all).map(|()| own)
-    });
+    let copy = Canvas::open(&raw);
     let _ = std::fs::remove_file(&raw);
     copy
 }
@@ -140,7 +136,6 @@ mod tests {
         assert!(sheet(&on, &dir.join("sheet.jpg")).unwrap().contains("first 12 of 14"));
         let sheet = Canvas::open(&dir.join("sheet.jpg")).unwrap();
         assert_eq!((sheet.wide, sheet.high), (1280, 4 * (239 + 24)));
-        drop(sheet);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
