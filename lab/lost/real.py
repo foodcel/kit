@@ -24,10 +24,10 @@ CALLS = [
 ]
 LAMP = '''--@ edit
 local function part(name, size, at) local p = Instance.new("Part") p.Name = name p.Anchored = true p.Size = size p.Position = at p.Color = Color3.new(.7, .7, .7) p.Material = Enum.Material.SmoothPlastic p.Parent = workspace return p end
-game:GetService("Lighting").ClockTime = 0 part("Floor", Vector3.new(60, 1, 60), Vector3.new(0, 210, 0)) part("Post", Vector3.new(2, 8, 2), Vector3.new(7, 214, 0))
+local L = game:GetService("Lighting") L.ClockTime = 0 L.LightingStyle = Enum.LightingStyle.Realistic part("Floor", Vector3.new(60, 1, 60), Vector3.new(0, 210, 0)) part("Post", Vector3.new(2, 8, 2), Vector3.new(7, 214, 0))
 local b = part("Bulb", Vector3.one * 2, Vector3.new(0, 215, 0)) b.Material = Enum.Material.Neon b.Color = Color3.new(1, .2, .2) b.CastShadow = false
 local l = Instance.new("PointLight") l.Range = 40 l.Brightness = 6 l.Shadows = true l.Color = b.Color l.Parent = b
---@ shot light of=Workspace.Bulb,Workspace.Post,Workspace.Floor to=floor.png
+--@ shot of=Workspace.Bulb,Workspace.Post,Workspace.Floor to=floor.png
 '''
 if WINDOW:
     jobs = (Path(__file__).parent.parent / 'two' / 'window.rs').read_text('utf8'); text = lambda name: re.search(name + r'.*?r#"(.*?)"#', jobs, re.S)[1]
@@ -41,7 +41,7 @@ return v.X, v.Y, game:GetService("UserInputService").TouchEnabled
 --@ client until game.Players.LocalPlayer.PlayerGui.Shop:FindFirstChildOfClass("TextButton").Text == "Bought 1"
 --@ shot to=phone.png''']),
         ('a window, then save', ['a.rbxl', '--@ edit\nInstance.new("Folder", workspace).Name = "Mine"\n--@ save\n--@ game size=844x390\n--@ client\nreturn 1']),
-        ('true light, without a window', ['a.rbxl', text('const SCENE') + '--@ shot light of=Workspace.Lamp to=glow.png']),
+        ('true light, without a window', ['a.rbxl', text('const SCENE') + '--@ shot of=Workspace.Lamp to=glow.png']),
         ('is it in the file? without a window', ['a.rbxl', '--@ edit\nreturn workspace:FindFirstChild("Mine") ~= nil']),
     ] if WHAT == 'window' else [('a lamp above a floor', ['a.rbxl', LAMP])] if WHAT == 'light' else [('two players', ['a.rbxl', text('const SCENE') + text('fn two_players')])]
 (WORK / 'bad.rbxl').write_bytes((WORK / 'a.rbxl').read_bytes()[:20000])
