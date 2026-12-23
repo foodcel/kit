@@ -6,7 +6,7 @@ import datetime
 K.QueryProcessCycleTime.argtypes = [w.HANDLE, ctypes.POINTER(ctypes.c_ulonglong)]
 class Clock:
     def __init__(s, S):
-        s.S = S; s.zero = now(); s.off = time.time() - s.zero; s.ev = []; s.cy = []; s.on = True; s.pos = os.path.getsize(S.log); s.h = K.OpenProcess(0x1000, False, S.pid)
+        s.S = S; s.zero = now(); s.off = time.time() - s.zero; s.ev = []; s.cy = []; s.on = True; s.shift = 9; s.pos = os.path.getsize(S.log); s.h = K.OpenProcess(0x1000, False, S.pid)
         threading.Thread(target=s.cycles, daemon=True).start(); threading.Thread(target=s.tail, daemon=True).start()
     def cycles(s):
         c = ctypes.c_ulonglong()
@@ -18,21 +18,22 @@ class Clock:
                 for ck, _, tid, cat, txt in rows:
                     try: q = datetime.datetime.fromisoformat(ck.replace('Z', '+00:00')).timestamp() - s.off
                     except ValueError: continue
-                    s.ev.append((q, f'      LOG +{(t - q) * 1000:3.0f} {tid} [{cat.split("::")[-1]}] {txt[:170]}'))
+                    s.shift = min(s.shift, t - q); s.ev.append((q, f'      LOG {tid} [{cat.split("::")[-1]}] {txt[:170]}'))
             time.sleep(.004)
     def at(s, x, t=None): s.ev.append((t or now(), x)); return t or now()
+    def all(s): "Studio's log clock is shifted by up to a second, another shift in each process: true time = stamp + the smallest delay seen"; return [(t + s.shift * ('LOG' in x[:12]), x) for t, x in s.ev]
     def show(s, a, b, f, full=False):
         "writes what happened from a to b; load = cores in use"
         bins = collections.defaultdict(list)
         for t, c in s.cy:
             if a - .06 <= t <= b + .06: bins[int((t - a) / .05)].append((t, c))
         rows = [(a + k * .05, '~' * round(8 * x) + f' {x:.1f} cores') for k, v in bins.items() if len(v) > 1 for x in [(v[-1][1] - v[0][1]) / FREQ / (v[-1][0] - v[0][0])]] if full else []
-        for t, x in sorted(rows + [e for e in s.ev if a - .1 <= e[0] <= b + .1 and (full or 'LOG' not in e[1])], key=lambda e: e[0]): f.write(f'{(t - a) * 1000:6.0f} {x}\n')
+        for t, x in sorted(rows + [e for e in s.all() if a - .1 <= e[0] <= b + .1 and (full or 'LOG' not in e[1])], key=lambda e: e[0]): f.write(f'{(t - a) * 1000:6.0f} {x}\n')
         f.flush()
 NOISE = r'Hello|Clearing|InputDevice|Unable to find|Registered global|NamedMutex|TestServiceLog|SessionL2|KeyRing|NetworkEmulation|PatchConfigurer\] (getC|\[_)|StudioDataModelProxy|Unloading'
 if __name__ == '__main__':
     what, kind = sys.argv[1], (sys.argv[2:] + ['small'])[0]; gaps = [float(x) for x in sys.argv[3:]] or [0, 0, 1, 3]
-    with turn(gb=2.1, minutes=3, who='short'), Warm('line', minutes=3) as S:
+    with turn(gb=1.8, minutes=2, who="short"), Warm("line", minutes=3) as S:
         L = S.L; C = Clock(S); time.sleep(1); out = open(f'{SCRATCH}line-{what}-{kind}.txt', 'w', encoding='utf8')
         for g in gaps:
             time.sleep(g); p = S.copy(kind); a = C.at(f'ASK open, {g} s after the last close'); o = L.fly('open_place', studio_id=S.host, file_path=p); o.wait(); C.at('open_place SAID', o.t1); i = json.loads(o.text)['studio_id']

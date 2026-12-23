@@ -54,6 +54,15 @@ def busiest(a, b, n=8):
     for k, v in b.items(): d[k[1]] += v - a.get(k, 0)
     return ', '.join(f'{k} {v / FREQ:.2f}' for k, v in d.most_common(n) if v / FREQ > .004)
 
+class RMP(ctypes.Structure): _fields_ = [('pid', w.DWORD), ('t', w.FILETIME), ('app', w.WCHAR * 256), ('svc', w.WCHAR * 64), ('kind', ctypes.c_int), ('st', w.ULONG), ('ses', w.DWORD), ('re', w.BOOL)]
+def holders(f):
+    "the processes that have file f open, asked from Windows' Restart Manager (it only looks)"
+    R = ctypes.WinDLL('rstrtmgr'); h = w.DWORD(); key = ctypes.create_unicode_buffer(33); R.RmStartSession(ctypes.byref(h), 0, key)
+    try:
+        R.RmRegisterResources(h, 1, (w.LPCWSTR * 1)(f), 0, None, 0, None); need = w.UINT(); n = w.UINT(8); a = (RMP * 8)(); why = w.DWORD()
+        return {a[i].pid for i in range(n.value)} if not R.RmGetList(h, ctypes.byref(need), ctypes.byref(n), a, ctypes.byref(why)) else set()
+    finally: R.RmEndSession(h)
+
 class Warm:
     "with Warm('name') as S: S.L the link, S.host the empty Studio, S.pid its process"
     def __init__(s, name, cap=3500, minutes=6): s.name = name; s.cap = cap; s.minutes = minutes; s.n = 0
@@ -63,10 +72,7 @@ class Warm:
         except BaseException: s.__exit__(); raise
         return s
     def __exit__(s, *a): s.J.end(); s.L.end()
-    def find_log(s, t):
-        "the one log born since our start that only our process writes: with others starting too, the one that names our headless host"
-        c = [f for f in glob.glob(raw.LOGS + r'\*Studio*.log') if os.path.getctime(f) > t - 1]
-        return c[0] if len(c) == 1 else None
+    def find_log(s, t): return next(f for f in glob.glob(raw.LOGS + r'\*Studio*.log') if os.path.getctime(f) > t - 1 and s.pid in holders(f))
     def copy(s, kind):
         s.n += 1; p = f'{SCRATCH}{s.name}-{os.getpid()}-{s.n}.rbxl'; shutil.copyfile(PLACES[kind], p); return p.replace('/', '\\')
     def lines(s, start=0):
@@ -75,7 +81,7 @@ class Warm:
         r = []
         for l in b.decode('utf8', 'replace').splitlines():
             m = re.match(r'(\S+?),([\d.]+),(\w+),(\w+)(?:,\w+)? ?(?:\[([^\]]*)\])? ?(.*)', l)
-            if m and not re.search(r'(?i)user|login|account|auth|token|cookie|displayname', l): r.append((m[1], float(m[2]), m[3], m[5] or '', m[6]))
+            if m and not re.search(r'(?i)Player \d|user|login|account|auth|token|cookie|displayname', l): r.append((m[1], float(m[2]), m[3], m[5] or '', m[6]))
         return r, start + len(b)
     def cpu(s): return s.J.cpu()
 def clean():
