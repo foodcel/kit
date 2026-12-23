@@ -79,11 +79,16 @@ pub fn stamp(file: &File) -> Option<String> {
     known.then(|| format!("{drive:x}-{n:x}-{size:x}-{at:x}"))
 }
 
-/// A path as Windows wants it: 16-bit letters and a zero.
+/// A path as Windows wants it: 16-bit letters and a zero. A long one needs a mark in front, or it does not exist for Windows.
 #[cfg(windows)]
 pub fn wide(path: &Path) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
-    path.as_os_str().encode_wide().chain([0]).collect()
+    let network = path.to_string_lossy().starts_with(r"\\");
+    let long = path.as_os_str().len() > 240 && path.is_absolute() && !network;
+    let whole = std::path::absolute(path).ok().filter(|_| long); // only \ behind the mark
+    let mark = if whole.is_some() { r"\\?\" } else { "" };
+    let path = whole.as_deref().unwrap_or(path);
+    mark.encode_utf16().chain(path.as_os_str().encode_wide()).chain([0]).collect()
 }
 #[cfg(windows)]
 fn check(ok: BOOL) -> io::Result<()> {
@@ -328,6 +333,22 @@ fn create(
 /// Is this the error of a file that somebody else has in his hand just now?
 pub fn is_held(e: &io::Error) -> bool {
     cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 33 | 1224 | 6800))
+}
+
+/// Somebody has it open and lets nobody else read or write it.
+pub fn is_shut(e: &io::Error) -> bool {
+    cfg!(windows) && matches!(e.raw_os_error(), Some(32 | 33))
+}
+
+/// A file to `try_lock`. While somebody has it open, nobody can take it away and put another one in its place, or two would hold the lock.
+pub fn lock_file(path: &Path) -> io::Result<File> {
+    let mut how = File::options();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        how.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
+    }
+    how.write(true).create(true).truncate(false).open(path)
 }
 
 /// Studio as `Program::start` made it, in a job object of Windows together with all it starts itself (the crash handler).

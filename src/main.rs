@@ -144,7 +144,7 @@ fn ask(args: &[String]) -> Done {
                     ""
                 };
                 notes.push(format!(
-                    "j{} is your same call from {ago} s ago, nobody had read its answer{more}",
+                    "j{} is your same call from {ago} s ago, nobody had read its answer when this one began{more}",
                     job.n
                 ));
                 made.push(job);
@@ -187,7 +187,11 @@ fn caller() -> Result<Call, String> {
         .iter()
         .find_map(|k| std::env::var(k).ok());
     let cwd = std::env::current_dir().map_err(|e| format!("the folder this was called in: {e}"))?;
-    Ok(Call { chat: chat.unwrap_or_default(), cwd, sent: now_ms(), ..Call::default() })
+    // The moment the agent asked, not the one when we have read the text and the place.
+    let born =
+        win::born(std::process::id()).and_then(|at| at.duration_since(SystemTime::UNIX_EPOCH).ok());
+    let sent = born.map_or(now_ms(), |at| at.as_millis() as u64);
+    Ok(Call { chat: chat.unwrap_or_default(), cwd, sent, ..Call::default() })
 }
 
 /// The places and the text. What is no place is the text: a file, or the text itself; none of it: standard input.
@@ -262,7 +266,11 @@ fn matching(dir: &str, mask: &str) -> Vec<String> {
         .flatten()
         .filter_map(|f| f.file_name().into_string().ok());
     let mut all: Vec<String> = names
-        .filter(|n| n.len() >= mask.len() - 1 && n.starts_with(first) && n.ends_with(last))
+        // Case does not count in names on Windows.
+        .filter(|n| {
+            let (n, first, last) = (n.to_lowercase(), first.to_lowercase(), last.to_lowercase());
+            n.len() >= first.len() + last.len() && n.starts_with(&first) && n.ends_with(&last)
+        })
         .map(|n| format!("{dir}/{n}"))
         .collect();
     all.sort();
@@ -450,7 +458,10 @@ fn wait(home: &Home, jobs: Vec<Folder>, mut shown: Vec<Shown>, note: &str) -> Do
         }
         if Instant::now() >= look {
             // It may end, or be ended, at any moment. Does it not start, the job is in the line all the same.
-            trouble = wake(home, None).err().map_or(String::new(), |e| format!("; {e}"));
+            let line =
+                open.iter().try_for_each(|j| home.on_the_line(j)).map_err(|e| format!("line: {e}"));
+            let trouble_now = line.and_then(|()| wake(home, None)).err();
+            trouble = trouble_now.map_or(String::new(), |e| format!("; {e}"));
             look = Instant::now() + Duration::from_secs(1);
         }
         let pause = match start.elapsed().as_secs() {
@@ -504,7 +515,8 @@ fn where_is(now: &Value, job: &Folder) -> String {
 
 /// Starts a hub if none works, of this kit or of `source`, a newer one. Only one call at a time looks, else sixty that wait would start sixty.
 fn wake(home: &Home, source: Option<&Path>) -> Result<(), String> {
-    let open = |name: &str| File::create(home.dir.join(name)).map_err(|e| format!("{name}: {e}"));
+    let open =
+        |name: &str| win::lock_file(&home.dir.join(name)).map_err(|e| format!("{name}: {e}"));
     let (looks, hub) = (open("start.lock")?, open("hub.lock")?);
     if looks.try_lock().is_err() || hub.try_lock().is_err() {
         return Ok(());
@@ -545,8 +557,10 @@ fn stop(home: &Home, jobs: Vec<Folder>) -> Done {
             j.mark("stop", "").map_err(|e| format!("{}: {e}", j.dir.display()))?;
             let why =
                 j.once().map_or(hub::STOPPED.into(), |once| format!("{}. {once}", hub::STOPPED));
-            j.end(&Answer::short(Verdict::Fail, why))
-                .map_err(|e| format!("{}: {e}", j.dir.display()))?;
+            match j.end(&Answer::short(Verdict::Fail, why)) {
+                Err(e) if win::is_held(&e) => continue, // it saves, and that takes long: its own answer comes
+                other => other.map_err(|e| format!("{}: {e}", j.dir.display()))?,
+            };
         }
         home.off_the_line(j.n);
     }
