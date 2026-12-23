@@ -578,11 +578,8 @@ impl Chair<'_> {
                     s.job.is_none() && s.held.is_none() && !["starts", "ends"].contains(&s.state)
                 };
                 let spare = held.is_none() && st.seats.values().filter(empty).count() > 1;
-                let mine = st.seats.get(&self.id).map_or(0.0, |s| s.gb); // free for its own next job
-                let free_gb = win::memory().0;
-                let short =
-                    if spare { free_gb < line::FLOOR } else { free_gb + mine < line::ONE_RUNS };
-                let goes = closed || short || free.elapsed() > EMPTY;
+                let floor = if spare { line::FLOOR } else { line::FLOOR_OF_ONE };
+                let goes = closed || win::memory().0 < floor || free.elapsed() > EMPTY;
                 if held.is_some() {
                     if goes
                         || free.elapsed() > if need { took.clamp(HELD_IN_NEED, HELD) } else { HELD }
@@ -800,11 +797,12 @@ impl Chair<'_> {
     }
 }
 
-/// Does Roblox take a connection?
+/// Does Roblox take connections? All three have to: `apis` answered while a Studio waited 21 s for each of the other two, and could not start.
 fn roblox_answers() -> bool {
-    let to = std::env::var("KIT_ROBLOX").unwrap_or("apis.roblox.com:443".into());
+    let names = "apis.roblox.com:443 www.roblox.com:443 auth.roblox.com:443";
+    let names = std::env::var("KIT_ROBLOX").unwrap_or(names.into());
     let takes = |a| TcpStream::connect_timeout(&a, Duration::from_secs(3)).is_ok();
-    to.to_socket_addrs().is_ok_and(|all| all.take(2).any(takes))
+    names.split(' ').all(|n| n.to_socket_addrs().is_ok_and(|all| all.take(2).any(takes)))
 }
 
 /// Written down for the answer of a job that fails three times. While Roblox is away it is no fault of the job, and costs it no try.
