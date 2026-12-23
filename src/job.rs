@@ -151,7 +151,6 @@ pub fn read_on(before: &[Part], text: &str) -> Result<Vec<Job>, String> {
         if word == "job" {
             let title = unquote(&line.options(rest));
             jobs.push((at, job(title)));
-            line.nothing_left("");
         } else if row.is_some() {
             let part = line.part(rest, at, code);
             jobs.last_mut().unwrap().1.parts.push(part);
@@ -203,6 +202,7 @@ pub fn read_on(before: &[Part], text: &str) -> Result<Vec<Job>, String> {
 pub fn plan(job: &Job) -> String {
     let words = job.parts.iter().map(|part| match &part.kind {
         Kind::Click { hover: true, .. } => "hover".into(),
+        // The kind's own name as it stands in the code: `Save { to: None }` is `save`
         kind => format!("{kind:?} ").to_lowercase().split(' ').take(1).collect(),
     });
     words.collect::<Vec<String>>().join(", ")
@@ -706,24 +706,7 @@ mod tests {
     #[test]
     fn what_agents_wrote() {
         let (mut good, mut bad) = (0, vec![]);
-        for name in [
-            "../../PAGE",
-            "w1",
-            "w2",
-            "w3",
-            "w4",
-            "w5",
-            "x1",
-            "x2",
-            "x3",
-            "x4",
-            "y1",
-            "y2",
-            "y3",
-            "z1",
-            "z2",
-            "z3",
-        ] {
+        for name in "../../PAGE w1 w2 w3 w4 w5 x1 x2 x3 x4 y1 y2 y3 z1 z2 z3".split(' ') {
             let page = std::fs::read_to_string(format!("tests/texts/{name}.md"))
                 .unwrap()
                 .replace("\r\n", "\n");
