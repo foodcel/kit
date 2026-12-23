@@ -1,3 +1,5 @@
+--@ job every kind of wish on the small place
+--@ edit
 -- A small place of our own to take pictures of: a house with a room and a door, a sign, a car, a tower far away, two signs of one name, a shop menu.
 local function part(name, size, at, color, parent, more)
 	local p = Instance.new("Part")
@@ -69,3 +71,25 @@ hidden.Name, hidden.Visible = "Settings", false
 hidden.Parent = gui
 gui.Parent = game:GetService("StarterGui")
 return #workspace:GetDescendants()
+--@ shot whole
+--@ shot house of=Workspace.House
+--@ shot door of="Workspace.House.Front Door"
+--@ shot sign of=Workspace.Sign
+--@ shot posts of=Workspace.Post[1],Workspace.Post[2]
+--@ shot car of="Workspace.Car v2.5"
+--@ shot typo of=Workspace.Hause.Chest try
+--@ shot nosize of=Workspace.Empty try
+--@ shot gfirst
+--@ shot gchest of=Workspace.House.Chest
+--@ shot gme of=Character
+--@ shot gmenu of=PlayerGui.Shop
+--@ shot gbuy of=PlayerGui.Shop.Window.Buy
+--@ shot ghidden of=PlayerGui.Shop.Settings try
+--@ client game:GetService("RunService").RenderStepped:Connect(function() workspace.CurrentCamera.CFrame=CFrame.new(0,80,0)*CFrame.Angles(-1.2,os.clock(),0) end)
+--@ shot gown of=Workspace.Sign
+--@ client
+local c = workspace.CurrentCamera
+local a = c.CFrame
+task.wait(.1)
+assert(a.LookVector:Dot(c.CFrame.LookVector) < 1, "the game's own camera stands still after the picture")
+assert(game.Players.LocalPlayer.PlayerGui.Shop.Enabled, "the menu is not back")

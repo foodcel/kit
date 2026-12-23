@@ -634,7 +634,7 @@ mod tests {
             assert!(job.answer().unwrap().verdict == Verdict::Ok, "{}", job.answer().unwrap().why);
         }
         fn write(&self, name: &str, text: &str) {
-            std::thread::sleep(Duration::from_millis(5)); // `sent` counts in milliseconds
+            std::thread::sleep(Duration::from_millis(20)); // `sent` counts in milliseconds, a disk on Linux in steps of 4 to 10
             fs::write(self.1.join(name), text).unwrap();
         }
     }
