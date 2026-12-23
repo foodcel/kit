@@ -34,7 +34,6 @@ The text comes from standard input, from a file, or stands in the call: kit do T
 --@ save [out.rbxl]           keeps what the edit parts changed, in the place file or in another one
 --@ keep                      the game stays for 2 minutes after the answer, for a next call that must look first: kit do j812 '--@ click "Next"'. Later than that, kit plays j812 once more and then your new parts. After you changed the file or project yourself, send a new job instead
 --@ diff other.rbxl           what differs between the two
---@ test [name]               a project's specs, all or those whose name contains it
 --@ pull edited.rbxl [dry]    takes Studio edits back into the project's files; dry only names them
 --@ publish 123456 [draft]    sends the place live to that place id (draft: saved there, not live), after the owner's yes on his board
 --@ cloud 123456              code on a server of Roblox, with that game's real saved data; also after his yes
@@ -47,4 +46,4 @@ Any part takes max=60s (default 30s, up to 30m), try (its error does not end the
 
 kit wait j812 | kit stop j812 | kit list
 
-Answer: line 1 counts, then a block per job: OK | FAIL your code or test, with line, reason, errors and a picture of the game | BAD the call is wrong, nothing ran | WAIT not done after 50 s, or it needs the owner's yes: kit wait gives the rest | BROKEN Studio failed three times, your files are as before.
+Answer: line 1 counts, then a block per job: OK | FAIL your code or test, with line, reason and errors; a failed click or until brings a picture too | BAD the call is wrong, nothing ran | WAIT not done after 50 s, or it needs the owner's yes: kit wait gives the rest | BROKEN Studio failed three times, your files are as before.

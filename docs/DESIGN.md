@@ -77,11 +77,10 @@ kit do Town.rbxl job.luau
 | `log.rs` | reads Studio's log: signed in, place open, prints, errors, our values; and what must never stand there | 200 |
 | `play.rs`, `play.luau` | plays one job in one Studio | 600 + 400 |
 | `save.rs` | the new file goes to its place, never over somebody else's work | 150 |
-| `shot.rs` | pictures: aim, wait until drawn, shrink, one sheet | 200 |
+| `shot.rs`, `picture.rs` | pictures: aim, wait until drawn; cut, shrink, one sheet for a call with several | 250 |
 | `window.rs` | the few jobs that need a window: true light, a phone's screen, more players | 450 |
 | `place.rs`, `pull.rs` | place files and projects, without Studio | 600 |
 | `cloud.rs` | publish, code on Roblox's servers | 350 |
-| `test.rs` | the specs of a project | 200 |
 | `win.rs` | every call to Windows | 450 |
 | **all** | | **about 5,500** (old: 33,364) |
 
