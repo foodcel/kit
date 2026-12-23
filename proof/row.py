@@ -254,7 +254,7 @@ class _SharedLogTailer:
                 except OSError:
                     continue
                 for line in chunk[:cut].decode("utf-8", errors="replace").splitlines():
-                    if "TexturePack" in line and "[FLog::CreatorOutput]" not in line:
+                    if "TexturePack" in line and "[FLog::CreatorOutput]" not in line and "FFlagEnableTexturePack" not in line and "LoadClientSettingsFromLocal" not in line:
                         self.texture_packs += 1
                     if self.signout_log is None and "[FLog::CreatorOutput]" not in line and _SIGNOUT_RE.search(line):
                         self.signout_log = os.path.basename(p)
@@ -1032,6 +1032,13 @@ def run_row_proof(
     done, right, wrong, lost_n, rep_n = state["done"], state["right"], state["wrong"], state["lost"], state["repeated"]
     row_n, best_row, lies = state["row"], state["longest_row"], state["lies"]
     r_err, peak_s = state["roblox_errors"], state["peak_studios"]
+    trouble_note = ""
+    if done == 0:
+        try:
+            with open(os.path.join(home, "now.json"), encoding="utf-8") as f:
+                tr = json.load(f).get("trouble") or []
+            if tr: trouble_note = " trouble=" + "; ".join(str(x.get("say", "")) for x in tr)
+        except Exception: pass
     tot_out, tot_act = state["outage_s"], max(0.001, state["active_s"])
     jph = (done / tot_act) * 3600.0 if done > 0 else 0.0
     own_ms = (judge_time_s / max(1, judged_jobs)) * 1000.0
@@ -1040,7 +1047,7 @@ def run_row_proof(
     stats = (
         f"row={row_n}/{count} longest_row={best_row} done={done} right={right} wrong={wrong} lost={lost_n} "
         f"lies={len(lies)} repeated={rep_n} roblox_err={r_err} jobs/h={jph:.0f} peak_studios={peak_s} "
-        f"own={own_ms:.1f}ms/job(cpu={own_cpu_ms:.1f}ms,{own_cores:.2f}core) outage={tot_out:.1f}s active={tot_act:.1f}s elapsed={sec:.1f}s"
+        f"own={own_ms:.1f}ms/job(cpu={own_cpu_ms:.1f}ms,{own_cores:.2f}core) outage={tot_out:.1f}s active={tot_act:.1f}s elapsed={sec:.1f}s{trouble_note}"
     )
     if halt_msg:
         ok, head = False, f"FAIL adapter={adapter.name} {stats} | {halt_msg}"

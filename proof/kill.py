@@ -100,10 +100,15 @@ def _check_saved_rbxl(path: str, secret: str, want_tags: list[str], want_counter
     return None
 
 
-def _submit_and_wait(adapter, home: str, job: JobSpec) -> JobResult:
+def _submit_and_wait(adapter, home: str, job: JobSpec, deadline: float | None = None) -> JobResult:
     res = adapter.submit(home, job)
+    wait_end = time.monotonic() + 240.0
+    if deadline is not None:
+        wait_end = min(wait_end, deadline)
     while res.outcome == "WAIT" and res.job_id:
-        res = adapter.wait(home, res.job_id, max(job.timeout_s, 120.0))
+        if time.monotonic() >= wait_end:
+            return JobResult("BROKEN", f"WAIT exceeded deadline ({res.job_id})", res.job_id, res.raw_stdout, res.raw_stderr, 4)
+        res = adapter.wait(home, res.job_id, max(job.timeout_s, 65.0))
     return res
 
 
@@ -114,6 +119,7 @@ def run_kill_proof(
 ) -> tuple[bool, str]:
     t0, start_ts = time.monotonic(), time.time()
     deadline = t0 + minutes * 60.0
+    soft_deadline = deadline - 90.0 if minutes >= 10.0 else deadline
     rng, adapter, witness = random.Random(seed), load_adapter(adapter_spec), WitnessLogReader()
     root = tempfile.mkdtemp(prefix="kit_kill_")
     home, work = os.path.join(root, "home"), os.path.join(root, "work")
@@ -126,7 +132,7 @@ def run_kill_proof(
     try:
         adapter.start(home)
         for r in range(rounds):
-            if (first_err and not keep_going) or time.monotonic() >= deadline: break
+            if (first_err and not keep_going) or time.monotonic() >= soft_deadline: break
             if adapter.is_real_studio:
                 if _free_ram_gb() < 2.5:
                     print(f"HALT_LOW_RAM free={_free_ram_gb():.2f} GB < 2.5 GB -> stopping", flush=True)
@@ -164,7 +170,7 @@ def run_kill_proof(
 
             results: dict[str, JobResult] = {}; active = set(jobs.keys()); active_lock = threading.Lock(); stop_k = threading.Event()
             def _sub(k: str, j: JobSpec) -> None:
-                res = _submit_and_wait(adapter, home, j)
+                res = _submit_and_wait(adapter, home, j, deadline)
                 with active_lock: results[k] = res; active.discard(k)
 
             # Kill schedule across rounds: r%3==0 -> studio, r%3==1 -> hub (mid-save), r%3==2 -> BOTH studio then hub!
@@ -173,7 +179,7 @@ def run_kill_proof(
                 # Ensure a warm real Studio is >=15.5 s old and past sign-in before killing it (owner rule F24).
                 if not any(role == "studio" for _, _, role in adapter.pids(home)):
                     sw = fresh_seal_spec("edit", f"r{r}_warm", sec_read)
-                    _submit_and_wait(adapter, home, JobSpec(p_read, build_job_text(f"warm_{r}", seal_spec=sw), seal_spec=sw))
+                    _submit_and_wait(adapter, home, JobSpec(p_read, build_job_text(f"warm_{r}", seal_spec=sw), seal_spec=sw), deadline)
                 end_age = time.monotonic() + 20.0
                 while time.monotonic() < end_age:
                     sts = [x for x in adapter.pids(home) if x[2] == "studio"]
@@ -220,7 +226,7 @@ def run_kill_proof(
             stop_k.set(); kt.join(); total_jobs += len(jobs)
 
             s_probe = fresh_seal_spec("server", f"r{r}_probe", sec_read)
-            probe = _submit_and_wait(adapter, home, JobSpec(p_read, build_job_text(f"probe_{r}", seal_spec=s_probe), seal_spec=s_probe))
+            probe = _submit_and_wait(adapter, home, JobSpec(p_read, build_job_text(f"probe_{r}", seal_spec=s_probe), seal_spec=s_probe), deadline)
             total_jobs += 1; logs = adapter.witness_log_paths(home)
 
             r_err = _check_seal(probe, compute_seal(s_probe), witness, logs, f"r{r} probe") if probe.outcome == "OK" else f"r{r} probe failed: {probe.outcome}"

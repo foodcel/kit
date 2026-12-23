@@ -106,6 +106,50 @@ def safe_kill_pid(pid: int, creation_time: int, allowed_prefix: str | None = Non
         _K32.CloseHandle(h)
 
 
+def _tcp_listeners(port: int) -> set[int]:
+    if os.name != "nt": return set()
+    try:
+        cp = subprocess.run(["netstat", "-ano", "-p", "tcp"], capture_output=True, text=True, timeout=5.0, creationflags=_CF)
+        pids: set[int] = set()
+        for ln in cp.stdout.splitlines():
+            parts = ln.split()
+            if len(parts) >= 5 and parts[3].upper() == "LISTENING" and parts[1].endswith(f":{port}"):
+                try: pids.add(int(parts[4]))
+                except ValueError: pass
+        return pids
+    except Exception:
+        return set()
+
+
+def cleanup_idle_link_helper(home: str) -> None:
+    """End idle StudioMCP.exe inside `<home>/studio/` ONLY if another process is listening on port 13469 (F266)."""
+    if _K32 is None: return
+    listeners = _tcp_listeners(13469)
+    if not listeners: return
+    studio_dir = os.path.normcase(os.path.abspath(os.path.join(home, "studio"))) + os.sep
+    snap = _K32.CreateToolhelp32Snapshot(_TH32CS_SNAPPROCESS, 0)
+    if not snap or snap == ctypes.c_void_p(-1).value: return
+    try:
+        e = _PE(); e.sz = ctypes.sizeof(e)
+        ok = _K32.Process32FirstW(snap, ctypes.byref(e))
+        while ok:
+            if e.pid not in listeners:
+                info = get_process_info(e.pid)
+                if info:
+                    ct, exe = info
+                    if os.path.basename(exe) == "studiomcp.exe" and exe.startswith(studio_dir):
+                        h = _K32.OpenProcess(_P_TERM | _P_QUERY, 0, int(e.pid))
+                        if h:
+                            try:
+                                if _alive_ct(h) == ct and _exe_of_handle(h) == exe:
+                                    _K32.TerminateProcess(h, 0)
+                            finally:
+                                _K32.CloseHandle(h)
+            ok = _K32.Process32NextW(snap, ctypes.byref(e))
+    finally:
+        _K32.CloseHandle(snap)
+
+
 def discover_home_procs(
     home: str, kit_exe: str | None = None, min_ct: int = 0, seen_hub_pids: set[int] | None = None,
 ) -> list[tuple[int, int, str]]:
@@ -426,9 +470,11 @@ class KitCliAdapter:
         if not self.is_real_studio:
             try: self._run(home, ["stop", "all"], timeout_s=5.0)
             except Exception: pass
-        end = time.monotonic() + (15.0 if self.is_real_studio else 1.5)
+        end = time.monotonic() + (75.0 if self.is_real_studio else 1.5)
         while time.monotonic() < end and self.pids(home):
             time.sleep(0.1)
+        if self.is_real_studio and not self.pids(home):
+            cleanup_idle_link_helper(home)
 
     def submit(self, home: str, job: JobSpec) -> JobResult:
         # Never cut `kit do` shorter than PAGE.md's 50 s WAIT threshold!
