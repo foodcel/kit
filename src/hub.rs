@@ -340,7 +340,7 @@ impl Hub {
                 if st.waiting().next().is_none() {
                     st.trouble = None; // nobody needs what does not go
                 }
-                st.guess.take_if(|g| now_ms() - g.since > 60_000); // he has gone, or his job has been here
+                st.guess.take_if(|g| now_ms().saturating_sub(g.since) > 60_000); // he has gone, or his job has been here
                 let paused = || self.home.dir.join("pause").exists();
                 st.closed = (made() != mine)
                     .then_some(NEW_KIT)
