@@ -90,7 +90,7 @@ function fill() {
     call(job, chat, title, sent, false);
     // The Trade chat fails the same step for the last 50 minutes; one job is lost to Studio; the rest is mostly fine.
     const more = i === 300 ? { verdict: "BROKEN", why: "Studio closed by itself three times; nothing was saved", tries: 3 }
-      : i % 67 === 0 ? { published: PLACES[chat.place], version: 40 + i / 67 } : i % 45 === 0 ? { saved: `${chat.cwd}/${chat.place}.rbxl` }
+      : i === 380 ? { published: PLACES[chat.place], draft: true, version: 46 } : i % 67 === 0 ? { published: PLACES[chat.place], version: 40 + i / 67 } : i % 45 === 0 ? { saved: `${chat.cwd}/${chat.place}.rbxl` }
       : chat.title !== "Trade chat" && rnd() < 0.05 ? { verdict: "FAIL", why: pick(ERRORS.slice(1)) } : i % 90 === 1 ? { tries: 2 } : {};
     end(job, chat, title, sent, sent + 1500, ended, { ...more, ...(i % 7 === 0 ? { picture: "after.png" } : {}) });
   });
