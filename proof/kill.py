@@ -8,7 +8,7 @@ if _HERE not in sys.path: sys.path.insert(0, _HERE)
 from adapter import (
     JobResult, JobSpec, WitnessLogReader, build_job_text, check_rbxl, compute_seal,
     detect_signout, fresh_seal_spec, load_adapter, make_rbxl, now_filetime,
-    safe_kill_pid, studio_signing_in,
+    safe_kill_pid, studio_signing_in, wait_roblox_online,
 )
 
 
@@ -51,13 +51,16 @@ def run_kill_proof(
     home, work = os.path.join(root, "home"), os.path.join(root, "work")
     os.makedirs(home, exist_ok=True); os.makedirs(work, exist_ok=True)
     total_jobs = hub_kills = studio_kills = both_kills = mid_save_kills = done_rounds = 0
-    first_err = None
+    outage_s, offline_stop, first_err = 0.0, False, None
 
     try:
         adapter.start(home)
         for r in range(rounds):
             if first_err or time.monotonic() >= deadline: break
             if adapter.is_real_studio:
+                online, lost = wait_roblox_online(deadline)
+                outage_s += lost
+                if not online: offline_stop = True; break
                 so = detect_signout(start_ts)
                 if so: first_err = f"HALT_SIGNOUT: sign-out detected in {so}"; break
 
@@ -197,13 +200,18 @@ def run_kill_proof(
             safe_kill_pid(pid, ct, allowed_prefix=pref, allowed_exe=aexe)
         shutil.rmtree(root, ignore_errors=True)
 
-    sec = time.monotonic() - t0; tot_k = hub_kills + studio_kills
-    msg = (f"FAIL adapter={adapter.name} rounds={done_rounds}/{rounds} jobs={total_jobs} kills={tot_k} (hub={hub_kills},studio={studio_kills},both={both_kills},mid_save={mid_save_kills}) elapsed={sec:.1f}s | {first_err}"
-           if first_err else f"PASS adapter={adapter.name} rounds={done_rounds}/{rounds} jobs={total_jobs} kills={tot_k} (hub={hub_kills},studio={studio_kills},both={both_kills},mid_save={mid_save_kills}) leaked=0 elapsed={sec:.1f}s")
+    sec = time.monotonic() - t0; active = max(0.0, sec - outage_s); tot_k = hub_kills + studio_kills
+    timing = f"outage={outage_s:.1f}s active={active:.1f}s elapsed={sec:.1f}s"
+    if first_err:
+        ok, msg = False, f"FAIL adapter={adapter.name} rounds={done_rounds}/{rounds} jobs={total_jobs} kills={tot_k} (hub={hub_kills},studio={studio_kills},both={both_kills},mid_save={mid_save_kills}) {timing} | {first_err}"
+    elif offline_stop:
+        ok, msg = False, f"STOPPED_OFFLINE adapter={adapter.name} rounds={done_rounds}/{rounds} jobs={total_jobs} kills={tot_k} (hub={hub_kills},studio={studio_kills},both={both_kills},mid_save={mid_save_kills}) {timing} | apis.roblox.com:443 unreachable"
+    else:
+        ok, msg = True, f"PASS adapter={adapter.name} rounds={done_rounds}/{rounds} jobs={total_jobs} kills={tot_k} (hub={hub_kills},studio={studio_kills},both={both_kills},mid_save={mid_save_kills}) leaked=0 {timing}"
     if out_path:
         os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
         with open(out_path, "w", encoding="utf-8") as f: f.write(msg + "\n")
-    return (first_err is None), msg
+    return ok, msg
 
 
 if __name__ == "__main__":
