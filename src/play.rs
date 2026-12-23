@@ -47,6 +47,9 @@ struct Play<'a> {
     text: Vec<String>,
     name: String,
     ear: Ear,
+    /// `players=0`: the server alone. The trip into Edit that starts it goes on while the game already speaks.
+    alone: bool,
+    asked: Option<Trip>,
     ended: Vec<Ended>,
     saved: Option<PathBuf>,
 }
@@ -94,13 +97,21 @@ impl Studio {
             warnings: 0,
             noise: 0,
         };
-        let mut play = Play { studio: self, job, text, name, ear, ended: vec![], saved: None };
+        let alone = self.is_alone()
+            || parts.iter().any(|p| matches!(p.kind, Kind::Game { players: 0, .. }));
+        let (asked, ended, saved) = (None, vec![], None);
+        let mut play = Play { studio: self, job, text, name, ear, alone, asked, ended, saved };
         let end = play.run(parts);
         let _ = fs::write(job.path("prints.txt"), &play.ear.said);
         let (verdict, why) = match end {
             Ok(()) => (Verdict::Ok, String::new()),
             Err(Stop::Over(verdict, why)) => (verdict, why),
             Err(Stop::Dead(why)) => return End::Dead(why),
+        };
+        let why = match (alone, &why[..]) {
+            (true, "") => "the server alone".into(),
+            (true, _) if !why.contains("server alone") => format!("the server alone: {why}"),
+            _ => why,
         };
         if let Some(e) = play.ear.errors.iter().find(|e| e.contains(OURS)) {
             return End::Dead(format!("kit's own code failed: {e}"));
@@ -217,10 +228,11 @@ impl Play<'_> {
         });
         let web = parts.iter().any(|p| matches!(p.kind, Kind::Game { web: true, .. }));
         let code = format!(
-            "local SIDE, N, PARTS, KEEP, CHECK, PLANT, SAVE, WEB = \"Edit\", \"{}\", {{{}}}, {}, {{{}}}, {{{}}}, {save}, {web}\n{INSIDE}",
+            "local SIDE, N, PARTS, KEEP, ALONE, CHECK, PLANT, SAVE, WEB = \"Edit\", \"{}\", {{{}}}, {}, {}, {{{}}}, {{{}}}, {save}, {web}\n{INSIDE}",
             self.name,
             join(list),
             keeps(parts),
+            self.alone,
             join(check),
             join(plant)
         );
@@ -231,6 +243,11 @@ impl Play<'_> {
         let mut trip = Some(self.studio.send("execute_luau", args)?);
         let list: Vec<usize> = edits.iter().map(|(n, _)| *n).collect();
         self.listen(parts, &list, &mut trip, true, 15)?;
+        if self.alone && !scripts.is_empty() {
+            self.studio.runs_alone();
+            self.asked = trip;
+            return Ok(());
+        }
         while trip.is_some() {
             match self.next(Duration::from_secs(30), trip.as_mut())? {
                 Some(Got::Answer(v)) => self.answered(&mut trip, &v, true)?,
@@ -304,11 +321,12 @@ impl Play<'_> {
         });
         let (list, keep) = (join(list), keeps(parts));
         let mut both = vec![];
-        for side in ["Server", "Client"] {
+        for side in ["Server", "Client"].into_iter().filter(|s| !self.alone || *s == "Server") {
             let mut before = format!(
-                "local KIT = (function(SIDE, N, PARTS, KEEP, START) {INSIDE} end)(\"{side}\", \"{}\", {{{list}}}, {keep}, {}) local R, print, onscreen = KIT.R, KIT.print, KIT.INPUT.onscreen ",
+                "local KIT = (function(SIDE, N, PARTS, KEEP, START, ALONE) {INSIDE} end)(\"{side}\", \"{}\", {{{list}}}, {keep}, {}, {}) local R, print, onscreen = KIT.R, KIT.print, KIT.INPUT.onscreen ",
                 self.name,
-                self.start()
+                self.start(),
+                self.alone
             );
             // A click or a key is ours, so it stands on our side of the agent's line 1
             for n in in_game.iter().filter(|_| side == "Client") {
@@ -386,7 +404,11 @@ impl Play<'_> {
     }
 
     fn game(&mut self, parts: &[Part], in_game: &[usize], on: bool) -> Result<(), Stop> {
-        let mut asked = if on { None } else { Some(self.studio.start_game()?) };
+        let mut asked = match self.alone {
+            true => self.asked.take(),
+            false if on => None,
+            false => Some(self.studio.start_game()?),
+        };
         self.listen(parts, in_game, &mut asked, false, self.start() + CHARACTER)
     }
 
@@ -432,14 +454,18 @@ impl Play<'_> {
                         input::code(part).is_some() || matches!(part.kind, Kind::Client { .. });
                     limit = part.max + Duration::from_secs(if client { 15 } else { 5 });
                     if matches!(part.kind, Kind::Shot { .. } | Kind::Studio { .. }) {
-                        let said = self.outside(*n, part, true)?;
+                        let said = self.outside(*n, part, !self.alone)?;
                         self.over(*n, part, said, now)?;
                         if at + 1 < list.len() {
+                            let (world, home) = match self.alone {
+                                true => ("Edit", "ServerScriptService"),
+                                false => ("Server", "TestService"),
+                            };
                             let code = format!(
-                                "game:GetService(\"TestService\")[\"{}Server\"]:SetAttribute(\"over\", {n}) return 42",
+                                "game:GetService(\"{home}\")[\"{}Server\"]:SetAttribute(\"over\", {n}) return 42",
                                 self.name
                             );
-                            self.in_game("Server", &code)?;
+                            self.in_game(world, &code)?;
                         }
                         break;
                     }
@@ -468,6 +494,9 @@ impl Play<'_> {
         let said: Value = serde_json::from_str(&text).unwrap_or_default();
         if let Some(e) = said["spelling"].as_str() {
             return Err(Stop::Over(Verdict::Bad, self.ear.words(e).0));
+        }
+        if let Some(why) = said["alone"].as_str() {
+            return Err(Stop::Over(Verdict::Fail, why.into()));
         }
         if v["isError"] == true || edit && !said.is_object() {
             return Err(Stop::Dead(format!("Studio does not take our scripts: {text}")));
@@ -681,6 +710,7 @@ impl Ear {
         let (mut out, mut rest, mut first) = (String::new(), text, None);
         while let Some(at) = rest.find(&self.name) {
             let head = rest[..at].trim_end_matches("[string \"").trim_end_matches("TestService.");
+            let head = head.trim_end_matches("ServerScriptService.");
             out += head;
             rest = &rest[at + self.name.len()..];
             let game = rest.strip_prefix("Server").or(rest.strip_prefix("Client"));

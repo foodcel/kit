@@ -41,7 +41,7 @@ if not was then return true end
 for _, s in was.ours do s:Destroy() end
 was.ours, was.n = {}, nil
 game:GetService("HttpService").HttpEnabled = was.web
-return was.count() == was.before"#;
+return #was.all() == was.before"#;
 const STUDIO: &str = "RobloxStudioBeta.exe";
 /// What one Studio may take at most, so that a job that eats memory ends itself and not the PC.
 const MOST_GB: f64 = 8.0;
@@ -74,6 +74,8 @@ struct Place {
     used: bool,
     /// Edit is no longer what the file holds.
     changed: bool,
+    /// Its server runs without a player.
+    alone: bool,
 }
 
 /// What comes in while we wait.
@@ -112,7 +114,7 @@ impl Studio {
                 return Err("the new Studio has ended at once".into());
             }
             aside();
-            return Err("login: the new Studio has written no log for 30 s".into());
+            return Err("login: the new Studio has said nothing for 30 s: most likely Roblox does not answer this PC".into());
         };
         let mut studio = Studio {
             link,
@@ -202,7 +204,8 @@ impl Studio {
                     .ok_or("the place was not open after 2 minutes")?
             })
             .inspect_err(|_| away(&file))?;
-        self.place = Some(Place { id, file, plays: false, used: false, changed: false });
+        self.place =
+            Some(Place { id, file, plays: false, used: false, changed: false, alone: false });
         // The link learns of the new number a moment later
         self.again(secs(60), &["not connected"], |s| s.luau("Edit", "return 42", secs(60)))
             .map_err(|e| format!("the open place does not answer: {e}"))?;
@@ -274,6 +277,18 @@ impl Studio {
             p.plays = true;
         }
         Ok(trip)
+    }
+
+    /// The open place itself runs, without a player (`RunService:Run()`): nothing puts it back, so it is closed after this job (F81).
+    pub fn runs_alone(&mut self) {
+        self.changed();
+        if let Some(p) = &mut self.place {
+            p.alone = true;
+        }
+    }
+
+    pub fn is_alone(&self) -> bool {
+        self.place.as_ref().is_some_and(|p| p.alone)
     }
 
     /// The next job can not have this place.
@@ -488,10 +503,11 @@ fn few_aside() -> Result<(), String> {
 }
 
 /// Is one of these Studios in the middle of its sign-in: a young one whose log has not the line, or that has no log yet?
+/// When Roblox does not answer, a Studio says its number only after 64 s, and signs in the second after (4 of 4 on 23 Dec).
 fn signs_in(studios: &[(u32, SystemTime)], logs: &[String]) -> bool {
     studios.iter().filter(|(_, born)| age(*born) < SIGN_IN).any(|(pid, born)| {
         let log = logs.iter().find(|l| is_of(l, *pid));
-        log.map_or(age(*born) < secs(15), |l| !l.contains(SIGNED_IN))
+        log.map_or(age(*born) < secs(90), |l| !l.contains(SIGNED_IN))
     })
 }
 
@@ -612,7 +628,8 @@ mod tests {
             &[signed.clone().replace("'7'", "'77'"), signs.clone()]
         ));
         assert!(signs_in(&[(7, ago(3))], &[]), "it is too young to have a log");
-        assert!(!signs_in(&[(7, ago(30))], &[]), "no log for so long: not one that signs in");
+        assert!(signs_in(&[(7, ago(64))], &[]), "Roblox does not answer it: it signs in later");
+        assert!(!signs_in(&[(7, ago(100))], &[]), "no log for so long: not one that signs in");
         assert!(!signs_in(&[(7, ago(3))], std::slice::from_ref(&signed)));
         assert!(!signs_in(&[(7, ago(16 * 60))], std::slice::from_ref(&signs)));
 
