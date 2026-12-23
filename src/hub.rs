@@ -234,6 +234,7 @@ pub fn run(home: Home, source: &Path) -> Result<(), String> {
     fs::create_dir_all(&open).map_err(at(&open))?;
     let hub = Hub { home, state: Mutex::default(), bell: Condvar::new(), quiets: Mutex::default() };
     let new_kit = std::thread::scope(|threads| hub.lead(threads, source));
+    crate::link::forget();
     drop(lock);
     if new_kit && !hub.home.line().is_empty() {
         return crate::wake(&hub.home, Some(source)); // those who wait shall not wait for the next call of anybody
