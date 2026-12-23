@@ -85,6 +85,18 @@ class _FT(ctypes.Structure):
     _fields_ = [("lo", ctypes.c_uint32), ("hi", ctypes.c_uint32)]
 
 
+class _MEMSTAT(ctypes.Structure):
+    _fields_ = [("len", ctypes.c_uint32), ("load", ctypes.c_uint32)] + [(n, ctypes.c_uint64) for n in ("tp", "ap", "tpf", "apf", "tv", "av", "ex")]
+
+
+def _free_ram_gb() -> float:
+    if os.name != "nt": return 99.0
+    m = _MEMSTAT(); m.len = ctypes.sizeof(m)
+    if not ctypes.WinDLL("kernel32", use_last_error=True).GlobalMemoryStatusEx(ctypes.byref(m)):
+        return 99.0
+    return m.ap / (1024.0 ** 3)
+
+
 def _proc_cpu_s(pid: int) -> float:
     if os.name != "nt" or pid <= 0: return 0.0
     k = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -600,7 +612,7 @@ def run_row_proof(
     hard_stop_ev = threading.Event()
     online_ev = threading.Event(); online_ev.set()
     lock = threading.Lock()
-    run_outage_s = 0.0; offline_stop = False; halt_msg: str | None = None
+    run_outage_s = 0.0; offline_stop = False; low_ram_stop = False; halt_msg: str | None = None
     ran_this_session = 0; in_flight = 0; seq_counter = int(state.get("seq", state["done"]))
     judge_time_s = 0.0; judged_jobs = 0; active_callers = 0
     seen_roblox_lines: set[str] = set(state.get("roblox_error_lines", []))
@@ -926,7 +938,7 @@ def run_row_proof(
             t.start(); caller_threads.append(t)
 
     def _monitor_loop() -> None:
-        nonlocal run_outage_s, offline_stop
+        nonlocal run_outage_s, offline_stop, low_ram_stop
         last_net = time.monotonic(); last_scale = time.monotonic()
         while not stop_claim_ev.is_set() and not hard_stop_ev.is_set() and time.monotonic() < soft_deadline:
             # 1. Incremental sign-out guard (zero full-file re-reads!)
@@ -934,6 +946,10 @@ def run_row_proof(
             if so:
                 _record_signout(so)
                 return
+            # 1b. Night safety floor: below 2.5 GB free everybody stops
+            if not offline_ok and _free_ram_gb() < 2.5:
+                print(f"HALT_LOW_RAM free={_free_ram_gb():.2f} GB < 2.5 GB -> stopping", flush=True)
+                low_ram_stop = True; stop_claim_ev.set(); hard_stop_ev.set(); return
             # 2. Roblox www/auth/apis connectivity check every 30 s
             if not offline_ok and time.monotonic() - last_net >= 30.0:
                 last_net = time.monotonic()
@@ -1028,6 +1044,8 @@ def run_row_proof(
     )
     if halt_msg:
         ok, head = False, f"FAIL adapter={adapter.name} {stats} | {halt_msg}"
+    elif low_ram_stop:
+        ok, head = False, f"STOPPED_LOW_RAM adapter={adapter.name} {stats} | free RAM < 2.5 GB"
     elif offline_stop:
         ok, head = False, f"STOPPED_OFFLINE adapter={adapter.name} {stats} | www/auth/apis unreachable"
     elif row_n >= count:
