@@ -30,7 +30,7 @@ use serde_json::{Value, json};
 use std::fs::{self, File};
 use std::io::{IsTerminal, Read, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 /// Agents' shells give up after 60 s (F198): before that the call says WAIT.
@@ -488,9 +488,9 @@ fn wake(home: &Home, source: Option<&Path>) -> Result<(), String> {
         let copied = fs::copy(source, &new).and_then(|_| fs::rename(&new, &exe));
         copied.map_err(|e| format!("{}: {e}", exe.display()))?;
     }
-    let mut command = Command::new(&exe);
-    command.arg("hub").arg(source).env("KIT_HOME", &home.dir).current_dir(&home.dir);
-    win::start_alone(&mut command).map_err(|e| format!("the hub does not start: {e}"))?;
+    unsafe { std::env::set_var("KIT_HOME", &home.dir) }; // Windows allows it at any time; the hub gets it from us
+    win::start_alone(&exe, &["hub", &source.display().to_string()], &home.dir)
+        .map_err(|e| format!("the hub does not start: {e}"))?;
     let end = Instant::now() + Duration::from_secs(5);
     while Instant::now() < end && open("hub.lock")?.try_lock().is_ok() {
         std::thread::sleep(Duration::from_millis(5));
@@ -502,11 +502,14 @@ fn wake(home: &Home, source: Option<&Path>) -> Result<(), String> {
 
 fn stop(home: &Home, jobs: Vec<Folder>) -> Done {
     for j in &jobs {
-        let said = |e| format!("{}: {e}", j.dir.display());
+        // The mark first, then the look at what may have gone out: a job that is about to send looks for the mark after it has made its own.
         // The first answer stands: a job that saves in this very moment is not stopped, and says so.
-        let why = j.once().map_or(hub::STOPPED.into(), |once| format!("{}. {once}", hub::STOPPED));
-        if j.end(&Answer::short(Verdict::Fail, why)).map_err(said)? {
-            j.mark("stop", "").map_err(said)?;
+        if !j.has("answer.json") {
+            j.mark("stop", "").map_err(|e| format!("{}: {e}", j.dir.display()))?;
+            let why =
+                j.once().map_or(hub::STOPPED.into(), |once| format!("{}. {once}", hub::STOPPED));
+            j.end(&Answer::short(Verdict::Fail, why))
+                .map_err(|e| format!("{}: {e}", j.dir.display()))?;
         }
         home.off_the_line(j.n);
     }
