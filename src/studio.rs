@@ -14,6 +14,7 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 /// Roblox's own switches, in our copy of Studio's folder only. 60 frames a second, as players have them; else the owner's own Studio
@@ -89,6 +90,7 @@ impl Studio {
     /// Empty, signed in, ours. Only one Studio of the PC starts at a time, and only when every young one, the owner's too, has
     /// signed in: they share one login, and two that renew it at once sign the whole PC out (F20 to F22).
     pub fn start(home: &Home) -> Result<Studio, String> {
+        few_aside()?;
         let one = StartLock::take(secs(180))
             .map_err(|e| format!("another Studio has been starting for 3 minutes: {e}"))?;
         let folder = folder(home)?;
@@ -217,6 +219,7 @@ impl Studio {
         let end = Instant::now() + limit;
         loop {
             match ask(self) {
+                Err(_) if !self.program.lives() => return Err("Studio has ended".into()),
                 Err(e) if Instant::now() < end && passing.iter().any(|p| e.contains(p)) => {
                     std::thread::sleep(Duration::from_millis(10));
                 }
@@ -457,6 +460,7 @@ fn age(born: SystemTime) -> Duration {
 /// Nobody ends a Studio that signs in: the login of the whole PC could go with it (F24). So this one waits, alone and in no list, until
 /// its line is there or it is too old for that.
 fn aside(pid: u32, born: SystemTime, end: impl FnOnce() + Send + 'static) {
+    ASIDE.fetch_add(1, Ordering::Relaxed);
     let signed_in = move || {
         logs_since(born - secs(1))
             .map(|l| head(&l))
@@ -467,7 +471,20 @@ fn aside(pid: u32, born: SystemTime, end: impl FnOnce() + Send + 'static) {
             std::thread::sleep(secs(1));
         }
         end();
+        ASIDE.fetch_sub(1, Ordering::Relaxed);
     });
+}
+
+static ASIDE: AtomicUsize = AtomicUsize::new(0);
+
+/// Each start leaves one more Studio aside while Roblox does not answer, and nobody may end them: at three it is enough.
+fn few_aside() -> Result<(), String> {
+    match ASIDE.load(Ordering::Relaxed) {
+        0..3 => Ok(()),
+        n => Err(format!(
+            "login: {n} Studios are stuck in their sign-in, so Roblox may be out of reach; no other starts until one is through"
+        )),
+    }
 }
 
 /// Is one of these Studios in the middle of its sign-in: a young one whose log has not the line, or that has no log yet?
@@ -605,11 +622,18 @@ mod tests {
         fs::create_dir_all(&logs).unwrap();
         unsafe { std::env::set_var("LOCALAPPDATA", &dir) }; // nobody else reads it in the tests
         let (tell, ended) = std::sync::mpsc::channel();
+        assert!(few_aside().is_ok());
+        aside(8, ago(14 * 60), || ());
+        aside(9, ago(14 * 60), || ());
+        assert!(few_aside().is_ok(), "one hung Studio, or two, stop nobody");
         aside(7, SystemTime::now(), move || tell.send(()).unwrap());
+        assert!(few_aside().unwrap_err().starts_with("login"));
         fs::write(logs.join("1_Studio_last.log"), signs).unwrap();
         assert!(ended.recv_timeout(Duration::from_millis(1500)).is_err(), "ended in its sign-in");
         fs::write(logs.join("1_Studio_last.log"), signed).unwrap();
         assert!(ended.recv_timeout(secs(5)).is_ok());
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(few_aside().is_ok(), "one is through");
         let _ = fs::remove_dir_all(dir);
     }
 }

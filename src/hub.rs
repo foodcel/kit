@@ -6,7 +6,7 @@
 
 use crate::answer::{Answer, Verdict};
 use crate::finish::{asks, finish, note, so_far, takes_time};
-use crate::folder::{Call, Folder, Home, now_ms};
+use crate::folder::{Call, Folder, Home, alike, now_ms};
 use crate::job::{self, Kind, Part, starts};
 use crate::line::{self, Desk, Sizes, Wait};
 use crate::place;
@@ -42,6 +42,8 @@ struct Hub {
     state: Mutex<State>,
     /// Rung when the line has changed.
     bell: Condvar,
+    /// Places we have looked at, and what Studio may see of each: see `quiet`.
+    quiets: Mutex<Vec<(PathBuf, PathBuf)>>,
 }
 
 #[derive(Default)]
@@ -180,7 +182,7 @@ pub fn run(home: Home, source: &Path) -> Result<(), String> {
             .filter_map(|l| serde_json::from_str(l).ok())
             .for_each(|l| state.sizes.learn(&l));
     }
-    let hub = Hub { home, state: state.into(), bell: Condvar::new() };
+    let hub = Hub { home, state: state.into(), bell: Condvar::new(), quiets: Mutex::default() };
     let new_kit = std::thread::scope(|threads| hub.lead(threads, source));
     drop(lock);
     if new_kit && !hub.home.line().is_empty() {
@@ -223,6 +225,28 @@ impl Hub {
                 let _ = fs::remove_file(path);
             }
         }
+    }
+
+    /// The file that Studio may open for this one: without the maps of its surfaces, for of those it makes packs and uploads them by itself
+    /// (F271). `place::put_back` brings them back. The same path: there is nothing to hide. The next job on the same bytes asks for nothing new.
+    fn quiet(&self, place: &Path) -> Result<PathBuf, String> {
+        let known = || self.quiets.lock().unwrap_or_else(|e| e.into_inner());
+        let old = known().clone();
+        let same = |(old, quiet): &&(PathBuf, PathBuf)| {
+            quiet.exists() && alike(old, place).unwrap_or(false)
+        };
+        if let Some((old, quiet)) = old.iter().rev().find(same) {
+            return Ok(if old == quiet { place.into() } else { quiet.clone() });
+        }
+        let out = place.with_extension("quiet.rbxl");
+        let hide = || place::ask("quiet", &[place, &out, &self.home.dir.join("packs.json")]);
+        let count = if place::surfaces(place) { hide()? } else { 0.into() };
+        let quiet = if count == 0 { place.into() } else { out };
+        let mut known = known();
+        known.push((place.into(), quiet.clone()));
+        let more = known.len().saturating_sub(50);
+        known.drain(..more);
+        Ok(quiet)
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -333,17 +357,19 @@ impl Hub {
             return None;
         };
         let c = job.call().unwrap_or_default();
-        let parts = self.parts(&c);
-        let alone = job.has("played.json")
-            || c.after.is_none() && !parts.is_empty() && world(&parts) == "file";
-        let sort = (!alone).then(|| sort(&c, &parts));
+        let (before, own) = self.parts(&c);
+        let alone =
+            job.has("played.json") || c.after.is_none() && !own.is_empty() && world(&own) == "file";
+        let sort = (!alone).then(|| sort(&c, &[before, own].concat()));
         let place = lies(&c, &job.path(&c.copy));
         Some((Wait { n, chat: c.chat, after: c.after, sent: c.sent, place }, sort))
     }
 
-    /// Empty when the text can not be read: `play` says why.
-    fn parts(&self, call: &Call) -> Vec<Part> {
-        levels(&self.home, call).and_then(|l| own_parts(call, &l.concat())).unwrap_or_default()
+    /// What the jobs before have played that it goes on with, and its own. Empty when the text can not be read: `play` says why.
+    fn parts(&self, call: &Call) -> (Vec<Part>, Vec<Part>) {
+        let before = levels(&self.home, call).unwrap_or_default().concat();
+        let own = own_parts(call, &before).unwrap_or_default();
+        (before, own)
     }
 
     /// The thread of one Studio, from its start to its end.
@@ -431,12 +457,12 @@ impl Hub {
         let Some(a) = job.answer() else { return }; // could not be written: the job is tried again
         self.home.off_the_line(job.n);
         let Ok(c) = job.call() else { return };
-        let parts = self.parts(&c);
-        let (place, world, players, picture) = sort(&c, &parts);
+        let (before, own) = self.parts(&c);
+        let (place, world, players, picture) = sort(&c, &[&before[..], &own].concat());
         let ok = a.verdict == Verdict::Ok;
         let verdict = if a.why.starts_with(STOPPED) { "STOPPED" } else { a.verdict.word() };
         let went = |n: usize| a.parts.iter().any(|p| p.n == n && p.error.is_none());
-        let published = (1..).zip(&parts).find_map(|(n, p)| match p.kind {
+        let published = (1..).zip(&own).find_map(|(n, p)| match p.kind {
             Kind::Publish { place, .. } if went(n) => Some(place),
             _ => None,
         });
@@ -524,10 +550,10 @@ impl Chair<'_> {
                         studio.close()?;
                         self.set(|s| s.place.clear());
                         self.is("empty");
-                    } else {
+                    } else if let Ok(quiet) = self.hub.quiet(&file) {
                         // Nobody waits: the next call is mostly about the same place, so it is opened ahead.
                         self.is("opens");
-                        studio.open(&file)?;
+                        studio.open(&quiet)?;
                         self.set(|s| s.place = place);
                         self.is("ready");
                     }
@@ -623,20 +649,29 @@ impl Chair<'_> {
             .iter()
             .any(is(|k| matches!(k, Kind::Save { .. } | Kind::Publish { .. } | Kind::Diff { .. })));
         let mut file = None;
+        let place = job.path(&call.copy);
+        let fail =
+            |why: String| self.end(job, &Answer::short(Verdict::Fail, why), began).map(|()| false);
+        let quiet = match self.hub.quiet(&place) {
+            Ok(quiet) => quiet,
+            Err(e) => return fail(format!("{} is not shown to Studio: {e}", call.what)),
+        };
+        if saves && quiet != place && place.extension().is_some_and(|e| e == "rbxlx") {
+            return fail(format!(
+                "{} is XML and has surfaces with maps: kit can play it, but not save it. Right: save it as .rbxl once",
+                call.what
+            ));
+        }
         if !held || saves {
             self.is("opens");
             self.set(|s| s.place.clear());
-            let place = job.path(&call.copy);
-            if let Err(why) = studio.open(&place) {
+            if let Err(why) = studio.open(&quiet) {
                 // Is it the file and not Studio? Then our own reader stumbles over it, too, and no other Studio needs to try.
                 return match place::ask("facts", &[&place]) {
-                    Err(e) if studio.program.lives() => {
-                        let why = format!(
-                            "{} does not open. Studio: {why}. kit's own reader: {e}",
-                            call.what
-                        );
-                        self.end(job, &Answer::short(Verdict::Fail, why), began).map(|()| false)
-                    }
+                    Err(e) if studio.program.lives() => fail(format!(
+                        "{} does not open. Studio: {why}. kit's own reader: {e}",
+                        call.what
+                    )),
                     _ => Err(why),
                 };
             }
@@ -644,12 +679,9 @@ impl Chair<'_> {
             for level in &before {
                 let from = call.after.unwrap_or_default();
                 if level.iter().any(web) {
-                    let why = format!(
+                    return fail(format!(
                         "the game of j{from} is gone, and it reached the web: kit does not play it twice. Send all as a new job"
-                    );
-                    return self
-                        .end(job, &Answer::short(Verdict::Fail, why), began)
-                        .map(|()| false);
+                    ));
                 }
                 let mut parts = level.clone();
                 let more = |kind| Part { kind, ..parts[0].clone() };
@@ -674,14 +706,25 @@ impl Chair<'_> {
         if let Some(p) = own.iter().find(|p| web(p)) {
             let say = format!("line {}: the game may have changed something on the web", p.line);
             job.mark("once", &say).map_err(|e| format!("{}: {e}", job.dir.display()))?;
+            if job.has("stop") {
+                // `kit stop` marks first and looks for `once` then, we the other way round: so one of us sees the other.
+                return self
+                    .end(job, &Answer::short(Verdict::Fail, STOPPED), began)
+                    .map(|()| false);
+            }
         }
-        let (answer, saved, held) = match studio.play(job, &own) {
+        let (mut answer, saved, held) = match studio.play(job, &own) {
             End::Dead(why) => return Err(why),
             End::Done { answer, saved, held } => (answer, saved.or(file), held),
         };
         let edits = before.iter().flatten().chain(&own).any(is(|k| *k == Kind::Edit));
         if !edits {
             self.set(|s| s.place = lies(call, &job.path(&call.copy)));
+        }
+        if let Some(file) = saved.as_ref().filter(|_| quiet != place)
+            && let Err(e) = place::ask("put_back", &[file, file])
+        {
+            (answer.verdict, answer.why) = (Verdict::Fail, format!("not saved: {e}"));
         }
         if answer.verdict != Verdict::Ok {
             self.end(job, &answer, began)?;
@@ -746,9 +789,10 @@ pub fn levels(home: &Home, call: &Call) -> Result<Vec<Vec<Part>>, String> {
 }
 
 fn sort(call: &Call, parts: &[Part]) -> Sort {
-    let players =
-        |p: &Part| if let Kind::Game { players, .. } = p.kind { players as u64 } else { 1 };
-    let players = parts.iter().map(players).max().unwrap_or(1);
+    let players = |p: &Part| {
+        if let Kind::Game { players, .. } = p.kind { Some(players as u64) } else { None }
+    };
+    let players = parts.iter().find_map(players).unwrap_or(1);
     let place = call.place.as_ref().map_or(call.what.clone(), |p| p.display().to_string());
     (place, world(parts), players, parts.iter().any(|p| matches!(p.kind, Kind::Shot { .. })))
 }

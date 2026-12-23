@@ -97,7 +97,7 @@ fn over(f: &mut File, new: &[u8]) -> io::Result<()> {
 
 /// Which job of ours left what lies there now? Asked only after a refusal.
 fn who(home: &Home, me: &Folder, w: &Write) -> Option<u32> {
-    (1..=home.highest()).rev().filter(|n| *n != me.n).find(|n| {
+    (1..=home.highest()).rev().filter(|n| *n != me.n).take(1000).find(|n| {
         let job = home.job(*n);
         let Some((job, call)) = job.and_then(|j| Some((j.clone(), j.call().ok()?))) else {
             return false;
