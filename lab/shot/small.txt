@@ -1,5 +1,7 @@
+lua Edit return tostring(workspace.CurrentCamera.CFrame)
 start =
 house = Workspace.House
+lua Edit return tostring(workspace.CurrentCamera.CFrame)
 again = Workspace.House
 door = Workspace.House.Front Door
 chest = Workspace.House.Chest
@@ -25,3 +27,6 @@ game gbuy = PlayerGui.Shop.Window.Buy
 game ghidden = PlayerGui.Shop.Settings
 game gsign = Workspace.Sign, Workspace.Post
 game gafter =
+lua Client local c=workspace.CurrentCamera c.CameraType="Scriptable" c.CFrame=CFrame.new(1,30,60)*CFrame.Angles(-.3,.2,.1) c.FieldOfView=50 return tostring(c.CFrame)
+game gscripted = Workspace.House
+lua Client local c=workspace.CurrentCamera return tostring(c.CFrame)..c.CameraType.Name..c.FieldOfView

@@ -1,5 +1,5 @@
 -- Where the camera has to stand, or which piece of the screen is meant. shot.rs sends it into the world that is looked at, with `OF` (a list of paths) before it.
--- It only looks and changes nothing. It answers with JSON: { error } or { from, to, piece, say, first, whole }; piece = x, y, wide, high as shares of the view.
+-- It only looks, and turns the camera back afterwards. It answers with JSON: { error } or { from, to, piece, say, first, whole }; piece = x, y, wide, high as shares of the view.
 local GRID, MOST = 7, 1000 -- 7 x 7 rays for each thing and view; a model of more parts is measured by its first 1,000
 local http, players = game:GetService("HttpService"), game:GetService("Players")
 local me, camera = players.LocalPlayer, workspace.CurrentCamera
@@ -278,6 +278,15 @@ local ok, wrong = pcall(function()
 		else
 			eye, middle = aim(OF)
 		end
+	end
+	if eye then
+		-- Studio gives the camera its place back, but not its direction (measured): turn it back the moment it stands there again.
+		local was, focus, back = camera.CFrame, camera.Focus, nil
+		back = camera:GetPropertyChangedSignal("CFrame"):Connect(function()
+			if not camera.CFrame.Position:FuzzyEq(was.Position) then return end
+			back:Disconnect()
+			camera.CFrame, camera.Focus = was, focus
+		end)
 	end
 	if eye then out.from, out.to = { eye.X, eye.Y, eye.Z }, { middle.X, middle.Y, middle.Z } end
 end)
