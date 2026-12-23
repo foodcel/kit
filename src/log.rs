@@ -24,8 +24,8 @@ pub enum Line {
     Closed(String),
     /// The game has ended: said a second before the link answers.
     Stopped,
-    /// Studio could not open a file; the text ends with its name.
-    Refused(String),
+    /// Something has come in from the link; what it was is not said.
+    Message,
     Print(String),
     Warning(String),
     Error(String),
@@ -89,15 +89,13 @@ fn line(l: &str) -> Option<Line> {
             text.contains("Login ready to enter User scope").then_some(Line::SignedIn)
         }
         "FLog::AssetsUploadApiFlow" => Some(Line::Upload),
+        "DFLog::WebSocketTrace" => text.contains("received").then_some(Line::Message),
         "FLog::HeadlessMcp" => {
             if let Some(id) = text.strip_prefix("Closed headless session ") {
                 return Some(Line::Closed(id.trim().into()));
             }
             if text.starts_with("Stopped the playtest of") {
                 return Some(Line::Stopped);
-            }
-            if text.starts_with("Couldn't open the file") {
-                return Some(Line::Refused(text.into()));
             }
             let (file, id) = text.strip_prefix("Opened ")?.split_once(" in headless session ")?;
             Some(Line::Opened { file: file.into(), id: id.trim().into() })
@@ -162,11 +160,8 @@ mod tests {
         );
         let opened = Line::Opened { file: "C:\\a b\\1.rbxl".into(), id: "1D-2".into() };
         assert_eq!(say(open), vec![opened]);
-        let no = "Couldn't open the file: there is no file there (C:\\no\\7-0.rbxl)";
-        assert_eq!(
-            say(format!("{head},Info [FLog::HeadlessMcp] {no}\n")),
-            vec![Line::Refused(no.into())]
-        );
+        let message = format!("{head},7 [DFLog::WebSocketTrace] ws: 1 received type: 2\n");
+        assert_eq!(say(message.repeat(2)), vec![Line::Message, Line::Message]);
         let pack = format!(
             "{head},Warning [FLog::CreatorWarning] Warning: Failed to upload TexturePack\r\n"
         );

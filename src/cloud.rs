@@ -268,7 +268,7 @@ impl Web<'_> {
         let game = game["universeId"].as_u64();
         let game = game.ok_or_else(|| format!("Roblox knows no place {place}."))?;
         // Empty lines in front make Roblox count as the agent does. The comment keeps them from being trimmed.
-        let script = format!("--{}{code}", "\n".repeat(self.part.line));
+        let script = format!("--{}{code}", "\n".repeat(self.part.line - 1));
         let time = self.part.max.as_secs().clamp(1, 300); // F184
         let body = json!({"script": script, "timeout": format!("{time}s")}).to_string();
         let file = self.job.join("cloud.json");
@@ -591,7 +591,7 @@ mod tests {
         Part {
             kind,
             line: 10,
-            code: "local a = 1\nerror('boom')".into(),
+            code: "\nlocal a = 1\nerror('boom')".into(),
             max,
             go_on: false,
             measure: false,
@@ -705,8 +705,8 @@ mod tests {
         let sent = seen.iter().find(|r| r.starts_with("POST")).unwrap();
         let body: Value = serde_json::from_str(sent.split("\r\n\r\n").nth(1).unwrap()).unwrap();
         assert_eq!(body["script"].as_str().unwrap().lines().nth(11), Some("error('boom')"));
-        let first = body["script"].as_str().unwrap().lines().nth(10);
-        assert_eq!(first, Some("local R={Vector3.new(1, 2, 3),nil} local a = 1"));
+        let first = body["script"].as_str().unwrap().lines().nth(9);
+        assert_eq!(first, Some("local R={Vector3.new(1, 2, 3),nil} "));
         assert_eq!(body["timeout"], "5s");
     }
 

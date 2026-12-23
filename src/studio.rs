@@ -7,7 +7,7 @@
 use crate::folder::{Home, alike};
 use crate::link::{self, Link, Trip};
 use crate::log::{Line, Log};
-use crate::win::{self, Program, StartLock};
+use crate::win::{self, Lock, Program};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::fs;
@@ -20,12 +20,13 @@ use std::time::{Duration, Instant, SystemTime};
 /// Roblox's own switches, in our copy of Studio's folder only. 60 frames a second, as players have them; else the owner's own Studio
 /// setting counts, and an open place burns 18 % of a core instead of 9 (F272). And when Roblox refuses the web call that Studio's assistant
 /// makes in each new place, Studio's web client does not rest for 5 s before the place answers (F278): one rule more behind Roblox's own.
+/// The log tells of each message from the link, for `whose`.
 fn switches() -> String {
     // Studio keeps what Roblox sends it in this file, so a new version brings its own rules (F286)
     let file = local().join("Roblox").join("ClientSettings").join("StudioAppSettings.json");
     let theirs: Value =
         fs::read(file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-    let mut all = json!({"DFIntTaskSchedulerTargetFps": "60", "FFlagGameBasicSettingsFramerateCap5": "False"});
+    let mut all = json!({"DFIntTaskSchedulerTargetFps": "60", "FFlagGameBasicSettingsFramerateCap5": "False", "DFLogWebSocketTrace": "7"});
     for name in ["DFStringHttpRetryOverridesDsv2", "FStringHttpRetryOverridesDsv2Static"] {
         let theirs = theirs["applicationSettings"][name].as_str().or(theirs[name].as_str());
         let rules = theirs.filter(|t| !t.is_empty()).into_iter().chain([NO_REST]);
@@ -156,32 +157,11 @@ impl Studio {
         Ok((studio, others))
     }
 
-    /// Which of the new numbers on the link is this Studio? Each is asked for a file in a folder that does not exist. Studio refuses, and
-    /// says so in its own log with the name of the file. A stranger's empty Studio only refuses.
     fn our_number(&mut self, others: &[String]) -> Result<String, String> {
         let end = Instant::now() + secs(60);
-        let mut asked = vec![];
-        while Instant::now() < end {
-            for id in numbers(&self.link)? {
-                if !others.contains(&id) && !asked.contains(&id) {
-                    let nowhere = self.dir.join("nowhere").join(format!(
-                        "{}-{}.rbxl",
-                        self.program.pid,
-                        asked.len()
-                    ));
-                    self.link.send("open_place", json!({"studio_id": id, "file_path": nowhere}))?;
-                    asked.push(id);
-                }
-            }
-            let pid = self.program.pid;
-            let ours = |h: Heard| match h {
-                Heard::Log(Line::Refused(why)) => {
-                    (0..asked.len()).find(|n| why.contains(&format!("{pid}-{n}.rbxl")))
-                }
-                _ => None,
-            };
-            if let Some(n) = self.wait(Duration::from_millis(50), None, ours)? {
-                return Ok(asked.swap_remove(n));
+        while Instant::now() < end && self.program.lives() {
+            if let Some(id) = whose(&self.link, &mut self.logs[0], others)? {
+                return Ok(id);
             }
         }
         Err("the new Studio does not show up on Studio's own link".into())
@@ -451,9 +431,35 @@ impl Studio {
 
 /// Only one Studio of the PC starts at a time, and only when every young one, the owner's too, has signed in (`all_signed_in`): they share
 /// one login, and two that renew it at once sign the whole PC out (F20 to F22).
-pub fn lock() -> Result<StartLock, String> {
-    StartLock::take(secs(180))
+pub fn lock() -> Result<Lock, String> {
+    Lock::take(win::START, secs(180))
         .map_err(|e| format!("another Studio has been starting for 3 minutes: {e}"))
+}
+
+/// Which of the new numbers has the Studio that writes this log? Nothing says it (F250), and those of strangers must not be harmed: one that
+/// is told to open a file that does not exist loses its number (F297). So each gets many small questions at once. The log of the asked
+/// one has them all within a millisecond, any other only what goes to everybody: one message for each list that somebody asks for (F300).
+fn whose(link: &Link, log: &mut Log, others: &[String]) -> Result<Option<String>, String> {
+    const MANY: usize = 20;
+    let new: Vec<_> = numbers(link)?.into_iter().filter(|id| !others.contains(id)).collect();
+    // Another kit that asks for our number at this moment would be counted, too
+    let _one =
+        Lock::take(win::WHOSE, secs(30)).map_err(|e| format!("another kit is asking: {e}"))?;
+    for id in new {
+        log.more();
+        for _ in 0..MANY {
+            link.send("get_studio_state", json!({"studio_id": id}))?;
+        }
+        let (mut heard, end) = (0, Instant::now() + Duration::from_millis(300));
+        while Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+            heard += log.more().iter().filter(|l| **l == Line::Message).count();
+            if heard >= MANY {
+                return Ok(Some(id));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// All Studios on the link, all of the PC.
@@ -557,10 +563,11 @@ fn few_aside() -> Result<(), String> {
 
 /// Is one of these Studios in the middle of its sign-in: a young one whose log has not the line, or that has no log yet?
 /// When Roblox does not answer, a Studio says its number only after 64 s, and signs in the second after (4 of 4 on 23 Dec).
-fn signs_in(studios: &[(u32, SystemTime)], logs: &[String]) -> bool {
+fn signs_in(studios: &[(u32, SystemTime)], logs: &[(SystemTime, String)]) -> bool {
     studios.iter().filter(|(_, born)| age(*born) < SIGN_IN).any(|(pid, born)| {
-        let log = logs.iter().find(|l| is_of(l, *pid));
-        log.map_or(age(*born) < secs(90), |l| !l.contains(SIGNED_IN))
+        // Windows gives a number out again: a log from before its birth is another one's
+        let log = logs.iter().find(|(made, l)| *made + secs(1) >= *born && is_of(l, *pid));
+        log.map_or(age(*born) < secs(90), |(_, l)| !l.contains(SIGNED_IN))
     })
 }
 
@@ -571,7 +578,10 @@ pub fn all_signed_in(limit: Duration) -> Result<(), String> {
         let all = programs("RobloxStudioBeta").into_iter();
         all.filter_map(|(pid, _)| Some((pid, win::born(pid)?))).collect()
     };
-    let logs = || logs_since(SystemTime::now() - SIGN_IN).map(|l| head(&l)).collect::<Vec<_>>();
+    let logs = || -> Vec<(SystemTime, String)> {
+        let all = logs_since(SystemTime::now() - SIGN_IN);
+        all.filter_map(|l| Some((l.metadata().ok()?.created().ok()?, head(&l)))).collect()
+    };
     while signs_in(&studios(), &logs()) {
         if Instant::now() > end {
             return Err(format!(
@@ -646,8 +656,8 @@ pub fn old_versions(home: &Home) {
 }
 
 /// When a hub starts, before it has a Studio or a link: what one before us has left behind. Only what runs from our own folder is ours.
-/// Nearly always there is no Studio: Windows ends it with its hub, except in the middle of its sign-in. Our old link helpers end only when
-/// no Studio at all is there that could hang on them (F254, F266).
+/// Nearly always there is no Studio: Windows ends it with its hub, except in the middle of its sign-in. All Studios of the PC hang on the
+/// one link helper that listens (F254, F266): if that is ours, it ends only when no Studio at all is there.
 pub fn clean(home: &Home) {
     let ours = fs::canonicalize(home.dir.join("studio")).ok();
     let ours = |(_, p): &&(u32, PathBuf)| {
@@ -659,27 +669,50 @@ pub fn clean(home: &Home) {
             aside(*pid, born, move || left.end());
         }
     }
-    if studios.is_empty() {
-        let helpers = programs("StudioMCP");
-        helpers.iter().filter(ours).filter_map(|h| win::Left::hold(h.0)).for_each(|h| h.end());
-    }
+    let (host, helpers) = (win::listener(13469), programs("StudioMCP"));
+    let idle = |h: &&(u32, PathBuf)| studios.is_empty() || host.is_some_and(|host| host != h.0);
+    let old = helpers.iter().filter(ours).filter(idle);
+    old.filter_map(|h| win::Left::hold(h.0)).for_each(|h| h.end());
     let _ = fs::remove_dir_all(home.dir.join("open"));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
+
+    /// Red when a stranger's Studio gets more than the harmless question, or when a message that goes to all is taken for ours.
+    #[test]
+    fn our_number_is_found_and_no_stranger_is_harmed() {
+        let path = std::env::temp_dir().join(format!("kit-test-whose-{}", std::process::id()));
+        let ours = fs::File::create(&path).unwrap();
+        let mut log = Log::follow(&path, true).unwrap();
+        let (tell, asked) = std::sync::mpsc::channel();
+        let link = Link::stand_in(move |tool, args| {
+            let id = args["studio_id"].as_str().unwrap_or_default().to_string();
+            if id.is_empty() || id == "ours" {
+                writeln!(&ours, "2026-12-23T15:41:36.372Z,0.372715,647c,7 [DFLog::WebSocketTrace] ws: 1 received type: 2").unwrap();
+            }
+            tell.send((id, tool.to_string())).unwrap();
+            let one = |id| json!({"id": id, "headless": true, "state": "Place is not open"});
+            json!({"studios": (["old", "stranger", "ours"].map(one))}).to_string()
+        });
+        assert_eq!(whose(&link, &mut log, &["old".into()]), Ok(Some("ours".into())));
+        assert_eq!(whose(&link, &mut log, &["old".into(), "ours".into()]), Ok(None));
+        let asked: Vec<_> = asked.try_iter().filter(|(id, _)| !id.is_empty()).collect();
+        assert!(asked.iter().all(|(id, tool)| id != "old" && tool == "get_studio_state"));
+        assert!(asked.iter().any(|(id, _)| id == "stranger"));
+        let _ = fs::remove_file(path);
+    }
 
     /// Red when a Studio could be started or ended while another, or it itself, signs in: that signs the whole PC out.
     #[test]
     fn a_sign_in_is_never_cut_short() {
         let ago = |s: u64| SystemTime::now() - secs(s);
         let log = |pid: u32, more: &str| format!("Notifier for process '{pid}' with id\n{more}\n");
-        let (signs, signed) = (log(7, ""), log(7, SIGNED_IN));
-        assert!(signs_in(
-            &[(7, ago(300))],
-            &[signed.clone().replace("'7'", "'77'"), signs.clone()]
-        ));
+        let (signs, signed) = ((ago(2), log(7, "")), (ago(2), log(7, SIGNED_IN)));
+        assert!(signs_in(&[(7, ago(300))], &[(ago(2), log(77, SIGNED_IN)), signs.clone()]));
+        assert!(signs_in(&[(7, ago(3))], &[(ago(99), log(7, SIGNED_IN))]), "another one's old log");
         assert!(signs_in(&[(7, ago(3))], &[]), "it is too young to have a log");
         assert!(signs_in(&[(7, ago(64))], &[]), "Roblox does not answer it: it signs in later");
         assert!(!signs_in(&[(7, ago(100))], &[]), "no log for so long: not one that signs in");
@@ -698,9 +731,9 @@ mod tests {
         assert!(few_aside().is_ok(), "one hung Studio, or two, stop nobody");
         aside(7, SystemTime::now(), move || tell.send(()).unwrap());
         assert!(few_aside().unwrap_err().starts_with("login"));
-        fs::write(logs.join("1_Studio_last.log"), signs).unwrap();
+        fs::write(logs.join("1_Studio_last.log"), signs.1).unwrap();
         assert!(ended.recv_timeout(Duration::from_millis(1500)).is_err(), "ended in its sign-in");
-        fs::write(logs.join("1_Studio_last.log"), signed).unwrap();
+        fs::write(logs.join("1_Studio_last.log"), signed.1).unwrap();
         assert!(ended.recv_timeout(secs(5)).is_ok());
         std::thread::sleep(Duration::from_millis(50));
         assert!(few_aside().is_ok(), "one is through");
@@ -712,6 +745,32 @@ mod tests {
 #[cfg(test)]
 mod real {
     use super::*;
+
+    /// Started twice at the same moment, from two homes: four Studios, and each kit must open its places in its own two.
+    #[test]
+    #[ignore = "starts two real Studios"]
+    fn two_at_once() {
+        let home = Home::open().unwrap();
+        let place = PathBuf::from(std::env::var_os("KIT_PLACE").unwrap());
+        std::thread::scope(|s| {
+            for n in 1..=2 {
+                let (home, place) = (&home, &place);
+                s.spawn(move || {
+                    let began = Instant::now();
+                    let mut studio = Studio::start(home).unwrap();
+                    let (number, up) = (studio.host.clone(), began.elapsed().as_secs_f64());
+                    studio.open(place).unwrap();
+                    let said = studio.luau("Edit", "return #workspace:GetChildren()", secs(9));
+                    let all = began.elapsed().as_secs_f64();
+                    println!(
+                        "Studio {n}: {number} after {up:.1} s, open after {all:.1} s, says {said:?}"
+                    );
+                    std::thread::sleep(secs(5)); // so that all four are there together
+                    studio.end();
+                });
+            }
+        });
+    }
 
     #[test]
     #[ignore = "starts a real Studio"]

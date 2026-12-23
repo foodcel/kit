@@ -21,9 +21,9 @@ pub struct Job {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Part {
     pub kind: Kind,
-    /// The line of the `--@` in the agent's text, from 1. `code` begins one line below it.
+    /// The line of the `--@` in the agent's text, from 1. `code` begins on it.
     pub line: usize,
-    /// The Luau under it, as it was sent.
+    /// The Luau behind it and under it, as it was sent. Mostly its first line is empty.
     pub code: String,
     /// `max=20s`: 30 s when nothing is said (and the part's own time on top: `wait 45s`), 30 minutes at most.
     pub max: Duration,
@@ -320,6 +320,9 @@ impl Line {
         let word = self.row[0];
         let luau = rest.split_once("until").filter(|_| has("server client", word));
         let until = luau.map(|(_, luau)| self.luau(luau));
+        // `--@ server return 1`: its code may begin on this very line
+        let here = until.is_none() && has("edit server client", word);
+        let (rest, first) = if here { self.ahead(rest) } else { (rest, String::new()) };
         if until.as_deref() == Some("") {
             self.need::<()>(None, "", "Luau expression behind `until`");
         }
@@ -421,7 +424,8 @@ impl Line {
         let max = self.take("max").map_or(usual, |max| self.time(&max));
         let player = self.take("player").map_or(1, |p| self.count(&p).unwrap_or(1));
         self.nothing_left(left);
-        Part { kind, line, code: code.into(), max, go_on, measure, player }
+        let code = if line == 0 { code.into() } else { format!("{first}\n{code}") };
+        Part { kind, line, code, max, go_on, measure, player }
     }
 
     /// Takes the options off a line, wherever they stand, and gives back the rest. Several spaces in a
@@ -452,6 +456,21 @@ impl Line {
             self.say(format!("`{text}`: an option or a word? Put the words in quotes"));
         }
         rest
+    }
+
+    /// `--@ server try return 1 max=5s`: what stands before the code that begins on this line, and that code. Mostly there is none.
+    fn ahead<'a>(&mut self, rest: &'a str) -> (&'a str, String) {
+        let own =
+            |t: &&str| has("try measure", t) || t.starts_with("max=") || t.starts_with("player=");
+        let mut code = rest.trim_start();
+        while let Some(option) = tokens(code).first().copied().filter(own) {
+            code = code[option.len()..].trim_start();
+        }
+        // A title or a slip has none of these
+        if !code.contains(['(', '=']) && !code.starts_with("return ") {
+            return (rest, String::new());
+        }
+        (&rest[..rest.len() - code.len()], self.luau(code))
     }
 
     /// Takes the options off the end of Luau, only where they can not be Luau: ` max=1` never is, `try`
@@ -682,14 +701,29 @@ mod tests {
         Duration::from_secs(n)
     }
 
-    /// The example of PAGE.md, and every heredoc and one-line call of twelve agents who knew one of its forms.
+    /// The example of PAGE.md, and every heredoc and one-line call of fifteen agents who knew one of its forms.
     /// Wrong are 9 times `test`, 4 times two games in one job, 2 times code under `noerrors`, once a remark in the text.
     #[test]
     fn what_agents_wrote() {
         let (mut good, mut bad) = (0, vec![]);
-        for name in
-            ["../../PAGE", "w1", "w2", "w3", "w4", "w5", "x1", "x2", "x3", "x4", "y1", "y2", "y3"]
-        {
+        for name in [
+            "../../PAGE",
+            "w1",
+            "w2",
+            "w3",
+            "w4",
+            "w5",
+            "x1",
+            "x2",
+            "x3",
+            "x4",
+            "y1",
+            "y2",
+            "y3",
+            "z1",
+            "z2",
+            "z3",
+        ] {
             let page = std::fs::read_to_string(format!("tests/texts/{name}.md"))
                 .unwrap()
                 .replace("\r\n", "\n");
@@ -706,10 +740,12 @@ mod tests {
                         for part in jobs.iter().flat_map(|j| &j.parts) {
                             let under: String =
                                 text.split_inclusive('\n').skip(part.line).collect();
-                            assert!(under.starts_with(&part.code));
+                            let below = part.code.split_once('\n').filter(|_| part.line > 0);
+                            let code = below.map_or(&*part.code, |(_, below)| below);
+                            assert!(under.starts_with(code));
                             assert!(
-                                under[part.code.len()..].is_empty()
-                                    || under[part.code.len()..].starts_with("--@")
+                                under[code.len()..].is_empty()
+                                    || under[code.len()..].starts_with("--@")
                             );
                             if let Kind::Server { until: Some(u) }
                             | Kind::Client { until: Some(u) } = &part.kind
@@ -725,7 +761,7 @@ mod tests {
         println!("{good} right, wrong:\n{}", bad.join("\n"));
         let count = |what: &str| bad.iter().filter(|b| b.contains(what)).count();
         let found = ["no part `test`", "a second game", "`assert(", "`why: "].map(count);
-        assert_eq!((found, bad.len(), good), ([9, 4, 2, 1], 16, 195));
+        assert_eq!((found, bad.len(), good), ([9, 4, 2, 1], 16, 249));
     }
 
     #[test]
@@ -758,6 +794,14 @@ mod tests {
 
     #[test]
     fn natural_forms() {
+        // Code on the line of its part, its options before or behind it
+        let here = one("--@ server try return workspace.Door.Value max=5s");
+        assert_eq!(here.code, "return workspace.Door.Value\n");
+        assert_eq!((here.go_on, here.max), (true, secs(5)));
+        assert_eq!(
+            one("--@ server workspace.A.Value=5\nreturn 1").code,
+            "workspace.A.Value=5\nreturn 1"
+        );
         for size in ["844x390", "844 x 390", "844X390", "\"844x390\""] {
             let kind = one(&format!("--@ game web size={size} players=2")).kind;
             assert_eq!(
@@ -843,7 +887,7 @@ mod tests {
             (jobs[1].title.as_str(), plan(&jobs[1])),
             ("is it blue?", "edit, client".into())
         );
-        assert_eq!(jobs[1].parts[0].code, "local a = 1\n\n");
+        assert_eq!(jobs[1].parts[0].code, "\nlocal a = 1\n\n");
         let code = &read("\u{feff}return 1\r\n").unwrap()[0];
         assert_eq!(
             (code.title.as_str(), &code.parts[0].kind, code.parts[0].line),
@@ -896,7 +940,7 @@ mod tests {
             ("--@ server max=31m", &["30m at most"]),
             ("--@ server until max=5s", &["missing: a Luau expression"]),
             ("--@ server until x maxx=5s", &["`maxx=5s` does not belong here"]),
-            ("--@ server return 1", &["`return 1` does not belong"]),
+            ("--@ server does it open", &["`does it open` does not belong"]),
             ("--@ server\nx()\n--@ save", &["line 3: `save` keeps what"]),
             (
                 "--@ edit\nx()\n--@ wait 3s\n--@ edit\ny()",

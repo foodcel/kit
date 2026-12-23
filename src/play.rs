@@ -281,7 +281,7 @@ impl Play<'_> {
                 all.push((p.line - 1, format!("return ({u}\n)")));
             }
             if matches!(p.kind, Kind::Edit | Kind::Server { .. } | Kind::Client { .. }) {
-                all.push((p.line, p.code.clone()));
+                all.push((p.line.saturating_sub(1), p.code.clone()));
             }
         }
         all
@@ -368,13 +368,13 @@ impl Play<'_> {
                     _ => continue,
                 };
                 after += &"\n".repeat(p.line.saturating_sub(line));
+                let mut code = p.code.trim_end_matches('\n');
                 if let Some(u) = until {
-                    after += &format!("KIT.UNTIL[{n}] = function() return ({u}");
+                    after += &format!("KIT.UNTIL[{n}] = function() return ({u}\n) end ");
+                    code = code.strip_prefix('\n').unwrap_or(code);
                 }
-                after += if until.is_some() { "\n) end " } else { "\n" };
-                // Without code no line of its own: the next part may stand on the very next one
-                let code = p.code.trim_end_matches('\n');
-                let end = if code.is_empty() { "end " } else { "\nend " };
+                // Only behind a comment a line of its own: the next part may stand on the very next one
+                let end = if code.contains("--") { "\nend " } else { " end " };
                 after += &format!("KIT.F[{n}] = function() {code}{end}");
                 line = after.matches('\n').count();
             }
@@ -905,7 +905,7 @@ mod tests {
                 assert_eq!(before.contains("KITab|hello|"), players > 1, "{side}");
                 let shot = if players > 1 { "n=3,kind=\"client\"" } else { "n=3,kind=\"out\"" };
                 assert!(before.contains(shot) && before.contains(&format!("player={players}}}")));
-                let his = after.lines().nth(5).is_some_and(|l| l.ends_with("return 1"));
+                let his = after.lines().nth(5).is_some_and(|l| l.starts_with("return 1"));
                 assert_eq!(his, side == "Client", "{after}");
             }
             assert_eq!(both[1][1].contains("KIT.F[3]"), players > 1);
