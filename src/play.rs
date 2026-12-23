@@ -266,7 +266,7 @@ impl Play<'_> {
                 all.push((p.line - 1, format!("return ({u}\n)")));
             }
             if matches!(p.kind, Kind::Edit | Kind::Server { .. } | Kind::Client { .. }) {
-                all.push((p.line, p.code.clone()));
+                all.push((p.line.saturating_sub(1), p.code.clone()));
             }
         }
         all
@@ -344,13 +344,13 @@ impl Play<'_> {
                     _ => continue,
                 };
                 after += &"\n".repeat(p.line.saturating_sub(line));
+                let mut code = p.code.trim_end_matches('\n');
                 if let Some(u) = until {
-                    after += &format!("KIT.UNTIL[{n}] = function() return ({u}");
+                    after += &format!("KIT.UNTIL[{n}] = function() return ({u}\n) end ");
+                    code = code.strip_prefix('\n').unwrap_or(code);
                 }
-                after += if until.is_some() { "\n) end " } else { "\n" };
-                // Without code no line of its own: the next part may stand on the very next one
-                let code = p.code.trim_end_matches('\n');
-                let end = if code.is_empty() { "end " } else { "\nend " };
+                // Only behind a comment a line of its own: the next part may stand on the very next one
+                let end = if code.contains("--") { "\nend " } else { " end " };
                 after += &format!("KIT.F[{n}] = function() {code}{end}");
                 line = after.matches('\n').count();
             }

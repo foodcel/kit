@@ -250,7 +250,7 @@ if SIDE == "Edit" then
 	local no = ALONE and notices(#PARTS == 0 and #PLANT > 0)
 	if no then return no end
 	for _, p in PARTS do
-		local code = loadstring("local R, print = ... " .. string.rep("\n", p.line) .. p.code, N)
+		local code = loadstring("local R, print = ... " .. string.rep("\n", p.line - 1) .. p.code, N)
 		KIT.F[p.n] = function() return code(KIT.R, KIT.print) end
 		say(p.n, "begins", "")
 		local good, text = run(p)
