@@ -40,7 +40,7 @@ if not was then return true end
 for _, s in was.ours do s:Destroy() end
 was.ours, was.n = {}, nil
 game:GetService("HttpService").HttpEnabled = was.web
-return was.count() == was.before"#;
+return #was.all() == was.before"#;
 const STUDIO: &str = "RobloxStudioBeta.exe";
 /// What one Studio may take at most, so that a job that eats memory ends itself and not the PC.
 const MOST_GB: f64 = 8.0;
@@ -73,6 +73,8 @@ struct Place {
     used: bool,
     /// Edit is no longer what the file holds.
     changed: bool,
+    /// Its server runs without a player.
+    alone: bool,
 }
 
 /// What comes in while we wait.
@@ -200,7 +202,8 @@ impl Studio {
                     .ok_or("the place was not open after 2 minutes")?
             })
             .inspect_err(|_| away(&file))?;
-        self.place = Some(Place { id, file, plays: false, used: false, changed: false });
+        self.place =
+            Some(Place { id, file, plays: false, used: false, changed: false, alone: false });
         // The link learns of the new number a moment later
         self.again(secs(60), &["not connected"], |s| s.luau("Edit", "return 42", secs(60)))
             .map_err(|e| format!("the open place does not answer: {e}"))?;
@@ -271,6 +274,18 @@ impl Studio {
             p.plays = true;
         }
         Ok(trip)
+    }
+
+    /// The open place itself runs, without a player (`RunService:Run()`): nothing puts it back, so it is closed after this job (F81).
+    pub fn runs_alone(&mut self) {
+        self.changed();
+        if let Some(p) = &mut self.place {
+            p.alone = true;
+        }
+    }
+
+    pub fn is_alone(&self) -> bool {
+        self.place.as_ref().is_some_and(|p| p.alone)
     }
 
     /// The next job can not have this place.
