@@ -5,9 +5,9 @@
 ## The idea in six lines
 
 1. **A job is a folder.** The call makes it, the hub plays it, the answer lies in it. No pipe, no port, no database: whoever wants to know what happened opens the folder.
-2. **A Studio belongs to nobody.** It runs without a window, takes a fresh copy of one place after the other, and throws each away (F222, F234).
-3. **The job travels inside the place.** One trip carries all `edit` parts and plants the `server` and `client` parts as scripts. The game plays them in order and writes each value into Studio's log, where kit reads it 20 to 40 ms later. Only what comes from outside the game needs a trip of its own: a picture, a click, a key.
-4. **Nothing leaves the copy until the whole job has passed.** So when Studio fails, kit throws it away and plays the job again, and nobody notices.
+2. **A Studio belongs to nobody.** It runs without a window and takes one place after the other, always a copy (F222, F234). It is thrown away behind the job, or used again when the job has changed nothing in it (F288).
+3. **The job travels inside the place.** One trip carries all `edit` parts and plants the `server` and `client` parts as scripts. The game plays them in order and writes each value into Studio's log, where kit reads it 20 to 40 ms later. Clicks and keys are scripts like all else (`input.luau`); only a picture comes from outside and needs a trip of its own.
+4. **Nothing leaves the copy until the whole job has passed** (but for a picture's `to=` file, which is there at once). So when Studio fails, kit throws it away and plays the job again, and nobody notices.
 5. **The answer goes out first,** then the place is closed, then the next one is opened, so it lies ready while the agent still thinks.
 6. **As many Studios as memory and processor carry,** one more for each job that waits. No fixed number.
 
@@ -30,7 +30,7 @@
   jobs/812/                    made by the call; the number is the first free one that `create_dir` gives
     call.json                  chat, folder, which job of the text, the place's path, what it saves and onto which copy, when
     job.luau                   the whole text of the call as the agent sent it, so every line number is his
-    place.rbxl                 the untouched copy of the place, or the built project; over.0.rbxl the copy of another file a save goes onto
+    place.rbxl                 the untouched copy of the place, or the built project; `over1` the copy of another file a save goes onto
     tries                      one letter for each beginning, written before it begins; `died` says why the last one failed
     once                       from here on it must not be played again (publish, cloud, the web)
     stop                       somebody wants it to end
@@ -40,23 +40,44 @@
     saved.rbxl                 what the job made of the place; pictures, the game's prints. The undo of a save is place.rbxl: the save went onto exactly these bytes
   days/2026-12-23.jsonl        one line for each finished job: the board reads it, the line learns sizes from it
   studio/<version>/            our own copy of Studio's folder. What runs from there is ours, nothing else is
+  built/                       the last built place of each of the last five projects: nothing has changed, so Rojo is not asked
+  packs.json                   the maps of surfaces and the pack Roblox made of them once, so that Studio finds nothing to upload
+  start.lock                   held by the call that starts a hub: sixty that wait start one
+  key                          the owner's Roblox key, only for publish and cloud. Nothing prints it
+  published/<place id>         the jobs that have sent a file there, the newest last: an older one may not send after it
+  by-studio                    the prints of all files that Studio's preview version wrote and that left a job: none of them goes live
 ```
 The hub sweeps at its start and every ten minutes: jobs older than three days go; do all together hold more than 20 GB, or has the drive less than 20 GB free, the oldest answered ones go sooner, never one younger than an hour or one whose answer nobody has read. What waits, is held or asks the owner stays. With less than 5 GB free no job begins.
 
 ## The life of a job
 
+Each step with the function that does it. Read them in this order and you know kit.
+
 ```
-kit do Town.rbxl job.luau
-  the call   reads the text (job.rs). Something wrong: BAD, at once, nothing else happens
-             copies the place while nobody can write into it, or builds the project
-             makes  same/<key> , then  line/812 ; starts the hub if nobody holds hub.lock
-             waits for  jobs/812/answer.json ; starts a hub again if there is none
-  the hub    gives it to a Studio as soon as there is room (line.rs)
-  a Studio   opens a copy of the copy; edits; saves the result if the job keeps it; plants the parts; starts the game; reads the log (play.rs)
-             all parts passed and there is a file to keep: save.rs
-             writes answer.json, takes line/812 away
-             only then: closes the place (saves first when it is big: 0.5 s, not 5 to 13), opens the next
+the call: kit do Town.rbxl job.luau                                                          main.rs, one process, ends with the answer
+  1  split            which words are places, which one is the text
+  2  job::read_on     the text becomes jobs and parts. Something wrong: BAD at once, with no folder and nothing in the line
+     plan             what the job saves and onto what; are the places there, may they be written
+  3  lay              copies the place while nobody can write into it (Home::copy), or builds the project (pull::build)
+  4  Home::make       the promise: same/<key>, then line/812. The same call sent again finds its first job here
+  5  wait             looks for answer.json, for 50 s; starts a hub when nobody holds hub.lock (wake)
+the hub: one process for each home                                                           hub.rs
+  6  Hub::lead        its first thread sees the new line and what the job needs (look). No empty Studio is there: one more, if there is
+                      memory (line::room) and processor (line::pays) for it
+  7  Chair::work      each Studio has a thread of its own, and it takes the next job itself (take, State::pick, line::next). One letter
+                      more in `tries` (begin); three stand there already: BROKEN
+a Studio: it belongs to nobody, only a job that needs a window gets one of its own           play.rs, studio.rs
+  8  Studio::open     a copy of the copy; or the place that lies open, when it is the same and no job has changed anything in it
+  9  Play::run        the `edit` parts in one trip (edit); the save (save); then our two scripts, with the agent's code in them (scripts)
+ 10  Play::game       the game starts and goes through its parts by itself. We read their answers in Studio's log (listen, hear). A picture
+                      comes from outside, and the game waits for it (outside, shot.rs)
+the end                                                                                      hub.rs, finish.rs, save.rs
+ 11  finish           diff, pull, cloud, publish need no Studio: such a job goes on in a thread of its own (without_studio), its Studio is free
+ 12  save::commit     the saved files and answer.json in one move of Windows; nothing to save: Folder::end. The line goes at the next look
+ 13  Chair::work      only now the place goes. Nobody waits: a fresh copy of it is opened ahead, for the next call
 ```
+A slip in the Luau itself is found by Studio, in the first trip of step 9: also `BAD`, and nothing of the job has run.
+
 **A start of the hub looks at every `line/*`, and that is the whole recovery:**
 
 | It finds | It does |
@@ -108,8 +129,8 @@ kit do Town.rbxl job.luau
 | open a 19 MB map | 1.1 to 2.7 s | the same |
 | edit and read | 0.02 to 0.05 s | one trip for all parts |
 | start a game, first value | 2.2 s through the log (3.0 through the link, 3.9 when Studio says "started") | parts lie in the place before the game starts |
-| wait for a character | 0.3 to 1 s, for ever on a map that spawns nobody | only when a part needs one (its text names `Character`, or it is a key) and the place spawns them by itself, 5 s at most |
-| close | 0.5 to 1.2 s; a big map 0.5 s when it was saved first, else 5 to 13 | after the answer |
+| wait for a character | 0.3 to 1 s, for ever on a map that spawns nobody | only when a part needs one (a click, a key, text, a picture, or code that names the character or the screen: `scripts` in `play.rs`) and the place spawns them by itself, 5 s at most |
+| close | 0.5 to 1.2 s; the big map took 5 to 13 until its surfaces stayed out of Studio (F289) | after the answer, over the running game (F306) |
 | an open place, an idle game | 9 % of a core at 60 frames a second, 18 % at 240 | our own copy of Studio's folder with Roblox's own switch file |
 
 ## What must never happen, and what stops it
@@ -122,7 +143,7 @@ kit do Town.rbxl job.luau
 | Somebody's save is overwritten, or a save is half done | `save.rs`: one Windows transaction holds the target, compares it with the job's own copy, writes the new bytes over it and makes `answer.json`: all or nothing. 480 kills beside a second program that saved all the time: nothing gone. Look, then rename lost 11 of his 563 saves; no lock helps, Studio and Rojo do not take ours |
 | kit's own parts end up in a saved file | the file is saved before the parts are planted |
 | An edit is lost behind a polite "saved" (F114, F115) | a folder is made and destroyed before each save, and the file must have changed when the edits changed something |
-| Studio uploads assets to the owner's account by itself (at least 252 in one night, F271, F283) | Studio gets a quiet copy: the maps of every surface are emptied and travel with it as an attribute, and come back into the file before a save (`quiet`, `put_back` in `place.rs`, on raw chunks, so all else stays byte for byte). A surface that names the known pack of its maps stays as it is: Studio is quiet about it (the owner's one open of the big map, 23 Dec: ten surfaces, 60 s, no upload, nothing refused). Studio's log shows only the refused tries, never the ones that succeed, so a line there is an alarm, not the guard |
+| Studio uploads assets to the owner's account by itself (at least 252 in one night, F271, F283) | Studio gets a quiet copy: the maps of every surface are emptied and travel with it as an attribute, and come back into the file before a save (`quiet`, `put_back` in `surfaces.rs`, on raw chunks, so all else stays byte for byte). A surface that names the known pack of its maps stays as it is: Studio is quiet about it (the owner's one open of the big map, 23 Dec: ten surfaces, 60 s, no upload, nothing refused). Studio's log shows only the refused tries, never the ones that succeed, so a line there is an alarm, not the guard |
 | A copy reaches the web or live data | the web switch is off in the copy (F240), saved data is out of reach (F241) |
 | An answer about the wrong place or an old try | every line of ours in the log carries a random word of this try; each trip names the number the place got when it opened; a file that is missing (F2), or damaged in its frame, a class or a name (F302), is found by our own reader before Studio sees it |
 | The account's name gets into a job's folder | only what games print is copied from Studio's log, never the log itself (F27) |
@@ -132,9 +153,9 @@ kit do Town.rbxl job.luau
 The board is a Cloudroom plugin (`board/`). It never talks to the hub: it reads these files, and writes three: a `yes`, a `no`, a `pause`.
 
 - `now.json`, once a second while the hub works, older than 10 s = nobody works:
-  `{"at":ms, "pid":1, "exe":"...", "studios":[{"pid":2, "state":"starts|empty|ready|plays|held|closes", "job":812, "part":"3 of 5: click Buy", "since":ms, "gb":1.2, "cpu":0.4, "window":false}], "waiting":[{"job":813, "why":"needs 1.3 GB, 0.4 to give"}], "trouble":[{"what":"login|link|studio|uploads|disk|roblox", "say":"one sentence", "since":ms}]}`
+  `{"at":ms, "pid":1, "exe":"...", "studios":[{"pid":2, "state":"starts|empty|opens|ready|plays|held|closes|ends", "job":812, "part":"3 of 5: click Buy", "since":ms, "gb":1.2, "cpu":0.4, "window":false}], "waiting":[{"job":813, "why":"needs 1.3 GB, 0.4 to give"}], "trouble":[{"what":"login|link|studio|uploads|disk|roblox", "say":"one sentence", "since":ms}]}`
 - `days/2026-12-23.jsonl`, one line for each finished job:
-  `{"job":812, "chat":"thr_...", "cwd":"C:/Repos/X", "title":"...", "place":"Town.rbxl", "verdict":"OK|FAIL|BROKEN|STOPPED", "why":"...", "sent":ms, "began":ms, "ended":ms, "tries":1, "gb":1.3, "cpu_s":4.1, "world":"file|edit|game|window", "players":1, "saved":"path", "published":123456, "draft":true, "version":41, "picture":"door.jpg"}`
+  `{"job":812, "chat":"thr_...", "cwd":"C:/Repos/X", "title":"...", "place":"Town.rbxl", "verdict":"OK|FAIL|BROKEN|STOPPED", "why":"...", "sent":ms, "began":ms, "ended":ms, "tries":1, "gb":1.3, "world":"file|edit|game|window", "players":1, "saved":"path", "published":123456, "draft":true, "version":41, "picture":"door.jpg"}`
 - `jobs/812/call.json` for the title and chat of a job that runs or waits; `jobs/812/asks`: `{"what":"publish|draft|cloud", "place":123456, "say":"...", "file":"fingerprint"}`.
 - `draft` is there only when `published` was saved at that place and is not live.
 - It writes `jobs/812/yes` or `jobs/812/no` (the owner's answer, counts once; in it stands the fingerprint out of `asks`, so it is for exactly that file) and `pause`, empty (no new job starts, running ones end, empty Studios go).
@@ -148,6 +169,7 @@ Found by the reviews, judged, and left on purpose: rare, harmless or not worth t
 - Every start of a Studio with a window leaves one handle open; while a Studio starts, the folder of logs is read ten times a second.
 - A Studio with a window writes our copy into the owner's list of recent files, one without never. kit deletes the copy, and Studio drops the line when it writes that list again.
 - `size=390x844` stands upright only if the game allows it (`StarterGui.ScreenOrientation`); else Roblox turns the screen, and the picture's own size in the answer says so.
+- The owner's yes is a file in the job's folder. It stops a mistake, not an agent that wants to cheat: all of them run as the same Windows user.
 - The same call sent again while its answer is unread copies the place (or builds the project) before it finds its old job.
 - Half a line in `days/` after a kill in the middle of it takes the next line with it. A power cut may take files that Windows had not yet written; only `once` is flushed, and the save goes through Windows' own journal.
 - After a refused save kit looks for the job that wrote the file among the last 1,000 numbers only.

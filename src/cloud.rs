@@ -257,7 +257,7 @@ impl Web<'_> {
         let game = game.ok_or_else(|| format!("Roblox knows no place {place}."))?;
         // Empty lines in front make Roblox count as the agent does. The comment keeps them from being trimmed.
         let script = format!("--[[]]{}{code}", "\n".repeat(self.part.line - 1));
-        let time = self.part.max.as_secs().clamp(1, 300); // F184
+        let time = self.part.max.as_secs().max(1);
         let body = json!({"script": script, "timeout": format!("{time}s")}).to_string();
         tell("write cloud.json", fs::write(self.job.join("cloud.json"), body))?;
         self.once(format!("May have run in place {place} and changed its saved data"))?;

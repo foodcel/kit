@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 pub fn commit(home: &Home, job: &Folder, files: &[Write], good: &Answer) -> io::Result<()> {
     let end = Instant::now() + Duration::from_secs(5);
     let why = loop {
-        match once(home, job, files, good) {
+        match attempt(home, job, files, good) {
             Ok(()) => return Ok(()),
             Err(_) if job.has("answer.json") => return Ok(()),
             Err(No::Held(_)) if Instant::now() < end => sleep(Duration::from_millis(20)),
@@ -53,7 +53,7 @@ enum No<'a> {
     Changed(&'a Write),
 }
 
-fn once<'a>(home: &Home, job: &Folder, files: &'a [Write], good: &Answer) -> Result<(), No<'a>> {
+fn attempt<'a>(home: &Home, job: &Folder, files: &'a [Write], good: &Answer) -> Result<(), No<'a>> {
     let refused = |path: &Path, e: io::Error| match read_only(path) {
         true => No::Refused(format!("{} is read-only", path.display())),
         false => {

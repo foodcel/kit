@@ -136,11 +136,10 @@ impl<'a> Play<'a> {
         &self.parts[n - 1]
     }
 
+    /// The trips of a job, most have one or two of them: into Edit with all `edit` parts, one more behind each picture that is taken there;
+    /// the save; the one that plants the parts of the game, in the same trip as the edits when nothing is saved; the start of the game.
     fn run(&mut self) -> Result<(), Stop> {
         let parts = self.parts;
-        if let Some((line, why)) = window::misfit(parts) {
-            return Err(Stop::Over(Verdict::Bad, format!("line {line}: {why}")));
-        }
         if window::needed(parts) && !self.studio.window {
             let why = "`size=` and more players need a Studio with a window, and this one has none";
             return Err(Stop::Dead(why.into()));
@@ -320,7 +319,7 @@ impl<'a> Play<'a> {
                 after += &format!("do local print = KIT.printer({n}) ");
                 let mut code = p.code.trim_end_matches('\n');
                 if let Some(u) = until(p) {
-                    after += &format!("KIT.UNTIL[{n}] = function() return ({u}\n) end ");
+                    after += &format!("KIT.UNTIL[{n}] = function() return {u}\n end ");
                     code = code.strip_prefix('\n').unwrap_or(code);
                 }
                 // Only behind a comment a line of its own: the next part may stand on the very next one
@@ -765,7 +764,7 @@ fn until(part: &Part) -> Option<&str> {
 fn spelling(parts: &[Part]) -> Vec<(usize, String)> {
     let mut all = vec![];
     for p in parts {
-        all.extend(until(p).map(|u| (p.line - 1, format!("return ({u}\n)"))));
+        all.extend(until(p).map(|u| (p.line - 1, format!("return {u}"))));
         if matches!(p.kind, Kind::Edit | Kind::Server { .. } | Kind::Client { .. }) {
             all.push((p.line.saturating_sub(1), p.code.clone()));
         }

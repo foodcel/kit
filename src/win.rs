@@ -1,4 +1,4 @@
-//! Every call to Windows, one small function each.
+//! Every call to Windows, one small function each. The one idea: no other file needs to know Windows.
 
 use std::ffi::{OsString, c_void};
 use std::fs::{File, OpenOptions};

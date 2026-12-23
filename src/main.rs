@@ -37,6 +37,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 /// Agents' shells give up after 60 s (F198): before that the call says WAIT.
 const PATIENCE: Duration = Duration::from_secs(50);
 
+const PAGE: &str = include_str!("../PAGE.md");
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -52,9 +54,8 @@ fn main() -> ExitCode {
         ["hub", source] => Home::open()
             .and_then(|home| hub::run(home, Path::new(source)))
             .map(|()| (Verdict::Ok, String::new(), vec![])),
-        [] | ["help" | "--help" | "-h"] => {
-            Ok((Verdict::Ok, include_str!("../PAGE.md").into(), vec![]))
-        }
+        [] => page(),
+        ["help" | "--help" | "-h"] => Ok((Verdict::Ok, PAGE.into(), vec![])),
         // Pages and habits of the tool before this one live on: `kit '{"action":"open",...}'`, `kit --steps`.
         [other, ..] => Err(format!(
             "kit knows no {:?}. It is a new tool: one command does everything, like  kit do Town.rbxl job.luau  Run `kit` alone and read its page first",
@@ -69,6 +70,25 @@ fn main() -> ExitCode {
         read.iter().for_each(|(home, job): &(Home, Folder)| home.read(job));
     }
     if verdict == Verdict::Ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}
+
+/// The page, and behind it what is in the place that lies here: that was the next call of every agent.
+fn page() -> Done {
+    let tree = here(".").and_then(|place| {
+        let (_, tree, read) = ask(&[place.clone(), "--@ tree".into()]).ok()?;
+        Some((format!("{PAGE}\nIn your folder, kit do {place} '--@ tree'\n{tree}"), read))
+    });
+    let (text, read) = tree.unwrap_or((PAGE.into(), vec![]));
+    Ok((Verdict::Ok, text, read))
+}
+
+/// The project of this folder, or its place if there is only one.
+fn here(dir: &str) -> Option<String> {
+    if Path::new(dir).join("default.project.json").is_file() {
+        return Some(dir.into());
+    }
+    let all = [matching(dir, "*.rbxl"), matching(dir, "*.rbxlx")].concat();
+    if let [one] = &all[..] { Some(one.trim_start_matches("./").into()) } else { None }
 }
 
 /// A child of our own that reads a place file: it may die of a broken one, we do not (place.rs). `build` and `pull` are for `tests/files.rs`.
@@ -104,13 +124,24 @@ struct Plan {
 fn ask(args: &[String]) -> Done {
     let home = Home::open()?;
     let (whats, text) = split(args)?;
-    let mut plans = Vec::new();
+    let (mut plans, mut pictures) = (vec![], vec![]);
     for (nth_place, what) in whats.iter().enumerate() {
         // `kit do j812`: its text is read as the rest of j812's.
         let (after, text) = (number(what), text.clone());
         let call = Call { what: what.clone(), text, nth_place, after, ..caller()? };
         let before = hub::levels(&home, &call)?.concat();
         for (nth_job, job) in job::read_on(&before, &call.text)?.iter().enumerate() {
+            for part in &job.parts {
+                let Kind::Shot { to: Some(to), .. } = &part.kind else { continue };
+                let name = to.to_string_lossy().to_lowercase();
+                if pictures.contains(&name) {
+                    let (line, to) = (part.line, to.display());
+                    return Err(format!(
+                        "line {line}: two pictures of this call would be {to}, and one would be lost. Right: a name for each, and for several places a call for each"
+                    ));
+                }
+                pictures.push(name);
+            }
             let mut plan = plan(&home, Call { nth_job, ..call.clone() }, job)?;
             if whats.len() > 1 {
                 // Which place does this block of the answer speak of?
@@ -571,6 +602,22 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5)); // `sent` counts in milliseconds
             fs::write(self.1.join(name), text).unwrap();
         }
+    }
+
+    /// Red when `kit` alone shows an agent one of several places, or none where only one lies.
+    #[test]
+    fn the_place_that_lies_here() {
+        let t = Try::new("here");
+        let dir = t.1.to_str().unwrap();
+        let lies = || here(dir).map(|place| place.replace(dir, ""));
+        t.write("notes.txt", "");
+        assert_eq!(lies(), None);
+        t.write("Town.rbxl", "");
+        assert_eq!(lies().as_deref(), Some("/Town.rbxl"));
+        t.write("Old.rbxlx", "");
+        assert_eq!(lies(), None);
+        t.write("default.project.json", "{}");
+        assert_eq!(lies().as_deref(), Some(""));
     }
 
     #[test]
