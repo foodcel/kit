@@ -3,6 +3,7 @@
 #   with turn(gb=3, minutes=5, who='short'): ...        waits for its place, then holds the booking until the block or the process ends
 #   with turn(gb=2, minutes=5, who='hub', core=True): ...             the tool itself (src/) in a real Studio: ahead of everybody who measures
 #   with turn(gb=3, minutes=2, who='short', alone=True): ...        for a run that measures time: nobody else of this build has a Studio meanwhile
+#   with turn(gb=5.7, minutes=5, who='fit', one=True): ...          one single job and nothing else of ours meanwhile: 3 GB stay free, not 6 (the owner, 23 Dec 12:50)
 # One without a window: 1 GB idle, 1.6 in a game, 2.1 with a picture. With a window 4. Two players 6.
 # `python -I turn.py` shows who holds what.
 import contextlib, ctypes, json, os, shutil, sys, time
@@ -57,8 +58,9 @@ def desk(change):
     finally: K.ReleaseMutex(w.HANDLE(MUTEX))
 
 @contextlib.contextmanager
-def turn(gb, minutes, who, alone=False, wait_minutes=60, quiet=False, core=False):
+def turn(gb, minutes, who, alone=False, wait_minutes=60, quiet=False, core=False, one=False):
     "alone: no other program of this build has a Studio meanwhile, for a run that measures time; 5 minutes at most. core: the tool's own runs go ahead of all measuring"
+    alone = alone or one; floor = 3.0 if one else FLOOR
     assert not alone or minutes <= 5, 'alone for 5 minutes at most'
     alone_night = time.strftime('%Y-%m-%d') >= '2026-12-24' and time.strftime('%H') < '08'  # the owner's words of 23 Dec: these hours of every night are ours until the 30,000 jobs are done
     assert gb <= 2.6 or minutes <= 15 or alone_night, 'several Studios open for more than 15 minutes need the owner\'s word'
@@ -68,7 +70,7 @@ def turn(gb, minutes, who, alone=False, wait_minutes=60, quiet=False, core=False
         if not mine: rows.append(row); mine = row
         ahead = [r for r in rows if not r['in'] and r['since'] < mine['since']]
         kids = tree(); held = {r['pid']: used(r['pid'], kids) for r in rows if r['in']}; promised = sum(max(0, r['gb'] - held[r['pid']]) for r in rows if r['in'])
-        ram, commit = free(); room = min(ram, commit - 4) - FLOOR - promised
+        ram, commit = free(); room = min(ram, commit - 4) - floor - promised
         # one who would not fit even if nothing of ours ran (others hold the memory) keeps nobody waiting
         ahead = [r for r in ahead if r['gb'] <= room + promised + sum(held.values())]
         # first come, first served; a small one may pass as long as the first has waited under 3 minutes (a core run stands in the line as if it had come 2 hours before)
