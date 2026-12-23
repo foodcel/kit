@@ -6,9 +6,9 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path: sys.path.insert(0, _HERE)
 
 from adapter import (
-    JobResult, JobSpec, WitnessLogReader, build_job_text, check_rbxl, compute_seal,
-    detect_signout, fresh_seal_spec, load_adapter, make_rbxl, now_filetime,
-    safe_kill_pid, studio_signing_in,
+    ALARM_HOLD_S, DAY_ALARM_GB, JobResult, JobSpec, WitnessLogReader, build_job_text, check_rbxl,
+    compute_seal, configure_home_floor, detect_signout, fresh_seal_spec, load_adapter, make_rbxl,
+    now_filetime, safe_kill_pid, studio_signing_in,
 )
 
 _ROBLOX_HOSTS = (("www.roblox.com", 443), ("auth.roblox.com", 443), ("apis.roblox.com", 443))
@@ -116,6 +116,7 @@ def run_kill_proof(
     adapter_spec: str, rounds: int = 6, seed: int = 1, jobs_per_round: int = 4,
     minutes: float = 45.0, out_path: str | None = None,
     keep_going: bool = False, forensics_dir: str | None = None,
+    floor_file: str | None = None,
 ) -> tuple[bool, str]:
     t0, start_ts = time.monotonic(), time.time()
     deadline = t0 + minutes * 60.0
@@ -128,15 +129,24 @@ def run_kill_proof(
     total_jobs = hub_kills = studio_kills = both_kills = mid_save_kills = done_rounds = 0
     outage_s, offline_stop, low_ram_stop, first_err = 0.0, False, False, None
     faults: list[tuple[int, str, str]] = []
+    floor_gb, alarm_gb = (None, DAY_ALARM_GB)
 
     try:
+        if adapter.is_real_studio or floor_file:
+            floor_gb, alarm_gb = configure_home_floor(home, floor_file)
+            if floor_gb is not None:
+                print(f"HOME_FLOOR {floor_gb:g} GB -> {os.path.join(home, 'floor')} (alarm < {alarm_gb:g} GB for {ALARM_HOLD_S:g}s)", flush=True)
         adapter.start(home)
         for r in range(rounds):
             if (first_err and not keep_going) or time.monotonic() >= soft_deadline: break
             if adapter.is_real_studio:
-                if _free_ram_gb() < 2.5:
-                    print(f"HALT_LOW_RAM free={_free_ram_gb():.2f} GB < 2.5 GB -> stopping", flush=True)
-                    low_ram_stop = True; break
+                if _free_ram_gb() < alarm_gb:
+                    low_t0 = time.monotonic()
+                    while time.monotonic() - low_t0 < ALARM_HOLD_S and _free_ram_gb() < alarm_gb:
+                        time.sleep(0.5)
+                    if time.monotonic() - low_t0 >= ALARM_HOLD_S and _free_ram_gb() < alarm_gb:
+                        print(f"HALT_LOW_RAM free={_free_ram_gb():.2f} GB < {alarm_gb:g} GB for {ALARM_HOLD_S:g}s -> stopping", flush=True)
+                        low_ram_stop = True; break
                 online, lost = _wait_roblox_all(deadline)
                 outage_s += lost
                 if not online: offline_stop = True; break
@@ -295,7 +305,7 @@ def run_kill_proof(
     if first_err or faults:
         ok, head = False, f"FAIL adapter={adapter.name} rounds={done_rounds}/{rounds} jobs={total_jobs} faults={len(faults) or 1} kills={tot_k} (hub={hub_kills},studio={studio_kills},both={both_kills},mid_save={mid_save_kills}) {timing} | {first_err}"
     elif low_ram_stop:
-        ok, head = False, f"STOPPED_LOW_RAM adapter={adapter.name} rounds={done_rounds}/{rounds} jobs={total_jobs} kills={tot_k} (hub={hub_kills},studio={studio_kills},both={both_kills},mid_save={mid_save_kills}) {timing} | free RAM < 2.5 GB"
+        ok, head = False, f"STOPPED_LOW_RAM adapter={adapter.name} rounds={done_rounds}/{rounds} jobs={total_jobs} kills={tot_k} (hub={hub_kills},studio={studio_kills},both={both_kills},mid_save={mid_save_kills}) {timing} | free RAM < {alarm_gb:g} GB for {ALARM_HOLD_S:g}s"
     elif offline_stop:
         ok, head = False, f"STOPPED_OFFLINE adapter={adapter.name} rounds={done_rounds}/{rounds} jobs={total_jobs} kills={tot_k} (hub={hub_kills},studio={studio_kills},both={both_kills},mid_save={mid_save_kills}) {timing} | www/auth/apis unreachable"
     else:
@@ -316,5 +326,6 @@ if __name__ == "__main__":
     ap.add_argument("--out", default=None)
     ap.add_argument("--keep-going", action="store_true", help="preserve forensics and keep running remaining rounds after a fault")
     ap.add_argument("--forensics-dir", default=None)
-    a = ap.parse_args(); ok, msg = run_kill_proof(a.adapter, a.rounds, a.seed, a.jobs_per_round, a.minutes, a.out, a.keep_going, a.forensics_dir)
+    ap.add_argument("--floor-file", default=None, help="override floor file to write <home>/floor")
+    a = ap.parse_args(); ok, msg = run_kill_proof(a.adapter, a.rounds, a.seed, a.jobs_per_round, a.minutes, a.out, a.keep_going, a.forensics_dir, a.floor_file)
     print(msg, flush=True); sys.exit(0 if ok else 1)
