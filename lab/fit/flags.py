@@ -16,6 +16,8 @@ SETS={
  'tear':{'DFIntMiddleTeardownTimeoutSeconds':'1'},
  'throttle':{'FFlagStudioNoRenderThrottleWhileMcpActive':'False','FFlagStudioKeepDisplayAwakeWhileMcpActive':'False','DFIntStudioMcpRenderThrottleExemptionSeconds':'0','DFIntStudioMcpPlaytestRenderThrottleExemptionSeconds':'0','DFIntStudioMcpToolCallRenderThrottleExemptionSeconds':'0'},
  'sleep0':{'FIntStudioStartPlayerSleepTimeMs':'0'},
+ 'nosrv':{'FFlagDebugDontLoadServerCoreScriptsNoMatterWhat':'True'},
+ 'notel':{'FFlagStudioMCPTelemetryEnabled':'False','DFIntHttpPointsReporterTimerInterval':'3600','DFIntAnalyticsDeferredEventIngestReportingIntervalSeconds':'3600'},
  'thr2':{'FIntTaskSchedulerAutoThreadLimit':'2','FIntTaskSchedulerThreadMin':'2'},
  'thr4':{'FIntTaskSchedulerAutoThreadLimit':'4'},
 }
