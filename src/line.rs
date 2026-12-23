@@ -91,6 +91,7 @@ impl Sizes {
             Some(last) => last.iter().copied().fold(0.0, f64::max),
             None if world == "window" => 4.0 + 1.7 * players.saturating_sub(1) as f64,
             None if picture => 2.1,
+            None if world == "game" && players == 0 => 1.0,
             None if world == "game" => 1.5,
             None => 0.8,
         }
