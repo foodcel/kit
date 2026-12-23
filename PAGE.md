@@ -32,7 +32,7 @@ The text comes from standard input, from a file, or stands in the call: kit do T
 --@ shot [name] [of=Workspace.A,Workspace.B] [to=file.png] [light]     a picture. of= turns the camera to these things, without menus (the rest stays visible: destroy it in an edit part to see one thing alone), or cuts out a piece of the screen (of=PlayerGui.Shop); without it: what the player sees, or the place if no game runs. light: true light and shadow, 10 s longer
 --@ noerrors                  the job fails if the game logs an error at any time (the answer lists errors anyway)
 --@ save [out.rbxl]           keeps what the edit parts changed, in the place file or in another one
---@ keep                      the game stays for 2 minutes after the answer, for a next call that must look first: kit do j812 '--@ click "Next"'. Later than that, kit plays j812 once more and then your new parts. After you changed the file or project yourself, send a new job instead
+--@ keep                      the game stays for 2 minutes after the answer (30 s when others wait), for a next call that must look first: kit do j812 '--@ click "Next"'. Later than that, kit plays j812 once more and then your new parts. After you changed the file or project yourself, send a new job instead
 --@ diff other.rbxl           what differs between the two
 --@ pull edited.rbxl [dry]    takes Studio edits back into the project's files; dry only names them
 --@ publish 123456 [draft]    sends the place live to that place id (draft: saved there, not live), after the owner's yes on his board

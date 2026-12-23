@@ -168,7 +168,7 @@ mod tests {
         for turn in 0..10 {
             let [one, other] = &two;
             let (me, others) = if turn % 2 == 0 { (one, other) } else { (other, one) };
-            let w = all.remove(next(&all, me, &[others.clone()]).unwrap());
+            let w = all.remove(next(&all, me, std::slice::from_ref(others)).unwrap());
             opens += (me.place != w.place) as u32;
             two[turn % 2] = Desk { place: w.place, ..plays("a") };
         }
