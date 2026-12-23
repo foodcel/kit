@@ -15,6 +15,7 @@ serde_json = { version = "1", features = ["preserve_order"] }
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Gdi", # Windows hides CreateDesktopW behind it
     "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_System_JobObjects",
