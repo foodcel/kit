@@ -278,7 +278,7 @@ mod tests {
         assert!(!need("--@ game web") && !need("--@ game players=0"));
         assert!(need("--@ game size=9x9") && need("--@ game players=2"));
         let bad = |text: &str| misfit(&parts(text)).map(|(line, _)| line);
-        for part in ["shot of=Workspace.A", "keep", "studio a"] {
+        for part in ["shot of=Workspace.A", "keep", "studio inspect_instance"] {
             assert_eq!(bad(&format!("--@ game players=2\n--@ {part}")), Some(2), "{part}");
             assert_eq!(bad(&format!("--@ server\n--@ {part}")), None, "{part}");
         }

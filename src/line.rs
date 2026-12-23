@@ -83,9 +83,8 @@ impl Sizes {
         match self.0.get(&sort) {
             Some(last) => last.iter().copied().fold(0.0, f64::max),
             None if world == "window" => 4.0 + 1.7 * players.saturating_sub(1) as f64,
-            None if picture => 2.2, // the big map with the better light (F307)
-            None if world == "game" && players == 0 => 1.0,
-            None if world == "game" => 1.5,
+            None if picture => 1.8, // the big map with the better light (F307)
+            None if world == "game" && players > 0 => 1.3,
             None => 0.8,
         }
     }
@@ -102,7 +101,10 @@ pub fn room(
     needs: f64,
 ) -> Result<(), String> {
     let more = (needs - holds).max(0.0);
-    let grow: f64 = at_work.iter().map(|(holds, needs)| (needs - holds).max(0.0)).sum();
+    // Not all hold their most at the same moment (0.5 GB on average, 1.1 at most): the biggest step counts in full, the others by half.
+    let steps = at_work.iter().map(|(holds, needs)| (needs - holds).max(0.0)).chain([more]);
+    let (sum, top) = steps.fold((0.0, 0.0), |(sum, top), s| (sum + s, f64::max(top, s)));
+    let grow = (sum + top) / 2.0 - more;
     let floor = if at_work.is_empty() { FLOOR_OF_ONE } else { FLOOR };
     let left = free.min(promise) - grow - floor;
     if left >= more {
@@ -191,8 +193,9 @@ mod tests {
         assert!(fits(6.1, &[(1.0, 1.0)], 1.6).is_ok(), "a warm Studio asks for nothing");
         assert!(fits(5.9, &[(1.0, 1.0)], 1.6).is_err(), "not even a warm Studio");
         // One that only starts counts with what it will need
-        let why = fits(9.3, &[(0.4, 2.4)], 0.0).unwrap_err();
+        let why = fits(8.5, &[(0.4, 2.4)], 0.0).unwrap_err();
         assert_eq!(why, "needs 1.6 GB of memory, 1.3 to give and 6 stay free; 1 at work");
+        assert!(fits(12.0, &[(0.5, 1.1); 10], 0.0).is_ok(), "ten do not grow at once");
         assert!(room(20.0, 7.0, &[(1.0, 1.0)], 0.0, 1.6).is_err(), "the promise runs out");
     }
 
@@ -201,14 +204,14 @@ mod tests {
         let mut sizes = Sizes::default();
         let need =
             |s: &Sizes, world, players, picture| s.need("Town.rbxl", world, players, picture);
-        assert_eq!(need(&sizes, "game", 1, false), 1.5);
+        assert_eq!(need(&sizes, "game", 1, false), 1.3);
         for gb in [9.0, 1.0, 1.2, 1.1, 1.0, 0.9] {
             sizes.learn(&json!({"place": "Town.rbxl", "world": "game", "gb": gb}));
         }
         sizes.learn(&json!({"place": "Town.rbxl", "world": "game"}));
         sizes.learn(&json!({"place": "Town.rbxl", "world": "window", "gb": 3.6}));
         assert_eq!(need(&sizes, "game", 1, false), 1.2, "9 GB is long ago");
-        assert_eq!(need(&sizes, "game", 1, true), 2.2, "a picture is another sort");
+        assert_eq!(need(&sizes, "game", 1, true), 1.8, "a picture is another sort");
         assert_eq!(need(&sizes, "window", 1, false), 3.6);
         assert!(need(&sizes, "window", 8, false) > 15.0, "one player says nothing about eight");
     }

@@ -10,6 +10,8 @@ local ALONE = COUNT == 0
 local HOME = game:GetService("TestService") -- where our scripts live: games do not look there, and both sides run them there
 local big = {} -- values of edit parts that do not fit into a script: an error for who asks for one, never something else in its place
 local KIT = { F = {}, UNTIL = {}, INPUT = INPUT } -- all the agent's code can see of us: values, its parts, their `until`
+-- Stands in for `settings` and `UserSettings` in the agent's code: they are one file for all Studios of this Windows user, the owner's too, and stay changed (F227).
+function KIT.owners() error("these settings are the owner's own, in his Studio too, and would stay changed: a job may not use them", 2) end
 KIT.R = setmetatable({}, { __index = function(_, n)
 	return big[n] and error(`R[{n}] is too big to go from edit into the game: {big[n]} letters, a script takes 200,000`, 2)
 end })
@@ -269,7 +271,7 @@ if SIDE == "Edit" then
 		if wrong then return HttpService:JSONEncode({ spelling = safe(wrong) }) end
 	end
 	for _, p in PARTS do
-		KIT.F[p.n] = loadstring(`local R, print = ... return function(...) {string.rep("\n", p.line - 1)}{p.code}\nend`, N)(KIT.R, KIT.printer(p.n))
+		KIT.F[p.n] = loadstring(`local R, print, settings, UserSettings = ... return function(...) {string.rep("\n", p.line - 1)}{p.code}\nend`, N)(KIT.R, KIT.printer(p.n), KIT.owners, KIT.owners)
 		say(p.n, "begins", "")
 		local good, text = run(p)
 		say(p.n, if good then "good" else "bad", text)
