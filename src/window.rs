@@ -28,7 +28,7 @@ pub fn game(parts: &[Part]) -> (u8, Option<(u32, u32)>) {
 
 pub fn needed(parts: &[Part]) -> bool {
     let (players, size) = game(parts);
-    players > 1 || size.is_some() // not `light`: a window draws no glow either, see play.rs
+    players > 1 || size.is_some()
 }
 
 /// What a game with more players can not do: the line, and why.

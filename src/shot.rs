@@ -22,7 +22,6 @@ const WIDE: f64 = 1280.0;
 const DARK: u32 = 4;
 
 /// One picture into the file `to`; gives the line for the answer. `raw`: a file of the job's own, where Studio's picture lies until it is cut.
-/// `light` and a phone's screen will need a Studio with a window; the same call works there.
 pub fn take(
     studio: &Studio,
     game: bool,
