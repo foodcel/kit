@@ -25,6 +25,9 @@ fn play(name: &str, job: &str) -> (Answer, Folder) {
     let parts = crate::job::read(&words).unwrap().remove(0).parts;
     let began = Instant::now();
     let mut studio = start(&home, &place, &parts).unwrap();
+    let id = studio.file().map(std::path::Path::to_path_buf);
+    studio.open(&place).unwrap(); // as the hub does: nothing may happen, its place lies there already (F265)
+    assert_eq!(studio.file(), id.as_deref(), "it was opened a second time");
     println!("{name}: ready after {:.1} s", began.elapsed().as_secs_f64());
     folder.begin().unwrap();
     let answer = match studio.play(&folder, &parts) {
