@@ -162,7 +162,7 @@ def judge():
     if (left := [j.name for j in (HOME / 'line').iterdir()]) and not halt: bad.append(f'still in the line: {left}')
     if (log := HOME / 'hub.log').exists(): bad.append(f"kit's own fault: {log.read_text('utf8')[:400]}")
 
-with turn(gb=BOOK, minutes=MINUTES + 5, who='hub', core=MINUTES < 10):
+with turn(gb=BOOK, minutes=MINUTES + 5, who='hub'):
     T0 = time.time(); until = T0 + MINUTES * 60; crew = [threading.Thread(target=agent, args=(k,), daemon=True) for k in range(AGENTS)]
     [t.start() for t in crew]; [threading.Thread(target=f, daemon=True).start() for f in (attacker, guard)]; most = 0
     while any(t.is_alive() for t in crew) and time.time() < until + (60 if halt else 240):

@@ -248,6 +248,7 @@ def many(a):
     seed,sec,off,first=a; OFF.clear(); OFF.update(off); R=random.Random(seed); C=cases(); runs=0; found={}; t=time.time()
     while time.time()-t<sec and not(first and STOP.is_set()):
         k,yes,lost=R.choice(C); E=troubles(k); s=0; ev=[]
+        if R.random()<.2: E=[R.choice(E)]                                                                  # the same trouble again and again: only this finds a job that is begun for ever
         for _ in range(R.randint(3,6)): s+=R.choice((0,0,1,1,2,3,5,8)); ev.append((s,R.choice(E)))
         runs+=1; bad=play_all(k,yes,lost,ev)[0]
         while bad:
