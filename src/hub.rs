@@ -176,21 +176,7 @@ pub fn run(home: Home, source: &Path) -> Result<(), String> {
     }));
     studio::clean(&home);
     fs::create_dir_all(home.dir.join("open")).map_err(|e| format!("open: {e}"))?;
-    let mut state = State::default();
-    let mut days: Vec<_> = fs::read_dir(home.dir.join("days"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|d| d.path())
-        .collect();
-    days.sort();
-    for day in days.iter().rev().take(3).rev() {
-        let text = fs::read_to_string(day).unwrap_or_default();
-        text.lines()
-            .filter_map(|l| serde_json::from_str(l).ok())
-            .for_each(|l| state.sizes.learn(&l));
-    }
-    let hub = Hub { home, state: state.into(), bell: Condvar::new(), quiets: Mutex::default() };
+    let hub = Hub { home, state: Mutex::default(), bell: Condvar::new(), quiets: Mutex::default() };
     let new_kit = std::thread::scope(|threads| hub.lead(threads, source));
     drop(lock);
     if new_kit && !hub.home.line().is_empty() {
@@ -231,22 +217,47 @@ impl Hub {
         }
     }
 
+    fn full(&self) -> bool {
+        win::disk(&self.home.dir) < 5.0
+    }
+
+    /// What the jobs of the last three days have asked of the PC. Until this is read, `Sizes` guesses.
+    fn learn(&self) {
+        let days = fs::read_dir(self.home.dir.join("days")).into_iter().flatten().flatten();
+        let mut days: Vec<_> = days.map(|d| d.path()).collect();
+        days.sort();
+        for day in days.iter().rev().take(3).rev() {
+            let text = fs::read_to_string(day).unwrap_or_default();
+            let lines: Vec<Value> =
+                text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+            let sizes = &mut self.state().sizes;
+            lines.iter().for_each(|l| sizes.learn(l));
+        }
+    }
+
     /// The file that Studio may open for this one: without the maps of its surfaces, for of those it makes packs and uploads them by itself
     /// (F271). `place::put_back` brings them back. The same path: there is nothing to hide. The next job on the same bytes asks for nothing new.
     fn quiet(&self, place: &Path) -> Result<PathBuf, String> {
         let known = || self.quiets.lock().unwrap_or_else(|e| e.into_inner());
-        let old = known().clone();
+        let all = known().clone();
         let same = |(old, quiet): &&(PathBuf, PathBuf)| {
             quiet.exists() && alike(old, place).unwrap_or(false)
         };
-        if let Some((old, quiet)) = old.iter().rev().find(same) {
-            return Ok(if old == quiet { place.into() } else { quiet.clone() });
-        }
-        let out = place.with_extension("quiet.rbxl");
-        let hide = || place::ask("quiet", &[place, &out, &self.home.dir.join("packs.json")]);
-        let count = if place::surfaces(place) { hide()? } else { 0.into() };
-        let quiet = if count == 0 { place.into() } else { out };
+        let old = all.iter().rev().find(same);
+        let quiet = match old {
+            Some((old, quiet)) if old == quiet => place.into(),
+            Some((_, quiet)) => quiet.clone(),
+            None => {
+                let out = place.with_extension("quiet.rbxl");
+                let hide =
+                    || place::ask("quiet", &[place, &out, &self.home.dir.join("packs.json")]);
+                let count = if place::surfaces(place) { hide()? } else { 0.into() };
+                if count == 0 { place.into() } else { out }
+            }
+        };
+        // One line for each content, with the newest copy: the next job most likely has that very file under another name.
         let mut known = known();
+        known.retain(|k| Some(k) != old);
         known.push((place.into(), quiet.clone()));
         let more = known.len().saturating_sub(50);
         known.drain(..more);
@@ -262,7 +273,9 @@ impl Hub {
         let (mine, mut next) = (stamp(source), 0);
         let mut told: Option<Instant> = None;
         let (mut busy, mut calm) = (Instant::now(), Instant::now());
-        let mut swept: Option<Instant> = None;
+        threads.spawn(|| self.learn());
+        // Behind the first jobs, unless there is no room for them.
+        let mut sweep = Instant::now() + Duration::from_secs(if self.full() { 0 } else { 30 });
         let (mut line, all): (Vec<u32>, f64) =
             (vec![], std::thread::available_parallelism().map_or(4, |n| n.get()) as f64);
         loop {
@@ -296,7 +309,7 @@ impl Hub {
                 told = Some(Instant::now());
                 st.closed = if stamp(source) != mine {
                     Some(NEW_KIT)
-                } else if win::disk(&self.home.dir) < 5.0 {
+                } else if self.full() {
                     Some(DISK)
                 } else {
                     self.home.dir.join("pause").exists().then_some("the owner has paused kit")
@@ -314,8 +327,8 @@ impl Hub {
                     threads.spawn(|| self.ask_roblox());
                 }
             }
-            if swept.is_none_or(|t| t.elapsed() > EMPTY) && st.closed != Some(NEW_KIT) {
-                swept = Some(Instant::now());
+            if Instant::now() > sweep && st.closed != Some(NEW_KIT) {
+                sweep = Instant::now() + EMPTY;
                 threads.spawn(|| self.sweep());
             }
             let waits = st.open();
@@ -507,7 +520,11 @@ impl Hub {
             .map(|f| f.display().to_string())
             .or(picture.then(String::new));
         let mut st = self.state();
-        let most = seat.and_then(|id| st.seats.get(&id)).map(|s| s.most);
+        let most = seat.and_then(|id| st.seats.get_mut(&id)).map(|s| {
+            s.gb = s.studio.as_ref().map_or(s.gb, |p| p.gb()); // the next choice of a job goes by it
+            s.most = s.most.max(s.gb);
+            s.most
+        });
         let line = json!({"job": job.n, "chat": c.chat, "cwd": c.cwd, "title": c.title, "place": place, "verdict": verdict, "why": a.why, "sent": c.sent,
                           "began": began, "ended": now_ms(), "tries": job.tries(), "gb": most, "world": world, "players": players, "picture": picture,
                           "saved": c.saves.first().filter(|_| ok).map(|s| &s.to), "published": published});

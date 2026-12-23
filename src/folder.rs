@@ -259,8 +259,9 @@ impl Home {
                 self.take_key(&key.path(), &self.dir.join("dead"), &there);
             }
         }
+        // A copy that a job holds as well costs nothing.
         for copy in fs::read_dir(self.dir.join("copies")).into_iter().flatten().flatten() {
-            if age(&copy.path()).is_some_and(|a| a > 24 * hour) || tight() {
+            if copy.metadata().is_ok_and(|m| win::size(&copy.path()) == m.len()) {
                 let _ = fs::remove_file(copy.path());
             }
         }
@@ -279,22 +280,36 @@ impl Home {
                 Err(_) => std::thread::sleep(Duration::from_millis(30)),
             }
         };
-        let last = self.dir.join("copies").join(format!("{:x}", crate::place::hash(from)));
-        if fs::hard_link(&last, to).is_ok() {
-            if fs::File::open(to).and_then(|copy| same_bytes(&f, &copy)).unwrap_or(false) {
-                return Ok(());
-            }
-            fs::remove_file(to).map_err(|e| format!("{}: {e}", to.display()))?;
+        // The name of a copy says which state of which file it holds. Its time says that nobody has written into it since.
+        let last = win::stamp(&f).map(|stamp| self.dir.join("copies").join(stamp));
+        let written = f.metadata().and_then(|m| m.modified());
+        if let Some(last) = &last
+            && let (Ok(copy), Ok(written)) = (last.metadata(), &written)
+            && copy.modified().is_ok_and(|at| at == *written)
+            && fs::hard_link(last, to).is_ok()
+        {
+            return Ok(());
         }
-        let made = f
-            .rewind()
-            .and_then(|()| fs::File::create_new(to))
-            .and_then(|mut out| io::copy(&mut f, &mut out));
+        let made = fs::File::create_new(to).and_then(|mut out| {
+            io::copy(&mut f, &mut out)?;
+            out.set_modified(written?)
+        });
         made.map_err(|e| format!("{} to {}: {e}", from.display(), to.display()))?;
-        let _ = fs::remove_file(&last);
-        let _ = fs::hard_link(to, &last);
+        if let Some(last) = last {
+            let _ = fs::remove_file(&last);
+            let _ = fs::hard_link(to, last);
+        }
         Ok(())
     }
+}
+
+/// Was this copy of ours made from exactly what lies in `from` now? `false`: it may be, look at the bytes.
+pub fn copied(home: &Home, copy: &fs::File, from: &fs::File) -> bool {
+    let last = win::stamp(from).and_then(|s| fs::File::open(home.dir.join("copies").join(s)).ok());
+    last.is_some_and(|last| one_file(&last, copy))
+}
+fn one_file(a: &fs::File, b: &fs::File) -> bool {
+    win::number(a).is_some_and(|a| win::number(b) == Some(a))
 }
 
 impl Folder {
@@ -452,10 +467,15 @@ pub fn alike(a: &Path, b: &Path) -> io::Result<bool> {
     same_bytes(&fs::File::open(a)?, &fs::File::open(b)?)
 }
 pub fn same_bytes(mut a: &fs::File, mut b: &fs::File) -> io::Result<bool> {
+    if one_file(a, b) {
+        return Ok(true);
+    }
     let mut left = a.metadata()?.len();
     if left != b.metadata()?.len() {
         return Ok(false);
     }
+    a.rewind()?;
+    b.rewind()?;
     let (mut x, mut y) = (vec![0; 1 << 16], vec![0; 1 << 16]);
     while left > 0 {
         let n = left.min(1 << 16) as usize;
@@ -664,15 +684,34 @@ mod tests {
     #[test]
     fn a_copy_is_whole_and_costs_the_disk_once() {
         let h = home("copy");
-        let (from, a, b, c) =
-            (h.dir.join("Town.rbxl"), h.dir.join("a"), h.dir.join("b"), h.dir.join("c"));
+        let from = h.dir.join("Town.rbxl");
+        let copy = |name: &str| {
+            let to = h.dir.join(name);
+            h.copy(&from, &to).unwrap();
+            (fs::read_to_string(&to).unwrap(), win::size(&to))
+        };
+        let known = |name: &str| {
+            let open = |f: &Path| fs::File::open(f).unwrap();
+            copied(&h, &open(&h.dir.join(name)), &open(&from))
+        };
+        let old = || std::thread::sleep(Duration::from_millis(1100)); // a file changed a moment ago is always read
         fs::write(&from, "one").unwrap();
-        h.copy(&from, &a).unwrap();
-        h.copy(&from, &b).unwrap();
+        old();
+        let written = fs::metadata(&from).unwrap().modified().unwrap();
+        assert_eq!(copy("a"), ("one".into(), 1), "the next call can have it, so half of it each");
+        assert_eq!(copy("b"), ("one".into(), 1), "3 bytes with three names");
+        assert!(known("b"));
+        // Somebody else's bytes, of the same size and with the same time of writing.
         fs::write(&from, "two").unwrap();
-        h.copy(&from, &c).unwrap();
-        assert_eq!([&a, &b, &c].map(|f| fs::read_to_string(f).unwrap()), ["one", "one", "two"]);
-        assert_eq!(win::size(&a), 1, "one file with two names, so half of it each");
-        assert_eq!(win::size(&c), 1, "the next call can have it");
+        fs::File::options().write(true).open(&from).unwrap().set_modified(written).unwrap();
+        assert!(!known("b"));
+        assert_eq!(copy("c").0, "two");
+        old();
+        assert!(!known("c"));
+        assert_eq!(copy("d").0, "two");
+        assert!(known("d"));
+        // An agent has written into our copy.
+        fs::write(h.dir.join("d"), "bad").unwrap();
+        assert_eq!(copy("e").0, "two");
     }
 }

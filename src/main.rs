@@ -24,14 +24,14 @@ mod studio;
 mod win;
 
 use answer::{Answer, Shown, Verdict};
-use folder::{Call, Folder, Home, Made, Write, now_ms};
+use folder::{Call, Folder, Home, Made, Write, alike, now_ms};
 use job::{Job, Kind};
 use serde_json::{Value, json};
 use std::fs::{self, File};
 use std::io::{IsTerminal, Read, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// Agents' shells give up after 60 s (F198): before that the call says WAIT.
 const PATIENCE: Duration = Duration::from_secs(50);
@@ -99,6 +99,7 @@ struct Plan {
     call: Call,
     /// What goes into its folder: from where, under which name.
     copies: Vec<(PathBuf, String)>,
+    note: Option<String>,
 }
 
 fn ask(args: &[String]) -> Done {
@@ -119,6 +120,7 @@ fn ask(args: &[String]) -> Done {
     let (mut ready, mut laid, mut made, mut notes) = (vec![], vec![], vec![], vec![]);
     let lay_all = || {
         for p in plans {
+            notes.extend(p.note);
             let job = home.new_folder()?;
             ready.push((p.call, job.clone()));
             for (from, name) in p.copies {
@@ -292,19 +294,30 @@ fn plan(home: &Home, call: Call, job: &Job) -> Result<Plan, String> {
     let mut copies: Vec<(PathBuf, String)> = Vec::new();
     // What a `save` without a name goes to, and the copy of what must still lie there.
     let own: Option<(PathBuf, Option<PathBuf>)>;
+    let mut note = None;
     if let Some(n) = number(&call.what) {
         let old = home.job(n).ok_or(format!("there is no j{n}: jobs stay three days"))?;
-        let ended = old.answer().ok_or(format!("j{n} has not ended yet: kit wait j{n}"))?;
+        old.answer().ok_or(format!("j{n} has not ended yet: kit wait j{n}"))?;
         let was = old.call()?;
-        copies.push((old.path(&was.copy), was.copy.clone()));
-        // The file has to be as that job left it.
-        own = was.place.clone().map(|p| {
-            let saved =
-                was.saves.iter().find(|w| w.to == p).filter(|_| ended.verdict == Verdict::Ok);
-            let left = saved.and_then(|w| w.new.clone()).filter(|new| old.dir.join(new).exists());
-            let left = left.unwrap_or_else(|| was.copy.clone().into());
-            (p, Some(old.dir.join(left)))
+        let copy = old.path(&was.copy);
+        copies.push((copy.clone(), was.copy.clone()));
+        // The file has to be as that job left it, or the last one before it that saved there.
+        let chain = chain(home, &old);
+        let left = was.place.as_ref().map(|p| {
+            let saved = |(job, c): &(Folder, Call)| {
+                let new = c.saves.iter().find(|w| w.to == *p)?.new.as_ref()?;
+                let ok = job.answer().is_some_and(|a| a.verdict == Verdict::Ok);
+                Some(job.path(new.to_str()?)).filter(|f| ok && f.exists())
+            };
+            chain.iter().find_map(saved).unwrap_or(copy.clone())
         });
+        if has_changed(&chain, &was, &copy, left.as_deref()) {
+            let first = chain.last().map_or(&was.what, |(_, c)| &c.what);
+            note = Some(format!(
+                "{first} has changed since j{n}: this went on with j{n}'s copy. For the new one send a new job"
+            ));
+        }
+        own = was.place.clone().zip(Some(left));
         (call.after, call.copy, call.place) = (Some(n), was.copy, was.place);
     } else if call.what == "blank" || Path::new(&call.what).is_dir() {
         call.copy = "place.rbxl".into();
@@ -372,7 +385,30 @@ fn plan(home: &Home, call: Call, job: &Job) -> Result<Plan, String> {
             call.saves.push(Write { to, old, new: Some(call.saved().into()) });
         }
     }
-    Ok(Plan { call, copies })
+    Ok(Plan { call, copies, note })
+}
+
+/// This job and those it goes on with, the last one first.
+fn chain(home: &Home, job: &Folder) -> Vec<(Folder, Call)> {
+    let of = |job: Folder| job.call().ok().map(|c| (job, c));
+    std::iter::successors(of(job.clone()), |(_, c)| of(home.job(c.after?)?)).collect()
+}
+
+/// Is the file or the project another one now than the jobs of this chain saw or left behind? They go on with the old one.
+fn has_changed(chain: &[(Folder, Call)], was: &Call, copy: &Path, left: Option<&Path>) -> bool {
+    let Some((_, first)) = chain.last() else { return false };
+    let since = |at: SystemTime| at > SystemTime::UNIX_EPOCH + Duration::from_millis(first.sent);
+    if let (Some(place), Some(left)) = (&was.place, left) {
+        let like = |f: &Path| alike(place, f).unwrap_or(true);
+        return win::changed(place).is_ok_and(since) && !like(left) && !like(copy);
+    }
+    let project = first.cwd.join(&first.what);
+    // What the chain itself has pulled into the project lies there since the answer of that job.
+    let pulled = |(job, _): &(Folder, Call)| win::changed(&job.path("answer.json")).ok();
+    let ours = chain.iter().filter(|(_, c)| c.text.contains("--@ pull")).find_map(pulled);
+    project.is_dir()
+        && pull::newest(&project)
+            .is_ok_and(|at| since(at) && ours.is_none_or(|ours| at > ours + Duration::from_secs(1)))
 }
 
 /// `Town.rbxl`, `town.rbxl` and a way through another folder are one file (F159).
@@ -419,11 +455,12 @@ fn wait(home: &Home, jobs: Vec<Folder>, mut shown: Vec<Shown>, note: &str) -> Do
             trouble = wake(home, None).err().map_or(String::new(), |e| format!("; {e}"));
             look = Instant::now() + Duration::from_secs(1);
         }
-        std::thread::sleep(Duration::from_millis(if start.elapsed().as_secs() < 2 {
-            5
-        } else {
-            25
-        }));
+        let pause = match start.elapsed().as_secs() {
+            0..2 => 5,
+            _ if open.len() < 20 => 10,
+            _ => 25,
+        };
+        std::thread::sleep(Duration::from_millis(pause));
     }
     let now = fs::read(home.dir.join("now.json"))
         .ok()
@@ -530,4 +567,94 @@ fn list(home: &Home) -> String {
         out += &format!("j{} {} ({}): {}\n", j.n, c.title, c.what, where_is(&now, &j));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A home and a folder for places; each `did` is a job that has ended OK, each `next` the plan of a new one.
+    struct Try(Home, PathBuf);
+    impl Try {
+        fn new(name: &str) -> Try {
+            let dir = std::env::temp_dir().join(format!("kit-test-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(dir.join("work/src")).unwrap();
+            Try(Home::at(dir.join("home")).unwrap(), dir.join("work"))
+        }
+        fn next(&self, what: &str, text: &str) -> Plan {
+            let call = Call {
+                what: what.into(),
+                cwd: self.1.clone(),
+                text: text.into(),
+                sent: now_ms(),
+                ..Call::default()
+            };
+            plan(&self.0, call, &job::read(text).unwrap()[0]).unwrap()
+        }
+        fn did(&self, what: &str, text: &str) -> Folder {
+            let (p, job) = (self.next(what, text), self.0.new_folder().unwrap());
+            for (from, name) in &p.copies {
+                if from.is_dir() {
+                    fs::write(job.path(name), "built").unwrap();
+                } else {
+                    fs::copy(from, job.path(name)).unwrap();
+                }
+            }
+            self.0.make(&p.call, &job).unwrap();
+            self.0.read(&job);
+            for w in &p.call.saves {
+                fs::write(job.path(&p.call.saved()), format!("saved by j{}", job.n)).unwrap();
+                save::commit(
+                    &self.0,
+                    &job,
+                    std::slice::from_ref(w),
+                    &Answer::short(Verdict::Ok, ""),
+                )
+                .unwrap();
+            }
+            if p.call.saves.is_empty() {
+                job.end(&Answer::short(Verdict::Ok, "")).unwrap();
+            }
+            assert!(job.answer().unwrap().verdict == Verdict::Ok, "{}", job.answer().unwrap().why);
+            job
+        }
+        fn write(&self, name: &str, text: &str) {
+            std::thread::sleep(Duration::from_millis(5)); // `sent` counts in milliseconds
+            fs::write(self.1.join(name), text).unwrap();
+        }
+    }
+
+    #[test]
+    fn going_on_says_when_the_place_is_another_one_now() {
+        const EDIT: &str = "--@ edit\nreturn 1";
+        let t = Try::new("goes-on");
+        t.write("Town.rbxl", "old");
+        t.did("Town.rbxl", EDIT);
+        assert_eq!(t.next("j1", EDIT).note, None);
+        t.write("Town.rbxl", "new");
+        let note = t.next("j1", EDIT).note.unwrap();
+        assert!(note.starts_with("Town.rbxl has changed since j1: "), "{note}");
+        t.write("Town.rbxl", "old");
+        assert_eq!(t.next("j1", EDIT).note, None, "written, but the same");
+        // What the jobs before have saved is no change, also when it was not the last of them. So the third can save, too.
+        t.did("j1", "--@ edit\nreturn 2\n--@ save");
+        t.did("j2", EDIT);
+        assert_eq!(t.next("j3", EDIT).note, None);
+        t.did("j3", "--@ edit\nreturn 3\n--@ save");
+        assert!(t.next("j3", EDIT).note.is_some(), "j4 has saved since");
+    }
+
+    #[test]
+    fn going_on_says_when_the_project_is_another_one_now() {
+        const EDIT: &str = "--@ edit\nreturn 1";
+        let t = Try::new("project");
+        t.write("default.project.json", r#"{"name":"P","tree":{"$path":"src"}}"#);
+        t.write("src/a.luau", "return 1");
+        std::thread::sleep(Duration::from_millis(5));
+        t.did(t.1.to_str().unwrap(), EDIT);
+        assert_eq!(t.next("j1", EDIT).note, None);
+        t.write("src/a.luau", "return 2");
+        assert!(t.next("j1", EDIT).note.is_some());
+    }
 }

@@ -24,7 +24,7 @@ Draft 2, 23 Dec 2026, after the first attacks. `F12` = fact 12 in `FACTS.md`. Wh
   same/<key>                   chat, folder, text, which place and which job of the call: this was asked and its answer not read yet. The same call again finds its job here
   same.lock                    held for a moment by a call that finds a key there already
   last                         a hint where the next free number is
-  copies/<path>                the last copy made of each place: an unchanged file is linked, not written again
+  copies/<number, size, time>  one copy of each state of a place: the same state is linked, not read or written again
   open/                        the copies that lie open in our Studios
   jobs/812/                    made by the call; the number is the first free one that `create_dir` gives
     call.json                  chat, folder, which job of the text, the place's path, what it saves and onto which copy, when
