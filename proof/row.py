@@ -937,8 +937,22 @@ def run_row_proof(
             t = threading.Thread(target=_caller_loop, args=(cid,), daemon=True)
             t.start(); caller_threads.append(t)
 
+    def _snapshot_zero_home(tag: str) -> str:
+        base = os.path.join(os.path.dirname(os.path.abspath(state_path)), "row_zero_homes") if state_path else os.path.join(root, "forensics")
+        dst = os.path.join(base, f"zero_{tag}_{int(time.time())}")
+        try:
+            shutil.copytree(home, dst, ignore=shutil.ignore_patterns("studio"), dirs_exist_ok=True)
+            print(f"ZERO_HOME_SAVED {dst}", flush=True)
+            return dst
+        except Exception as e:
+            print(f"ZERO_HOME_SAVE_ERR {e}", flush=True)
+            return ""
+
+    zero_saved: str | None = None
+    run_t0 = time.monotonic()
+
     def _monitor_loop() -> None:
-        nonlocal run_outage_s, offline_stop, low_ram_stop
+        nonlocal run_outage_s, offline_stop, low_ram_stop, zero_saved
         last_net = time.monotonic(); last_scale = time.monotonic()
         while not stop_claim_ev.is_set() and not hard_stop_ev.is_set() and time.monotonic() < soft_deadline:
             # 1. Incremental sign-out guard (zero full-file re-reads!)
@@ -976,6 +990,11 @@ def run_row_proof(
                         add = min(4, max_c - active_callers)
                         _spawn_callers(add)
                 except Exception: pass
+            # 4. If session stays at 0 new jobs for 60 s, preserve full home (minus studio hardlinks) before anything cleans it
+            if not offline_ok and zero_saved is None and (time.monotonic() - run_t0) >= 60.0:
+                with lock: still_zero = (ran_this_session == 0)
+                if still_zero:
+                    zero_saved = _snapshot_zero_home("60s")
             stop_claim_ev.wait(1.0)
 
     try:
@@ -987,6 +1006,7 @@ def run_row_proof(
                 offline_stop = True
         if not offline_stop:
             kit_cli.start(home)
+            run_t0 = time.monotonic()
             mon = threading.Thread(target=_monitor_loop, daemon=True)
             mon.start()
             _spawn_callers(n_callers)
@@ -1002,6 +1022,8 @@ def run_row_proof(
         while studio_signing_in() and time.monotonic() < wait_si:
             time.sleep(0.5)
 
+        if not offline_ok and zero_saved is None and ran_this_session == 0:
+            zero_saved = _snapshot_zero_home("end")
         kit_cli.stop(home)
         leaked = kit_cli.pids(home)
         if leaked and halt_msg is None:
@@ -1033,12 +1055,13 @@ def run_row_proof(
     row_n, best_row, lies = state["row"], state["longest_row"], state["lies"]
     r_err, peak_s = state["roblox_errors"], state["peak_studios"]
     trouble_note = ""
-    if done == 0:
+    if ran_this_session == 0:
         try:
             with open(os.path.join(home, "now.json"), encoding="utf-8") as f:
                 tr = json.load(f).get("trouble") or []
             if tr: trouble_note = " trouble=" + "; ".join(str(x.get("say", "")) for x in tr)
         except Exception: pass
+        if zero_saved: trouble_note += f" zero_home={zero_saved}"
     tot_out, tot_act = state["outage_s"], max(0.001, state["active_s"])
     jph = (done / tot_act) * 3600.0 if done > 0 else 0.0
     own_ms = (judge_time_s / max(1, judged_jobs)) * 1000.0
