@@ -548,12 +548,11 @@ impl Hub {
         let (place, world, players, picture) = sort(&c, &[&before[..], &own].concat());
         let ok = a.verdict == Verdict::Ok;
         let verdict = if a.why.starts_with(STOPPED) { "STOPPED" } else { a.verdict.word() };
-        let went = |n: usize| a.parts.iter().any(|p| p.n == n && p.error.is_none());
-        let published = (1..).zip(&own).find_map(|(n, p)| match p.kind {
-            Kind::Publish { place, draft } if went(n) => Some((place, draft)),
-            _ => None,
+        let published = (1..).zip(&own).find_map(|(n, p)| {
+            let Kind::Publish { place, draft } = p.kind else { return None };
+            let went = a.parts.iter().find(|p| p.n == n && p.error.is_none())?;
+            Some((place, draft, went.value.as_deref().and_then(version)))
         });
-        let (published, draft) = published.unzip();
         let picture = a
             .parts
             .iter()
@@ -569,7 +568,8 @@ impl Hub {
         });
         let line = json!({"job": job.n, "chat": c.chat, "cwd": c.cwd, "title": c.title, "place": place, "verdict": verdict, "why": a.why, "sent": c.sent,
                           "began": began, "ended": now_ms(), "tries": job.tries(), "gb": most, "world": world, "players": players, "picture": picture,
-                          "saved": c.saves.first().filter(|_| ok).map(|s| &s.to), "published": published, "draft": draft});
+                          "saved": c.saves.first().filter(|_| ok).map(|s| &s.to), "published": published.map(|p| p.0),
+                          "draft": published.map(|p| p.1), "version": published.and_then(|p| p.2)});
         st.sizes.learn(&line);
         drop(st);
         let day = self.home.dir.join("days").join(win::today() + ".jsonl");
@@ -580,6 +580,11 @@ impl Hub {
             .open(day)
             .and_then(|mut f| f.write_all(format!("{line}\n").as_bytes()));
     }
+}
+
+/// 41 of "version 41 is live (was 40)" and of "saved as version 41, not live".
+fn version(say: &str) -> Option<u64> {
+    say.split_once("version ")?.1.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
 }
 
 struct Chair<'a> {
@@ -601,7 +606,12 @@ impl Chair<'_> {
         }
     }
     fn is(&self, state: &'static str) {
-        self.set(|s| (s.state, s.since) = (state, now_ms()));
+        self.set(|s| {
+            s.state = state;
+            if s.job.is_none() {
+                s.since = now_ms(); // with a job it is the moment that one began
+            }
+        });
     }
 
     /// One job in a Studio with a window, which comes with the place open and goes with the job (F265). A start that fails for another reason
@@ -729,7 +739,7 @@ impl Chair<'_> {
         st.served.insert(w.chat.clone(), now_ms());
         let needs = st.needs(&w);
         let s = st.seats.get_mut(&self.id)?;
-        (s.job, s.needs, s.most) = (Some(w), needs, s.gb);
+        (s.job, s.needs, s.most, s.since) = (Some(w), needs, s.gb, now_ms());
         Some(job)
     }
 
@@ -853,8 +863,9 @@ impl Chair<'_> {
             fs::rename(file, &own_name).map_err(|e| format!("{}: {e}", own_name.display()))?;
         }
         let saved = saved.map(|_| own_name);
-        if let Some(file) = saved.as_ref().filter(|_| quiet != place)
-            && let Err(e) = place::ask("put_back", &[file, file])
+        // The same place: no surface is hidden, but an edit may have left an old pack beside a new map.
+        if let Some(file) = saved.as_ref().filter(|f| quiet != place || surfaces::any(f))
+            && let Err(e) = place::ask("put_back", &[file, &quiet, file])
         {
             (answer.verdict, answer.why) = (Verdict::Fail, format!("not saved: {e}"));
         }
@@ -975,6 +986,13 @@ fn stamp(file: &Path) -> Option<(u64, std::time::SystemTime)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_board_gets_the_version_out_of_what_publish_says() {
+        assert_eq!(version("version 41 is live (was 40)"), Some(41));
+        assert_eq!(version("saved as version 41, not live (newest before: 40)"), Some(41));
+        assert_eq!(version("yes"), None);
+    }
 
     #[test]
     fn a_job_too_big_is_passed_but_not_for_ever() {
