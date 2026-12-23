@@ -128,7 +128,7 @@ impl Players {
         }
         let no = |e| format!("Windows does not keep the players alive: {e}");
         studio.program.outlives_us().map_err(no)?;
-        // The owner's own file, from his last test, goes aside: from here on nothing returns before it is back, with the second in its name
+        // The owner's own file, from his last test, goes aside, with the second in its name. Nothing returns before it is back
         let (since, had) = (SystemTime::now(), file.exists());
         let second = since.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         if had {
