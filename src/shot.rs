@@ -18,8 +18,8 @@ const BACK: &str = "if _G.kit_back then _G.kit_back() end";
 /// A model pays for pixels, not for bytes, and at this width text of 12 points can still be read (F108). A piece cut out keeps its size.
 const WIDE: f64 = 1280.0;
 
-/// Studio's JPEG of 1920 x 1080 in one colour has 33 kB, an empty sky 44: under this there is nothing on it. Not drawn yet, or the game fades in.
-const EMPTY: usize = 38_000;
+/// Under this mean brightness there is nothing to see: not drawn yet, or the game fades in (F109, F231).
+const DARK: u32 = 4;
 
 /// One picture into the file `to`; gives the line for the answer.
 /// `light` and a phone's screen will need a Studio with a window; the same call works there.
@@ -32,30 +32,34 @@ pub fn take(studio: &Studio, game: bool, of: &[String], to: &Path) -> Result<Str
 }
 
 fn shoot(ask: Ask, game: bool, of: &[String], to: &Path) -> Result<String, String> {
-    let (plan, mut full) = look(ask, game, of)?;
-    let drawn = Instant::now(); // the first one alone takes 1.0 to 1.8 s in Edit, 1.4 in a small game: the renderer starts (F230)
+    let (plan, sent) = look(ask, game, of)?;
+    let drawn = Instant::now(); // the first one alone takes 1.0 to 1.8 s in Edit, 1.4 to 2.8 in a small game: the renderer starts (F230)
+    let file = |sent: &[u8]| {
+        let raw = to.with_extension("raw");
+        std::fs::write(&raw, sent).map_err(|e| format!("{}: {e}", raw.display()))?;
+        let made = win::picture(&raw, serde_json::from_value(plan["piece"].clone()).ok(), WIDE, to);
+        let _ = std::fs::remove_file(&raw);
+        made
+    };
+    let (mut wide, mut high, mut bright) = file(&sent)?;
     // The first one of a place or a game can be black or half drawn; later ones are right at once. Two are alike when their files are
     // nearly as long: a clock or a menu that moves may differ. 1 s once there is something to see, 3 while there is nothing.
-    let mut alike = false;
+    let (mut long, mut alike) = (sent.len(), false);
     while plan["first"] == true
         && !alike
-        && drawn.elapsed() < Duration::from_secs(if full.len() < EMPTY { 3 } else { 1 })
+        && drawn.elapsed() < Duration::from_secs(if bright < DARK { 3 } else { 1 })
     {
         let next = look(ask, game, of)?.1;
-        alike = next.len() >= EMPTY && next.len().abs_diff(full.len()) < next.len() / 50;
-        full = next;
+        (wide, high, bright) = file(&next)?;
+        alike = bright >= DARK && next.len().abs_diff(long) < long / 50;
+        long = next.len();
     }
-    let raw = to.with_extension("raw");
-    std::fs::write(&raw, &full).map_err(|e| format!("{}: {e}", raw.display()))?;
-    let size = win::picture(&raw, serde_json::from_value(plan["piece"].clone()).ok(), WIDE, to);
-    let _ = std::fs::remove_file(&raw);
-    let (wide, high) = size?;
     let mut said = format!("{}: {wide} x {high}", to.display());
     for more in plan["say"].as_array().into_iter().flatten() {
         said += &format!("; {}", more.as_str().unwrap_or_default());
     }
-    if full.len() < EMPTY {
-        said += "; the whole screen has one colour: dark, or the game fades in";
+    if bright < DARK {
+        said += &format!("; nearly black (brightness {bright} of 255)");
     }
     Ok(said)
 }
@@ -188,13 +192,19 @@ mod tests {
             (dir.join("all.bmp"), dir.join("piece.jpg"), dir.join("white.png"));
         std::fs::write(&all, bmp).unwrap();
         let of = |x: f64, y: f64| Some([x / 1920.0, y / 1080.0, 200.0 / 1920.0, 100.0 / 1080.0]);
-        assert_eq!(win::picture(&all, of(700.0, 300.0), WIDE, &white), Ok((200, 100)));
-        assert_eq!(win::picture(&all, None, WIDE, &piece), Ok((1280, 720)));
+        assert_eq!(win::picture(&all, of(700.0, 300.0), WIDE, &white), Ok((200, 100, 255)));
+        assert_eq!(
+            win::picture(&all, None, WIDE, &piece).map(|p| (p.0, p.1, p.2 < DARK)),
+            Ok((1280, 720, true))
+        );
         assert!(std::fs::read(&piece).unwrap().starts_with(&[0xff, 0xd8]));
         // One colour all over packs to almost nothing; one row or column of black in it would not.
         let one = std::fs::read(&white).unwrap();
         assert!(one.starts_with(b"\x89PNG"));
-        assert_eq!(win::picture(&all, of(701.0, 300.0), WIDE, &white), Ok((200, 100)));
+        assert_eq!(
+            win::picture(&all, of(701.0, 300.0), WIDE, &white).map(|p| (p.0, p.1)),
+            Ok((200, 100))
+        );
         assert!(std::fs::read(&white).unwrap().len() > one.len());
         std::fs::remove_dir_all(&dir).unwrap();
     }

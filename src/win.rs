@@ -472,14 +472,14 @@ pub fn end(pid: u32) {
 }
 
 /// The piece `[x, y, wide, high]` (shares of the whole) of a JPEG or PNG in its own size, or all of it, `most` wide at most, as a new file: a PNG
-/// when its name ends so, else a JPEG. By GDI+, which every Windows has. Gives the new size.
+/// when its name ends so, else a JPEG. By GDI+, which every Windows has. Gives the new size and the mean brightness of 16 x 9 dots, 0 to 255.
 #[cfg(windows)]
 pub fn picture(
     from: &Path,
     piece: Option<[f64; 4]>,
     most: f64,
     to: &Path,
-) -> Result<(i32, i32), String> {
+) -> Result<(i32, i32, u32), String> {
     use std::result::Result::Ok; // GDI+ has an `Ok` of its own
     use windows_sys::Win32::Graphics::GdiPlus::*;
     use windows_sys::core::GUID;
@@ -523,12 +523,18 @@ pub fn picture(
         );
         // Whatever went wrong before, this call says it: each one gets what the last one made.
         let status = GdipSaveImageToFile(new.cast(), wide(to).as_ptr(), &kind, null());
+        let mut bright = 0;
+        for dot in 0..16 * 9 {
+            let (x, y, mut argb) = (tw * (dot % 16) / 16, th * (dot / 16) / 9, 0u32);
+            GdipBitmapGetPixel(new, x, y, &mut argb);
+            bright += argb.to_be_bytes()[1..].iter().map(|&c| c as u32).sum::<u32>();
+        }
         GdipDeleteGraphics(on);
         GdipDisposeImage(new.cast());
         GdipDisposeImage(old.cast());
         GdiplusShutdown(token);
         match status {
-            0 => Ok((tw, th)),
+            0 => Ok((tw, th, bright / (16 * 9 * 3))),
             n => {
                 Err(format!("Windows could not make the picture {} (GDI+ says {n})", to.display()))
             }
@@ -536,6 +542,6 @@ pub fn picture(
     }
 }
 #[cfg(not(windows))]
-pub fn picture(_: &Path, _: Option<[f64; 4]>, _: f64, _: &Path) -> Result<(i32, i32), String> {
+pub fn picture(_: &Path, _: Option<[f64; 4]>, _: f64, _: &Path) -> Result<(i32, i32, u32), String> {
     Err("pictures need Windows".into())
 }
