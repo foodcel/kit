@@ -27,6 +27,8 @@ When it refuses, it is right, and nothing has been opened:
 - `two/two_link.py`: two players, each with a click, a key and pictures. 35 s; it ends with `ALL RIGHT` or says what was wrong. It refuses while anybody has a Studio open: all such tests on a PC go through one file (F260).
 - `two/win_many.py`, `two/two_less.py`, `pic.py`: three things that do not work, each asked in under a minute.
 
+**Whose modules does an agent's code see?** `whose.py`, 20 s, 1.7 GB: through the link a fresh copy (wrong answers!), in a script made while the game runs the game's own (F270).
+
 **Without Studio, on any PC:**
 - `crash.py`: plays the rules of `DESIGN.md` part 3 (save, publish, die, send twice, go on) with a crash at every step. 25 s; it must find nothing. `crash.py teeth` leaves out one rule after the other and must find something each time (10 s).
 - `replace_kill.py`: what a killed replace leaves on the disk (F268). 10 s.
