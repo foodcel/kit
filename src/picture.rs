@@ -50,14 +50,14 @@ pub fn open(sent: &str, to: &Path) -> Result<Canvas, String> {
 }
 
 /// The brightness of 4 x 3 fields, 0 to 255: enough to tell a picture that is not drawn yet from one that is.
-pub fn fields(of: &Canvas) -> Result<Vec<u32>, String> {
+pub fn fields(of: &Canvas) -> Result<[u32; 12], String> {
     let mut small = Canvas::new(64, 36)?;
     small.draw(of, [0, 0, of.wide, of.high], [0, 0, 64, 36])?;
-    let mut sums = vec![0; 12];
+    let mut sums = [0; 12];
     for (n, colour) in small.pixels()?.iter().enumerate() {
         sums[n / 3 / 64 / 12 * 4 + n / 3 % 64 / 16] += *colour as u32;
     }
-    Ok(sums.iter().map(|s| s / (16 * 12 * 3)).collect())
+    Ok(sums.map(|s| s / (16 * 12 * 3)))
 }
 
 /// The mean of all fields.

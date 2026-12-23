@@ -1,10 +1,11 @@
 //! `--@ shot`: aims, waits until the picture is drawn, takes it, and says what is on it. `play.rs` calls `take`, on the job's own thread.
 //!
-//! The one idea: `shot.luau` only looks around and answers where the camera should stand. Studio's own `screen_capture` puts it
-//! there for one picture and gives the game's camera back by itself, so nothing of ours can stay behind in the game.
+//! The one idea: `shot.luau` looks around and answers where the camera should stand. Studio's own `screen_capture` puts it
+//! there for one picture. The menus are off meanwhile, and the same Luau puts camera and menus back in the frame after it.
 
 use crate::paint::Canvas;
 use crate::picture;
+use crate::studio::Studio;
 use serde_json::{Value, json};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -14,16 +15,21 @@ type Ask<'a> = &'a dyn Fn(&str, Value) -> Result<Value, String>;
 
 /// Under this mean brightness a picture is as good as black: not drawn yet, or the game fades in (F109, F231).
 const DARK: u32 = 4;
+
 /// One picture into the file `to`; gives the line for the answer.
 /// `light` and a phone's screen will need a Studio with a window; the same call works there.
-pub fn take(ask: Ask, game: bool, of: &[String], to: &Path) -> Result<String, String> {
-    let start = Instant::now();
+pub fn take(studio: &Studio, game: bool, of: &[String], to: &Path) -> Result<String, String> {
+    shoot(&|tool, args| studio.tool(tool, args), game, of, to)
+}
+
+fn shoot(ask: Ask, game: bool, of: &[String], to: &Path) -> Result<String, String> {
     let (plan, mut full) = look(ask, game, of, to)?;
+    let drawn = Instant::now(); // the first one alone takes 1.0 s in Edit, 1.4 in a small game: the renderer starts (F230)
     let mut now = picture::fields(&full)?;
     // The first one of a place or a game can be black or half drawn; later ones are right at once. A clock or a menu that moves
     // never gives two pictures quite alike, so a dozen fields of brightness have to do, and 1 s once there is something to see.
     while plan["first"] == true
-        && start.elapsed() < Duration::from_secs(if picture::bright(&now) < DARK { 3 } else { 1 })
+        && drawn.elapsed() < Duration::from_secs(if picture::bright(&now) < DARK { 3 } else { 1 })
     {
         full = look(ask, game, of, to)?.1;
         let before = std::mem::replace(&mut now, picture::fields(&full)?);
