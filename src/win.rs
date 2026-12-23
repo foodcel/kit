@@ -32,9 +32,7 @@ pub fn open_unwritten(path: &Path) -> io::Result<File> {
 #[cfg(windows)]
 pub fn changed(path: &Path) -> io::Result<SystemTime> {
     use std::os::windows::fs::OpenOptionsExt;
-    let file = std::fs::OpenOptions::new()
-        .access_mode(FILE_READ_ATTRIBUTES)
-        .open(path)?;
+    let file = std::fs::OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES).open(path)?;
     let mut info: FILE_BASIC_INFO = unsafe { std::mem::zeroed() };
     let (to, size) = ((&raw mut info).cast(), size_of::<FILE_BASIC_INFO>() as u32);
     check(unsafe { GetFileInformationByHandleEx(file.as_raw_handle(), FileBasicInfo, to, size) })?;
@@ -171,6 +169,31 @@ pub fn has_transactions(dir: &Path) -> bool {
 #[cfg(not(windows))]
 pub fn has_transactions(_: &Path) -> bool {
     true
+}
+
+/// GB free on the drive of `dir`.
+#[cfg(windows)]
+pub fn disk(dir: &Path) -> f64 {
+    let mut free = 0;
+    unsafe { GetDiskFreeSpaceExW(wide(dir).as_ptr(), &mut free, null_mut(), null_mut()) };
+    free as f64 / GB
+}
+#[cfg(not(windows))]
+pub fn disk(_: &Path) -> f64 {
+    1000.0
+}
+
+/// Bytes that would be free without this name: a file with four names counts a quarter for each.
+#[cfg(windows)]
+pub fn size(file: &Path) -> u64 {
+    let Ok(f) = File::open(file) else { return 0 };
+    let mut m: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    unsafe { GetFileInformationByHandle(f.as_raw_handle(), &mut m) };
+    f.metadata().map_or(0, |d| d.len()) / u64::from(m.nNumberOfLinks.max(1))
+}
+#[cfg(not(windows))]
+pub fn size(file: &Path) -> u64 {
+    file.metadata().map_or(0, |d| d.len())
 }
 
 /// GB of memory nobody uses, and GB Windows can still promise to programs.

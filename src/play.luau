@@ -3,10 +3,10 @@
 --   Edit    checks the spelling of all parts, runs the edit parts, plants the two scripts: one trip
 --   Server  goes through the parts of the game in their order, and writes each answer into Studio's log
 --   Client  runs a part when the server asks for it
--- PARTS: { n = its number, kind = "edit|server|client|wait|out", max = seconds, stand = it needs a character, try = go on after an error }
+-- PARTS: { n = its number, kind = "edit|server|client|wait|out", max = seconds, stand = it needs a character, try = go on after an error, measure = frame times }
 local HttpService, Players = game:GetService("HttpService"), game:GetService("Players")
 local HOME = game:GetService("TestService") -- where our scripts live: games do not look there, and both sides run them there
-local KIT = { R = {}, F = {}, UNTIL = {} } -- all the agent's code can see of us: values, its parts, their `until`
+local KIT = { R = {}, F = {}, UNTIL = {}, INPUT = INPUT } -- all the agent's code can see of us: values, its parts, their `until`
 local said = {} -- what the part that runs now has printed
 
 -- Never a byte that is not UTF-8: Studio's link would not answer at all.
@@ -75,6 +75,7 @@ end
 local function run(p)
 	local began, over, good, text, met = os.clock(), false, false, "", not KIT.UNTIL[p.n]
 	table.clear(said)
+	local frames = p.measure and INPUT.frames()
 	local thread = task.spawn(function()
 		while not met do
 			local fine, v = pcall(KIT.UNTIL[p.n]) -- an error in it counts as not yet
@@ -92,7 +93,7 @@ local function run(p)
 		over = true
 	end)
 	while not over and os.clock() - began < p.max do task.wait() end
-	if over then return good, text end
+	if over then return good, if frames and good then `{text}\n{frames()}` else text end
 	pcall(task.cancel, thread)
 	return false, table.concat(said, "\n") .. "\0" .. (if met then `not over after {p.max} s` else `not true within {p.max} s`) .. "\0"
 end
@@ -100,8 +101,19 @@ end
 if SIDE == "Edit" then
 	-- CHECK: { line, code } of every part. PLANT: { side, before, after }: between them comes a line with the values so far.
 	-- `_G` lives as long as the place: values for the next trip, and what `tidy` in studio.rs needs to use the place again.
-	local was = _G.KIT or { count = #game:GetDescendants(), web = HttpService.HttpEnabled, ours = {} }
-	_G.KIT = was
+	local was = _G.KIT or { web = HttpService.HttpEnabled, ours = {} }
+	if not _G.KIT then
+		function was.count() -- only what a place file holds: Studio's own services change by themselves
+			local n = 0
+			for _, s in string.split("Workspace Lighting MaterialService ReplicatedFirst ReplicatedStorage ServerScriptService ServerStorage SoundService StarterGui StarterPack StarterPlayer Teams TestService TextChatService", " ") do
+				local service = game:FindService(s)
+				n += if service then #service:GetDescendants() else 0
+			end
+			return n
+		end
+		was.before = was.count()
+		_G.KIT = was
+	end
 	local function plant(side, before, after)
 		local s, n, lines = Instance.new("Script"), 0, {}
 		local function say(v) -- a value as code of that script: numbers, colours and paths of things survive only as attributes
@@ -204,7 +216,7 @@ function KIT.go()
 				good, text = got[2], got[3]
 				KIT.R[p.n] = got[4]
 			end
-		else -- a click, a key, a picture: kit does it from outside, and says when it is over
+		else -- a picture, a tool of Studio: kit does it from outside, and says when it is over
 			while script:GetAttribute("over") ~= p.n do script:GetAttributeChangedSignal("over"):Wait() end
 			continue
 		end

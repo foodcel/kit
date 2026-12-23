@@ -2,14 +2,15 @@
 //!
 //! The one idea: a job is one trip. It carries all edit parts and plants the parts of the game as scripts; the game then goes through them
 //! by itself and writes each answer into Studio's log, where we read it 20 to 45 ms later (F274). Only what comes from outside the game
-//! (a click, a key, a picture) needs trips of its own: there the game waits for us.
+//! (a picture) needs trips of its own: there the game waits for us.
 //!
 //! An answer is never a guess: every line of ours carries a random word of this try, the part's number and how many pieces it has.
 //! What we can not tell from the agent's code is `Dead`, and the hub plays the job again in another Studio.
 
 use crate::answer::{Answer, Ended, Verdict};
 use crate::folder::Folder;
-use crate::job::{Kind, Part};
+use crate::input;
+use crate::job::{Kind, Part, starts};
 use crate::link::Trip;
 use crate::log::Line;
 use crate::studio::{Heard, Studio};
@@ -69,13 +70,13 @@ enum Got {
     Answer(Value),
 }
 
-const INSIDE: &str = include_str!("play.luau");
+const INSIDE: &str = concat!(include_str!("input.luau"), include_str!("play.luau"));
 
 impl Studio {
     /// The place is open, or the game of the job before is still held. Writes into the job's folder only.
     pub fn play(&mut self, job: &Folder, parts: &[Part]) -> End {
         let began = Instant::now();
-        self.forget();
+        self.begin();
         let name = format!("KIT{:x}", RandomState::new().build_hasher().finish());
         let text = fs::read_to_string(job.path("job.luau")).unwrap_or_default();
         let text: Vec<String> = text.lines().map(String::from).collect();
@@ -110,17 +111,8 @@ impl Studio {
     }
 }
 
-/// These start the game. What stands behind the first of them belongs to the game, too.
-fn starts(kind: &Kind) -> bool {
-    use Kind::*;
-    matches!(
-        kind,
-        Server { .. } | Client { .. } | Game { .. } | Key { .. } | Type { .. } | Click { .. }
-    )
-}
-
 /// These are not played: the hub does them before or behind the play.
-fn of_the_hub(kind: &Kind) -> bool {
+pub fn of_the_hub(kind: &Kind) -> bool {
     use Kind::*;
     matches!(
         kind,
@@ -146,17 +138,13 @@ impl Play<'_> {
             let mine = |(_, p): &&(usize, &Part)| !of_the_hub(&p.kind) && p.kind != Kind::NoErrors;
             list.iter().filter(mine).map(|(n, _)| *n).collect()
         };
-        let (before, in_game) = (played(before), played(game));
-        let plays = first < all.len() || silent.is_some();
-        if let Some((_, p)) = game.iter().find(|(_, p)| p.kind == Kind::Edit) {
-            let why = format!(
-                "line {}: `edit` stands behind the start of the game. Right: above it",
-                p.line
-            );
-            return Err(Stop::Over(Verdict::Bad, why));
+        let (before, mut in_game) = (played(before), played(game));
+        if let ([], Some((n, _))) = (&in_game[..], silent) {
+            in_game.push(n); // alone, it is a wait for the first 3 seconds of the game
         }
+        let plays = first < all.len() || silent.is_some();
         let scripts = if plays { self.scripts(parts, &in_game)? } else { vec![] };
-        let check = Some(self.spelling(parts));
+        let check = Some(self.spelling(parts)).filter(|code| !code.is_empty());
         let edits = before.iter().any(|n| parts[n - 1].kind == Kind::Edit);
         let save = edits
             && parts.iter().any(|p| {
@@ -169,12 +157,9 @@ impl Play<'_> {
             let part = &parts[n - 1];
             match &part.kind {
                 Kind::Edit => trip.edits.push((n, part)),
-                kind => {
+                _ => {
                     self.edit(parts, &mut trip)?;
                     let began = Instant::now();
-                    if let Kind::Wait { time } = kind {
-                        std::thread::sleep(*time);
-                    }
                     let said = self.outside(n, part, false)?;
                     self.over(n, part, said, began)?;
                 }
@@ -312,7 +297,9 @@ impl Play<'_> {
             let (kind, seconds) = match &p.kind {
                 Kind::Server { .. } => ("server", 0.0),
                 Kind::Client { .. } => ("client", 0.0),
+                _ if input::code(p).is_some() => ("client", 0.0),
                 Kind::Wait { time } => ("wait", time.as_secs_f64()),
+                Kind::NoErrors => ("wait", 3.0),
                 _ => ("out", 0.0),
             };
             // A menu game brings the character only when "Play" was clicked, so nothing but these waits for one
@@ -320,16 +307,23 @@ impl Play<'_> {
                 || p.code.contains("Character");
             let (max, go_on) = (p.max.as_secs_f64(), p.go_on);
             format!(
-                "{{n={n},kind=\"{kind}\",max={max},seconds={seconds},stand={stand},try={go_on}}}"
+                "{{n={n},kind=\"{kind}\",max={max},seconds={seconds},stand={stand},try={go_on},measure={}}}",
+                p.measure
             )
         });
         let (list, keep) = (join(list), keeps(parts));
         let mut both = vec![];
         for side in ["Server", "Client"] {
-            let before = format!(
-                "local KIT = (function(SIDE, N, PARTS, KEEP) {INSIDE} end)(\"{side}\", \"{}\", {{{list}}}, {keep}) local R, print = KIT.R, KIT.print ",
+            let mut before = format!(
+                "local KIT = (function(SIDE, N, PARTS, KEEP) {INSIDE} end)(\"{side}\", \"{}\", {{{list}}}, {keep}) local R, print, onscreen = KIT.R, KIT.print, KIT.INPUT.onscreen ",
                 self.name
             );
+            // A click or a key is ours, so it stands on our side of the agent's line 1
+            for n in in_game.iter().filter(|_| side == "Client") {
+                if let Some(code) = input::code(&parts[n - 1]) {
+                    before += &format!("KIT.F[{n}] = function() {code} end ");
+                }
+            }
             let (mut after, mut line) = (String::new(), 0);
             for n in in_game {
                 let p = &parts[n - 1];
@@ -344,8 +338,10 @@ impl Play<'_> {
                     after += &format!("KIT.UNTIL[{n}] = function() return ({u}");
                 }
                 after += if until.is_some() { "\n) end " } else { "\n" };
-                after +=
-                    &format!("KIT.F[{n}] = function() {}\nend ", p.code.trim_end_matches('\n'));
+                // Without code no line of its own: the next part may stand on the very next one
+                let code = p.code.trim_end_matches('\n');
+                let end = if code.is_empty() { "end " } else { "\nend " };
+                after += &format!("KIT.F[{n}] = function() {code}{end}");
                 line = after.matches('\n').count();
             }
             after += "\nKIT.go()";
@@ -397,9 +393,6 @@ impl Play<'_> {
         // A small game speaks after 1 to 3 s or never (F85), a big map takes longer
         let mb = self.studio.file().and_then(|f| f.metadata().ok()).map_or(0, |m| m.len() >> 20);
         let mut limit = Duration::from_secs(15 + mb);
-        if in_game.is_empty() {
-            return self.quiet_seconds(limit);
-        }
         let mut now: Option<usize> = None;
         let mut began = Instant::now();
         for (at, n) in in_game.iter().enumerate() {
@@ -411,10 +404,14 @@ impl Play<'_> {
                 let (m, word, text) = match got {
                     Got::Word(m, word, text) => (m, word, text),
                     Got::Answer(v) if v["isError"] == true => {
-                        return Err(Stop::Dead(format!(
-                            "the game does not start: {}",
-                            crate::link::text(&v)
-                        )));
+                        let why = crate::link::text(&v);
+                        if !why.contains("hasn't finished yet") {
+                            return Err(Stop::Dead(format!("the game does not start: {why}")));
+                        }
+                        // The game before is still being taken down (F90)
+                        std::thread::sleep(Duration::from_millis(10));
+                        asked = Some(self.studio.start_game()?);
+                        continue;
                     }
                     Got::Answer(_) => {
                         asked = None;
@@ -433,12 +430,11 @@ impl Play<'_> {
                     now = Some(*n);
                     began = Instant::now();
                     // The game itself says when `max` is over. The player's side may first wait 5 s for the character, and 10 for its answer
-                    let more = if matches!(part.kind, Kind::Client { .. }) { 18 } else { 5 };
+                    let client =
+                        input::code(part).is_some() || matches!(part.kind, Kind::Client { .. });
+                    let more = if client { 18 } else { 5 };
                     limit = part.max + Duration::from_secs(more);
-                    let mine = !matches!(
-                        part.kind,
-                        Kind::Server { .. } | Kind::Client { .. } | Kind::Wait { .. }
-                    );
+                    let mine = matches!(part.kind, Kind::Shot { .. } | Kind::Studio { .. });
                     if mine {
                         let said = self.outside(*n, part, true)?;
                         self.over(*n, part, said, began)?;
@@ -453,18 +449,14 @@ impl Play<'_> {
                     }
                     continue;
                 }
-                self.ended(*n, part, word == "good", &text, began.elapsed().as_millis() as u64)?;
+                if part.kind != Kind::NoErrors {
+                    let ms = began.elapsed().as_millis() as u64;
+                    self.ended(*n, part, word == "good", &text, ms)?;
+                }
                 break;
             }
             now = None;
         }
-        Ok(())
-    }
-
-    /// `noerrors` alone: the game runs, and nobody asks it anything. Its first 3 seconds are heard.
-    fn quiet_seconds(&mut self, _limit: Duration) -> Result<(), Stop> {
-        self.in_game("Client", "return 42")?;
-        while self.next(Duration::from_secs(3), None)?.is_some() {}
         Ok(())
     }
 
@@ -479,8 +471,8 @@ impl Play<'_> {
             self.in_game("Client", "return 42")?;
         }
         Ok(match &part.kind {
-            Kind::Wait { .. } => Ok((String::new(), vec![])),
             Kind::Studio { tool, args } => {
+                self.studio.changed();
                 self.studio.tool(tool, args.clone()).map(|v| (crate::link::text(&v), vec![]))
             }
             _ => Err(format!("part {n}: not built yet")),
@@ -704,7 +696,7 @@ fn join(all: impl Iterator<Item = String>) -> String {
 }
 
 /// A text as Luau writes it.
-fn quoted(text: &str) -> String {
+pub fn quoted(text: &str) -> String {
     let mut out = String::from("\"");
     for c in text.chars() {
         match c {
@@ -800,6 +792,7 @@ mod real {
         let home = Home::open().unwrap();
         let place = PathBuf::from(std::env::var_os("KIT_PLACE").unwrap());
         let mut studio = Studio::start(&home).unwrap();
+        let (mut held, mut opened) = (false, Ok(()));
         for (n, file) in (1..).zip(std::env::var("KIT_JOBS").unwrap().split(';')) {
             let job = Folder { dir: home.dir.join("jobs").join(format!("try{n}")), n };
             let _ = fs::remove_dir_all(&job.dir);
@@ -817,12 +810,15 @@ mod real {
                 let copy = job.path("place").with_extension(place.extension().unwrap());
                 fs::copy(&place, &copy).unwrap();
                 let (cpu, began) = (studio.cpu(), Instant::now());
-                let opened = studio.open(&copy);
+                if !held {
+                    opened = studio.open(&copy);
+                }
                 let ready = began.elapsed().as_secs_f64();
                 job.begin().unwrap();
                 println!("===== {file}: {}", one.title);
-                let end = opened.map_or_else(End::Dead, |()| studio.play(&job, &one.parts));
+                let end = opened.clone().map_or_else(End::Dead, |()| studio.play(&job, &one.parts));
                 let dead = matches!(end, End::Dead(_));
+                held = matches!(end, End::Done { held: true, .. });
                 match end {
                     End::Dead(why) => println!("DEAD {why}"),
                     End::Done { answer, saved, held } => {
