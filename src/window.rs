@@ -130,7 +130,7 @@ pub fn code(part: &Part, players: u8) -> Option<String> {
 /// somebody else's place. A player says his name once he has a picture: it is 1 x 1 for 2 to 7 s (F257). All desktops share one mouse
 /// pointer, and Studio may start his copy without our guard (win.rs, F169), so his game never holds it.
 pub fn hello(side: &str, name: &str) -> String {
-    const PLAYER: &str = r#"repeat task.wait() until workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize.X > 100 game:GetService("RunService"):BindToRenderStep("NAME", 9999, function() game:GetService("UserInputService").MouseBehavior = Enum.MouseBehavior.Default end) print("NAME|hello|" .. game:GetService("Players").LocalPlayer.Name) "#;
+    const PLAYER: &str = r#"game:GetService("RunService"):BindToRenderStep("NAME", 9999, function() game:GetService("UserInputService").MouseBehavior = Enum.MouseBehavior.Default end) repeat task.wait() until workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize.X > 100 print("NAME|hello|" .. game:GetService("Players").LocalPlayer.Name) "#;
     (if side == "Server" { "print(\"NAME|hello|\") " } else { PLAYER }).replace("NAME", name)
 }
 
@@ -139,6 +139,8 @@ type Pids = HashMap<String, u32>;
 pub struct Players {
     pids: Pids,
     since: SystemTime,
+    /// When the part that plays began: a picture the game took before is not the one we asked for.
+    pub part: SystemTime,
 }
 
 impl Players {
@@ -151,22 +153,33 @@ impl Players {
         while login_gets_old() {
             std::thread::sleep(Duration::from_secs(1));
         }
-        // The owner's own file, from his last test, is put aside. The first line: what a killed run of ours has left (F261)
         let file = studio::local().join("Roblox").join("server.rbxl");
-        let his = file.with_extension("rbxl.kit");
-        let _ = fs::rename(&his, &file);
+        give_back(&file); // what a killed run of ours has left (F261)
         // A young one is of somebody who does not know our lock, and his Studio still reads it
         let age = || file.metadata().ok()?.modified().ok()?.elapsed().ok();
         while age().is_some_and(|age| age < Duration::from_secs(20)) {
             std::thread::sleep(Duration::from_millis(200));
         }
-        let _ = fs::rename(&file, &his);
-        let since = SystemTime::now();
+        // The owner's own file, from his last test, goes aside, with the second in its name
+        let (since, had) = (SystemTime::now(), file.exists());
+        let second = since.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        if had {
+            fs::rename(&file, file.with_extension(format!("rbxl.kit-{second}")))
+                .map_err(|e| format!("{} can not be put aside: {e}", file.display()))?;
+        }
+        let no = |e| format!("Windows does not keep the players alive: {e}");
+        studio.program.outlives_us().map_err(no)?;
         let pids = come(studio, name, count, since);
-        if fs::rename(&his, &file).is_err() && pids.is_ok() {
+        if pids.is_err() {
+            let _ = studio::all_signed_in(Duration::from_secs(90)); // the caller ends them now
+        }
+        studio.program.ends_with_us().map_err(no)?;
+        if had {
+            give_back(&file);
+        } else if pids.is_ok() {
             let _ = fs::remove_file(&file); // he had none: this one is ours
         }
-        Ok(Players { pids: pids?, since })
+        Ok(Players { pids: pids?, since, part: since })
     }
 
     /// The picture that a player has just taken, as a file of ours; gives the line for the answer.
@@ -175,7 +188,7 @@ impl Players {
         let whole =
             |f: &PathBuf| fs::read(f).is_ok_and(|png| png.ends_with(b"IEND\xAE\x42\x60\x82"));
         for _ in 0..200 {
-            if let Some(file) = pictures(*pid, self.since).into_iter().find(whole) {
+            if let Some(file) = pictures(*pid, self.part).into_iter().find(whole) {
                 let made = win::picture(&file, None, 1280.0, to); // as wide as those of shot.rs (F108)
                 let _ = fs::remove_file(file);
                 return made.map(|(wide, high, _)| format!("{wide} x {high}"));
@@ -192,6 +205,22 @@ impl Drop for Players {
         for file in self.pids.values().flat_map(|pid| pictures(*pid, self.since)) {
             let _ = fs::remove_file(file);
         }
+    }
+}
+
+/// Puts the owner's `server.rbxl` back. Studio writes over it at every test. So when the one there now came more than 2 minutes after ours
+/// began, he has tested since: it stays, and the old one, which his Studio would have written over, goes.
+fn give_back(file: &Path) {
+    for f in file.parent().and_then(|d| fs::read_dir(d).ok()).into_iter().flatten().flatten() {
+        let name = f.file_name().to_string_lossy().into_owned();
+        let Some(second) = name.strip_prefix("server.rbxl.kit-").and_then(|s| s.parse().ok())
+        else {
+            continue;
+        };
+        let ours_ends =
+            SystemTime::UNIX_EPOCH + Duration::from_secs(second) + Duration::from_secs(120);
+        let newer = file.metadata().and_then(|m| m.modified()).is_ok_and(|t| t > ours_ends);
+        let _ = if newer { fs::remove_file(f.path()) } else { fs::rename(f.path(), file) };
     }
 }
 
@@ -316,6 +345,30 @@ mod tests {
         assert_eq!(greets(&Line::Print("a game says |hello|".into())), None);
         assert!(is_of("wob-1234567890", 1234));
         assert!(!is_of("wob-12345678901", 1234) && !is_of("wob-1234567890", 123));
+    }
+
+    /// Red when the owner loses a `server.rbxl`: his old one after a killed run of ours, or the newer one of a test he made since.
+    #[test]
+    fn his_server_file_comes_back() {
+        let dir = std::env::temp_dir().join(format!("kit-test-server-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("server.rbxl");
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs();
+        for (ago, there, left) in [
+            (10, Some("ours"), "his"),
+            (10, None, "his"),
+            (600, Some("his new one"), "his new one"),
+        ] {
+            let _ = fs::remove_file(&file);
+            if let Some(text) = there {
+                fs::write(&file, text).unwrap();
+            }
+            fs::write(dir.join(format!("server.rbxl.kit-{}", now - ago)), "his").unwrap();
+            give_back(&file);
+            assert_eq!(fs::read_to_string(&file).unwrap(), left);
+            assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "nothing stays aside");
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 
     /// Red when play.luau has changed and a part of player 2 would play for player 1.

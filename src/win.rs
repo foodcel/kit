@@ -268,6 +268,9 @@ fn create(
         let (mut room, mut size) = ([0usize; 16], size_of::<[usize; 16]>());
         if studio {
             check(DuplicateHandle(us, GetProcessWindowStation(), us, &mut station, rights, 1, 0))?;
+        }
+        let _station = studio.then(|| OwnedHandle::from_raw_handle(station));
+        if studio {
             let list = room.as_mut_ptr().cast();
             check(InitializeProcThreadAttributeList(list, 1, 0, &mut size))?;
             let which = PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize;
@@ -275,7 +278,6 @@ fn create(
             check(UpdateProcThreadAttribute(list, 0, which, what, long, none, null()))?;
             start.lpAttributeList = list;
         }
-        let _station = studio.then(|| OwnedHandle::from_raw_handle(station));
         let mut made = std::mem::zeroed();
         check(CreateProcessW(
             wide(exe).as_ptr(),
@@ -339,6 +341,11 @@ impl Program {
     /// From now on Windows ends it when we end, however we end.
     pub fn ends_with_us(&self) -> io::Result<()> {
         self.limit(true)
+    }
+
+    /// And now it does not, while programs it has started sign in: nobody may be killed then (F24).
+    pub fn outlives_us(&self) -> io::Result<()> {
+        self.limit(false)
     }
 
     fn limit(&self, with_us: bool) -> io::Result<()> {
@@ -672,7 +679,7 @@ impl Com {
         let (mut out, mut all) = (null_mut::<c_void>(), [0; 4]);
         all[..w.len()].copy_from_slice(w);
         all[w.len()] = &raw mut out as usize;
-        (unsafe { self.call(n, all) } && !out.is_null()).then_some(Com(out))
+        (unsafe { self.call(n, all) } && !out.is_null()).then(|| Com(out)) // not then_some: that makes it first, and to let go of nothing is a crash
     }
     unsafe fn number(&self, n: usize) -> u32 {
         let mut out = 0u32;

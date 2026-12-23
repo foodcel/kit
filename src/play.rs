@@ -20,7 +20,7 @@ use std::fs;
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::io::Write;
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 pub enum End {
     /// `saved`: the changed place, in the job's folder. `held`: its game goes on for a next call.
@@ -437,7 +437,16 @@ impl Play<'_> {
         if count > 1 {
             self.players = Some(Players::start(self.studio, &self.name, count)?);
         }
-        self.listen(parts, in_game, &mut asked, false, self.start() + CHARACTER)
+        self.listen(parts, in_game, &mut asked, false, self.start() + CHARACTER)?;
+        // Without a part nobody has spoken: only the answer says whether the server alone was refused
+        while self.alone && in_game.is_empty() && asked.is_some() {
+            match self.next(Duration::from_secs(30), asked.as_mut())? {
+                Some(Got::Answer(v)) => self.answered(&mut asked, &v, true)?,
+                Some(Got::Word(..)) => {}
+                None => return Err(self.silent(None)),
+            }
+        }
+        Ok(())
     }
 
     /// Hears these parts begin and end, one after the other, in Edit or in the game. `trip` is what has brought them there; it is `None`
@@ -477,6 +486,9 @@ impl Play<'_> {
                 let Some(began) = began else {
                     let now = Instant::now();
                     began = Some(now);
+                    if let Some(players) = &mut self.players {
+                        players.part = SystemTime::now();
+                    }
                     // Studio itself says when `max` is over; the server gives the player's side 10 s more
                     let client = matches!(part.kind, Kind::Client { .. } | Kind::Shot { .. })
                         || input::code(part).is_some();

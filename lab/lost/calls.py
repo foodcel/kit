@@ -8,7 +8,7 @@ Every agent adds one new word after the other to its own place, some agents shar
   its answer is not OK    the word is not in the file
   no answer               may not happen: a call that dies is sent again, as an agent does it
 And nobody's word may go again: a file only grows, except where another agent's save was refused."""
-import json, os, random, re, subprocess, sys, threading, time
+import json, os, random, re, socketserver, subprocess, sys, threading, time
 from pathlib import Path
 
 EXE, HOME, SEC, AGENTS, GAP = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), float(sys.argv[3]), int(sys.argv[4]), float(sys.argv[5])
@@ -16,7 +16,9 @@ SEED = int(sys.argv[6]) if len(sys.argv) > 6 else int(time.time())
 WORK = HOME.with_name(HOME.name + "-work")  # kit saves nothing into its own folder
 (HOME / "line").mkdir(parents=True)  # must be new
 WORK.mkdir()
-ENV = {**os.environ, "KIT_HOME": str(HOME)}
+ROBLOX = socketserver.TCPServer(("127.0.0.1", 0), socketserver.BaseRequestHandler)  # kit asks it whether Roblox answers: nothing leaves this PC
+threading.Thread(target=ROBLOX.serve_forever, daemon=True).start()
+ENV = {**os.environ, "KIT_HOME": str(HOME), "KIT_ROBLOX": f"127.0.0.1:{ROBLOX.server_address[1]}"}
 NICE = subprocess.BELOW_NORMAL_PRIORITY_CLASS | subprocess.CREATE_NO_WINDOW
 until, lock = time.time() + SEC, threading.Lock()
 said, wrong, count, live, times = [], [], {}, {}, []

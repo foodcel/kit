@@ -28,7 +28,7 @@ def watch():
             for pid, off in sound(ours()).items(): heard.setdefault(pid, []).append(off)
         time.sleep(.05)
 out = subprocess.run(['cargo', 'test', '--no-run', '--message-format=json'], cwd=LAB + '/..', check=True, creationflags=0x4000, stdout=subprocess.PIPE, text=True).stdout
-exe = next(d['executable'] for d in map(json.loads, out.splitlines()) if d.get('executable')); mine = f'C:/tmp/kit-new/fit/window/{os.getpid()}.exe'; os.makedirs(HOME, exist_ok=True); shutil.copy(exe, mine)
+exe = next(d['executable'] for d in map(json.loads, out.splitlines()) if d.get('executable') and d['profile']['test'] and 'bin' in d['target']['kind']); mine = f'C:/tmp/kit-new/fit/window/{os.getpid()}.exe'; os.makedirs(HOME, exist_ok=True); shutil.copy(exe, mine)
 env = {**os.environ, 'KIT_HOME': HOME, 'KIT_PLACE': LAB + '/saved.rbxl'}; bad = 0
 try:
     for name, gb in (('a_phone_with_true_light', 4), ('two_players', 10.5)):
