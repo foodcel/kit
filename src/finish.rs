@@ -119,6 +119,10 @@ pub fn finish(
             note(job, &a)?;
         }
     }
+    if !files.is_empty() && job.has(&saved) {
+        cloud::written_by_studio(&home.dir, &job.path(&saved))
+            .map_err(|e| format!("{saved}: {e}"))?;
+    }
     if files.is_empty() { job.end(&a).map(drop) } else { save::commit(home, job, &files, &a) }
         .map_err(|e| format!("{}: {e}", job.dir.display()))?;
     for dir in emptied {
