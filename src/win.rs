@@ -7,6 +7,7 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 #[cfg(windows)]
 use std::ptr::{null, null_mut};
+use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 #[cfg(windows)]
 use windows_sys::Win32::{
@@ -133,7 +134,6 @@ impl Transaction {
     /// The folders this file will lie in, as far as they are missing.
     #[cfg(windows)]
     pub fn folders_for(&self, file: &Path) -> io::Result<()> {
-        use std::os::windows::io::AsRawHandle;
         let missing: Vec<&Path> = file.ancestors().skip(1).take_while(|d| !d.exists()).collect();
         for dir in missing.into_iter().rev() {
             let (dir, h) = (wide(dir), self.0.as_raw_handle());
@@ -147,7 +147,6 @@ impl Transaction {
 
     #[cfg(windows)]
     pub fn delete(&self, path: &Path) -> io::Result<()> {
-        use std::os::windows::io::AsRawHandle;
         check(unsafe { DeleteFileTransactedW(wide(path).as_ptr(), self.0.as_raw_handle()) })
     }
 
@@ -225,7 +224,8 @@ pub fn size(file: &Path) -> u64 {
 }
 #[cfg(not(windows))]
 pub fn size(file: &Path) -> u64 {
-    file.metadata().map_or(0, |d| d.len())
+    use std::os::unix::fs::MetadataExt;
+    file.metadata().map_or(0, |d| d.len() / d.nlink().max(1))
 }
 
 /// GB of memory nobody uses, and GB Windows can still promise to programs.
@@ -337,6 +337,8 @@ pub struct Program {
     group: OwnedHandle,
     gb: f64,
     pub pid: u32,
+    /// What it plays now, for the board: `play.rs` says it, the hub reads it once a second.
+    pub part: Mutex<String>,
 }
 
 #[cfg(windows)]
@@ -356,7 +358,7 @@ impl Program {
             let thread = OwnedHandle::from_raw_handle(made.hThread);
             let process = OwnedHandle::from_raw_handle(made.hProcess);
             let pid = made.dwProcessId;
-            let program = Program { process, group, gb, pid };
+            let program = Program { process, group, gb, pid, part: Mutex::default() };
             let ready = program.limit(false).and_then(|()| {
                 check(AssignProcessToJobObject(program.group.as_raw_handle(), made.hProcess))
             });
@@ -427,15 +429,16 @@ const GB: f64 = (1u64 << 30) as f64;
 
 #[cfg(not(windows))]
 pub struct Program {
-    child: std::sync::Mutex<std::process::Child>,
+    child: Mutex<std::process::Child>,
     pub pid: u32,
+    pub part: Mutex<String>,
 }
 #[cfg(not(windows))]
 impl Program {
     pub fn start(exe: &Path, args: &[&str], cwd: &Path, _gb: f64) -> io::Result<Program> {
         let child = std::process::Command::new(exe).args(args).current_dir(cwd).spawn()?;
         let pid = child.id();
-        Ok(Program { child: child.into(), pid })
+        Ok(Program { child: child.into(), pid, part: Mutex::default() })
     }
     pub fn ends_with_us(&self) -> io::Result<()> {
         Ok(())

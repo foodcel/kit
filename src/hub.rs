@@ -54,7 +54,7 @@ struct State {
     /// The jobs without an answer that need a Studio.
     waiting: Vec<Wait>,
     /// What each of them asks of the PC.
-    sorts: BTreeMap<u32, Sort>,
+    sorts: BTreeMap<u32, MemoryKey>,
     /// Jobs that need no Studio any more: each gets a thread of its own. `true`: it has it.
     apart: BTreeMap<u32, bool>,
     seats: BTreeMap<usize, Seat>,
@@ -74,7 +74,7 @@ struct State {
 }
 
 /// Place, world, players, with a picture: what the line learns sizes by.
-type Sort = (String, &'static str, u64, bool);
+type MemoryKey = (String, &'static str, u64, bool);
 
 impl State {
     fn away(&self) -> bool {
@@ -186,7 +186,7 @@ pub fn run(home: Home, source: &Path) -> Result<(), String> {
 }
 
 impl Hub {
-    /// Everything of ours that is of no more use goes: at the start, and every ten minutes.
+    /// Everything of ours that is of no more use goes: half a minute after the start, at once when the disk is full, and every ten minutes.
     fn sweep(&self) {
         let dir = &self.home.dir;
         let held: Vec<u32> = self.state().seats.values().filter_map(|s| s.held).collect();
@@ -373,7 +373,7 @@ impl Hub {
 
     /// A new job in the line, and what it asks of the PC; `None` there: it needs no Studio (any more).
     /// One whose folder can not be read goes to a Studio, too: there it gets its answer.
-    fn look(&self, n: u32) -> Option<(Wait, Option<Sort>)> {
+    fn look(&self, n: u32) -> Option<(Wait, Option<MemoryKey>)> {
         let Some(job) = self.home.job(n).filter(|j| !j.has("answer.json")) else {
             self.home.off_the_line(n); // the hub before us was ended between the answer and this
             return None;
@@ -465,7 +465,8 @@ impl Hub {
     fn tell(&self, st: &State) {
         let studio = |s: &Seat| {
             json!({"pid": s.studio.as_ref().map(|p| p.pid), "state": s.state, "job": s.job.as_ref().map(|j| j.n).or(s.held),
-                                       "since": s.since, "gb": s.gb, "cpu": s.burns, "needs": s.needs})
+                                       "since": s.since, "gb": s.gb, "cpu": s.burns, "needs": s.needs,
+                                       "part": (s.state == "plays").then(|| s.studio.as_ref().map(|p| p.part.lock().map_or(String::new(), |t| t.clone())))})
         };
         let starts = st.seats.values().filter(|s| s.state == "starts");
         let since = starts.map(|s| now_ms().saturating_sub(s.since) / 1000).max().unwrap_or(0);
@@ -515,9 +516,10 @@ impl Hub {
         let verdict = if a.why.starts_with(STOPPED) { "STOPPED" } else { a.verdict.word() };
         let went = |n: usize| a.parts.iter().any(|p| p.n == n && p.error.is_none());
         let published = (1..).zip(&own).find_map(|(n, p)| match p.kind {
-            Kind::Publish { place, .. } if went(n) => Some(place),
+            Kind::Publish { place, draft } if went(n) => Some((place, draft)),
             _ => None,
         });
+        let (published, draft) = published.unzip();
         let picture = a
             .parts
             .iter()
@@ -533,7 +535,7 @@ impl Hub {
         });
         let line = json!({"job": job.n, "chat": c.chat, "cwd": c.cwd, "title": c.title, "place": place, "verdict": verdict, "why": a.why, "sent": c.sent,
                           "began": began, "ended": now_ms(), "tries": job.tries(), "gb": most, "world": world, "players": players, "picture": picture,
-                          "saved": c.saves.first().filter(|_| ok).map(|s| &s.to), "published": published});
+                          "saved": c.saves.first().filter(|_| ok).map(|s| &s.to), "published": published, "draft": draft});
         st.sizes.learn(&line);
         drop(st);
         let day = self.home.dir.join("days").join(win::today() + ".jsonl");
@@ -849,14 +851,14 @@ pub fn levels(home: &Home, call: &Call) -> Result<Vec<Vec<Part>>, String> {
             || matches!(p.kind, Kind::Shot { .. } | Kind::NoErrors)
             || then.is_none() && !of_the_hub(&p.kind)
         {
-            (p.kind, p.code) = (Kind::Wait { time: Duration::ZERO }, String::new()); // it keeps its number, for `R`
+            (p.kind, p.code) = (Kind::Keep, String::new()); // nothing to play, but it keeps its number, for `R`
         }
     }
     all.push(own);
     Ok(all)
 }
 
-fn sort(call: &Call, parts: &[Part]) -> Sort {
+fn sort(call: &Call, parts: &[Part]) -> MemoryKey {
     let players = |p: &Part| {
         if let Kind::Game { players, .. } = p.kind { Some(players as u64) } else { None }
     };
