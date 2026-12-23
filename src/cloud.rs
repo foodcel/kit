@@ -302,7 +302,12 @@ impl Web<'_> {
         let print = rbx_dom_weak::types::SharedString::new(sent).hash().to_string();
         let asks = json!({"what": what, "place": place, "say": say, "file": print}).to_string();
         if fs::read_to_string(self.job.join("asks")).is_ok_and(|a| a == asks) {
-            return Ok(text(&self.job.join("yes")) == print);
+            let yes = text(&self.job.join("yes"));
+            if !yes.is_empty() && yes != print {
+                // The board hides a question that has a `yes`, so a wrong one would keep the job waiting for ever.
+                tell("take away a wrong `yes`", fs::remove_file(self.job.join("yes")))?;
+            }
+            return Ok(yes == print);
         }
         self.use_up_yes()?; // it was for something else
         tell("ask the owner", fs::write(self.job.join("asks"), asks))?;
@@ -722,10 +727,11 @@ mod tests {
         fake.yes(1);
         let late = fs::read(fake.job(1).join("yes")).unwrap();
         assert!(fake.send(1, DRAFT).unwrap().is_none());
-        for wrong in [late.as_slice(), b""] {
+        for wrong in [b"", late.as_slice()] {
             fs::write(fake.job(1).join("yes"), wrong).unwrap();
             assert!(fake.send(1, DRAFT).unwrap().is_none());
         }
+        assert!(!fake.job(1).join("yes").exists(), "the board must show the question again");
         assert_eq!(fake.writes(), 0);
         fake.yes(1);
         assert!(fake.send(1, DRAFT).unwrap().is_some());
