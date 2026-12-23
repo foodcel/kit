@@ -224,25 +224,58 @@ pub fn today() -> String {
     "2026-01-01".into()
 }
 
-/// Starts a program that lives on when we end: no window, below normal priority, out of the job of the agent's shell (F146),
-/// and without our own output, else whoever reads that would wait for this program too (F147).
+/// Starts a program that lives on when we end, out of the job of the agent's shell (F146).
 #[cfg(windows)]
-pub fn start_alone(command: &mut std::process::Command) -> io::Result<()> {
-    use std::os::windows::process::CommandExt;
-    use std::process::Stdio;
-    use windows_sys::Win32::System::{Console::*, Threading::*};
-    for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
-        unsafe { SetHandleInformation(GetStdHandle(which), HANDLE_FLAG_INHERIT, 0) };
-    }
-    command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    let quiet = CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS;
+pub fn start_alone(exe: &Path, args: &[&str], cwd: &Path) -> io::Result<()> {
     // Some shells do not let their children out (error 5): then it ends with that shell, and the next call starts another one.
-    let out = command.creation_flags(quiet | CREATE_BREAKAWAY_FROM_JOB).spawn();
-    out.or_else(|_| command.creation_flags(quiet).spawn()).map(drop)
+    let made = create(exe, args, cwd, null_mut(), CREATE_BREAKAWAY_FROM_JOB)
+        .or_else(|_| create(exe, args, cwd, null_mut(), 0))?;
+    for handle in [made.hThread, made.hProcess] {
+        unsafe { CloseHandle(handle) };
+    }
+    Ok(())
 }
 #[cfg(not(windows))]
-pub fn start_alone(command: &mut std::process::Command) -> io::Result<()> {
-    command.spawn().map(drop)
+pub fn start_alone(exe: &Path, args: &[&str], cwd: &Path) -> io::Result<()> {
+    std::process::Command::new(exe).args(args).current_dir(cwd).spawn().map(drop)
+}
+
+/// A program without a window, behind everything else on the processor, that gets none of our handles: one of them can be the output of
+/// some other call, and whoever reads that would wait for this program, too (F147; 59 of 72 calls sent at once hung).
+#[cfg(windows)]
+fn create(
+    exe: &Path,
+    args: &[&str],
+    cwd: &Path,
+    desktop: *mut u16,
+    how: u32,
+) -> io::Result<PROCESS_INFORMATION> {
+    let mut line = format!("\"{}\"", exe.display());
+    for a in args {
+        line += &format!(" \"{a}\"");
+    }
+    let mut line = wide(line.as_ref());
+    unsafe {
+        let start = STARTUPINFOW {
+            cb: size_of::<STARTUPINFOW>() as u32,
+            lpDesktop: desktop,
+            ..std::mem::zeroed()
+        };
+        let mut made = std::mem::zeroed();
+        check(CreateProcessW(
+            wide(exe).as_ptr(),
+            line.as_mut_ptr(),
+            null(),
+            null(),
+            0,
+            how | CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS,
+            null(),
+            wide(cwd).as_ptr(),
+            &start,
+            &mut made,
+        ))?;
+        Ok(made)
+    }
 }
 
 /// Is this the error of a file that somebody else has in his hand just now?
@@ -264,11 +297,7 @@ impl Program {
     /// On a desktop nobody sees, so not even a crash window reaches the owner's screen; behind everything else on the processor;
     /// with `gb` of memory at most. It outlives us until `ends_with_us`: nobody may be killed while it signs in (F24).
     pub fn start(exe: &Path, args: &[&str], cwd: &Path, gb: f64) -> io::Result<Program> {
-        let mut line = format!("\"{}\"", exe.display());
-        for a in args {
-            line += &format!(" \"{a}\"");
-        }
-        let (mut line, mut desktop) = (wide(line.as_ref()), wide("kit".as_ref()));
+        let mut desktop = wide("kit".as_ref());
         unsafe {
             // It lives as long as somebody holds it (F168), so its handle is never closed.
             let desk = CreateDesktopW(desktop.as_ptr(), null(), null(), 0, GENERIC_ALL, null());
@@ -276,24 +305,7 @@ impl Program {
             let group = CreateJobObjectW(null(), null());
             check((!group.is_null()).into())?;
             let group = OwnedHandle::from_raw_handle(group);
-            let how = STARTUPINFOW {
-                cb: size_of::<STARTUPINFOW>() as u32,
-                lpDesktop: desktop.as_mut_ptr(),
-                ..std::mem::zeroed()
-            };
-            let mut made = std::mem::zeroed();
-            check(CreateProcessW(
-                wide(exe).as_ptr(),
-                line.as_mut_ptr(),
-                null(),
-                null(),
-                0,
-                CREATE_SUSPENDED | CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS,
-                null(),
-                wide(cwd).as_ptr(),
-                &how,
-                &mut made,
-            ))?;
+            let made = create(exe, args, cwd, desktop.as_mut_ptr(), CREATE_SUSPENDED)?;
             let thread = OwnedHandle::from_raw_handle(made.hThread);
             let process = OwnedHandle::from_raw_handle(made.hProcess);
             let pid = made.dwProcessId;
@@ -602,4 +614,22 @@ pub fn picture(
 #[cfg(not(windows))]
 pub fn picture(_: &Path, _: Option<[f64; 4]>, _: f64, _: &Path) -> Result<(i32, i32, u32), String> {
     Err("pictures need Windows".into())
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    /// Breaks: the output of another call given to the hub, so that whoever reads it waits until the hub goes.
+    #[test]
+    fn a_program_that_lives_on_holds_no_pipe_of_others() {
+        let (mut reader, writer) = io::pipe().unwrap();
+        inherited(&writer).unwrap();
+        let ping = Path::new("C:/Windows/System32/PING.EXE");
+        start_alone(ping, &["-n", "4", "127.0.0.1"], Path::new("C:/")).unwrap();
+        drop(writer);
+        let began = std::time::Instant::now();
+        io::Read::read_to_end(&mut reader, &mut vec![]).unwrap();
+        assert!(began.elapsed() < Duration::from_secs(2), "{:?}", began.elapsed());
+    }
 }
