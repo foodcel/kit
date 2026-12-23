@@ -20,7 +20,7 @@ EOF
 The text comes from standard input, from a file, or stands in the call: kit do Town.rbxl '--@ shot of=Workspace.Door'. In PowerShell use a file.
 **A job is one question. Put all you want to know into one call, each as a job of its own:** every job gets its own fresh copy and its own Studio, side by side.
 
---@ lines cut a job into parts. They run in order; the first error ends this job, not the others. Code is plain Luau and stands only under edit, server, client and cloud. It runs at once: what the game does later (a map loads, a gui or a hat appears) needs `until`. `return` puts its values into the answer, `print` a line. A failed `assert` fails the job, a returned false does not. R[1] is what this job's first part returned; locals do not cross parts.
+--@ lines cut a job into parts. They run in order; the first error ends this job, not the others. Code is plain Luau and stands only under edit, server, client and cloud (short code also behind them: --@ server return 1). It runs at once: what the game does later (a map loads, a gui or a hat appears) needs `until`. `return` puts its values into the answer, `print` a line. A failed `assert` fails the job, a returned false does not. R[1] is what this job's first part returned; locals do not cross parts.
 
 --@ job title
 --@ edit                      changes the place before the game runs
