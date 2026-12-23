@@ -224,14 +224,15 @@ impl Studio {
     /// Ends the game, if there is one.
     fn stop(&mut self) -> Result<(), String> {
         if self.plays() {
-            // A game that has only just begun can not be stopped yet (F90)
-            self.again(secs(60), &["hasn't finished yet"], |s| {
+            // Tried once only: whoever can not stop closes the place, and that ends the game, too
+            if let Some(p) = &mut self.place {
+                p.plays = false;
+            }
+            // A game that has only just begun can not be stopped yet (F90), one whose player is gone never says that it can
+            self.again(secs(20), &["hasn't finished yet"], |s| {
                 let trip = s.send("start_stop_play", json!({"is_start": false}))?;
                 s.over(trip, Line::Stopped)
             })?;
-        }
-        if let Some(p) = &mut self.place {
-            p.plays = false;
         }
         Ok(())
     }

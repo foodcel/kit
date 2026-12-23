@@ -4,7 +4,7 @@
 -- the agent's becomes `kit's own line`, and that is Dead; no word at all is Dead, too.
 local fs, luau, task, serde, roblox = require("@lune/fs"), require("@lune/luau"), require("@lune/task"), require("@lune/serde"), require("@lune/roblox")
 local INSIDE = fs.readFile("src/input.luau") .. fs.readFile("src/play.luau")
-local _, SHIFT = string.gsub(INSIDE, "\n", "")
+local OURS = "return function(SIDE, N, PARTS, KEEP, START, ALONE, script) " .. INSIDE .. "\nend"
 
 local function world(heard)
 	local signal = { Connect = function() return { Disconnect = function() end } end }
@@ -45,10 +45,8 @@ local function report(title, heard)
 			text = string.gsub(text, "%%(%x%x)", function(h) return string.char(tonumber(h, 16) :: number) end)
 			local shown = string.gsub(string.gsub(text, "%z", "  <0>  "), "\n", " / ")
 			-- The agent's lines stand behind ours: with their own number, as play.rs shows them
-			shown = string.gsub(shown, '%[string "KITabServer"%]:(%d+)', function(d)
-				local line = tonumber(d) :: number - SHIFT - 1
-				return if line >= 1 then `<his line {line}>` else `<KIT'S OWN LINE {d}>`
-			end)
+			shown = string.gsub(shown, '%[string "KITabServer"%]:(%d+)', "<his line %1>")
+			shown = string.gsub(shown, '%[string "KITabServer.Ours"%]:(%d+)', "<KIT'S OWN LINE %1>")
 			shown = string.gsub(shown, '%[string "=?EDIT"%]:(%d+)', "<KIT'S OWN LINE %1>")
 			print(`   part {n} {word} {k}/{of}: {short(shown)}`)
 		elseif not word then -- not a line of ours
@@ -61,14 +59,15 @@ local function server(title, codes, keep)
 	local list, after, line = {}, "", 0
 	for n, code in codes do
 		table.insert(list, `\{n={n},kind="server",max=3,seconds=0,stand=false,try=true,measure=false}`)
-		local at = line + 1
-		after ..= string.rep("\n", at - line) .. `\nKIT.F[{n}] = function() {code}\nend `
+		after ..= `\ndo local print = KIT.printer({n}) KIT.F[{n}] = function(...) {code}\nend end `
 		local _, count = string.gsub(after, "\n", "")
 		line = count
 	end
-	local text = `local KIT = (function(SIDE, N, PARTS, KEEP, START) {INSIDE} end)("Server", "KITab", \{{table.concat(list, ",")}}, {keep == true}, 15) local R, print, onscreen = KIT.R, KIT.print, KIT.INPUT.onscreen ` .. after .. "\nKIT.go()"
+	local text = `local KIT = require(script:WaitForChild("Ours"))("Server", "KITab", \{{table.concat(list, ",")}}, {keep == true}, 15, false, script) local R, onscreen = KIT.R, KIT.INPUT.onscreen ` .. after .. "\nKIT.go()"
 	local heard = {}
-	local env = world(heard)
+	local env, apart = world(heard), world(heard) -- a module has globals of its own
+	env.script = { WaitForChild = function() return "Ours" end }
+	env.require = function() return assert(apart.loadstring(OURS, "KITabServer.Ours"))() end
 	local f, wrong = env.loadstring(text, "KITabServer")
 	if not f then
 		heard[1] = "the planted script does not compile: " .. (wrong or "")
@@ -80,7 +79,7 @@ local function server(title, codes, keep)
 end
 
 local function edit(title, code, plant)
-	local text = `local SIDE, N, PARTS, KEEP, CHECK, PLANT, SAVE, WEB = "Edit", "KITab", \{\{n=1,max=3,line=1,try=false,code={string.format("%q", code)}}}, true, \{\{1,{string.format("%q", code)}}}, \{{if plant then '{"Server","' .. string.rep("-", 28000) .. '",""}' else ""}}, false, false\n{INSIDE}`
+	local text = `local SIDE, N, PARTS, KEEP, ALONE, CHECK, PLANT, SAVE, WEB, OURS = "Edit", "KITab", \{\{n=1,max=3,line=1,try=false,code={string.format("%q", code)}}}, true, false, \{\{0,{string.format("%q", code)}}}, \{{if plant then '{"Server","' .. string.rep("-", 28000) .. '",""}' else ""}}, false, false, "ours"\n{INSIDE}`
 	local heard = {}
 	local env = world(heard)
 	local f, wrong = env.loadstring(text, "=EDIT")
@@ -93,7 +92,7 @@ local function edit(title, code, plant)
 	end
 	report(title, heard)
 	for _, s in heard.scripts or {} do
-		if s.Source then
+		if s.Source ~= "ours" then
 			local line = string.sub(s.Source, 28001)
 			print(`   planted, {s.Attributes} attributes: {short(line)}`)
 			print("   does it compile? " .. short(tostring(select(2, pcall(luau.compile, s.Source)))))
@@ -124,3 +123,7 @@ server("N04 a zero byte is not a backslash and a zero => two different texts", {
 server('A01 an empty text => not the same as nothing', { 'return ""', "return" })
 edit("D20 5,000 numbers from edit into the game => a table there", "local t = {} for i = 1, 5000 do t[i] = i end return t", true)
 edit("N03 a chain of 1,500 tables from edit into the game => a table there", "local t = {} for i = 1, 1500 do t = { next = t } end return t", true)
+server("L2 a late print of part 1 => part 2 says only 2", { 'task.delay(0.1, function() print("late") end) return 1', "task.wait(0.3) return 2" })
+server("L1 a caught error in a value and a print => his line 2, twice", { 'local _, e = pcall(function() error("boom") end) print(e) return e' })
+edit("L4 a buffer and a function from edit => they are missing, and the answer says so", "return { a = 1, b = buffer.create(4), f = print }", true)
+edit("L15 80,000 numbers => too big, an error for who asks", "local t = {} for i = 1, 19000 do t[i] = i / 7 end return t", true)
