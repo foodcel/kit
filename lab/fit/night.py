@@ -1,7 +1,7 @@
 # The hour when the owner gives the PC alone: how many Studios fit, what stops them, what helps there. Ends everything by itself at the end time.
 #   night.py 01:10 word=yes floor=2      from now until 01:10; 40 minutes are enough for all of it, a shorter time leaves out the last parts
 #   night.py try                         the small try by day: 1 and 2 Studios, one lever, one booking of 2.6 GB for 7 minutes at most
-# 1. the climb: 6, 8, 10 ... Studios, `sec` seconds each, until free memory falls under `low` GB, no more fit, or two steps brought under 3 % more
+# 1. the climb: 2, 4, 6 ... Studios, `sec` seconds each, until free memory falls under `low` GB, no more fit, or two steps brought under 3 % more
 # 2. back down past the best step with other jobs: is it the best again?   3. each lever at the best step, half of the Studios each way
 # 4. all Studios at normal priority against below normal, there and back: does the PC stay smooth, what does it cost
 # Results: rs/night.json, written after each run. Stops all starts when a sign-in hangs (is the PC signed out?), and the climb when more jobs fail than Studios work.
@@ -17,7 +17,7 @@ def climb(end,o,turn):
     left=lambda: end-time.time()
     assert left()<=3*3600,'the end time is more than 3 hours away: is it right?'
     if left()>15*60 and o.get('word')!='yes': sys.exit("more than 15 minutes with several Studios need the owner's word: add word=yes when he gave it")
-    steps=[int(x) for x in o.get('steps','6,8,10,12,14,16,18,20,22,24').split(',')]; sec=float(o.get('sec',75)); low=float(o.get('low',2)); one=float(o.get('gb',1.3)); cfg={'flags':o.get('flags','fps60+norest')}
+    steps=[int(x) for x in o.get('steps','2,4,6,8,10,12,14,16,18,20,22,24').split(',')]; sec=float(o.get('sec',75)); low=float(o.get('low',2)); one=float(o.get('gb',1.3)); cfg={'flags':o.get('flags','fps60+norest')}
     levers=[x.split('=',1) for x in o.get('levers','flags=fps60+norest+thr4,flags=fps30+norest,cpus=4,close=save').split(',')]
     if 'floor' in o: desk.FLOOR=float(o['floor'])          # only with the owner's word: he gave the PC
     out=[]; print(time.strftime('%d %b %H:%M:%S'),' '.join(sys.argv[1:]),f'| {left()/60:.0f} minutes | free',[round(x,1) for x in room()],flush=True)
