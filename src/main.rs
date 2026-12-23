@@ -19,6 +19,7 @@ mod place;
 mod play;
 mod pull;
 mod save;
+mod shot;
 mod studio;
 mod win;
 

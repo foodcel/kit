@@ -479,19 +479,127 @@ pub fn programs() -> Vec<(u32, PathBuf)> {
     all.filter_map(one).collect()
 }
 
-/// Ends a program that nobody holds any more, and waits until it is gone.
+/// When a program was started. `None`: it is gone, or not ours to ask.
 #[cfg(windows)]
-pub fn end(pid: u32) {
+pub fn born(pid: u32) -> Option<SystemTime> {
     unsafe {
-        let h = OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, 0, pid);
-        if !h.is_null() {
-            TerminateProcess(h, 1);
-            WaitForSingleObject(h, 10_000);
-            CloseHandle(h);
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return None;
+        }
+        let h = OwnedHandle::from_raw_handle(h);
+        let [mut born, mut a, mut b, mut c] = std::mem::zeroed::<[FILETIME; 4]>();
+        check(GetProcessTimes(h.as_raw_handle(), &mut born, &mut a, &mut b, &mut c)).ok()?;
+        let at = (born.dwHighDateTime as u64) << 32 | born.dwLowDateTime as u64;
+        let since_1970 = at.saturating_sub(116_444_736_000_000_000);
+        Some(SystemTime::UNIX_EPOCH + Duration::from_nanos(since_1970 * 100))
+    }
+}
+#[cfg(not(windows))]
+pub fn born(pid: u32) -> Option<SystemTime> {
+    std::fs::metadata(format!("/proc/{pid}")).ok()?.modified().ok()
+}
+
+/// A program that nobody holds any more. While we have this, its number belongs to nobody else.
+#[cfg(windows)]
+pub struct Left(OwnedHandle);
+#[cfg(windows)]
+impl Left {
+    pub fn hold(pid: u32) -> Option<Left> {
+        let h = unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, 0, pid) };
+        (!h.is_null()).then(|| Left(unsafe { OwnedHandle::from_raw_handle(h) }))
+    }
+    /// Ends it, and waits until it is gone.
+    pub fn end(&self) {
+        unsafe {
+            TerminateProcess(self.0.as_raw_handle(), 1);
+            WaitForSingleObject(self.0.as_raw_handle(), 10_000);
         }
     }
 }
 #[cfg(not(windows))]
-pub fn end(pid: u32) {
-    let _ = std::process::Command::new("kill").arg(pid.to_string()).status();
+pub struct Left(u32);
+#[cfg(not(windows))]
+impl Left {
+    pub fn hold(pid: u32) -> Option<Left> {
+        Some(Left(pid))
+    }
+    pub fn end(&self) {
+        let _ = std::process::Command::new("kill").arg(self.0.to_string()).status();
+    }
+}
+
+/// The piece `[x, y, wide, high]` (shares of the whole) of a JPEG or PNG in its own size, or all of it, `most` wide at most, as a new file: a PNG
+/// when its name ends so, else a JPEG. By GDI+, which every Windows has. Gives the new size and the mean brightness of 16 x 9 dots, 0 to 255.
+#[cfg(windows)]
+pub fn picture(
+    from: &Path,
+    piece: Option<[f64; 4]>,
+    most: f64,
+    to: &Path,
+) -> Result<(i32, i32, u32), String> {
+    use std::result::Result::Ok; // GDI+ has an `Ok` of its own
+    use windows_sys::Win32::Graphics::GdiPlus::*;
+    use windows_sys::core::GUID;
+    const RGB24: i32 = 0x21808;
+    let png = to.extension().is_some_and(|e| e.eq_ignore_ascii_case("png"));
+    // Windows' own numbers for its two writers.
+    let kind =
+        GUID::from_u128(0x557cf400_1a04_11d3_9a73_0000f81ef32e + ((if png { 6 } else { 1 }) << 96));
+    let start = GdiplusStartupInput { GdiplusVersion: 1, ..Default::default() };
+    let (mut token, mut old, mut new, mut on) = (0, null_mut(), null_mut(), null_mut());
+    let (mut w, mut h) = (0, 0);
+    unsafe {
+        GdiplusStartup(&mut token, &start, null_mut());
+        GdipCreateBitmapFromFile(wide(from).as_ptr(), &mut old);
+        GdipGetImageWidth(old.cast(), &mut w);
+        GdipGetImageHeight(old.cast(), &mut h);
+        let (w, h) = (w as f64, h as f64);
+        let [x, y, w, h] =
+            piece.map_or([0.0, 0.0, w, h], |p| [p[0] * w, p[1] * h, p[2] * w, p[3] * h]);
+        let by = if piece.is_none() { (most / w).min(1.0) } else { 1.0 };
+        let [x, y, w, h, tw, th] = [x, y, w, h, w * by, h * by].map(|n| n.round() as i32);
+        GdipCreateBitmapFromScan0(tw, th, 0, RGB24, null(), &mut new);
+        GdipGetImageGraphicsContext(new.cast(), &mut on);
+        GdipSetInterpolationMode(on, InterpolationModeHighQualityBicubic);
+        GdipSetPixelOffsetMode(on, PixelOffsetModeHalf);
+        GdipDrawImageRectRectI(
+            on,
+            old.cast(),
+            0,
+            0,
+            tw,
+            th,
+            x,
+            y,
+            w,
+            h,
+            UnitPixel,
+            null(),
+            0,
+            null_mut(),
+        );
+        // Whatever went wrong before, this call says it: each one gets what the last one made.
+        let status = GdipSaveImageToFile(new.cast(), wide(to).as_ptr(), &kind, null());
+        let mut bright = 0;
+        for dot in 0..16 * 9 {
+            let (x, y, mut argb) = (tw * (dot % 16) / 16, th * (dot / 16) / 9, 0u32);
+            GdipBitmapGetPixel(new, x, y, &mut argb);
+            bright += argb.to_be_bytes()[1..].iter().map(|&c| c as u32).sum::<u32>();
+        }
+        GdipDeleteGraphics(on);
+        GdipDisposeImage(new.cast());
+        GdipDisposeImage(old.cast());
+        GdiplusShutdown(token);
+        match status {
+            0 => Ok((tw, th, bright / (16 * 9 * 3))),
+            n => {
+                Err(format!("Windows could not make the picture {} (GDI+ says {n})", to.display()))
+            }
+        }
+    }
+}
+#[cfg(not(windows))]
+pub fn picture(_: &Path, _: Option<[f64; 4]>, _: f64, _: &Path) -> Result<(i32, i32, u32), String> {
+    Err("pictures need Windows".into())
 }
