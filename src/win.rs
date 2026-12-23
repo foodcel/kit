@@ -512,6 +512,25 @@ pub fn born(pid: u32) -> Option<SystemTime> {
     std::fs::metadata(format!("/proc/{pid}")).ok()?.modified().ok()
 }
 
+/// The program that listens on this port of the PC.
+#[cfg(windows)]
+pub fn listener(port: u16) -> Option<u32> {
+    use windows_sys::Win32::NetworkManagement::IpHelper::*;
+    // How many, then six numbers for each: state, address, port, the other side's address and port, the program
+    let (mut all, mut bytes) = (vec![0u32; 1 << 16], 1 << 18);
+    let (table, ipv4) = (all.as_mut_ptr().cast(), 2);
+    let kind = TCP_TABLE_OWNER_PID_LISTENER;
+    if unsafe { GetExtendedTcpTable(table, &mut bytes, 0, ipv4, kind, 0) } != 0 {
+        return None;
+    }
+    let mut rows = all[1..].as_chunks::<6>().0.iter().take(all[0] as usize);
+    rows.find(|r| u16::from_be(r[2] as u16) == port).map(|r| r[5])
+}
+#[cfg(not(windows))]
+pub fn listener(_: u16) -> Option<u32> {
+    None
+}
+
 /// A program that nobody holds any more. While we have this, its number belongs to nobody else.
 #[cfg(windows)]
 pub struct Left(OwnedHandle);
@@ -619,6 +638,16 @@ pub fn picture(_: &Path, _: Option<[f64; 4]>, _: f64, _: &Path) -> Result<(i32, 
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+
+    /// Breaks: another program taken for the one that listens, so that a link helper goes on which the Studios of others hang.
+    #[test]
+    fn the_program_that_listens() {
+        let ours = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = ours.local_addr().unwrap().port();
+        assert_eq!(listener(port), Some(std::process::id()));
+        drop(ours);
+        assert_eq!(listener(port), None);
+    }
 
     /// Breaks: the output of another call given to the hub, so that whoever reads it waits until the hub goes.
     #[test]

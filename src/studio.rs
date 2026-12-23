@@ -577,8 +577,8 @@ pub fn old_versions(home: &Home) {
 }
 
 /// When a hub starts, before it has a Studio or a link: what one before us has left behind. Only what runs from our own folder is ours.
-/// Nearly always there is no Studio: Windows ends it with its hub, except in the middle of its sign-in. Our old link helpers end only when
-/// no Studio at all is there that could hang on them (F254, F266).
+/// Nearly always there is no Studio: Windows ends it with its hub, except in the middle of its sign-in. All Studios of the PC hang on the
+/// one link helper that listens (F254, F266): if that is ours, it ends only when no Studio at all is there.
 pub fn clean(home: &Home) {
     let ours = fs::canonicalize(home.dir.join("studio")).ok();
     let ours = |(_, p): &&(u32, PathBuf)| {
@@ -590,10 +590,10 @@ pub fn clean(home: &Home) {
             aside(*pid, born, move || left.end());
         }
     }
-    if studios.is_empty() {
-        let helpers = programs("StudioMCP");
-        helpers.iter().filter(ours).filter_map(|h| win::Left::hold(h.0)).for_each(|h| h.end());
-    }
+    let (host, helpers) = (win::listener(13469), programs("StudioMCP"));
+    let idle = |h: &&(u32, PathBuf)| studios.is_empty() || host.is_some_and(|host| host != h.0);
+    let old = helpers.iter().filter(ours).filter(idle);
+    old.filter_map(|h| win::Left::hold(h.0)).for_each(|h| h.end());
     let _ = fs::remove_dir_all(home.dir.join("open"));
 }
 
