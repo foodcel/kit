@@ -192,7 +192,6 @@ mod tests {
 
     /// Between our look and our write nobody gets in, whichever way he saves. Red when `file` opens without the transaction.
     #[test]
-    #[cfg(windows)]
     fn nobody_else_can_save_while_we_hold_the_file() {
         let h = home("hold");
         let (t, his) = (h.dir.join("t"), h.dir.join("his"));
@@ -210,7 +209,6 @@ mod tests {
     /// Two targets, a child that saves as fast as it can, killed at random: files and answers always agree.
     /// Red when the transaction is replaced by plain writes, or when Windows drops it.
     #[test]
-    #[cfg(windows)]
     fn a_kill_leaves_all_of_it_or_nothing() {
         let body = |n: usize| format!("{n} ").repeat(20_000);
         if let Some(dir) = std::env::var_os("KIT_TEST_SAVER") {

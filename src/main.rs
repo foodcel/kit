@@ -21,10 +21,6 @@ mod shot;
 mod studio;
 mod surfaces;
 mod tree;
-#[cfg(windows)]
-mod win;
-#[cfg(not(windows))]
-#[path = "linux.rs"]
 mod win;
 mod window;
 
@@ -572,7 +568,7 @@ mod tests {
             assert!(job.answer().unwrap().verdict == Verdict::Ok, "{}", job.answer().unwrap().why);
         }
         fn write(&self, name: &str, text: &str) {
-            std::thread::sleep(Duration::from_millis(20)); // `sent` counts in milliseconds, a disk on Linux in steps of 4 to 10
+            std::thread::sleep(Duration::from_millis(5)); // `sent` counts in milliseconds
             fs::write(self.1.join(name), text).unwrap();
         }
     }

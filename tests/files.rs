@@ -212,12 +212,7 @@ impl Project {
     fn job(&self, text: &str) -> String {
         let exe = self.at("kit.exe");
         if !exe.exists() {
-            // Linux runs no file that is open to write, and a child of another test may hold a fresh copy open. Windows
-            // takes no link away while the program runs.
-            let kit = env!("CARGO_BIN_EXE_kit");
-            let done =
-                if cfg!(unix) { fs::hard_link(kit, &exe) } else { fs::copy(kit, &exe).map(drop) };
-            done.unwrap();
+            fs::copy(env!("CARGO_BIN_EXE_kit"), &exe).unwrap(); // Windows takes no link away while the program runs
         }
         let mut run = Command::new(exe);
         run.args(["do", "small", text]).current_dir(&self.0).env("KIT_HOME", self.at("home"));
@@ -409,7 +404,6 @@ fn a_job_keeps_all_it_says_and_no_more() {
     // Nobody is asked for his yes to a job that fails.
     has(&project.job("--@ publish 123\n--@ pull two.rbxl dry"), &["FAIL", "no file for these"]);
 
-    #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
         let held =
@@ -838,8 +832,7 @@ fn a_bad_file_ends_in_one_sentence() {
         ("x.rbxl", b"PK\x03\x04", ".rbx archive"),
         ("x.rbxl", b"<html>", "no Roblox file"),
         ("x.rbxl", &good[..good.len() / 2], "is damaged"),
-        // Only Windows holds the child to 3 GB. On Linux it gets the memory, and falls over what it reads.
-        ("x.rbxl", &huge, if cfg!(windows) { "takes more than 3 GB" } else { "reader crash" }),
+        ("x.rbxl", &huge, "takes more than 3 GB"),
     ];
     for (name, bytes, wanted) in table {
         let path = project.at(name);

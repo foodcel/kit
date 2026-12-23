@@ -140,7 +140,6 @@ mod tests {
     /// Studio's picture is 8 x 2, black on the left and white on the right; the menu fills it, and shrinks to the right half
     /// while the second one is taken. Red when the first or the second is kept, when a file is cut by an older rectangle, when a piece is shrunk or the whole is not, when a name in .png does not
     /// give a PNG, or when a file of the agent beside the picture is lost.
-    #[cfg(windows)]
     #[test]
     fn a_menu_that_moves_the_whole_and_a_file_of_the_agent() {
         const SENT: &str = "Qk1mAAAAAAAAADYAAAAoAAAACAAAAAIAAAABABgAAAAAADAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA////////////////AAAAAAAAAAAAAAAA////////////////";
