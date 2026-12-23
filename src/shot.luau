@@ -105,6 +105,7 @@ end
 -- Things in the world ------------------------------------------------------------------------------------------------------------
 local function parts(o, path)
 	if not o:IsA("PVInstance") then o = o:FindFirstAncestorWhichIsA("BasePart") or o end -- a decal, a light, a SurfaceGui: the part that wears it
+	if o ~= workspace and not o:IsDescendantOf(workspace) then no("%s is not in the world: nothing outside Workspace is drawn.", path) end
 	local shown, all = {}, {}
 	local function take(p)
 		if p:IsA("BasePart") and not p:IsA("Terrain") then
@@ -251,6 +252,7 @@ local function whole()
 	for x = -0.8, 0.8, 0.2 do for y = -0.8, 0.8, 0.4 do
 		if workspace:Raycast(camera.CFrame.Position, camera.CFrame:VectorToWorldSpace(Vector3.new(x * FLAT, y * TALL, -1)) * 5000) then return nil end
 	end end
+	if not workspace:FindFirstChildWhichIsA("BasePart", true) then return nil end
 	local _, all = parts(workspace, "This place")
 	-- One lost part far away must not make the rest a dot: the middle 96 % count.
 	local lo, hi = {}, {}

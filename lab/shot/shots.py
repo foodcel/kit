@@ -21,7 +21,7 @@ with turn(gb=2.6, minutes=3, who='shot'):
         if KIND == 'small': say('scene', lua(open(HERE + '/scene.luau', encoding='utf8').read()))
         say('open', f'{sum(m[1] for m in J.mem())} MB'); game = False
         for w in WISHES:
-            if w.startswith('lua '): _, world, code = w.split(' ', 2); say(w[:90], '->', lua(code, world)[:600]); continue
+            if w.startswith('lua '): _, world, code = w.split(' ', 2); say(w[:90], '->', lua(code, world)[:3000]); continue
             if w.startswith('sleep '): time.sleep(float(w[6:])); continue
             left, of = w.split('=', 1); g = left.startswith('game '); name = left.split()[-1]
             if g and not game:
