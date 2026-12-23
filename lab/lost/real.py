@@ -34,6 +34,7 @@ return v.X, v.Y, game:GetService("UserInputService").TouchEnabled
 --@ client until game.Players.LocalPlayer.PlayerGui.Shop:FindFirstChildOfClass("TextButton").Text == "Bought 1"
 --@ shot to=phone.png''']),
         ('a window, then save', ['a.rbxl', '--@ edit\nInstance.new("Folder", workspace).Name = "Mine"\n--@ save\n--@ game size=844x390\n--@ client\nreturn 1']),
+        ('true light, without a window', ['a.rbxl', text('const SCENE') + '--@ shot light of=Workspace.Lamp to=glow.png']),
         ('is it in the file? without a window', ['a.rbxl', '--@ edit\nreturn workspace:FindFirstChild("Mine") ~= nil']),
     ] if WHAT == 'window' else [('two players', ['a.rbxl', text('const SCENE') + text('fn two_players')])]
 (WORK / 'bad.rbxl').write_bytes((WORK / 'a.rbxl').read_bytes()[:20000])
