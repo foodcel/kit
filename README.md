@@ -40,7 +40,7 @@ In this order; each file says in its first lines what it does and the one idea b
 | `play.rs`, `play.luau` | one job in one Studio |
 | `shot.rs`, `input.rs` with their `.luau` | pictures; clicks, keys, text |
 | `finish.rs`, `save.rs` | the end of a job: files go to their places, all or nothing |
-| `place.rs`, `pull.rs` | place files and projects, without Studio |
+| `place.rs`, `pull.rs`, `tree.rs`, `surfaces.rs` | place files and projects, without Studio |
 | `cloud.rs` | publish, code on Roblox's servers, only after the owner's yes |
 | `answer.rs`, `win.rs` | the text an agent reads; every call to Windows |
 
