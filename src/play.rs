@@ -912,10 +912,14 @@ mod real {
     #[ignore = "starts a real Studio"]
     fn jobs() {
         let home = Home::open().unwrap();
-        let place = PathBuf::from(std::env::var_os("KIT_PLACE").unwrap());
+        let mut place = PathBuf::from(std::env::var_os("KIT_PLACE").unwrap());
         let mut studio = Studio::start(&home).unwrap();
         let (mut held, mut opened) = (false, Ok(()));
         for (n, file) in (1..).zip(std::env::var("KIT_JOBS").unwrap().split(';')) {
+            if file.ends_with(".rbxl") {
+                place = file.into(); // for the jobs behind it
+                continue;
+            }
             let job = Folder { dir: home.dir.join("jobs").join(format!("try{n}")), n };
             let _ = fs::remove_dir_all(&job.dir);
             fs::create_dir_all(&job.dir).unwrap();
