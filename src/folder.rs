@@ -49,6 +49,8 @@ pub struct Call {
     pub title: String,
     /// `kit do j812`: this job goes on where that one ended.
     pub after: Option<u32>,
+    /// When, in milliseconds.
+    pub sent: u64,
 }
 
 /// A file the job changes at its end. `old` and `new` are names in the job's folder, or whole paths.
@@ -72,9 +74,7 @@ pub enum Made {
 }
 
 pub fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |t| t.as_millis() as u64)
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |t| t.as_millis() as u64)
 }
 
 impl Home {
@@ -95,18 +95,10 @@ impl Home {
         Ok(Home { dir })
     }
 
-    /// Makes the job and promises it. `fill` lays the copies the call names into the folder.
-    /// Dies the call before the last line, there is no job; the same call again starts afresh or makes the promise good.
-    pub fn make(
-        &self,
-        call: &Call,
-        fill: impl FnOnce(&Path) -> Result<(), String>,
-    ) -> Result<Made, String> {
-        let job = self.next_folder()?;
-        let made = fill(&job.dir).and_then(|()| {
-            self.put(call, &job)
-                .map_err(|e| format!("{}: {e}", job.dir.display()))
-        });
+    /// Makes the promise: `job` is a `new_folder` that holds the copies already. Is this the same call again, it goes.
+    /// Dies the call before this, there is no job.
+    pub fn make(&self, call: &Call, job: &Folder) -> Result<Made, String> {
+        let made = self.put(call, job).map_err(|e| format!("{}: {e}", job.dir.display()));
         if !matches!(made, Ok(Made::New(_))) {
             let _ = fs::remove_dir_all(&job.dir);
         }
@@ -160,18 +152,19 @@ impl Home {
         }
     }
 
+    /// The numbers in `line/`, the oldest first.
+    pub fn line(&self) -> Vec<u32> {
+        let names = fs::read_dir(self.dir.join("line")).into_iter().flatten().flatten();
+        let mut all: Vec<u32> =
+            names.filter_map(|f| f.file_name().to_str()?.parse().ok()).collect();
+        all.sort_unstable();
+        all
+    }
+
     /// All jobs without an answer, the oldest first. One that has its answer only lost the line: it goes.
     pub fn waiting(&self) -> Vec<Folder> {
-        let names = fs::read_dir(self.dir.join("line"))
-            .into_iter()
-            .flatten()
-            .flatten();
-        let mut all: Vec<u32> = names
-            .filter_map(|f| f.file_name().to_str()?.parse().ok())
-            .collect();
-        all.sort_unstable();
         let mut jobs = Vec::new();
-        for n in all {
+        for n in self.line() {
             match self.job(n) {
                 Some(job) if !job.has("answer.json") => jobs.push(job),
                 _ => self.off_the_line(n),
@@ -190,20 +183,15 @@ impl Home {
     }
 
     pub fn highest(&self) -> u32 {
-        let names = fs::read_dir(self.dir.join("jobs"))
-            .into_iter()
-            .flatten()
-            .flatten();
+        let names = fs::read_dir(self.dir.join("jobs")).into_iter().flatten().flatten();
         let numbers = names.filter_map(|f| f.file_name().to_str()?.parse().ok());
         numbers.max().unwrap_or(0)
     }
 
     /// The first free number. `last` is only a hint: `create_dir` decides, so two calls never get one number.
-    fn next_folder(&self) -> Result<Folder, String> {
+    pub fn new_folder(&self) -> Result<Folder, String> {
         let (jobs, last) = (self.dir.join("jobs"), self.dir.join("last"));
-        let hint = fs::read_to_string(&last)
-            .ok()
-            .and_then(|t| t.parse::<u32>().ok());
+        let hint = fs::read_to_string(&last).ok().and_then(|t| t.parse::<u32>().ok());
         let mut n = hint.unwrap_or_else(|| self.highest()) + 1;
         loop {
             let dir = jobs.join(n.to_string());
@@ -225,16 +213,9 @@ impl Home {
             Some(age > Duration::from_secs(3 * 24 * 3600))
         };
         let last = self.highest(); // stays, so that no number is given twice
-        for d in fs::read_dir(self.dir.join("jobs"))
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
-            let Some(job) = d
-                .file_name()
-                .to_str()
-                .and_then(|n| n.parse().ok())
-                .and_then(|n| self.job(n))
+        for d in fs::read_dir(self.dir.join("jobs")).into_iter().flatten().flatten() {
+            let Some(job) =
+                d.file_name().to_str().and_then(|n| n.parse().ok()).and_then(|n| self.job(n))
             else {
                 continue;
             };
@@ -276,10 +257,7 @@ impl Folder {
 
     /// Before the first part runs: one letter more. Gives how often this job has begun now, this time counted.
     pub fn begin(&self) -> io::Result<usize> {
-        let mut f = OpenOptions::new()
-            .append(true)
-            .create(true)
-            .open(self.path("tries"))?;
+        let mut f = OpenOptions::new().append(true).create(true).open(self.path("tries"))?;
         f.write_all(b"x")?;
         Ok(f.metadata()?.len() as usize)
     }
@@ -290,11 +268,8 @@ impl Folder {
 
     /// The end of a job that saves nothing. The first answer stands: `false` when there was one already.
     pub fn end(&self, answer: &Answer) -> io::Result<bool> {
-        let whole = self.path(&format!(
-            "answer.{}.{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
+        let whole =
+            self.path(&format!("answer.{}.{:?}", std::process::id(), std::thread::current().id()));
         fs::write(&whole, answer.to_json().to_string())?;
         let limit = Instant::now() + Duration::from_secs(5);
         let made = loop {
@@ -316,9 +291,17 @@ impl Folder {
         Answer::from_json(&serde_json::from_slice(&fs::read(self.path("answer.json")).ok()?).ok()?)
     }
 
-    /// An empty file with a meaning: `once`, `stop`, `yes`, `no`. On the disk itself when this returns: after `once` something goes out.
-    pub fn mark(&self, name: &str) -> io::Result<()> {
-        fs::File::create(self.path(name))?.sync_all()
+    /// A file with a meaning: `stop`, or `once` and in it what may have gone out. On the disk itself when this returns.
+    pub fn mark(&self, name: &str, text: &str) -> io::Result<()> {
+        let mut file = fs::File::create(self.path(name))?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()
+    }
+
+    /// What may have gone out, in words: the lines of `once`.
+    pub fn once(&self) -> Option<String> {
+        let text = fs::read_to_string(self.path("once")).ok()?;
+        Some(text.trim().replace('\n', "; "))
     }
 }
 
@@ -345,7 +328,7 @@ impl Call {
         let save = |w: &Write| json!({"to": w.to, "old": w.old, "new": w.new});
         let saves: Vec<Value> = self.saves.iter().map(save).collect();
         json!({"job": n, "chat": self.chat, "cwd": self.cwd, "what": self.what, "nth_place": self.nth_place, "nth_job": self.nth_job,
-               "place": self.place, "copy": self.copy, "saves": saves, "title": self.title, "after": self.after, "sent": now_ms()})
+               "place": self.place, "copy": self.copy, "saves": saves, "title": self.title, "after": self.after, "sent": self.sent})
     }
 
     fn from_json(v: &Value, text: String) -> Option<Call> {
@@ -353,11 +336,7 @@ impl Call {
         let mut saves = Vec::new();
         for w in v["saves"].as_array()? {
             let path = |k: &str| w[k].as_str().map(PathBuf::from);
-            saves.push(Write {
-                to: path("to")?,
-                old: path("old"),
-                new: path("new"),
-            });
+            saves.push(Write { to: path("to")?, old: path("old"), new: path("new") });
         }
         Some(Call {
             chat: word("chat")?,
@@ -371,6 +350,7 @@ impl Call {
             saves,
             title: word("title")?,
             after: v["after"].as_u64().map(|n| n as u32),
+            sent: v["sent"].as_u64()?,
         })
     }
 }
@@ -448,14 +428,13 @@ mod tests {
             copy: "place.rbxl".into(),
             saves,
             title: "t".into(),
-            after: None,
+            ..Call::default()
         }
     }
     fn make(h: &Home, c: &Call, place: &str) -> Made {
-        h.make(c, |dir| {
-            fs::write(dir.join("place.rbxl"), place).map_err(|e| e.to_string())
-        })
-        .unwrap()
+        let job = h.new_folder().unwrap();
+        fs::write(job.path("place.rbxl"), place).unwrap();
+        h.make(c, &job).unwrap()
     }
     fn new(m: Made) -> Folder {
         match m {
@@ -506,11 +485,7 @@ mod tests {
         make(&h, &call(0), "old");
         assert_eq!(h.waiting(), vec![job.clone()]);
         fs::write(job.path("answer.json"), "{}").unwrap();
-        assert_eq!(
-            h.waiting(),
-            vec![],
-            "a job with an answer is never played again"
-        );
+        assert_eq!(h.waiting(), vec![], "a job with an answer is never played again");
         assert!(!h.dir.join("line").join(job.n.to_string()).exists());
         fs::remove_dir_all(h.dir).unwrap();
     }
@@ -519,9 +494,7 @@ mod tests {
     fn twenty_equal_calls_at_one_moment_are_one_job() {
         let h = home("twenty");
         let made: Vec<Made> = std::thread::scope(|s| {
-            let all: Vec<_> = (0..20)
-                .map(|_| s.spawn(|| make(&h, &call(0), "old")))
-                .collect();
+            let all: Vec<_> = (0..20).map(|_| s.spawn(|| make(&h, &call(0), "old"))).collect();
             all.into_iter().map(|t| t.join().unwrap()).collect()
         });
         assert_eq!(made.iter().filter(|m| matches!(m, Made::New(_))).count(), 1);
@@ -534,12 +507,7 @@ mod tests {
         let h = home("letters");
         let job = new(make(&h, &call(0), "old"));
         assert_eq!(
-            (
-                job.tries(),
-                job.begin().unwrap(),
-                job.begin().unwrap(),
-                job.tries()
-            ),
+            (job.tries(), job.begin().unwrap(), job.begin().unwrap(), job.tries()),
             (0, 1, 2, 2)
         );
         fs::remove_dir_all(h.dir).unwrap();

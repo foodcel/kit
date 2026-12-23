@@ -43,7 +43,9 @@ fn main() {
     let mut known: HashMap<String, Variant> = HashMap::new();
     for file in &args[2..] {
         for s in read(file).descendants().filter(|i| i.class == "SurfaceAppearance") {
-            if let Some((_, pack)) = s.properties.iter().find(|(n, v)| n.as_str() == PACK && uri(v).is_some()) {
+            if let Some((_, pack)) =
+                s.properties.iter().find(|(n, v)| n.as_str() == PACK && uri(v).is_some())
+            {
                 known.entry(maps(s)).or_insert_with(|| pack.clone());
             }
         }
@@ -71,5 +73,9 @@ fn main() {
     let out = std::fs::File::create(&args[1]).expect("the new file");
     let roots = dom.root().children().to_vec();
     rbx_binary::to_writer(std::io::BufWriter::new(out), &dom, &roots).expect("written");
-    println!("{} surfaces: {} got a known pack, {without} had none and are cleaned", all.len(), all.len() - without);
+    println!(
+        "{} surfaces: {} got a known pack, {without} had none and are cleaned",
+        all.len(),
+        all.len() - without
+    );
 }

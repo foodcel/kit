@@ -48,7 +48,8 @@ const MOST_GB: f64 = 8.0;
 pub struct Studio {
     link: Arc<Link>,
     log: Log,
-    program: Program,
+    /// The hub's first thread measures it while a job is played.
+    pub program: Arc<Program>,
     /// The number of the empty Studio on the link: it opens places.
     host: String,
     dir: PathBuf,
@@ -98,8 +99,10 @@ impl Studio {
         all_signed_in(secs(90))?;
         let others = numbers(&link)?;
         let began = SystemTime::now();
-        let program =
-            Program::start(&folder.join(STUDIO), &["--headless"], &dir, MOST_GB).map_err(no)?;
+        let program: Arc<Program> =
+            Program::start(&folder.join(STUDIO), &["--headless"], &dir, MOST_GB)
+                .map_err(no)?
+                .into();
         let log = our_log(&folder, began, &program)?;
         let mut studio = Studio {
             link,
@@ -487,21 +490,21 @@ fn mirror(from: &Path, to: &Path) -> std::io::Result<()> {
 /// When a hub starts: what one before us has left behind. Only what runs from our own folder is ours. Our old link helpers end only
 /// when no Studio at all is there that could hang on them (F254, F266).
 pub fn clean(home: &Home) -> Result<(), String> {
-    let _one = StartLock::take(secs(180))
-        .map_err(|e| format!("a Studio has been starting for 3 minutes: {e}"))?;
-    all_signed_in(secs(180))?;
-    let root = fs::canonicalize(home.dir.join("studio")).map_err(|e| e.to_string())?;
-    let is = |p: &Path, name: &str| p.file_stem().is_some_and(|n| n.eq_ignore_ascii_case(name));
-    let ours = |p: &Path| fs::canonicalize(p).is_ok_and(|p| p.starts_with(&root));
-    for (pid, path) in win::programs() {
-        if is(&path, "RobloxStudioBeta") && ours(&path) {
-            win::end(pid);
+    if let Ok(root) = fs::canonicalize(home.dir.join("studio")) {
+        let is = |p: &Path, name: &str| p.file_stem().is_some_and(|n| n.eq_ignore_ascii_case(name));
+        let ours = |p: &Path| fs::canonicalize(p).is_ok_and(|p| p.starts_with(&root));
+        let of = |name: &'static str| {
+            win::programs().into_iter().filter(move |(_, p)| is(p, name)).collect::<Vec<_>>()
+        };
+        // Nearly always there is none: Windows ends a Studio with its hub, except in the middle of its sign-in.
+        if of("RobloxStudioBeta").iter().any(|(_, p)| ours(p)) {
+            let _one = StartLock::take(secs(180))
+                .map_err(|e| format!("a Studio has been starting for 3 minutes: {e}"))?;
+            all_signed_in(secs(180))?;
+            of("RobloxStudioBeta").iter().filter(|(_, p)| ours(p)).for_each(|(n, _)| win::end(*n));
         }
-    }
-    let all = win::programs();
-    if !all.iter().any(|(_, p)| is(p, "RobloxStudioBeta")) {
-        for (pid, _) in all.iter().filter(|(_, p)| is(p, "StudioMCP") && ours(p)) {
-            win::end(*pid);
+        if of("RobloxStudioBeta").is_empty() {
+            of("StudioMCP").iter().filter(|(_, p)| ours(p)).for_each(|(n, _)| win::end(*n));
         }
     }
     let _ = fs::remove_dir_all(home.dir.join("open"));

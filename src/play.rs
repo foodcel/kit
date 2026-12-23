@@ -111,7 +111,7 @@ impl Studio {
 }
 
 /// These are not played: the hub does them before or behind the play.
-fn of_the_hub(kind: &Kind) -> bool {
+pub fn of_the_hub(kind: &Kind) -> bool {
     use Kind::*;
     matches!(
         kind,
