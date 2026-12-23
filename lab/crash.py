@@ -3,7 +3,7 @@
 # something saved or sent twice or never, an answer a lie, a refusal without a reason, a call without an answer?
 # Each line between two `yield`s is one move on the disk; between two moves anything can happen. Not in it: a full disk, a file somebody holds, whether the real program keeps the rules (lost/calls.py and lost/night.py ask that).
 # usage: crash.py [seconds for the many runs, default 12]     the rules as they are: must find nothing
-#        crash.py teeth                                       leaves out one rule after the other: must find something each time, or that rule is not needed
+#        crash.py teeth [rule ...]                            leaves out one rule after the other: must find something each time, or that rule is not needed
 import sys,time,random,multiprocessing as mp
 from collections import Counter
 RULES={
@@ -34,7 +34,7 @@ KINDS={ # target, how often it publishes, reaches the web, fails
  'goes on':('a',0,0,0),'twice on purpose':('a',0,0,0),'two jobs, one file':('a',0,0,0),'two jobs, one live place':('',1,0,0)}
 TWO=[k for k in KINDS if k[:3]=='two']
 TROUBLES={'kill':'the hub is killed','studio':'Studio dies','x':'somebody saves the place','y':'somebody saves the other or new file','again':'the agent\'s shell dies, it sends the same call again','twin':'the same call comes a second time while the first still runs',
- 'fix':'the shell dies, the agent repairs the place and sends again','stop':'the agent stops its job','hub':'a second hub is started','switch':'the other job goes on','yes':'the owner says yes to what he saw last, and looks again'}
+ 'fix':'the shell dies, the agent repairs the place and sends again','stop':'the agent stops its job','hub':'a second hub is started','switch':'the other job goes on','yes':'the owner says yes; the next time he clicks once more on the same old page'}
 class Call:
     def __init__(c,text,must=(),on=None,more=False,wish=0): c.text=text; c.wish=wish or object(); c.must=must; c.on=on; c.more=more; c.job=c.answer=None; c.older=c.read=False
 class World:
@@ -48,7 +48,7 @@ class World:
     def sees(w):
         w.saw=next(((j,J['asks']) for j,J in w.jobs.items() if 'asks' in J and 'yes' not in J and 'answer' not in J),None); return w.saw
     def says(w):
-        j,q=w.saw; w.jobs[j]['yes']='no' if w.no else q; w.asked.append((j,q)); w.saw=None
+        j,q=w.saw; w.jobs[j]['yes']='no' if w.no else q; w.asked.append((j,q))
     def happens(w,e):
         c=next((c for c in w.calls if c.answer is None),None)
         if e in('kill','studio'): w.kills+=1; w.doubt|=w.open
@@ -59,8 +59,8 @@ class World:
         elif e=='y': w.someone('n' if w.kind=='a new file' else 'b','y')
         elif e=='switch': w.turn=True
         elif e=='yes':
-            if w.saw: w.says()
-            w.sees()
+            if w.saw: w.says(); w.saw=None
+            elif w.sees(): w.says()
         elif e=='stop' and c and c.job: w.stopped=True; w.calls.append(stop(w,c.job))
         elif e=='twin' and c: w.calls.append(Call(c.text,c.must,c.on,wish=c.wish))
         elif e in('again','fix') and c: w.calls.remove(c); w.gone.append(c); w.calls.append(Call(c.text,w.someone('a','fix') if e=='fix' else c.must,c.on,c.more,c.wish))
@@ -138,7 +138,7 @@ def play(w,j):
             if 'answer' in J: return
             if J.get('yes')=='no': yield from end('FAIL, the owner said no'+doubt(J)); return
             if J.get('yes')==q or 'yes' in J and not on('print'): break
-            yield 'idle'
+            J.pop('yes',0); yield 'idle'
         if q in J['once'] and on('once'): yield from end('FAIL, it went out before, may be out'); return
         J['once'].add(q); w.open.add(j); yield
         if 'stop' in J and on('stop'): yield from end('FAIL, stopped'); return
@@ -170,7 +170,7 @@ def judge(w):
     for t,c in w.newest.items():
         if (w.disk.get(t) or ())[:len(c)]!=c and not(target not in('a','') and any(w.jobs[j]['over']==c for j in w.was)): bad.append('somebody\'s newest save is not at its place')
     calm=not fails and not w.newest and not w.stopped and not w.no and not w.lost_one
-    if calm and w.kills<(1 if out or pubs else 3) and not any(J.get('answer')=='OK' for J in w.jobs.values()): bad.append('refused, and nobody had touched anything')
+    if calm and w.kills<(1 if out or pubs else 3) and not any(J.get('answer')=='OK' and J['text']!='old one' for J in w.jobs.values()): bad.append('refused, and nobody had touched anything')
     if any(n>3 for n in w.runs.values()): bad.append('a job that kills the tool runs again and again')
     for text in ('tree','bush'):
         js=[j for j,J in w.jobs.items() if J['text']==text]
@@ -218,10 +218,12 @@ def play_all(kind,yes,lost,events):
                 elif r!='idle': busy=True
         if busy: continue
         if ev: n=ev[0][0]
-        elif w.saw or w.sees(): w.says()                                                                # nothing moves any more: the owner looks at the board
+        elif w.sees(): w.says(); w.saw=None                                                                # nothing moves any more: the owner looks at the board
         else: return judge(w),n
     return ['it never ends'],n
 
+STOP=None                                                                                               # one of the six has found something: enough for `teeth`
+def six(stop): global STOP; STOP=stop
 def cases(): return [(k,yes,lost) for k,(_,p,*_) in KINDS.items() for yes in ((True,False) if p else (True,)) for lost in ((False,True) if p else (False,))]
 def troubles(kind): return [e for e in TROUBLES if (e!='y' or KINDS[kind][0] in('b','n')) and (e!='switch' or kind in TWO) and (e!='yes' or KINDS[kind][1])]
 def pairs(a):
@@ -229,19 +231,19 @@ def pairs(a):
     (kind,yes,lost),off,first=a; OFF.clear(); OFF.update(off); E=troubles(kind); runs=0; found={}
     def go(ev):
         nonlocal runs; bad,n=play_all(kind,yes,lost,ev); runs+=1
-        for b in bad: found.setdefault(b,(kind,yes,lost,ev))
+        for b in bad: found.setdefault(b,(kind,yes,lost,ev)); first and STOP.set()
         return n
     for s in range(go([])+1):
         for e in E:
             for s2 in range(s,go([(s,e)])+1):
                 for e2 in E:
-                    if first and found: return runs,found
+                    if first and STOP.is_set(): return runs,found
                     go([(s,e),(s2,e2)])
     return runs,found
 def many(a):
     "runs with three to six troubles, drawn by lot; what goes wrong is cut down to the troubles it needs"
     seed,sec,off,first=a; OFF.clear(); OFF.update(off); R=random.Random(seed); C=cases(); runs=0; found={}; t=time.time()
-    while time.time()-t<sec and not(first and found):
+    while time.time()-t<sec and not(first and STOP.is_set()):
         k,yes,lost=R.choice(C); E=troubles(k); s=0; ev=[]
         for _ in range(R.randint(3,6)): s+=R.choice((0,0,1,1,2,3,5,8)); ev.append((s,R.choice(E)))
         runs+=1; bad=play_all(k,yes,lost,ev)[0]
@@ -249,15 +251,16 @@ def many(a):
             less=next((x for x in (ev[:i]+ev[i+1:] for i in range(len(ev))) if play_all(k,yes,lost,x)[0]),None)
             if less is None: break
             ev=less; bad=play_all(k,yes,lost,ev)[0]
-        for b in bad: found.setdefault(b,(k,yes,lost,ev))
+        for b in bad: found.setdefault(b,(k,yes,lost,ev)); first and STOP.set()
     return runs,found
 def show(found):
     for b,(k,yes,lost,ev) in found.items(): print(f'      {b}: "{k}"{"" if yes else ", the owner says no"}{", an answer lost" if lost else ""}; '+('; '.join(f'step {s}: {TROUBLES[e]}' for s,e in ev) or 'without any trouble'))
 if __name__=='__main__':
     t=time.time(); C=cases(); teeth=sys.argv[1:2]==['teeth']; none=0
-    with mp.Pool(6) as Q:
-        for r in (RULES if teeth else []):
-            f={}
+    stop=mp.Event()
+    with mp.Pool(6,six,(stop,)) as Q:
+        for r in (sys.argv[2:] or RULES if teeth else []):
+            f={}; stop.clear()
             for _,g in Q.imap_unordered(pairs,[(c,(r,),True) for c in C]): f={**g,**f}
             for _,g in ([] if f else Q.map(many,[(i,3,(r,),True) for i in range(6)])): f={**g,**f}
             f=dict(sorted(f.items(),key=lambda x:len(x[1][3])))
