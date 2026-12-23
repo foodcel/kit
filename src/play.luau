@@ -101,8 +101,19 @@ end
 if SIDE == "Edit" then
 	-- CHECK: { line, code } of every part. PLANT: { side, before, after }: between them comes a line with the values so far.
 	-- `_G` lives as long as the place: values for the next trip, and what `tidy` in studio.rs needs to use the place again.
-	local was = _G.KIT or { count = #game:GetDescendants(), web = HttpService.HttpEnabled, ours = {} }
-	_G.KIT = was
+	local was = _G.KIT or { web = HttpService.HttpEnabled, ours = {} }
+	if not _G.KIT then
+		function was.count() -- only what a place file holds: Studio's own services change by themselves
+			local n = 0
+			for _, s in string.split("Workspace Lighting MaterialService ReplicatedFirst ReplicatedStorage ServerScriptService ServerStorage SoundService StarterGui StarterPack StarterPlayer Teams TestService TextChatService", " ") do
+				local service = game:FindService(s)
+				n += if service then #service:GetDescendants() else 0
+			end
+			return n
+		end
+		was.before = was.count()
+		_G.KIT = was
+	end
 	local function plant(side, before, after)
 		local s, n, lines = Instance.new("Script"), 0, {}
 		local function say(v) -- a value as code of that script: numbers, colours and paths of things survive only as attributes

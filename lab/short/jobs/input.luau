@@ -98,9 +98,9 @@ return all
 --@ click "Sold out" try
 --@ click "Far away" try
 --@ click "Gold: 0" try
---@ click PlayerGui.Shop.Lst.Row1 try
---@ click Workspace.Hidden try
---@ click Workspace.Desk.ProximityPrompt try
+--@ click "PlayerGui.Shop.Lst.Row1" try
+--@ click "Workspace.Hidden" try
+--@ click "Workspace.Desk.ProximityPrompt" try
 --@ type nothing has the focus
 --@ job the rest of the wrong ones
 --@ click "Play"
@@ -108,7 +108,7 @@ return all
 --@ client until game.Players.LocalPlayer.Character
 --@ server
 workspace.Lever.ClickDetector.MaxActivationDistance = 2
---@ click Workspace.Lever try
+--@ click "Workspace.Lever" try
 --@ click "Itm 2" try
 --@ server
 return workspace:GetAttributes()

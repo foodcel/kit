@@ -76,7 +76,7 @@ impl Studio {
     /// The place is open, or the game of the job before is still held. Writes into the job's folder only.
     pub fn play(&mut self, job: &Folder, parts: &[Part]) -> End {
         let began = Instant::now();
-        self.forget();
+        self.begin();
         let name = format!("KIT{:x}", RandomState::new().build_hasher().finish());
         let text = fs::read_to_string(job.path("job.luau")).unwrap_or_default();
         let text: Vec<String> = text.lines().map(String::from).collect();
@@ -112,7 +112,7 @@ impl Studio {
 }
 
 /// These are not played: the hub does them before or behind the play.
-fn of_the_hub(kind: &Kind) -> bool {
+pub fn of_the_hub(kind: &Kind) -> bool {
     use Kind::*;
     matches!(
         kind,
@@ -138,7 +138,10 @@ impl Play<'_> {
             let mine = |(_, p): &&(usize, &Part)| !of_the_hub(&p.kind) && p.kind != Kind::NoErrors;
             list.iter().filter(mine).map(|(n, _)| *n).collect()
         };
-        let (before, in_game) = (played(before), played(game));
+        let (before, mut in_game) = (played(before), played(game));
+        if let ([], Some((n, _))) = (&in_game[..], silent) {
+            in_game.push(n); // alone, it is a wait for the first 3 seconds of the game
+        }
         let plays = first < all.len() || silent.is_some();
         let scripts = if plays { self.scripts(parts, &in_game)? } else { vec![] };
         let check = Some(self.spelling(parts)).filter(|code| !code.is_empty());
@@ -296,6 +299,7 @@ impl Play<'_> {
                 Kind::Client { .. } => ("client", 0.0),
                 _ if input::code(p).is_some() => ("client", 0.0),
                 Kind::Wait { time } => ("wait", time.as_secs_f64()),
+                Kind::NoErrors => ("wait", 3.0),
                 _ => ("out", 0.0),
             };
             // A menu game brings the character only when "Play" was clicked, so nothing but these waits for one
@@ -389,9 +393,6 @@ impl Play<'_> {
         // A small game speaks after 1 to 3 s or never (F85), a big map takes longer
         let mb = self.studio.file().and_then(|f| f.metadata().ok()).map_or(0, |m| m.len() >> 20);
         let mut limit = Duration::from_secs(15 + mb);
-        if in_game.is_empty() {
-            return self.quiet_seconds(limit);
-        }
         let mut now: Option<usize> = None;
         let mut began = Instant::now();
         for (at, n) in in_game.iter().enumerate() {
@@ -403,10 +404,14 @@ impl Play<'_> {
                 let (m, word, text) = match got {
                     Got::Word(m, word, text) => (m, word, text),
                     Got::Answer(v) if v["isError"] == true => {
-                        return Err(Stop::Dead(format!(
-                            "the game does not start: {}",
-                            crate::link::text(&v)
-                        )));
+                        let why = crate::link::text(&v);
+                        if !why.contains("hasn't finished yet") {
+                            return Err(Stop::Dead(format!("the game does not start: {why}")));
+                        }
+                        // The game before is still being taken down (F90)
+                        std::thread::sleep(Duration::from_millis(10));
+                        asked = Some(self.studio.start_game()?);
+                        continue;
                     }
                     Got::Answer(_) => {
                         asked = None;
@@ -429,8 +434,7 @@ impl Play<'_> {
                         input::code(part).is_some() || matches!(part.kind, Kind::Client { .. });
                     let more = if client { 18 } else { 5 };
                     limit = part.max + Duration::from_secs(more);
-                    let mine =
-                        !client && !matches!(part.kind, Kind::Server { .. } | Kind::Wait { .. });
+                    let mine = matches!(part.kind, Kind::Shot { .. } | Kind::Studio { .. });
                     if mine {
                         let said = self.outside(*n, part, true)?;
                         self.over(*n, part, said, began)?;
@@ -445,18 +449,14 @@ impl Play<'_> {
                     }
                     continue;
                 }
-                self.ended(*n, part, word == "good", &text, began.elapsed().as_millis() as u64)?;
+                if part.kind != Kind::NoErrors {
+                    let ms = began.elapsed().as_millis() as u64;
+                    self.ended(*n, part, word == "good", &text, ms)?;
+                }
                 break;
             }
             now = None;
         }
-        Ok(())
-    }
-
-    /// `noerrors` alone: the game runs, and nobody asks it anything. Its first 3 seconds are heard.
-    fn quiet_seconds(&mut self, _limit: Duration) -> Result<(), Stop> {
-        self.in_game("Client", "return 42")?;
-        while self.next(Duration::from_secs(3), None)?.is_some() {}
         Ok(())
     }
 
@@ -472,6 +472,7 @@ impl Play<'_> {
         }
         Ok(match &part.kind {
             Kind::Studio { tool, args } => {
+                self.studio.changed();
                 self.studio.tool(tool, args.clone()).map(|v| (crate::link::text(&v), vec![]))
             }
             _ => Err(format!("part {n}: not built yet")),
@@ -791,6 +792,7 @@ mod real {
         let home = Home::open().unwrap();
         let place = PathBuf::from(std::env::var_os("KIT_PLACE").unwrap());
         let mut studio = Studio::start(&home).unwrap();
+        let (mut held, mut opened) = (false, Ok(()));
         for (n, file) in (1..).zip(std::env::var("KIT_JOBS").unwrap().split(';')) {
             let job = Folder { dir: home.dir.join("jobs").join(format!("try{n}")), n };
             let _ = fs::remove_dir_all(&job.dir);
@@ -808,12 +810,15 @@ mod real {
                 let copy = job.path("place").with_extension(place.extension().unwrap());
                 fs::copy(&place, &copy).unwrap();
                 let (cpu, began) = (studio.cpu(), Instant::now());
-                let opened = studio.open(&copy);
+                if !held {
+                    opened = studio.open(&copy);
+                }
                 let ready = began.elapsed().as_secs_f64();
                 job.begin().unwrap();
                 println!("===== {file}: {}", one.title);
-                let end = opened.map_or_else(End::Dead, |()| studio.play(&job, &one.parts));
+                let end = opened.clone().map_or_else(End::Dead, |()| studio.play(&job, &one.parts));
                 let dead = matches!(end, End::Dead(_));
+                held = matches!(end, End::Done { held: true, .. });
                 match end {
                     End::Dead(why) => println!("DEAD {why}"),
                     End::Done { answer, saved, held } => {

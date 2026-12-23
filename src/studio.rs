@@ -18,12 +18,21 @@ use std::time::{Duration, Instant, SystemTime};
 
 /// Roblox's own switches, in our copy of Studio's folder only. 60 frames a second, as players have them; else the owner's own Studio
 /// setting counts, and an open place burns 18 % of a core instead of 9 (F272). And when Roblox refuses the web call that Studio's assistant
-/// makes in each new place, Studio's web client does not rest for 5 s before the place answers (F278). Roblox's own list holds only rules for joining a live game there.
-const SWITCHES: &str = r#"{
-  "DFIntTaskSchedulerTargetFps": "60",
-  "FFlagGameBasicSettingsFramerateCap5": "False",
-  "DFStringHttpRetryOverridesDsv2": "429:GET:apis.roblox.com:/studio-assistant/v1/skills/assets:none::"
-}"#;
+/// makes in each new place, Studio's web client does not rest for 5 s before the place answers (F278): one rule more behind Roblox's own.
+fn switches() -> String {
+    // Studio keeps what Roblox sends it in this file, so a new version brings its own rules (F286)
+    let file = local().join("Roblox").join("ClientSettings").join("StudioAppSettings.json");
+    let theirs: Value =
+        fs::read(file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let mut all = json!({"DFIntTaskSchedulerTargetFps": "60", "FFlagGameBasicSettingsFramerateCap5": "False"});
+    for name in ["DFStringHttpRetryOverridesDsv2", "FStringHttpRetryOverridesDsv2Static"] {
+        let theirs = theirs["applicationSettings"][name].as_str().or(theirs[name].as_str());
+        let rules = theirs.filter(|t| !t.is_empty()).into_iter().chain([NO_REST]);
+        all[name] = rules.collect::<Vec<_>>().join("|").into();
+    }
+    all.to_string()
+}
+const NO_REST: &str = "429:GET:apis.roblox.com:/studio-assistant/v1/skills/assets:none::";
 /// The other half of `was` in play.luau.
 const TIDY: &str = r#"
 local was = _G.KIT
@@ -31,7 +40,7 @@ if not was then return true end
 for _, s in was.ours do s:Destroy() end
 was.ours, was.n = {}, nil
 game:GetService("HttpService").HttpEnabled = was.web
-return #game:GetDescendants() == was.count"#;
+return was.count() == was.before"#;
 const STUDIO: &str = "RobloxStudioBeta.exe";
 /// What one Studio may take at most, so that a job that eats memory ends itself and not the PC.
 const MOST_GB: f64 = 8.0;
@@ -39,7 +48,8 @@ const MOST_GB: f64 = 8.0;
 pub struct Studio {
     link: Arc<Link>,
     log: Log,
-    program: Program,
+    /// The hub's first thread measures it while a job is played.
+    pub program: Arc<Program>,
     /// The number of the empty Studio on the link: it opens places.
     host: String,
     dir: PathBuf,
@@ -59,6 +69,8 @@ struct Place {
     /// Our private copy; a save lands here.
     file: PathBuf,
     plays: bool,
+    /// A job has had it since it was opened or tidied.
+    used: bool,
     /// Edit is no longer what the file holds.
     changed: bool,
 }
@@ -87,8 +99,10 @@ impl Studio {
         all_signed_in(secs(90))?;
         let others = numbers(&link)?;
         let began = SystemTime::now();
-        let program =
-            Program::start(&folder.join(STUDIO), &["--headless"], &dir, MOST_GB).map_err(no)?;
+        let program: Arc<Program> =
+            Program::start(&folder.join(STUDIO), &["--headless"], &dir, MOST_GB)
+                .map_err(no)?
+                .into();
         let log = our_log(&folder, began, &program)?;
         let mut studio = Studio {
             link,
@@ -149,7 +163,8 @@ impl Studio {
     /// no edit parts (F288); else a copy of `from` is opened. A missing file would open as an empty place (F2), so the copy is made here.
     pub fn open(&mut self, from: &Path) -> Result<(), String> {
         let same = |p: &Place| !p.changed && alike(from, &p.file).unwrap_or(false);
-        if self.place.as_ref().is_some_and(same) && self.tidy()? {
+        let same = self.place.as_ref().is_some_and(same);
+        if same && (self.place.as_ref().is_some_and(|p| !p.used) || self.tidy() == Ok(true)) {
             return Ok(());
         }
         self.close()?;
@@ -157,43 +172,83 @@ impl Studio {
         let name = format!("{}-{}", self.program.pid, self.opened);
         let file = self.dir.join(name).with_extension(from.extension().unwrap_or("rbxl".as_ref()));
         fs::copy(from, &file).map_err(|e| format!("{} can not be copied: {e}", from.display()))?;
-        let mut trip =
-            self.link.send("open_place", json!({"studio_id": self.host, "file_path": file}))?;
         let ours = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let opened = |h: Heard| match h {
-            Heard::Log(Line::Opened { file, id }) if file.ends_with(&ours) => Some(Ok(id)),
-            Heard::Link(v) => {
-                let text = link::text(&v);
-                let id = serde_json::from_str::<Value>(&text)
-                    .ok()
-                    .and_then(|v| Some(v["studio_id"].as_str()?.to_string()));
-                Some(id.ok_or(text))
-            }
-            Heard::Log(_) => None,
-        };
-        let id = self
-            .wait(secs(120), Some(&mut trip), opened)?
-            .ok_or("the place was not open after 2 minutes")??;
-        self.place = Some(Place { id, file, plays: false, changed: false });
-        // The link learns of the new number a moment later. Until then it refuses, and a refused trip has done nothing.
-        while let Err(e) = self.luau("Edit", "return 42", secs(60)) {
-            if !e.contains("not connected") {
-                return Err(format!("the open place does not answer: {e}"));
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        // What Studio had open before (at the start: our question for its number) takes a moment to go
+        let id = self.again(secs(15), "already has a place open", |s| {
+            let to = json!({"studio_id": s.host, "file_path": file});
+            let mut trip = s.link.send("open_place", to)?;
+            let opened = |h: Heard| match h {
+                Heard::Log(Line::Opened { file, id }) if file.ends_with(&ours) => Some(Ok(id)),
+                Heard::Link(v) => {
+                    let text = link::text(&v);
+                    let id = serde_json::from_str::<Value>(&text)
+                        .ok()
+                        .and_then(|v| Some(v["studio_id"].as_str()?.to_string()));
+                    Some(id.ok_or(text))
+                }
+                Heard::Log(_) => None,
+            };
+            s.wait(secs(120), Some(&mut trip), opened)?
+                .ok_or("the place was not open after 2 minutes")?
+        })?;
+        self.place = Some(Place { id, file, plays: false, used: false, changed: false });
+        // The link learns of the new number a moment later
+        self.again(secs(60), "not connected", |s| s.luau("Edit", "return 42", secs(60)))
+            .map_err(|e| format!("the open place does not answer: {e}"))?;
         Ok(())
+    }
+
+    /// Asks again while Studio refuses for a reason that passes: a refused trip has done nothing.
+    fn again<T>(
+        &mut self,
+        limit: Duration,
+        passing: &str,
+        mut ask: impl FnMut(&mut Studio) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let end = Instant::now() + limit;
+        loop {
+            match ask(self) {
+                Err(e) if e.contains(passing) && Instant::now() < end => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                said => return said,
+            }
+        }
     }
 
     /// Stops the game and takes our scripts out of Edit. Does it then hold as many things as before our first trip?
     fn tidy(&mut self) -> Result<bool, String> {
+        self.stop()?;
+        let clean = self.luau("Edit", TIDY, secs(30))? == "true";
+        if let Some(p) = &mut self.place {
+            p.used = !clean;
+        }
+        Ok(clean)
+    }
+
+    /// Ends the game, if there is one.
+    fn stop(&mut self) -> Result<(), String> {
         if self.plays() {
-            self.tool("start_stop_play", json!({"is_start": false}))?;
+            // A game that has only just begun can not be stopped yet (F90)
+            self.again(secs(60), "hasn't finished yet", |s| {
+                let trip = s.send("start_stop_play", json!({"is_start": false}))?;
+                s.over(trip, Line::Stopped)
+            })?;
         }
         if let Some(p) = &mut self.place {
             p.plays = false;
         }
-        Ok(self.luau("Edit", TIDY, secs(30))? == "true")
+        Ok(())
+    }
+
+    /// The trip has done its work: the log says so with this line, or the link does.
+    fn over(&mut self, mut trip: Trip, line: Line) -> Result<(), String> {
+        let over = |h: Heard| match h {
+            Heard::Log(l) => (l == line).then_some(Ok(())),
+            Heard::Link(v) if v["isError"] == true => Some(Err(link::text(&v))),
+            Heard::Link(_) => Some(Ok(())),
+        };
+        self.wait(secs(30), Some(&mut trip), over)?.ok_or("Studio does not say that it is done")?
     }
 
     pub fn plays(&self) -> bool {
@@ -218,32 +273,18 @@ impl Studio {
 
     /// Back to an empty Studio. Refused while a game still starts, so it is asked again. An error: this Studio is of no use any more.
     pub fn close(&mut self) -> Result<(), String> {
-        let Some(place) = self.place.take() else {
-            return Ok(());
-        };
         if self.hangs {
             return Err("Studio hangs".into());
         }
-        let end = Instant::now() + secs(60);
-        loop {
-            let mut trip = self.link.send("close_place", json!({"studio_id": place.id}))?;
-            let closed = |h: Heard| match h {
-                Heard::Log(Line::Closed(id)) if id == place.id => Some(Ok(())),
-                Heard::Link(v) if v["isError"] != true => Some(Ok(())),
-                Heard::Link(v) => Some(Err(link::text(&v))),
-                Heard::Log(_) => None,
-            };
-            match self
-                .wait(secs(30), Some(&mut trip), closed)?
-                .ok_or("Studio does not say that the place is closed")?
-            {
-                Ok(()) => break,
-                Err(e) if Instant::now() > end => {
-                    return Err(format!("the place does not close: {e}"));
-                }
-                Err(_) => std::thread::sleep(Duration::from_millis(50)),
-            }
-        }
+        let _ = self.stop(); // closing ends the game, too, but takes longer to say that it can not yet
+        let Some(place) = self.place.take() else {
+            return Ok(());
+        };
+        self.again(secs(60), "", |s| {
+            let trip = s.link.send("close_place", json!({"studio_id": place.id}))?;
+            s.over(trip, Line::Closed(place.id.clone()))
+        })
+        .map_err(|e| format!("the place does not close: {e}"))?;
         let _ = fs::remove_file(place.file);
         Ok(())
     }
@@ -305,8 +346,11 @@ impl Studio {
         }
     }
 
-    /// What was said until now belongs to nobody.
-    pub fn forget(&mut self) {
+    /// A job begins: what was said until now belongs to nobody.
+    pub fn begin(&mut self) {
+        if let Some(p) = &mut self.place {
+            p.used = true;
+        }
         self.lines.extend(self.log.more());
         let _ = self.wait(Duration::ZERO, None, |_| None::<()>);
     }
@@ -414,12 +458,12 @@ pub fn folder(home: &Home) -> Result<PathBuf, String> {
     let from = newest.ok_or("Roblox Studio is not installed on this PC")?.1;
     let to = home.dir.join("studio").join(from.file_name());
     let no = |e: std::io::Error| format!("{} can not be made: {e}", to.display());
-    let switches = to.join("ClientSettings").join("ClientAppSettings.json");
-    if !to.join("ready").exists() || fs::read_to_string(&switches).ok().as_deref() != Some(SWITCHES)
-    {
+    let file = to.join("ClientSettings").join("ClientAppSettings.json");
+    let switches = switches();
+    if !to.join("ready").exists() || fs::read_to_string(&file).ok().as_ref() != Some(&switches) {
         mirror(&from.path(), &to).map_err(no)?;
         fs::create_dir_all(to.join("ClientSettings"))
-            .and_then(|()| fs::write(&switches, SWITCHES))
+            .and_then(|()| fs::write(&file, &switches))
             .map_err(no)?;
         fs::write(to.join("ready"), "").map_err(no)?;
     }
@@ -446,21 +490,21 @@ fn mirror(from: &Path, to: &Path) -> std::io::Result<()> {
 /// When a hub starts: what one before us has left behind. Only what runs from our own folder is ours. Our old link helpers end only
 /// when no Studio at all is there that could hang on them (F254, F266).
 pub fn clean(home: &Home) -> Result<(), String> {
-    let _one = StartLock::take(secs(180))
-        .map_err(|e| format!("a Studio has been starting for 3 minutes: {e}"))?;
-    all_signed_in(secs(180))?;
-    let root = fs::canonicalize(home.dir.join("studio")).map_err(|e| e.to_string())?;
-    let is = |p: &Path, name: &str| p.file_stem().is_some_and(|n| n.eq_ignore_ascii_case(name));
-    let ours = |p: &Path| fs::canonicalize(p).is_ok_and(|p| p.starts_with(&root));
-    for (pid, path) in win::programs() {
-        if is(&path, "RobloxStudioBeta") && ours(&path) {
-            win::end(pid);
+    if let Ok(root) = fs::canonicalize(home.dir.join("studio")) {
+        let is = |p: &Path, name: &str| p.file_stem().is_some_and(|n| n.eq_ignore_ascii_case(name));
+        let ours = |p: &Path| fs::canonicalize(p).is_ok_and(|p| p.starts_with(&root));
+        let of = |name: &'static str| {
+            win::programs().into_iter().filter(move |(_, p)| is(p, name)).collect::<Vec<_>>()
+        };
+        // Nearly always there is none: Windows ends a Studio with its hub, except in the middle of its sign-in.
+        if of("RobloxStudioBeta").iter().any(|(_, p)| ours(p)) {
+            let _one = StartLock::take(secs(180))
+                .map_err(|e| format!("a Studio has been starting for 3 minutes: {e}"))?;
+            all_signed_in(secs(180))?;
+            of("RobloxStudioBeta").iter().filter(|(_, p)| ours(p)).for_each(|(n, _)| win::end(*n));
         }
-    }
-    let all = win::programs();
-    if !all.iter().any(|(_, p)| is(p, "RobloxStudioBeta")) {
-        for (pid, _) in all.iter().filter(|(_, p)| is(p, "StudioMCP") && ours(p)) {
-            win::end(*pid);
+        if of("RobloxStudioBeta").is_empty() {
+            of("StudioMCP").iter().filter(|(_, p)| ours(p)).for_each(|(n, _)| win::end(*n));
         }
     }
     let _ = fs::remove_dir_all(home.dir.join("open"));
