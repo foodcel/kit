@@ -111,7 +111,7 @@ impl Studio {
 }
 
 /// These are not played: the hub does them before or behind the play.
-fn of_the_hub(kind: &Kind) -> bool {
+pub fn of_the_hub(kind: &Kind) -> bool {
     use Kind::*;
     matches!(
         kind,
@@ -137,7 +137,10 @@ impl Play<'_> {
             let mine = |(_, p): &&(usize, &Part)| !of_the_hub(&p.kind) && p.kind != Kind::NoErrors;
             list.iter().filter(mine).map(|(n, _)| *n).collect()
         };
-        let (before, in_game) = (played(before), played(game));
+        let (before, mut in_game) = (played(before), played(game));
+        if let ([], Some((n, _))) = (&in_game[..], silent) {
+            in_game.push(n); // alone, it is a wait for the first 3 seconds of the game
+        }
         let plays = first < all.len() || silent.is_some();
         let scripts = if plays { self.scripts(parts, &in_game)? } else { vec![] };
         let check = Some(self.spelling(parts)).filter(|code| !code.is_empty());
@@ -294,6 +297,7 @@ impl Play<'_> {
                 Kind::Server { .. } => ("server", 0.0),
                 Kind::Client { .. } => ("client", 0.0),
                 Kind::Wait { time } => ("wait", time.as_secs_f64()),
+                Kind::NoErrors => ("wait", 3.0),
                 _ => ("out", 0.0),
             };
             // A menu game brings the character only when "Play" was clicked, so nothing but these waits for one
@@ -378,9 +382,6 @@ impl Play<'_> {
         // A small game speaks after 1 to 3 s or never (F85), a big map takes longer
         let mb = self.studio.file().and_then(|f| f.metadata().ok()).map_or(0, |m| m.len() >> 20);
         let mut limit = Duration::from_secs(15 + mb);
-        if in_game.is_empty() {
-            return self.quiet_seconds(limit);
-        }
         let mut now: Option<usize> = None;
         let mut began = Instant::now();
         for (at, n) in in_game.iter().enumerate() {
@@ -418,7 +419,10 @@ impl Play<'_> {
                     limit = part.max + Duration::from_secs(more);
                     let mine = !matches!(
                         part.kind,
-                        Kind::Server { .. } | Kind::Client { .. } | Kind::Wait { .. }
+                        Kind::Server { .. }
+                            | Kind::Client { .. }
+                            | Kind::Wait { .. }
+                            | Kind::NoErrors
                     );
                     if mine {
                         let said = self.outside(*n, part, true)?;
@@ -434,18 +438,14 @@ impl Play<'_> {
                     }
                     continue;
                 }
-                self.ended(*n, part, word == "good", &text, began.elapsed().as_millis() as u64)?;
+                if part.kind != Kind::NoErrors {
+                    let ms = began.elapsed().as_millis() as u64;
+                    self.ended(*n, part, word == "good", &text, ms)?;
+                }
                 break;
             }
             now = None;
         }
-        Ok(())
-    }
-
-    /// `noerrors` alone: the game runs, and nobody asks it anything. Its first 3 seconds are heard.
-    fn quiet_seconds(&mut self, _limit: Duration) -> Result<(), Stop> {
-        self.in_game("Client", "return 42")?;
-        while self.next(Duration::from_secs(3), None)?.is_some() {}
         Ok(())
     }
 

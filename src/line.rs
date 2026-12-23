@@ -7,31 +7,44 @@ use serde_json::Value;
 use std::collections::HashMap;
 
 /// A job in the line.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Wait {
     pub n: u32,
     pub chat: String,
     /// It goes on with this job, whose game may still be held.
     pub after: Option<u32>,
+    /// Two jobs with the same words here most likely want the same open place.
+    pub place: String,
 }
 
-/// The place in `waiting` (oldest first) of the job this Studio takes. `held`: the job whose game it holds; then it takes nobody else.
-/// `others`: the games that other Studios hold: a job that goes on in one of them is not for us. `chats`: one entry for each job that is played now.
-pub fn next(
-    waiting: &[Wait],
-    held: Option<u32>,
-    others: &[u32],
-    chats: &[String],
-) -> Option<usize> {
-    if held.is_some() {
-        return waiting.iter().position(|w| w.after == held);
+/// One Studio, as the line sees it.
+#[derive(Debug, Clone, Default)]
+pub struct Desk {
+    /// The job whose game it holds: then it takes nobody but the one that goes on with it.
+    pub held: Option<u32>,
+    /// What lies open there, as nobody has changed it. Empty: nothing.
+    pub place: String,
+    /// Whose job it plays now.
+    pub chat: Option<String>,
+}
+
+/// Where in `waiting` (oldest first) stands the job that `me` takes?
+pub fn next(waiting: &[Wait], me: &Desk, others: &[Desk]) -> Option<usize> {
+    if me.held.is_some() {
+        return waiting.iter().position(|w| w.after == me.held);
     }
-    let free = |w: &&Wait| !w.after.is_some_and(|a| others.contains(&a));
+    // A job that goes on in a game which another Studio holds is not for us.
+    let free = |w: &&Wait| w.after.is_none() || others.iter().all(|o| o.held != w.after);
     // The chat with the fewest running jobs goes first; the older job at a tie. So a call with 40 jobs does not shut out the others.
-    let best = waiting
-        .iter()
-        .filter(free)
-        .min_by_key(|w| (chats.iter().filter(|c| **c == w.chat).count(), w.n))?;
+    let runs = |w: &Wait| others.iter().filter(|o| o.chat.as_ref() == Some(&w.chat)).count();
+    let chat = &waiting.iter().filter(free).min_by_key(|w| (runs(w), w.n))?.chat;
+    // Of its jobs the one whose place lies open here costs no opening; one that lies open in another Studio is better off there.
+    let far = |w: &Wait| match () {
+        () if w.place == me.place => 0,
+        () => 1 + others.iter().any(|o| o.place == w.place) as u8,
+    };
+    let best =
+        waiting.iter().filter(free).filter(|w| w.chat == *chat).min_by_key(|w| (far(w), w.n))?;
     waiting.iter().position(|w| w.n == best.n)
 }
 
@@ -111,29 +124,55 @@ mod tests {
     use serde_json::json;
 
     fn wait(n: u32, chat: &str, after: Option<u32>) -> Wait {
-        Wait { n, chat: chat.into(), after }
+        Wait { n, chat: chat.into(), after, ..Wait::default() }
+    }
+    fn plays(chat: &str) -> Desk {
+        Desk { chat: Some(chat.into()), ..Desk::default() }
+    }
+    fn holds(n: u32) -> Desk {
+        Desk { held: Some(n), ..Desk::default() }
     }
 
     #[test]
     fn a_call_with_many_jobs_does_not_shut_out_the_others() {
-        let all = [wait(1, "a", None), wait(2, "a", None), wait(3, "b", None)];
-        assert_eq!(next(&all, None, &[], &[]), Some(0));
-        assert_eq!(next(&all, None, &[], &["a".into()]), Some(2));
-        assert_eq!(next(&all, None, &[], &["a".into(), "b".into()]), Some(0));
-        assert_eq!(next(&[], None, &[], &[]), None);
+        let (all, me) =
+            ([wait(1, "a", None), wait(2, "a", None), wait(3, "b", None)], Desk::default());
+        assert_eq!(next(&all, &me, &[]), Some(0));
+        assert_eq!(next(&all, &me, &[plays("a")]), Some(2));
+        assert_eq!(next(&all, &me, &[plays("a"), plays("b")]), Some(0));
+        assert_eq!(next(&[], &me, &[]), None);
     }
 
     #[test]
     fn a_held_game_waits_for_its_own_next_job_only() {
         let all = [wait(1, "a", None), wait(2, "b", Some(7))];
-        assert_eq!(next(&all, Some(7), &[], &[]), Some(1));
-        assert_eq!(next(&all, Some(8), &[7], &[]), None);
-        assert_eq!(next(&all[1..], None, &[7], &[]), None, "somebody else holds its game");
+        assert_eq!(next(&all, &holds(7), &[]), Some(1));
+        assert_eq!(next(&all, &holds(8), &[holds(7)]), None);
         assert_eq!(
-            next(&all[1..], None, &[], &[]),
+            next(&all[1..], &Desk::default(), &[holds(7)]),
+            None,
+            "somebody else holds its game"
+        );
+        assert_eq!(
+            next(&all[1..], &Desk::default(), &[]),
             Some(0),
             "that game is gone: anybody plays it again"
         );
+    }
+
+    #[test]
+    fn two_studios_open_two_maps_twice_in_all() {
+        let on = |n: u32| Wait { place: format!("map{}", n / 5), ..wait(n, "a", None) };
+        let mut all: Vec<Wait> = (0..10).map(on).collect();
+        let (mut two, mut opens) = ([Desk::default(), Desk::default()], 0);
+        for turn in 0..10 {
+            let [one, other] = &two;
+            let (me, others) = if turn % 2 == 0 { (one, other) } else { (other, one) };
+            let w = all.remove(next(&all, me, &[others.clone()]).unwrap());
+            opens += (me.place != w.place) as u32;
+            two[turn % 2] = Desk { place: w.place, ..plays("a") };
+        }
+        assert_eq!(opens, 2);
     }
 
     #[test]

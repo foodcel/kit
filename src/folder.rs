@@ -49,6 +49,8 @@ pub struct Call {
     pub title: String,
     /// `kit do j812`: this job goes on where that one ended.
     pub after: Option<u32>,
+    /// When, in milliseconds.
+    pub sent: u64,
 }
 
 /// A file the job changes at its end. `old` and `new` are names in the job's folder, or whole paths.
@@ -93,16 +95,10 @@ impl Home {
         Ok(Home { dir })
     }
 
-    /// Makes the job and promises it. `fill` lays the copies the call names into the folder.
-    /// Dies the call before the last line, there is no job; the same call again starts afresh or makes the promise good.
-    pub fn make(
-        &self,
-        call: &Call,
-        fill: impl FnOnce(&Path) -> Result<(), String>,
-    ) -> Result<Made, String> {
-        let job = self.next_folder()?;
-        let made = fill(&job.dir)
-            .and_then(|()| self.put(call, &job).map_err(|e| format!("{}: {e}", job.dir.display())));
+    /// Makes the promise: `job` is a `new_folder` that holds the copies already. Is this the same call again, it goes.
+    /// Dies the call before this, there is no job.
+    pub fn make(&self, call: &Call, job: &Folder) -> Result<Made, String> {
+        let made = self.put(call, job).map_err(|e| format!("{}: {e}", job.dir.display()));
         if !matches!(made, Ok(Made::New(_))) {
             let _ = fs::remove_dir_all(&job.dir);
         }
@@ -156,14 +152,19 @@ impl Home {
         }
     }
 
-    /// All jobs without an answer, the oldest first. One that has its answer only lost the line: it goes.
-    pub fn waiting(&self) -> Vec<Folder> {
+    /// The numbers in `line/`, the oldest first.
+    pub fn line(&self) -> Vec<u32> {
         let names = fs::read_dir(self.dir.join("line")).into_iter().flatten().flatten();
         let mut all: Vec<u32> =
             names.filter_map(|f| f.file_name().to_str()?.parse().ok()).collect();
         all.sort_unstable();
+        all
+    }
+
+    /// All jobs without an answer, the oldest first. One that has its answer only lost the line: it goes.
+    pub fn waiting(&self) -> Vec<Folder> {
         let mut jobs = Vec::new();
-        for n in all {
+        for n in self.line() {
             match self.job(n) {
                 Some(job) if !job.has("answer.json") => jobs.push(job),
                 _ => self.off_the_line(n),
@@ -188,7 +189,7 @@ impl Home {
     }
 
     /// The first free number. `last` is only a hint: `create_dir` decides, so two calls never get one number.
-    fn next_folder(&self) -> Result<Folder, String> {
+    pub fn new_folder(&self) -> Result<Folder, String> {
         let (jobs, last) = (self.dir.join("jobs"), self.dir.join("last"));
         let hint = fs::read_to_string(&last).ok().and_then(|t| t.parse::<u32>().ok());
         let mut n = hint.unwrap_or_else(|| self.highest()) + 1;
@@ -290,9 +291,17 @@ impl Folder {
         Answer::from_json(&serde_json::from_slice(&fs::read(self.path("answer.json")).ok()?).ok()?)
     }
 
-    /// An empty file with a meaning: `once`, `stop`, `yes`, `no`. On the disk itself when this returns: after `once` something goes out.
-    pub fn mark(&self, name: &str) -> io::Result<()> {
-        fs::File::create(self.path(name))?.sync_all()
+    /// A file with a meaning: `stop`, or `once` and in it what may have gone out. On the disk itself when this returns.
+    pub fn mark(&self, name: &str, text: &str) -> io::Result<()> {
+        let mut file = fs::File::create(self.path(name))?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()
+    }
+
+    /// What may have gone out, in words: the lines of `once`.
+    pub fn once(&self) -> Option<String> {
+        let text = fs::read_to_string(self.path("once")).ok()?;
+        Some(text.trim().replace('\n', "; "))
     }
 }
 
@@ -319,7 +328,7 @@ impl Call {
         let save = |w: &Write| json!({"to": w.to, "old": w.old, "new": w.new});
         let saves: Vec<Value> = self.saves.iter().map(save).collect();
         json!({"job": n, "chat": self.chat, "cwd": self.cwd, "what": self.what, "nth_place": self.nth_place, "nth_job": self.nth_job,
-               "place": self.place, "copy": self.copy, "saves": saves, "title": self.title, "after": self.after, "sent": now_ms()})
+               "place": self.place, "copy": self.copy, "saves": saves, "title": self.title, "after": self.after, "sent": self.sent})
     }
 
     fn from_json(v: &Value, text: String) -> Option<Call> {
@@ -341,6 +350,7 @@ impl Call {
             saves,
             title: word("title")?,
             after: v["after"].as_u64().map(|n| n as u32),
+            sent: v["sent"].as_u64()?,
         })
     }
 }
@@ -418,12 +428,13 @@ mod tests {
             copy: "place.rbxl".into(),
             saves,
             title: "t".into(),
-            after: None,
+            ..Call::default()
         }
     }
     fn make(h: &Home, c: &Call, place: &str) -> Made {
-        h.make(c, |dir| fs::write(dir.join("place.rbxl"), place).map_err(|e| e.to_string()))
-            .unwrap()
+        let job = h.new_folder().unwrap();
+        fs::write(job.path("place.rbxl"), place).unwrap();
+        h.make(c, &job).unwrap()
     }
     fn new(m: Made) -> Folder {
         match m {
