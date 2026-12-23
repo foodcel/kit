@@ -180,11 +180,12 @@ fn tidy(dom: &mut WeakDom, other: &HashSet<(Ustr, Ustr)>) -> BTreeSet<String> {
             if lone && !silent && (off || light && other.contains(&(class, ustr("")))) {
                 unsure.insert(format!("{class}.{name} {}", short(&class, name, value)));
             }
+            let pack = name.starts_with("TexturePack"); // Studio makes it of the maps
             // Studio writes every property out. Rojo's class list is older and takes the defaults it
             // does not know for edits: a file of its own for each script.
             !(NOISE.contains(&name.as_str())
                 || class == "Workspace" && name == "WorldPivotData"
-                || lone && (off || light || silent || is_default(&class, name, value)))
+                || lone && (off || light || silent || pack || is_default(&class, name, value)))
         });
     }
     unsure

@@ -522,6 +522,12 @@ fn diff_says_who_is_who() {
     let lines = diff("same path", link("Part"), link("MeshPart")).join("\n");
     has(&lines, &["X: gone Part", "X: new MeshPart", "points to another Workspace.X"]);
 
+    // Studio makes it by itself.
+    let look = new("SurfaceAppearance", "Look");
+    let pack = Content::from_uri("rbxassetid://4");
+    let packed = new("SurfaceAppearance", "Look").with_property("TexturePackContent", pack);
+    assert!(diff("pack", vec![look], vec![packed]).is_empty());
+
     let world = |to: usize, source: &str| {
         let [x, y] = [part("X", 1.0), part("Y", 2.0)];
         let link = [x.referent(), y.referent()][to];
@@ -603,24 +609,25 @@ fn studio_sees_no_maps_and_all_come_back() {
         look("Packed")
             .with_property("ColorMapContent", uri(3))
             .with_property("TexturePackContent", uri(4)),
+        look("Known").with_property("ColorMapContent", uri(3)),
         look("Anew")
             .with_property("ColorMapContent", uri(5))
             .with_property("RoughnessMapContent", uri(6))
-            .with_property("TexturePackContent", uri(7))
+            .with_property("TexturePackContent", uri(4))
             .with_property("Attributes", note.clone()),
         look("Bare").with_property("Attributes", note.clone()),
         look("Goes").with_property("ColorMapContent", uri(8)),
-        new("MaterialVariant", "Mud").with_property("MetalnessMapContent", uri(9)),
+        new("MaterialVariant", "Mud")
+            .with_property("MetalnessMapContent", uri(9))
+            .with_property("TexturePackContent", uri(12)),
         new("TerrainDetail", "Side").with_property("ColorMapContent", uri(10)),
         part("Trap", 1.0).with_property("Attributes", note.clone()),
     ];
     store(&place(vec![new("Workspace", "Workspace").with_children(surfaces)]), &mine);
     let n = answer(&mut project.kit("quiet", &[&mine, &quiet, &packs])).unwrap();
-    assert_eq!(n, 6, "all but the bare one");
+    assert_eq!(n, 6, "all but the bare one and the one with its own pack");
     let known = fs::read_to_string(&packs).unwrap();
-    let wanted =
-        [r#""ColorMap=3":"rbxassetid://4""#, r#""ColorMap=5,RoughnessMap=6":"rbxassetid://7""#];
-    assert_eq!(known, format!("{{{}}}", wanted.join(",")));
+    assert_eq!(known, r#"{"ColorMap=3":"rbxassetid://4"}"#, "not the old pack beside new maps");
     let maps = |file: &Path| {
         let dom = load(file);
         let line = |i: &rbx_dom_weak::Instance| {
@@ -636,7 +643,7 @@ fn studio_sees_no_maps_and_all_come_back() {
         all.sort();
         all.join(", ")
     };
-    assert_eq!(maps(&quiet), "Anew, Bare, Goes, Mud, Packed, Plain, Side, Trap");
+    assert_eq!(maps(&quiet), "Anew, Bare, Goes, Known C3 T4, Mud, Packed C3 T4, Plain, Side, Trap");
 
     let mut dom = load(&quiet);
     let twin = dom.clone_within(find(&dom, "Workspace.Plain"));
@@ -646,7 +653,8 @@ fn studio_sees_no_maps_and_all_come_back() {
     set(&mut dom, "Workspace.Anew", "ColorMapContent", uri(50));
     store(&dom, &saved);
     answer(&mut project.kit("put_back", &[&saved, &back])).unwrap();
-    let wanted = "Anew C50 R6, Bare, Mud M9, Packed C3 T4, Plain C1 N2, Side C10, Trap, Twin C1 N2";
+    let wanted = "Anew C50 R6, Bare, Known C3 T4, Mud M9 T12, Packed C3 T4, Plain C1 N2, Side C10, \
+                  Trap, Twin C1 N2";
     assert_eq!(maps(&back), wanted);
     let dom = load(&back);
     for i in dom.descendants() {
@@ -658,7 +666,9 @@ fn studio_sees_no_maps_and_all_come_back() {
 
     // Nothing edited: the same place. Somebody changed the note, or copied it to a part: nothing may be saved.
     answer(&mut project.kit("put_back", &[&quiet, &back])).unwrap();
-    assert_eq!(answer(&mut project.kit("diff", &[&mine, &back])).unwrap().to_string(), "[]");
+    let lines = answer(&mut project.kit("diff", &[&mine, &back])).unwrap();
+    let lines = texts(&lines);
+    assert!(lines.len() == 1 && lines[0].starts_with("Workspace.Known: TexturePack"), "{lines:?}");
     for (item, text, words) in
         [("Plain", "{", "was changed"), ("Block", "{}", "take that attribute away")]
     {

@@ -15,9 +15,9 @@ const SURFACES: [&str; 3] = ["SurfaceAppearance", "MaterialVariant", "TerrainDet
 /// Newer files put `Content` at the end of these names. The pack is made of the others.
 const MAPS: [&str; 5] = ["ColorMap", "EmissiveMask", "MetalnessMap", "NormalMap", "RoughnessMap"];
 const PACK: &str = "TexturePack";
-/// Off until the owner's test has shown that Studio makes nothing for a surface that names its pack. On: those keep their
-/// maps, and one whose pack another file told gets it.
-const TRUST_PACKS: bool = false;
+/// Only for this class it is seen that Studio makes nothing where the pack is named, and only by the newer name.
+const TRUSTED: &str = "SurfaceAppearance";
+const PACK_NOW: &str = "TexturePackContent";
 /// The attribute. Nobody else calls one like that: a place that holds it is a copy kit made for Studio.
 const NOTE: &str = "kit_maps_5e1b0c7d9a42";
 const ATTRIBUTES: &str = "AttributesSerialize";
@@ -38,6 +38,7 @@ struct Surfaces<'a> {
     bytes: &'a [u8],
     chunks: Vec<&'a [u8]>,
     count: BTreeMap<usize, usize>,
+    trusted: Option<usize>,
     columns: BTreeMap<(usize, String), Column>,
 }
 
@@ -54,13 +55,14 @@ impl<'a> Surfaces<'a> {
     /// surfaces may hold a note, and all is looked at, for nothing else may.
     fn find(bytes: &'a [u8], back: bool) -> Result<Option<Surfaces<'a>>, String> {
         let chunks = chunks(bytes)?;
-        let mut found =
-            Surfaces { bytes, chunks, count: BTreeMap::new(), columns: BTreeMap::new() };
+        let (count, columns) = (BTreeMap::new(), BTreeMap::new());
+        let mut found = Surfaces { bytes, chunks, count, trusted: None, columns };
         for chunk in found.chunks.iter().filter(|c| is(c, b"INST")) {
             let data = unpack(chunk)?;
             let (class, name, rest) = head(&data)?;
             if SURFACES.contains(&name) {
                 found.count.insert(class, number(rest, 1)?);
+                found.trusted = found.trusted.or((name == TRUSTED).then_some(class));
             }
         }
         if found.count.is_empty() && !back {
@@ -197,31 +199,46 @@ fn put_attributes(all: Attributes) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-/// The place Studio may see: the maps and packs of each surface are empty and stand in a note among its attributes. And how
-/// many surfaces are other than before. `None`: none is.
+/// The place Studio may see. A surface that names the pack of its maps stays as it is, and one whose pack is known from
+/// another gets it. Of all others the maps and packs are empty and stand in a note among the attributes. And how many surfaces
+/// are other than before. `None`: none is.
 fn quiet(bytes: &[u8], packs: &mut Packs) -> Result<Option<(Vec<u8>, usize)>, String> {
     let Some(mut all) = Surfaces::find(bytes, false)? else { return Ok(None) };
+    // A pack belongs to the maps it was first seen with: who sets another map may leave the old pack beside it.
+    let mut maps_of: HashMap<_, _> = packs.iter().map(|(k, p)| (p.clone(), k.clone())).collect();
+    let trusted = all.trusted.filter(|c| !all.columns.contains_key(&(*c, PACK.to_owned())));
+    for (class, i) in all.each().into_iter().filter(|(class, _)| Some(*class) == trusted) {
+        let (maps, mut pack) = (all.has(class, i, is_map), all.has(class, i, is_pack));
+        if let (false, Some(pack)) = (maps.is_empty(), pack.remove(PACK_NOW)) {
+            let maps = key(&maps);
+            if *maps_of.entry(pack.clone()).or_insert(maps.clone()) == maps {
+                packs.entry(maps).or_insert(pack);
+            }
+        }
+    }
     let mut changed = 0;
     for (class, i) in all.each() {
         let (maps, pack) = (all.has(class, i, is_map), all.has(class, i, is_pack));
-        if let (false, Some(pack)) = (maps.is_empty(), pack.values().next()) {
-            packs.insert(key(&maps), pack.clone());
+        let of = key(&maps);
+        if maps.is_empty() {
+            continue; // nothing to make a pack of
         }
-    }
-    for (class, i) in all.each() {
-        let (maps, pack) = (all.has(class, i, is_map), all.has(class, i, is_pack));
-        if maps.is_empty() || TRUST_PACKS && !pack.is_empty() {
-            continue; // nothing to make a pack of, or it is made
-        }
-        changed += 1;
-        if let Some(known) = packs.get(&key(&maps)).filter(|_| TRUST_PACKS) {
-            *all.value(class, i, "TexturePackContent") = known.clone().into();
-            continue;
+        if Some(class) == trusted {
+            let named = pack.get(PACK_NOW);
+            if named.is_some_and(|pack| maps_of[pack] == of) {
+                continue;
+            }
+            if let (None, Some(known)) = (named, packs.get(&of)) {
+                *all.value(class, i, PACK_NOW) = known.clone().into();
+                changed += 1;
+                continue;
+            }
         }
         let old: BTreeMap<_, _> = maps.into_iter().chain(pack).collect();
         old.keys().for_each(|name| all.value(class, i, name).clear());
         let value = all.value(class, i, ATTRIBUTES);
         *value = put_attributes(attributes(value)?.with(NOTE, json!(old).to_string()))?;
+        changed += 1;
     }
     Ok((changed > 0).then(|| (all.write(), changed)))
 }
