@@ -9,7 +9,7 @@ use crate::answer::Answer;
 use crate::win;
 use serde_json::{Value, json};
 use std::fs::{self, OpenOptions};
-use std::io::{self, ErrorKind, Read, Write as _};
+use std::io::{self, ErrorKind, Read, Seek, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -88,7 +88,7 @@ impl Home {
     }
 
     pub fn at(dir: PathBuf) -> Result<Home, String> {
-        for part in ["line", "same", "jobs", "days", "studio"] {
+        for part in ["line", "same", "jobs", "days", "copies", "studio"] {
             fs::create_dir_all(dir.join(part))
                 .map_err(|e| format!("{} can not be made: {e}", dir.join(part).display()))?;
         }
@@ -206,28 +206,80 @@ impl Home {
         }
     }
 
-    /// Folders older than three days go; what waits, or waits for the owner's yes, stays.
-    pub fn sweep(&self) {
-        let old = |d: &fs::DirEntry| {
-            let age = d.metadata().ok()?.modified().ok()?.elapsed().ok()?;
-            Some(age > Duration::from_secs(3 * 24 * 3600))
-        };
-        let last = self.highest(); // stays, so that no number is given twice
-        for d in fs::read_dir(self.dir.join("jobs")).into_iter().flatten().flatten() {
-            let Some(job) =
-                d.file_name().to_str().and_then(|n| n.parse().ok()).and_then(|n| self.job(n))
-            else {
-                continue;
-            };
-            let asks = job.has("asks") && !job.has("yes") && !job.has("no");
-            if job.n != last
-                && old(&d) == Some(true)
-                && !asks
-                && !self.dir.join("line").join(job.n.to_string()).exists()
-            {
-                let _ = fs::remove_dir_all(&job.dir);
+    /// Takes away what is of no more use. Jobs three days after their answer; and while all jobs together hold more than `most` bytes or
+    /// `tight` says yes, the oldest from an hour on. Never one that waits, asks the owner, is in `held`, or that a waiting one goes on with.
+    pub fn sweep(&self, held: &[u32], most: u64, tight: impl Fn() -> bool) {
+        let (line, mut used) = (self.line(), held.to_vec());
+        for n in line.iter().chain(held) {
+            used.push(*n);
+            let mut call = self.job(*n).and_then(|j| j.call().ok());
+            while let Some(old) = call.and_then(|c| self.job(c.after?)) {
+                used.push(old.n);
+                call = old.call().ok();
             }
         }
+        used.push(self.highest()); // so that no number is given twice
+        let names = fs::read_dir(self.dir.join("jobs")).into_iter().flatten().flatten();
+        let all = names.filter_map(|d| self.job(d.file_name().to_str()?.parse().ok()?));
+        let age = |f: &Path| f.metadata().ok()?.modified().ok()?.elapsed().ok();
+        let mut all: Vec<_> = all
+            .map(|j| {
+                let files = fs::read_dir(&j.dir).into_iter().flatten().flatten();
+                let size: u64 = files.map(|f| win::size(&f.path())).sum();
+                // One without an answer that does not wait: its call died before the promise.
+                (age(&j.path("answer.json")).or(age(&j.dir)).unwrap_or_default(), size, j)
+            })
+            .collect();
+        all.sort_by_key(|(age, ..)| std::cmp::Reverse(*age));
+        let mut sum: u64 = all.iter().map(|(_, size, _)| size).sum();
+        let hour = Duration::from_secs(3600);
+        for (age, size, job) in all {
+            let free = !used.contains(&job.n) && !(job.has("asks") && !job.has("answer.json"));
+            if free && (age > 72 * hour || age > hour && (sum > most || tight())) {
+                let _ = fs::remove_dir_all(&job.dir);
+                sum -= size;
+            }
+        }
+        for key in fs::read_dir(self.dir.join("same")).into_iter().flatten().flatten() {
+            if number_in(&key.path()).is_none_or(|n| self.job(n).is_none()) {
+                let _ = fs::remove_file(key.path());
+            }
+        }
+        for copy in fs::read_dir(self.dir.join("copies")).into_iter().flatten().flatten() {
+            if age(&copy.path()).is_some_and(|a| a > 24 * hour) || tight() {
+                let _ = fs::remove_file(copy.path());
+            }
+        }
+    }
+
+    /// Copies a file somebody else may be saving right now: nobody can write into it while we read, so the copy is whole. Is it held by a
+    /// writer, it is asked again for five seconds. Nobody ever writes into a copy, so two of the same bytes are one file with two names.
+    pub fn copy(&self, from: &Path, to: &Path) -> Result<(), String> {
+        let end = Instant::now() + Duration::from_secs(5);
+        let mut f = loop {
+            match win::open_unwritten(from) {
+                Ok(f) => break f,
+                Err(e) if e.kind() == ErrorKind::NotFound || Instant::now() > end => {
+                    return Err(format!("{} can not be read: {e}", from.display()));
+                }
+                Err(_) => std::thread::sleep(Duration::from_millis(30)),
+            }
+        };
+        let last = self.dir.join("copies").join(format!("{:x}", crate::place::hash(from)));
+        if fs::hard_link(&last, to).is_ok() {
+            if fs::File::open(to).and_then(|copy| same_bytes(&f, &copy)).unwrap_or(false) {
+                return Ok(());
+            }
+            fs::remove_file(to).map_err(|e| format!("{}: {e}", to.display()))?;
+        }
+        let made = f
+            .rewind()
+            .and_then(|()| fs::File::create_new(to))
+            .and_then(|mut out| io::copy(&mut f, &mut out));
+        made.map_err(|e| format!("{} to {}: {e}", from.display(), to.display()))?;
+        let _ = fs::remove_file(&last);
+        let _ = fs::hard_link(to, &last);
+        Ok(())
     }
 }
 
@@ -360,25 +412,6 @@ fn number_in(file: &Path) -> Option<u32> {
     v["job"].as_u64()?.try_into().ok()
 }
 
-/// Copies a file somebody else may be saving right now: nobody can write into it while we read, so the copy is whole.
-/// Is it held by a writer, it is asked again for five seconds.
-pub fn copy_whole(from: &Path, to: &Path) -> Result<(), String> {
-    let end = Instant::now() + Duration::from_secs(5);
-    let mut f = loop {
-        match win::open_unwritten(from) {
-            Ok(f) => break f,
-            Err(e) if e.kind() == ErrorKind::NotFound || Instant::now() > end => {
-                return Err(format!("{} can not be read: {e}", from.display()));
-            }
-            Err(_) => std::thread::sleep(Duration::from_millis(30)),
-        }
-    };
-    let mut out = fs::File::create(to).map_err(|e| format!("{}: {e}", to.display()))?;
-    io::copy(&mut f, &mut out)
-        .map(drop)
-        .map_err(|e| format!("{} to {}: {e}", from.display(), to.display()))
-}
-
 /// The same bytes? Another size answers at once, 19 MB take about 10 ms.
 pub fn alike(a: &Path, b: &Path) -> io::Result<bool> {
     same_bytes(&fs::File::open(a)?, &fs::File::open(b)?)
@@ -404,6 +437,7 @@ pub fn same_bytes(mut a: &fs::File, mut b: &fs::File) -> io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::answer::Verdict;
 
     fn home(name: &str) -> Home {
         let dir = std::env::temp_dir().join(format!("kit-test-{name}-{}", std::process::id()));
@@ -511,5 +545,67 @@ mod tests {
             (0, 1, 2, 2)
         );
         fs::remove_dir_all(h.dir).unwrap();
+    }
+
+    #[test]
+    fn a_full_disk_costs_only_old_jobs_that_nobody_needs() {
+        let h = home("sweep");
+        let ago = |minutes: u64| SystemTime::now() - Duration::from_secs(minutes * 60);
+        let job = |text: String, after, old: u64| {
+            let f = new(make(&h, &Call { text, after, ..call(0) }, &"x".repeat(1000)));
+            if old > 0 {
+                f.end(&Answer::short(Verdict::Ok, "")).unwrap();
+                h.off_the_line(f.n);
+                let file = OpenOptions::new().write(true).open(f.path("answer.json")).unwrap();
+                file.set_modified(ago(old)).unwrap();
+            }
+            f.n
+        };
+        // Copies of the same bytes are one file only when `Home::copy` makes them, so each job here takes its 1000 bytes and some more
+        let old: Vec<u32> = (0..30).map(|i| job(format!("{i}"), None, 60 * (40 - i))).collect();
+        let young = job("young".into(), None, 50);
+        let base = job("base".into(), None, 90 * 60);
+        let held = job("held".into(), Some(base), 80 * 60);
+        let first = job("first".into(), None, 90 * 60);
+        let waits = job("waits".into(), Some(first), 0);
+        let there = || (1..=h.highest()).filter(|n| h.job(*n).is_some()).collect::<Vec<_>>();
+        let sum = |all: &[u32]| {
+            all.iter()
+                .flat_map(|n| fs::read_dir(&h.job(*n).unwrap().dir).unwrap())
+                .map(|f| win::size(&f.unwrap().path()))
+                .sum::<u64>()
+        };
+        let keep: Vec<u32> =
+            old[20..].iter().copied().chain([young, base, held, first, waits]).collect();
+        h.sweep(&[held], sum(&keep), || false);
+        assert_eq!(there(), keep, "the oldest twenty and nobody else");
+        h.sweep(&[held], u64::MAX, || true);
+        assert_eq!(there(), [young, base, held, first, waits], "the last hour stays");
+        h.sweep(&[], u64::MAX, || false);
+        assert_eq!(
+            there(),
+            [young, first, waits],
+            "after three days a game nobody holds goes, too"
+        );
+        assert_eq!(
+            fs::read_dir(h.dir.join("same")).unwrap().count(),
+            3,
+            "one key for each job that is left"
+        );
+    }
+
+    #[test]
+    fn a_copy_is_whole_and_costs_the_disk_once() {
+        let h = home("copy");
+        let (from, a, b, c) =
+            (h.dir.join("Town.rbxl"), h.dir.join("a"), h.dir.join("b"), h.dir.join("c"));
+        fs::write(&from, "one").unwrap();
+        h.copy(&from, &a).unwrap();
+        h.copy(&from, &b).unwrap();
+        fs::write(&from, "two").unwrap();
+        h.copy(&from, &c).unwrap();
+        assert_eq!([&a, &b, &c].map(|f| fs::read_to_string(f).unwrap()), ["one", "one", "two"]);
+        assert_eq!(win::size(&a), 1, "one file with two names, so half of it each");
+        assert_eq!(win::size(&c), 1, "the next call can have it");
     }
 }
