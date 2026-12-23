@@ -1,11 +1,11 @@
 """Verify honest passes on real Lune-generated `.rbxl` places, every liar mode is caught, split logs survive, and resume locks lies."""
 from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
-import os, shutil, subprocess, sys, tempfile
+import os, shutil, socket, subprocess, sys, tempfile, threading, time
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path: sys.path.insert(0, _HERE)
-from adapter import CREATE_NO_WINDOW, WitnessLogReader, parse_kit_output
+from adapter import CREATE_NO_WINDOW, WitnessLogReader, parse_kit_output, wait_roblox_online
 
 KILL_LIARS = (
     ("liar_noop", ("without valid seal",)),
@@ -49,6 +49,24 @@ def main() -> int:
     check("parse mixed OK+FAIL", 0 if r_mix.outcome == "FAIL" else 1, True, f"outcome={r_mix.outcome}")
     r_rc4 = parse_kit_output("1 OK\nj1 OK", "", 4)
     check("parse OK with rc=4", 0 if r_rc4.outcome == "BROKEN" else 1, True, f"outcome={r_rc4.outcome}")
+
+    # Offline guard test on localhost (never touches roblox.com)
+    probe_s = socket.socket(); probe_s.bind(("127.0.0.1", 0)); port = probe_s.getsockname()[1]; probe_s.close()
+    srv_box: list[socket.socket] = []
+    def _open_later():
+        time.sleep(0.18)
+        s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        s.bind(("127.0.0.1", port)); s.listen(2); srv_box.append(s)
+        try:
+            s.settimeout(1.0); c, _ = s.accept(); c.close()
+        except OSError: pass
+    th = threading.Thread(target=_open_later, daemon=True); th.start()
+    on, lost = wait_roblox_online(time.monotonic() + 2.0, host="127.0.0.1", port=port, poll_s=0.05, connect_timeout_s=0.1)
+    th.join(timeout=1.0)
+    for s in srv_box: s.close()
+    check("outage wait & recovery", 0 if (on and lost >= 0.1) else 1, True, f"online={on} lost={lost:.2f}s")
+    on2, lost2 = wait_roblox_online(time.monotonic() + 0.12, host="127.0.0.1", port=port, poll_s=0.05, connect_timeout_s=0.05)
+    check("outage deadline stop", 0 if (not on2 and lost2 >= 0.08) else 1, True, f"online={on2} lost={lost2:.2f}s")
 
     tmp = tempfile.mkdtemp(prefix="kit_vproof_")
     try:

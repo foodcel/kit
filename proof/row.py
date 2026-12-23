@@ -8,6 +8,7 @@ if _HERE not in sys.path: sys.path.insert(0, _HERE)
 from adapter import (
     JobSpec, WitnessLogReader, build_job_text, check_rbxl, compute_seal,
     detect_signout, fresh_seal_spec, load_adapter, make_rbxl, safe_kill_pid,
+    wait_roblox_online,
 )
 
 
@@ -82,7 +83,7 @@ def run_row_proof(
             root = os.path.abspath(state_path) + ".work"
             shutil.rmtree(root, ignore_errors=True); os.makedirs(root, exist_ok=True)
         else: temp_root = root = tempfile.mkdtemp(prefix="kit_row_")
-        state = {"done": 0, "errors": 0, "clusters": [], "seed": seed, "root": root, "lie": None}
+        state = {"done": 0, "errors": 0, "clusters": [], "seed": seed, "root": root, "lie": None, "outage_s": 0.0}
         _save_state(state_path, state)
 
     home, work = os.path.join(root, "home"), os.path.join(root, "work")
@@ -95,17 +96,27 @@ def run_row_proof(
     old_term = signal.signal(signal.SIGTERM, _on_sig) if hasattr(signal, "SIGTERM") else None
     kinds, rng = ("server_read", "client_read", "edit_save", "server_save"), random.Random(seed)
     for _ in range(state["done"]): rng.choice(kinds)
-    witness, lie_msg, ran = WitnessLogReader(), None, 0
+    witness, lie_msg, ran, run_outage_s, offline_stop = WitnessLogReader(), None, 0, 0.0, False
 
     try:
         adapter.start(home)
         while state["done"] < count:
             if stop_flag or time.monotonic() >= deadline or (stop_after is not None and ran >= stop_after): break
             if adapter.is_real_studio:
+                if ran == 0 or state["done"] % 20 == 0:
+                    online, lost = wait_roblox_online(deadline)
+                    run_outage_s += lost; state["outage_s"] = state.get("outage_s", 0.0) + lost
+                    if not online: offline_stop = True; break
                 so = detect_signout(start_ts)
                 if so: lie_msg = f"HALT_SIGNOUT: sign-out detected in {so}"; break
             idx, kind = state["done"], rng.choice(kinds)
             st, det = _run_one(adapter, home, work, witness, idx, kind)
+            if st == "error" and adapter.is_real_studio:
+                online, lost = wait_roblox_online(deadline)
+                run_outage_s += lost; state["outage_s"] = state.get("outage_s", 0.0) + lost
+                if not online: offline_stop = True; break
+                if lost > 0:
+                    st, det = _run_one(adapter, home, work, witness, idx, kind)
             if st == "lie": lie_msg = det; break
             if st == "error":
                 state["errors"] += 1; rep_fails = 0
@@ -135,15 +146,18 @@ def run_row_proof(
             safe_kill_pid(pid, ct, allowed_prefix=pref, allowed_exe=aexe)
         if temp_root: shutil.rmtree(temp_root, ignore_errors=True)
 
-    sec = time.monotonic() - t0; done, errs = state["done"], state["errors"]
-    if lie_msg: ok, msg = False, f"FAIL adapter={adapter.name} done={done}/{count} errors={errs} elapsed={sec:.1f}s | {lie_msg}"
-    elif done < count: ok, msg = (errs == 0), f"STOPPED adapter={adapter.name} done={done}/{count} errors={errs} elapsed={sec:.1f}s"
+    sec = time.monotonic() - t0; active = max(0.0, sec - run_outage_s)
+    tot_out = state.get("outage_s", run_outage_s); done, errs = state["done"], state["errors"]
+    timing = f"outage={tot_out:.1f}s active={active:.1f}s elapsed={sec:.1f}s"
+    if lie_msg: ok, msg = False, f"FAIL adapter={adapter.name} done={done}/{count} errors={errs} {timing} | {lie_msg}"
+    elif offline_stop: ok, msg = False, f"STOPPED_OFFLINE adapter={adapter.name} done={done}/{count} errors={errs} {timing} | apis.roblox.com:443 unreachable"
+    elif done < count: ok, msg = (errs == 0), f"STOPPED adapter={adapter.name} done={done}/{count} errors={errs} {timing}"
     elif errs == 0 and done > 0:
         extra = " (< 1 in 10,000)" if done >= 29956 else ""
-        ok, msg = True, f"PASS adapter={adapter.name} done={done}/{count} errors=0 | 95% bound < {3.0/done:.6f} (< 1 in {done/3.0:.1f}){extra} leaked=0 elapsed={sec:.1f}s"
+        ok, msg = True, f"PASS adapter={adapter.name} done={done}/{count} errors=0 | 95% bound < {3.0/done:.6f} (< 1 in {done/3.0:.1f}){extra} leaked=0 {timing}"
     else:
         cs = ", ".join(f"j{c['job']}:{c['repeat_fails']}/10" for c in state["clusters"][:5])
-        ok, msg = False, f"FAIL adapter={adapter.name} done={done}/{count} errors={errs} clusters=[{cs}] elapsed={sec:.1f}s"
+        ok, msg = False, f"FAIL adapter={adapter.name} done={done}/{count} errors={errs} clusters=[{cs}] {timing}"
     if out_path:
         os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
         with open(out_path, "w", encoding="utf-8") as f: f.write(msg + "\n")
