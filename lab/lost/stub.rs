@@ -48,6 +48,13 @@ impl Studio {
     pub fn play(&mut self, job: &Folder, parts: &[Part]) -> End {
         let Some(file) = self.file.clone() else { return End::Dead("no place is open".into()) };
         let mut a = Answer::short(Verdict::Ok, "");
+        if fs::read(&file).unwrap().starts_with(b"<roblox!") {
+            // A real place, for lab/lost/maps.py: "Studio" shows what it was given and saves it as it is.
+            fs::copy(&file, self.home.join("seen.rbxl")).unwrap();
+            let to = job.path("saved.rbxl");
+            fs::copy(&file, &to).unwrap();
+            return End::Done { answer: a, saved: Some(to), held: false };
+        }
         let mut place = fs::read_to_string(&file).unwrap();
         let mut edits = false;
         for (n, p) in parts.iter().enumerate() {

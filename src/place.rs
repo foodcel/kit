@@ -610,6 +610,23 @@ fn key(maps: &BTreeMap<String, String>) -> String {
     all.collect::<Vec<_>>().join(",")
 }
 
+/// Could `quiet` have anything to hide? Asked in the hub itself, for most places have no surfaces and a child costs 40 to 100 ms. In doubt yes.
+pub fn surfaces(path: &Path) -> bool {
+    let small = std::fs::metadata(path).is_ok_and(|m| m.len() < 100 << 20);
+    let Ok(bytes) = std::fs::read(if small { path } else { "".as_ref() }) else { return true };
+    if !bytes.starts_with(b"<roblox!") {
+        let says = |s: &&str| bytes.windows(s.len()).any(|w| w == s.as_bytes());
+        return SURFACES.iter().any(says);
+    }
+    let named = |chunk: &&[u8]| match number(chunk, 8) {
+        Ok(plain) if plain < 50 << 20 => {
+            unpack(chunk).and_then(|data| Ok(SURFACES.contains(&head(&data)?.1))).unwrap_or(true)
+        }
+        _ => true, // a damaged one may ask for gigabytes
+    };
+    chunks(&bytes).map_or(true, |all| all.iter().filter(|c| is(c, b"INST")).any(named))
+}
+
 /// The child's side: `quiet` writes `out` only if there is something to quiet, or if the place is XML. Answers how many.
 fn write_quiet(path: &Path, out: &Path, packs: &Path) -> Result<usize, String> {
     let mut bytes = bytes_of(path)?;
@@ -888,4 +905,32 @@ fn script(old: &str, new: &str) -> Option<String> {
     let text: String = y.get(first).unwrap_or(&"").chars().take(80).collect();
     let first = first + 1;
     (old != new).then(|| format!("Source {lines} lines changed, first line {first}: {text}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rbx_dom_weak::InstanceBuilder;
+
+    /// Red when a place with surfaces is taken for one without: Studio would see the maps and upload packs of them.
+    #[test]
+    fn a_place_with_surfaces_is_known_without_a_child() {
+        let file = std::env::temp_dir().join(format!("kit-test-surfaces-{}", std::process::id()));
+        let says = |bytes: &[u8]| {
+            std::fs::write(&file, bytes).unwrap();
+            surfaces(&file)
+        };
+        for (class, there) in [("Part", false), ("SurfaceAppearance", true)] {
+            let child = InstanceBuilder::new(class);
+            let dom = WeakDom::new(InstanceBuilder::new("DataModel").with_child(child));
+            let all = dom.root().children();
+            let (mut binary, mut xml) = (vec![], vec![]);
+            rbx_binary::to_writer(&mut binary, &dom, all).unwrap();
+            rbx_xml::to_writer_default(&mut xml, &dom, all).unwrap();
+            assert_eq!((says(&binary), says(&xml)), (there, there), "{class}");
+            assert!(says(&binary[..binary.len() - 9]), "a damaged one goes to the child");
+        }
+        std::fs::remove_file(&file).unwrap();
+        assert!(surfaces(&file));
+    }
 }
