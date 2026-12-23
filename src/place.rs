@@ -56,7 +56,7 @@ pub fn ask(op: &str, paths: &[&Path]) -> Result<Value, String> {
         return error.map_or_else(|| Ok(answer["ok"].take()), Err);
     }
     let full = String::from_utf8_lossy(&run.stderr).contains("memory allocation of");
-    let why = if full { "takes more than 1.5 GB of memory" } else { "makes the reader crash" };
+    let why = if full { "takes more than 3 GB of memory" } else { "makes the reader crash" };
     let names: Vec<_> =
         paths.iter().filter(|p| p.exists()).map(|p| p.display().to_string()).collect();
     let names = names.join(" or ");
@@ -72,9 +72,12 @@ pub fn list(op: &str, paths: &[&Path]) -> Result<Vec<String>, String> {
 
 /// The child's side of `ask`.
 pub fn answer(op: &str, paths: &[&Path]) -> Result<Value, String> {
-    CAP.store(1_500_000_000, Relaxed);
+    CAP.store(3_000_000_000, Relaxed);
     match (op, paths) {
         ("facts", [path]) => facts(path),
+        ("unread", [path]) => {
+            Ok(json!(unread(path, &stored(&read(path)?))?.keys().collect::<Vec<_>>()))
+        }
         ("diff", [old, new]) => compare(old, new).map(|sentences| json!(sentences)),
         ("tidy", [path, base, out]) => write_tidy(path, base, out).map(|unsure| json!(unsure)),
         _ => Err(format!("_file does not know `{op}` like that")),
@@ -216,13 +219,77 @@ fn tidy(dom: &mut WeakDom, other: &HashSet<(Ustr, Ustr)>) -> BTreeSet<String> {
 }
 
 fn write_tidy(path: &Path, base: &Path, out: &Path) -> Result<BTreeSet<String>, String> {
-    let (mut dom, base) = (read(path)?, read(base)?);
-    let unsure = tidy(&mut dom, &stored(&base));
+    let base = stored(&read(base)?); // one place in memory at a time
+    let mut dom = read(path)?;
+    let unsure = tidy(&mut dom, &base);
     let mut bytes = Vec::new();
     let done = rbx_binary::to_writer(&mut bytes, &dom, dom.root().children());
     done.map_err(|e| format!("{} cannot be written again: {e}", path.display()))?;
     let done = std::fs::write(out, bytes).map(|()| unsure);
     done.map_err(|e| format!("{} cannot be written: {e}", out.display()))
+}
+
+// ---- what the reader cannot hold
+
+/// The properties that lie in the file but that the reader leaves out without a word: a kind of value newer than the
+/// library, or a name it skips. `Terrain.Voxels` with a number for the bytes, so that an edit can be seen. `held` is what
+/// the reader gave. shortcut: XML is not looked at, Studio saves it only when asked to.
+fn unread(path: &Path, held: &HashSet<(Ustr, Ustr)>) -> Result<BTreeMap<String, u64>, String> {
+    let bytes =
+        std::fs::read(path).map_err(|e| format!("{} cannot be read: {e}", path.display()))?;
+    let (mut classes, mut out) = (HashMap::new(), BTreeMap::new());
+    let mut rest = bytes.strip_prefix(b"<roblox!").and_then(|b| b.get(24..)).unwrap_or_default();
+    while let Some((kind, data)) = chunk(&mut rest) {
+        // INST: number of the class, its name. PROP: number of the class, name of the property, type, values.
+        let text = (kind == b"INST" || kind == b"PROP").then(|| data.get(8..8 + number(&data, 4)?));
+        let Some(name) = text.flatten().and_then(|t| str::from_utf8(t).ok()) else { continue };
+        let class = number(&data, 0).unwrap_or_default();
+        if kind == b"INST" {
+            classes.insert(class, ustr(name));
+        } else if let Some(&class) = classes.get(&class)
+            && name != "Name"
+            && !read_as(&class, name).iter().any(|name| held.contains(&(class, ustr(name))))
+        {
+            out.insert(format!("{class}.{name}"), hash(&data[4..]));
+        }
+    }
+    Ok(out)
+}
+
+/// The next chunk: four letters, packed length (0: not packed), length, nothing, the data (F113: Studio packs with zstd).
+fn chunk<'a>(rest: &mut &'a [u8]) -> Option<(&'a [u8], Cow<'a, [u8]>)> {
+    let (head, tail) = rest.split_at_checked(16)?;
+    let (packed, plain) = (number(head, 4)?, number(head, 8)?);
+    let (data, tail) = tail.split_at_checked(if packed == 0 { plain } else { packed })?;
+    *rest = tail;
+    let data = match data {
+        _ if packed == 0 => data.into(),
+        [0x28, 0xB5, 0x2F, 0xFD, ..] => zstd::bulk::decompress(data, plain).ok()?.into(),
+        _ => lz4_flex::block::decompress(data, plain).ok()?.into(),
+    };
+    Some((&head[..4], data))
+}
+
+fn number(bytes: &[u8], at: usize) -> Option<usize> {
+    Some(u32::from_le_bytes(*bytes.get(at..)?.first_chunk()?) as usize)
+}
+
+/// All names under which the reader may give back a property: `BrickColor` comes as `Color` (F119).
+fn read_as(class: &str, name: &str) -> Vec<String> {
+    let db = rbx_reflection_database::get_bundled();
+    let class = db.classes.get(class);
+    let mut names = vec![name.to_owned()];
+    let mut next = 0;
+    while let (Some(class), Some(name)) = (class, names.get(next)) {
+        let known = db.superclasses_iter(class).find_map(|c| c.properties.get(name.as_str()));
+        // `Alias { alias_for: "Color" }`: what stands in quotes is another name.
+        let kind = known.map(|p| format!("{:?}", p.kind)).unwrap_or_default();
+        let new = kind.split('"').skip(1).step_by(2).filter(|n| !names.iter().any(|m| m == n));
+        let new: Vec<String> = new.map(str::to_owned).collect();
+        names.extend(new);
+        next += 1;
+    }
+    names
 }
 
 // ---- the comparison
@@ -337,13 +404,17 @@ impl<'a> Side<'a> {
     }
 }
 
-fn compare(old: &Path, new: &Path) -> Result<Vec<String>, String> {
-    let (mut old, mut new) = (read(old)?, read(new)?); // two threads were slower
+fn compare(old_file: &Path, new_file: &Path) -> Result<Vec<String>, String> {
+    let (mut old, mut new) = (read(old_file)?, read(new_file)?); // two threads were slower
     let (in_old, in_new) = (stored(&old), stored(&new));
+    let (x, y) = (unread(old_file, &in_old)?, unread(new_file, &in_new)?);
+    let names = x.keys().chain(y.keys()).filter(|name| x.get(*name) != y.get(*name));
+    let cannot = |name| format!("{name}: differs, but kit cannot read it: look at it in Studio");
+    let mut out: Vec<String> = names.collect::<BTreeSet<_>>().into_iter().map(cannot).collect();
     tidy(&mut old, &in_new);
     tidy(&mut new, &in_old);
     let (a, b) = (Side::new(&old), Side::new(&new));
-    let (mut pairs, mut next, mut out) = (vec![(old.root_ref(), new.root_ref())], 0, Vec::new());
+    let (mut pairs, mut next) = (vec![(old.root_ref(), new.root_ref())], 0);
     while let Some(&(old, new)) = pairs.get(next) {
         let [gone, new] = pair(&a, &b, old, new, &mut pairs);
         gone.iter().for_each(|r| a.lone("gone", *r, &mut out));

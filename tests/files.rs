@@ -461,6 +461,50 @@ fn diff_says_who_is_who() {
     assert!(lines[1].ends_with(wanted[1]), "{lines:?}");
 }
 
+/// Puts a property of a kind that no reader knows yet into a place, for its first class.
+fn add_newer_kind(file: &Path, value: &[u8], packed: bool) {
+    let bytes = fs::read(file).unwrap();
+    let mut data = 0u32.to_le_bytes().to_vec(); // the number of the class
+    data.extend(9u32.to_le_bytes());
+    data.extend(b"NewerKind\xF0");
+    data.extend(value);
+    let body = if packed { zstd::bulk::compress(&data, 0).unwrap() } else { data.clone() };
+    let mut chunk = b"PROP".to_vec();
+    let sizes = [if packed { body.len() } else { 0 }, data.len(), 0];
+    chunk.extend(sizes.iter().flat_map(|n| (*n as u32).to_le_bytes()));
+    chunk.extend(body);
+    let at = bytes.windows(4).position(|four| four == b"PRNT").unwrap();
+    fs::write(file, [&bytes[..at], &chunk, &bytes[at..]].concat()).unwrap();
+}
+
+/// The reader drops such a property without a word: without `unread` all of these are empty.
+#[test]
+fn what_the_reader_drops_is_named() {
+    let project = Project::new("newer-kind");
+    let [x, y] = ["a.rbxl", "b.rbxl"].map(|n| project.0.join(n));
+    let make = |file: &Path, value: Option<&[u8]>, packed| {
+        store(&place(vec![new("Workspace", "Workspace")]), file);
+        value.into_iter().for_each(|v| add_newer_kind(file, v, packed));
+    };
+    let diff = || texts(&answer(&mut project.kit("diff", &[&x, &y])).unwrap()).join(" ");
+    let named = "Workspace.NewerKind: differs, but kit cannot read it: look at it in Studio";
+    for packed in [false, true] {
+        make(&x, Some(b"one"), packed);
+        make(&y, Some(b"one"), !packed);
+        assert_eq!(diff(), "");
+        make(&y, Some(b"two"), packed);
+        assert_eq!(diff(), named);
+        make(&x, None, packed);
+        assert_eq!(diff(), named);
+    }
+    let edited = project.edited(|d| write(d, "ReplicatedStorage.A", "return 'new'\n"));
+    add_newer_kind(&edited, b"one", true);
+    let done = project.pull(&edited).unwrap();
+    assert_eq!(project.save(&done), ["changed small/src/shared/A.luau"]);
+    let left = texts(&done["left"]);
+    assert!(left.len() == 1 && left[0].contains(".NewerKind: differs, but kit cannot"), "{left:?}");
+}
+
 #[test]
 fn a_bad_file_ends_in_one_sentence() {
     let project = Project::new("bad");
@@ -477,7 +521,7 @@ fn a_bad_file_ends_in_one_sentence() {
         ("x.rbxl", b"PK\x03\x04", ".rbx archive"),
         ("x.rbxl", b"<html>", "no Roblox file"),
         ("x.rbxl", &good[..good.len() / 2], "is damaged"),
-        ("x.rbxl", &huge, "takes more than 1.5 GB"),
+        ("x.rbxl", &huge, "takes more than 3 GB"),
     ];
     for (name, bytes, wanted) in table {
         let path = project.0.join(name);

@@ -75,15 +75,15 @@ pub fn pull(home: &Home, project: &Path, place: &Path, job: &Path) -> Result<Pul
     let inside = project.strip_prefix(root).expect("the root is above");
     copy(paths, root, &clean, bytes)?;
 
-    let way_back = |place: &Path, copy_to: &Path| {
+    let way_back = |place: &Path, copy_to: &Path| -> Result<Vec<String>, String> {
         copy(paths, &clean, copy_to, bytes)?;
         let tidy = copy_to.with_extension("rbxl");
         let unsure = place::list("tidy", &[place, &base, &tidy])?;
         let done = rojo(program, "syncback", &copy_to.join(inside), "-yi", &tidy);
         done.map_err(|e| format!("this place has no way back: {e}"))?;
-        Ok::<_, String>((tidy, unsure))
+        Ok(unsure)
     };
-    let (edited, unsure) = thread::scope(|s| {
+    let unsure = thread::scope(|s| {
         let untouched = s.spawn(|| way_back(&base, &a));
         let edited = way_back(place, &b);
         untouched.join().expect("nothing in it panics").and(edited)
@@ -112,7 +112,7 @@ pub fn pull(home: &Home, project: &Path, place: &Path, job: &Path) -> Result<Pul
         built = dir.join("after.rbxl");
         rojo(program, "build", &after.join(inside), "-o", &built)?;
     }
-    left.extend(place::list("diff", &[&built, &edited])?);
+    left.extend(place::list("diff", &[&built, place])?);
     if !left.is_empty() && !json.is_empty() {
         let what = "pull writes no JSON. A value that is left may stand in";
         notes.push(format!("{what} {}", json.join(", ")));
