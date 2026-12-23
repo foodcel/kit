@@ -14,22 +14,6 @@ local bloom = Instance.new("BloomEffect") bloom.Intensity = 1 bloom.Size = 56 bl
 local n = Instance.new("Part") n.Shape = Enum.PartType.Ball n.Anchored = true n.Size = Vector3.one * 4 n.Material = Enum.Material.Neon n.Color = Color3.fromRGB(255, 60, 60) n.Position = Vector3.new(0, 220, -6) n.Name = "Lamp" n.Parent = workspace
 "#;
 
-/// What the device simulator does, step by step.
-const PROBE: &str = r#"
-local s, out, pick = game:GetService("StudioDeviceSimulatorService"), {}, nil
-local function now(what)
-	task.wait(.7)
-	table.insert(out, `   {what}: view {workspace.CurrentCamera.ViewportSize}, set to {s:GetResolutionAsync()}, {s:GetOrientationAsync().Name}`)
-end
-for _, d in s:GetDeviceListAsync() do pick = pick or string.find(string.lower(d), "iphone") and d end
-now("at first") s:SetDeviceAsync(pick) now("device " .. pick)
-s:SetOrientationAsync(Enum.ScreenOrientation.Portrait) now("upright")
-s:SetResolutionAsync(390, 844) now("390 x 844")
-s:SetOrientationAsync(Enum.ScreenOrientation.LandscapeRight) now("on its side")
-s:SetOrientationAsync(Enum.ScreenOrientation.Portrait) now("upright again")
-s:SetResolutionAsync(844, 390) now("844 x 390")
-return table.concat(out, "\n")"#;
-
 fn play(name: &str, job: &str) -> (Answer, Folder) {
     let home = Home::open().unwrap();
     let place = PathBuf::from(std::env::var_os("KIT_PLACE").unwrap());
@@ -46,11 +30,11 @@ fn play(name: &str, job: &str) -> (Answer, Folder) {
     studio.open(&place).unwrap(); // as the hub does: nothing may happen, its place lies there already (F265)
     assert_eq!(studio.file(), id.as_deref(), "it was opened a second time");
     if game(&parts).1.is_some() {
-        println!("{}", edit(&studio, PROBE).unwrap_err());
         for (w, h) in [(390, 844), (1920, 1080), (2796, 1290), (844, 390)] {
             let t = Instant::now();
             let said = phone(&studio, w, h);
             println!("a screen of {w}x{h}: {said:?}, {:.1} s", t.elapsed().as_secs_f64());
+            said.unwrap();
         }
     }
     println!("{name}: ready after {:.1} s", began.elapsed().as_secs_f64());

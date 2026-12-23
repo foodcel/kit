@@ -13,6 +13,7 @@ use crate::studio::{self, Heard, MOST_GB, Studio};
 use crate::win;
 use std::collections::HashMap;
 use std::fs;
+use std::hash::{BuildHasher, Hasher, RandomState};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -50,10 +51,17 @@ pub fn misfit(parts: &[Part]) -> Option<(usize, &'static str)> {
 /// Silent, a copy of `from` open, the phone's screen set: ready for `play`.
 pub fn start(home: &Home, from: &Path, parts: &[Part]) -> Result<Studio, String> {
     let (players, size) = game(parts);
+    let dir = home.dir.join("open");
+    let name = format!("window-{:016x}", RandomState::new().build_hasher().finish());
+    let file = dir.join(name).with_extension(from.extension().unwrap_or("rbxl".as_ref()));
+    fs::create_dir_all(&dir)
+        .and_then(|()| fs::copy(from, &file))
+        .map_err(|e| format!("{} can not be copied: {e}", from.display()))?;
     let gb = MOST_GB + 5.0 * f64::from(players.max(1) - 1); // two and the server took 10.2 at the peak (F256)
-    let mut studio = Studio::launch(home, true, gb)?;
+    let launched = Studio::launch(home, Some(file.clone()), gb);
+    let mut studio = launched.inspect_err(|_| drop(fs::remove_file(&file)))?.0;
     let screen = |s: &Studio| size.map_or(Ok(()), |(w, h)| phone(s, w, h));
-    let ready = studio.open(from).and_then(|()| silent(&mut studio)).and_then(|()| screen(&studio));
+    let ready = ready(&mut studio).and_then(|()| screen(&studio));
     ready.inspect_err(|_| studio.end()).map(|()| studio)
 }
 
@@ -63,16 +71,23 @@ fn edit(studio: &Studio, code: &str) -> Result<(), String> {
     if said.trim() == "42" { Ok(()) } else { Err(said) }
 }
 
-/// The mixer knows a Studio a moment after its place is open, and no game runs yet.
-fn silent(studio: &mut Studio) -> Result<(), String> {
-    let end = Instant::now() + Duration::from_secs(60);
-    while !win::silence(studio.program.pid) {
+fn ready(studio: &mut Studio) -> Result<(), String> {
+    let end = Instant::now() + Duration::from_secs(120);
+    loop {
+        let missing = if !studio.is_listed()? {
+            "does not show up on Studio's own link"
+        } else if !win::silence(studio.program.pid) {
+            "can not be switched silent in Windows' mixer, and nobody wants to hear its games"
+        } else if edit(studio, "return 42").is_err() {
+            "does not answer"
+        } else {
+            return Ok(());
+        };
         if Instant::now() > end {
-            return Err("for a minute Windows' mixer has no switch for its sound, and nobody wants to hear its games".into());
+            return Err(format!("for 2 minutes the Studio with a window {missing}"));
         }
         studio.wait(Duration::from_millis(100), None, |_| None::<()>)?; // hears of its end
     }
-    Ok(())
 }
 
 /// Only for this Studio, and gone with it. The picture shrinks to fit Studio's window (F263): how it is scaled is a setting of all Studios
@@ -84,7 +99,7 @@ local s, pick = game:GetService("StudioDeviceSimulatorService"), nil
 for _, d in s:GetDeviceListAsync() do pick = pick or string.find(string.lower(d), "iphone") and d end
 s:SetDeviceAsync(pick or error("it knows no iPhone", 0))
 s:SetOrientationAsync(if W < H then Enum.ScreenOrientation.Portrait else Enum.ScreenOrientation.LandscapeRight)
-s:SetResolutionAsync(W, H)
+s:SetResolutionAsync(math.max(W, H), math.min(W, H)) -- as it lies on its side, also when it stands upright
 local began, v = os.clock(), nil
 repeat task.wait() v = workspace.CurrentCamera.ViewportSize until (v - Vector2.new(W, H)).Magnitude < 4 or os.clock() - began > 10
 return if (v - Vector2.new(W, H)).Magnitude < 4 then 42 else `the screen is {v}`"#; // 844 x 390 becomes 843 x 388
