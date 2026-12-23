@@ -32,9 +32,7 @@ pub fn open_unwritten(path: &Path) -> io::Result<File> {
 #[cfg(windows)]
 pub fn changed(path: &Path) -> io::Result<SystemTime> {
     use std::os::windows::fs::OpenOptionsExt;
-    let file = std::fs::OpenOptions::new()
-        .access_mode(FILE_READ_ATTRIBUTES)
-        .open(path)?;
+    let file = std::fs::OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES).open(path)?;
     let mut info: FILE_BASIC_INFO = unsafe { std::mem::zeroed() };
     let (to, size) = ((&raw mut info).cast(), size_of::<FILE_BASIC_INFO>() as u32);
     check(unsafe { GetFileInformationByHandleEx(file.as_raw_handle(), FileBasicInfo, to, size) })?;

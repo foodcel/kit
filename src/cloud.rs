@@ -24,7 +24,7 @@ pub struct Sent {
     pub error: Option<String>,
 }
 
-const SECOND: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 1000 });
+const SECOND: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 1000 });
 /// An upload cut off after the usual 30 s would only leave a "may be live" behind.
 const UPLOAD: Duration = Duration::from_secs(600);
 const RIGHTS: &str = "asset:read, universe:publish, universe-places:write, universe.place.luau-execution-session:write";
@@ -886,7 +886,7 @@ mod tests {
         fake.with_yes(1, CLOUD).unwrap();
         assert_eq!(fake.writes(), 3);
         let fake = Fake::new("late", &[("POST", "429 Slow\r\nretry-after: 3252\r\n\r\n{}")]);
-        has(&fake.with_yes(1, CLOUD).unwrap_err(), &["Nothing was sent", "limit", "65.04s"]);
+        has(&fake.with_yes(1, CLOUD).unwrap_err(), &["Nothing was sent", "limit", "162.6s"]);
         assert_eq!(fake.writes(), 1);
         // "Again at once", without end: the pause grew until this died. Now its time runs out, maybe in the middle of a try.
         let again = ("POST", "429 Slow\r\nretry-after: 0\r\n\r\n{}");
@@ -917,7 +917,7 @@ mod tests {
             });
             has(&fake.send(1, LIVE).unwrap_err(), &["May be live", "now it is unknown", "Stopped"]);
         });
-        assert!(began.elapsed() < Duration::from_secs(1));
+        assert!(began.elapsed() < Duration::from_millis(2500), "less than the server hangs");
     }
 
     #[test]

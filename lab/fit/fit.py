@@ -60,10 +60,11 @@ class Studio:
                     if F.J.last is not was: K.TerminateProcess(F.J.last.p,1); K.WaitForSingleObject(F.J.last.p,5000)      # started, but not sure which number is its own
                     say(f'Studio {s.k}: {e}'); time.sleep(1)
             else: raise SystemExit('no Studio')
-            s.pi=F.J.last; s.places=0; s.gbs=s.wsgbs=0.; s.start=time.time()-t; s.logs+=F.J.log
-        K.SetPriorityClass(s.pi.p,0x20 if s.cfg.get('prio')=='normal' else 0x4000)
-        if n:=int(s.cfg.get('cpus',0)): c=os.cpu_count(); K.SetProcessAffinityMask(s.pi.p,ctypes.c_size_t(sum(1<<(s.k*n+i)%c for i in range(n))))
-        return s.start
+            s.pi=F.J.last; s.places=0; s.gbs=s.wsgbs=0.; s.start=time.time()-t; F.starts.append(s.start); s.logs+=F.J.log
+        s.tune(); return s.start
+    def tune(s):
+        c=os.cpu_count(); n=int(s.cfg.get('cpus',0)) or c
+        K.SetPriorityClass(s.pi.p,0x20 if s.cfg.get('prio')=='normal' else 0x4000); K.SetProcessAffinityMask(s.pi.p,ctypes.c_size_t(sum(1<<(s.k*n+i)%c for i in range(n))))
     def mem(s): m=PMC2(); m.cb=ctypes.sizeof(m); PS.GetProcessMemoryInfo(s.pi.p,ctypes.cast(ctypes.byref(m),ctypes.POINTER(PMC)),m.cb); return m.priv/2**30,m.pws2/2**30
     def end(s): K.TerminateProcess(s.pi.p,1); K.WaitForSingleObject(s.pi.p,5000)
     def call(s,tool,a,t):
@@ -111,7 +112,7 @@ def need(got,want,what):
     if str(want) not in got: raise Bad(f'{what}: wanted {want}, got {got[:120]!r}')
 class Fleet:
     "Studios in one job object behind one link; `with Fleet(gb) as F: F.grow(4); F.run(60)`"
-    def __init__(s,gb,minutes): s.J=Job2(int(gb*1024*1.5)+2500,minutes=minutes); s.x=s.J.x; s.L=Link2(s.x); s.S=[]; s.starting=threading.RLock(); s.on=True; s.low=0; s.stop=False; s.halt=''; threading.Thread(target=s.watch,daemon=True).start()
+    def __init__(s,gb,minutes): s.J=Job2(int(gb*1024*1.5)+2500,minutes=minutes); s.x=s.J.x; s.L=Link2(s.x); s.S=[]; s.starting=threading.RLock(); s.on=True; s.low=0; s.stop=False; s.halt=''; s.starts=[]; threading.Thread(target=s.watch,daemon=True).start()
     def __enter__(s): return s
     def __exit__(s,*a):
         s.on=False
@@ -138,13 +139,16 @@ class Fleet:
     def ping(s): t=time.time(); s.L.call('list_roblox_studios',{},20); s.pings.append(time.time()-t)
     def run(s,sec,seed=1,kinds=None,low=2.5,look=False):
         "all Studios work off the same line of jobs for `sec` seconds; gives the finished ones"
-        R=random.Random(seed); deck=[]; done=[]; faults=[]; book=threading.Lock(); s.stop=False; s.low=low; s.pings.clear(); s.late.clear(); s.frees.clear(); s.sum.clear(); end=time.time()+sec
+        R=random.Random(seed); deck=[]; done=[]; faults=[]; spans=[]; book=threading.Lock(); s.stop=False; s.low=low; s.pings.clear(); s.late.clear(); s.frees.clear(); s.sum.clear(); end=time.time()+sec
         def nextjob():
             with book:
                 if s.stop or time.time()>end: return None
                 if not deck: deck.extend(k for k,n in MIX.items() for _ in range(n) if not kinds or k in kinds); R.shuffle(deck)
                 return len(done)+len(faults),deck.pop(),R.randint(1000,9999)
         def serve(x):
+            try: work(x)
+            finally: spans.append(time.time()-t if s.stop else max(sec,time.time()-t))      # a thread that died counts as idle
+        def work(x):
             while j:=nextjob():
                 k,kind,n=j; t0=t=time.time(); c0=c=secs(x.pi.p); g0,ws0=x.gbs,x.wsgbs; ph=[]; seen=threads(x.pi.pid) if look else None
                 def mark(name):
@@ -153,18 +157,21 @@ class Fleet:
                     if look: now=threads(x.pi.pid); th=burnt(seen,now); seen=now
                     ph.append((name,a-t,b-c,th)); t,c=a,b
                 try: i=x.job(k,kind,n,mark); ans=time.time()-t0; pid=x.pi.pid; x.close(i); x.pi.pid==pid and mark('close')
-                except Bad as e:
+                except Exception as e:          # also a file that is held, not only what Studio answers
                     faults.append((kind,x.k,str(e))); say(f'FAULT {kind} on Studio {x.k}: {e}'); x.end(); x.warm(); continue
                 killed=x.pi.pid!=pid; done.append(dict(kind=kind,k=x.k,cfg=x.k%2,ans=ans,busy=time.time()-t0,cpu=(sum(p[2] for p in ph) if killed else c-c0)+(secs(x.pi.p) if killed else 0),gbs=None if killed else x.gbs-g0,wsgbs=None if killed else x.wsgbs-ws0,ph=ph))
                 if x.places>=60: x.end(); x.warm()
-        b0=pc(); c0=s.J.cpu(); t=time.time(); th=[threading.Thread(target=serve,args=(x,)) for x in s.S]; [a.start() for a in th]; [a.join() for a in th]
-        T=time.time()-t; b1=pc(); s.low=0
-        return dict(n=len(s.S),T=T,done=done,faults=faults,busy=(b1[0]-b0[0])/(b1[1]-b0[1]),ours=(s.J.cpu()-c0)/T,all=(b1[1]-b0[1])/T,pings=s.pings[:],late=s.late[:],frees=s.frees[:],sum=s.sum[:],logs=[f for x in s.S for f in x.logs])
+        b0=pc(); c0=s.J.cpu(); t=time.time(); th=[threading.Thread(target=serve,args=(x,)) for x in s.S]; [a.start() for a in th]; [a.join(max(0,end-time.time())) for a in th]
+        b1=pc(); ours=(s.J.cpu()-c0)/(time.time()-t); full=(b1[1]-b0[1])/(time.time()-t)          # without the last seconds, when Studios run dry
+        [a.join() for a in th]; T=time.time()-t; s.low=0
+        return dict(n=len(s.S),T=T,done=done,faults=faults,busy=(b1[0]-b0[0])/(b1[1]-b0[1]),ours=ours,all=full,used=sum(d['busy'] for d in done)/max(.1,sum(spans)),starts=s.starts[:],pings=s.pings[:],late=s.late[:],frees=s.frees[:],sum=s.sum[:],logs=[f for x in s.S for f in x.logs])
 def top(v,q=.5): v=sorted(v); return v[min(len(v)-1,int(len(v)*q))] if v else 0
 def rate(done,n):
-    "jobs an hour of n Studios that work without a pause, for exactly our mix: free of the lot and of the last seconds of a run"
+    "jobs an hour of n Studios that work without a pause, for exactly our mix: free of the lot and of the last seconds of a run. Only runs that finished the same kinds compare"
     b={k:st.mean(d['busy'] for d in done if d['kind']==k) for k in MIX if any(d['kind']==k for d in done)}; a=sum(MIX[k] for k in b)
     return n*3600*a/sum(MIX[k]*v for k,v in b.items()) if b else 0
+def hour(r): "the same, less the time that faults and new starts took"; return rate(r['done'],r['n'])*r['used']
+def missing(done): return [k for k in MIX if not any(d['kind']==k for d in done)]
 def kinds(done):
     for k in MIX:
         q=[d for d in done if d['kind']==k]
@@ -174,7 +181,7 @@ def per(done,f):
 def show(r):
     d=r['done']
     if not d: print('nothing finished'); return
-    print(f"== {r['n']} Studios: {rate(d,r['n']):.0f} jobs an hour ({len(d)} finished in {r['T']:.0f} s, faults {len(r['faults'])}); {per(d,lambda x:x['cpu']):.1f} core-s a job; PC {r['busy']*100:.0f} % busy, ours {r['ours']:.1f} of {r['all']:.0f} processors, others {r['busy']*r['all']-r['ours']:.1f}")
+    print(f"== {r['n']} Studios: {hour(r):.0f} jobs an hour ({len(d)} finished in {r['T']:.0f} s, faults {len(r['faults'])}, {(1-r['used'])*100:.0f} % of the time lost{', NONE of '+', '.join(missing(d))+': do not compare' if missing(d) else ''}); {per(d,lambda x:x['cpu']):.1f} core-s a job; PC {r['busy']*100:.0f} % busy, ours {r['ours']:.1f} of {r['all']:.0f} processors, others {r['busy']*r['all']-r['ours']:.1f}")
     print(f"   memory ours, middle and peak: promised {top([x[0] for x in r['sum']]):.1f}, {max(x[0] for x in r['sum']):.1f} GB; held {top([x[1] for x in r['sum']]):.1f}, {max(x[1] for x in r['sum']):.1f} GB; PC free at least {min(f[0] for f in r['frees']):.1f} GB, promise left {min(f[1] for f in r['frees']):.1f}")
     one=[p[1] for x in d for p in x['ph'] if p[0]=='one line']; print(f"   link: list call {top(r['pings'])*1000:.0f} ms (slowest {max(r['pings'] or [0])*1000:.0f}), one line in a running game {top(one)*1000:.0f} ms (slowest {max(one or [0])*1000:.0f}); a program that sleeps 100 ms wakes late by {top(r['late'],.99)*1000:.0f} ms (99 of 100), {max(r['late'])*1000:.0f} at worst")
     kinds(d)
@@ -189,6 +196,11 @@ def phases(done,look=False):
                     for n,c in (p[3] or {}).items(): a[n]=a.get(n,0)+c/len(v)
                 line+='  '+', '.join(f'{n} {c:.2f}' for n,c in sorted(a.items(),key=lambda x:-x[1])[:7] if c>=.01)
             print(line)
+def versus(d,cfgs):
+    "the odd Studios have the new way: one line for each half, and its jobs"
+    for c in (0,1):
+        q=[x for x in d if x['cfg']==c]
+        if q: print('OLD' if c==0 else 'NEW',cfgs[c],f"{rate(q,1):.0f} jobs an hour per Studio, {per(q,lambda x:x['cpu']):.2f} core-s a job, {len(q)} jobs",flush=True); yield q
 def logs(files):
     "counts only: Studio's log holds the account name, so no line is ever shown"
     b=b''.join(open(f,'rb').read() for f in files if os.path.exists(f)); print('   in the logs:',', '.join(f'{n} {len(re.findall(p,b))}' for n,p in (('429',rb'\b429\b'),('texture pack',rb'(?i)texture ?pack'),('10 s after teardown',rb'left 10 s'),('HttpError',rb'HttpError'))))
@@ -209,7 +221,7 @@ def main():
                     r=F.run(sec,int(o.get('seed',1))+k,o['kinds'].split(',') if 'kinds' in o else None,look=look); out.append(r); show(r)
             d=[x for r in out for x in r['done']]
             if new:
-                for c in (0,1): q=[x for x in d if x['cfg']==c]; print('OLD' if c==0 else 'NEW',cfgs[c],f"{rate(q,1):.0f} jobs an hour per Studio, {per(q,lambda x:x['cpu']):.2f} core-s a job"); kinds(q); phases(q,look)
+                for q in versus(d,cfgs): kinds(q); phases(q,look)
             else: phases(d,look)
             logs(sorted({f for r in out for f in r['logs']}))
             os.makedirs(raw.OUT,exist_ok=True); json.dump(out,open(raw.OUT+f"fit-{time.strftime('%H%M%S')}.json",'w'))
