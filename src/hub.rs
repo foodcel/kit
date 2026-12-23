@@ -584,11 +584,8 @@ impl Chair<'_> {
                     s.job.is_none() && s.held.is_none() && !["starts", "ends"].contains(&s.state)
                 };
                 let spare = held.is_none() && st.seats.values().filter(empty).count() > 1;
-                let mine = st.seats.get(&self.id).map_or(0.0, |s| s.gb); // free for its own next job
-                let free_gb = win::memory().0;
-                let short =
-                    if spare { free_gb < line::FLOOR } else { free_gb + mine < line::ONE_RUNS };
-                let goes = closed || short || free.elapsed() > EMPTY;
+                let floor = if spare { line::FLOOR } else { line::FLOOR_OF_ONE };
+                let goes = closed || win::memory().0 < floor || free.elapsed() > EMPTY;
                 if held.is_some() {
                     if goes
                         || free.elapsed() > if need { took.clamp(HELD_IN_NEED, HELD) } else { HELD }
