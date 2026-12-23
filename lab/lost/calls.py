@@ -8,7 +8,7 @@ Every agent adds one new word after the other to its own place, some agents shar
   its answer is not OK    the word is not in the file
   no answer               may not happen: a call that dies is sent again, as an agent does it
 And nobody's word may go again: a file only grows, except where another agent's save was refused."""
-import json, os, random, subprocess, sys, threading, time
+import json, os, random, re, subprocess, sys, threading, time
 from pathlib import Path
 
 EXE, HOME, SEC, AGENTS, GAP = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), float(sys.argv[3]), int(sys.argv[4]), float(sys.argv[5])
@@ -38,12 +38,21 @@ def call(agent, args):
     return out or None  # killed after its text was out: the agent has read it
 
 
+def ask(me, args):
+    """As an agent does it: a call that died is sent again, WAIT is asked again."""
+    for n in range(40):
+        out = call(me, args)
+        if out and not re.search(r"^\d+ .*WAIT", out):
+            return out
+        tick("same call sent again")
+
+
 def agent(me):
     dice, n = random.Random(SEED * 1000 + me), 0
     place = f"p{me - me % 4 if me % 4 < 2 else me}.rbxl"  # two of four share one
     while time.time() < until:
         n += 1
-        word, kind = f"w{me}x{n}", dice.choice(["", "", "", "slow 300", "slow 40", "die", "error", "keep", "stop", "twice"])
+        word, kind = f"w{me}x{n}", dice.choice(["", "", "", "slow 300", "slow 40", "die", "error", "keep", "stop", "on", "on", "pair"])
         code = f"--@ edit\nadd {word}\n"
         if kind.startswith("slow") or kind == "stop":
             code += f"-- fake: {kind if kind != 'stop' else 'slow 700'}\n"
@@ -52,16 +61,28 @@ def agent(me):
         elif kind == "error":
             code += "error\n"
         code += "--@ save\n" + ("--@ server\nreturn 1\n--@ keep\n" if kind == "keep" else "")
-        began, tries, out = time.time(), 0, None
+        args = ["do", place, code]
+        if kind == "on":  # one job makes and keeps, the next one saves; between them the game may go, or the hub
+            first = ask(me, ["do", place, f"--@ edit\nadd {word}\n--@ server\nreturn 1\n--@ keep\n"])
+            job = re.search(r"^(j\d+) OK", first or "", re.M)
+            if not job:
+                tick("on: first part not OK")
+                continue
+            time.sleep(dice.choice([0, 0, 1]))
+            args = ["do", job[1], "--@ save"]
+        if kind == "pair":  # two jobs of one call go for one file: at most one gets it
+            two = [word + "a", word + "b"]
+            out = ask(me, ["do", place, "".join(f"--@ job {w}\n--@ edit\nadd {w}\n--@ save\n" for w in two)])
+            for w in two:
+                v = re.search(rf"^j\d+ ([A-Z]+) {w}", out or "", re.M)
+                with lock:
+                    said.append((place, w, v[1] if v else "NONE", out))
+                tick(f"pair {v[1] if v else 'NONE'}")
+            continue
+        began = time.time()
         if kind == "stop":
             threading.Timer(dice.random() * 0.8, stop, [me]).start()
-        while out is None or " WAIT" in out.split("\n")[0]:
-            if tries:
-                tick("same call sent again")
-            tries += 1
-            if tries > 40:
-                break
-            out = call(me, ["do", place, code])
+        out = ask(me, args)
         verdict = next((v for v in ("OK", "FAIL", "BROKEN", "BAD") if out and v in out.split("\n")[0].split()), "NONE")
         with lock:
             said.append((place, word, verdict, out))

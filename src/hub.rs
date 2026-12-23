@@ -24,9 +24,9 @@ use std::time::{Duration, Instant};
 
 /// An empty Studio goes after this time without a job, and with the last one the hub.
 const EMPTY: Duration = Duration::from_secs(600);
-/// `--@ keep`: a game is held for the next call; shorter when somebody else waits for a Studio.
+/// `--@ keep`: a game is held for the next call. Does somebody else wait for a Studio, then only as long as its job took:
+/// after that it is cheaper to play it once more.
 const HELD: Duration = Duration::from_secs(120);
-const HELD_IN_NEED: Duration = Duration::from_secs(30);
 /// The reason in the answer of `kit stop`.
 pub const STOPPED: &str = "stopped";
 const NEW_KIT: &str = "a new kit takes over";
@@ -56,8 +56,8 @@ struct State {
     trouble: Option<(String, u64)>,
 }
 
-/// Place, world, with a picture: what the line learns sizes by.
-type Sort = (String, &'static str, bool);
+/// Place, world, players, with a picture: what the line learns sizes by.
+type Sort = (String, &'static str, u64, bool);
 
 impl State {
     /// The jobs that no Studio plays yet, without those that go on in a game that is held: its own Studio takes them.
@@ -68,9 +68,9 @@ impl State {
         self.waiting.iter().filter(|w| !taken(w) && !its(w)).cloned().collect()
     }
     fn needs(&self, w: &Wait) -> f64 {
-        self.sorts
-            .get(&w.n)
-            .map_or(0.0, |(place, world, picture)| self.sizes.need(place, world, *picture))
+        self.sorts.get(&w.n).map_or(0.0, |(place, world, players, picture)| {
+            self.sizes.need(place, world, *players, *picture)
+        })
     }
     /// Is there memory for `more` GB beside what the others of ours still take?
     fn room(&self, more: f64) -> Result<(), String> {
@@ -318,7 +318,7 @@ impl Hub {
             return;
         };
         let parts = self.parts(&c);
-        let (place, world, picture) = sort(&c, &parts);
+        let (place, world, players, picture) = sort(&c, &parts);
         let ok = a.verdict == Verdict::Ok;
         let verdict = if a.why.starts_with(STOPPED) { "STOPPED" } else { a.verdict.word() };
         let published = parts.iter().find_map(|p| match p.kind {
@@ -335,7 +335,7 @@ impl Hub {
         let mut st = self.state();
         let most = seat.and_then(|id| st.seats.get(&id)).map(|s| s.most);
         let line = json!({"job": job.n, "chat": c.chat, "cwd": c.cwd, "title": c.title, "place": place, "verdict": verdict, "why": a.why, "sent": c.sent,
-                          "began": began, "ended": now_ms(), "tries": job.tries(), "gb": most, "world": world, "picture": picture,
+                          "began": began, "ended": now_ms(), "tries": job.tries(), "gb": most, "world": world, "players": players, "picture": picture,
                           "saved": c.saves.first().filter(|_| ok).map(|s| &s.to), "published": published});
         st.sizes.learn(&line);
         drop(st);
@@ -374,7 +374,7 @@ impl Chair<'_> {
     /// Job after job until this Studio is of no more use (an error) or not needed any more.
     fn work(&self, studio: &mut Studio) -> Result<(), String> {
         let mut last: Option<(PathBuf, String)> = None; // the place as the job before has left it: it shall lie ready
-        let (mut held, mut free) = (None, Instant::now());
+        let (mut held, mut free, mut took) = (None, Instant::now(), HELD);
         self.set(|s| s.studio = Some(studio.program.clone()));
         self.is("empty");
         loop {
@@ -390,7 +390,7 @@ impl Chair<'_> {
                 let short = win::memory().0 < if spare { line::FLOOR } else { line::ONE_RUNS };
                 let goes = closed || short || free.elapsed() > EMPTY;
                 if held.is_some() {
-                    if goes || free.elapsed() > if need { HELD_IN_NEED } else { HELD } {
+                    if goes || free.elapsed() > if need { took.min(HELD) } else { HELD } {
                         held = None;
                     }
                 } else if goes {
@@ -420,6 +420,7 @@ impl Chair<'_> {
                 );
                 continue;
             };
+            free = Instant::now();
             let began = now_ms();
             if let Some(call) = self.begin(&job)? {
                 let on = self
@@ -432,7 +433,7 @@ impl Chair<'_> {
                     && job.has(&saved_as);
                 let file = job.path(if saved { &saved_as } else { &call.copy });
                 last = Some((file.clone(), lies(&call, &file)));
-                free = Instant::now();
+                (took, free) = (free.elapsed(), Instant::now());
             }
             self.set(|s| s.job = None);
             self.is(if held.is_some() { "held" } else { "empty" });
@@ -640,8 +641,11 @@ pub fn levels(home: &Home, call: &Call) -> Result<Vec<Vec<Part>>, String> {
 }
 
 fn sort(call: &Call, parts: &[Part]) -> Sort {
+    let players =
+        |p: &Part| if let Kind::Game { players, .. } = p.kind { players as u64 } else { 1 };
+    let players = parts.iter().map(players).max().unwrap_or(1);
     let place = call.place.as_ref().map_or(call.what.clone(), |p| p.display().to_string());
-    (place, world(parts), parts.iter().any(|p| matches!(p.kind, Kind::Shot { .. })))
+    (place, world(parts), players, parts.iter().any(|p| matches!(p.kind, Kind::Shot { .. })))
 }
 
 /// The words by which the line knows what lies open: the place's path and its size. A wrong guess costs one opening, `Studio::open` compares.
