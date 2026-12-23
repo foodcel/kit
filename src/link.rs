@@ -1,0 +1,144 @@
+//! Studio's own link: the helper `StudioMCP.exe`, one line of JSON in, one line back. `studio.rs` sends everything through it.
+//! One helper carries all Studios of the hub (F236). A trip is sent once and never again, because it may have changed a place;
+//! who waits for one can look into Studio's log meanwhile, which is often quicker (F274).
+
+use crate::win;
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, PipeWriter, Write};
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+type Waiting = Arc<Mutex<HashMap<u64, Sender<Value>>>>;
+
+pub struct Link {
+    input: Mutex<PipeWriter>,
+    waiting: Waiting,
+    next: AtomicU64,
+    helper: Mutex<Child>,
+}
+
+/// A trip on its way. What comes back is the `result` of the call.
+pub struct Trip(Receiver<Value>);
+
+const ENDED: &str = "Studio's link helper has ended";
+
+impl Trip {
+    /// Its answer, if it is there.
+    pub fn look(&self) -> Result<Option<Value>, String> {
+        match self.0.try_recv() {
+            Ok(v) => Ok(Some(v)),
+            Err(TryRecvError::Empty) => Ok(None),
+            Err(TryRecvError::Disconnected) => Err(ENDED.into()),
+        }
+    }
+
+    /// An answer that is an error comes as one.
+    pub fn wait(&self, limit: Duration) -> Result<Value, String> {
+        match self.0.recv_timeout(limit) {
+            Ok(v) if v["isError"] == true => Err(text(&v)),
+            Ok(v) => Ok(v),
+            Err(RecvTimeoutError::Timeout) => Err(format!("Studio gave no answer in {limit:?}")),
+            Err(RecvTimeoutError::Disconnected) => Err(ENDED.into()),
+        }
+    }
+}
+
+/// All the text of an answer.
+pub fn text(answer: &Value) -> String {
+    let parts = answer["content"].as_array().into_iter().flatten();
+    parts.filter_map(|p| p["text"].as_str()).collect()
+}
+
+/// The hub's one helper. Is it gone, the next Studio starts a new one; the Studios of the old one end with their next trip.
+pub fn shared(studio: &Path) -> Result<Arc<Link>, String> {
+    static ONE: Mutex<Option<Arc<Link>>> = Mutex::new(None);
+    let mut one = ONE.lock().unwrap();
+    if let Some(link) = one
+        .as_ref()
+        .filter(|l| matches!(l.helper.lock().unwrap().try_wait(), Ok(None)))
+    {
+        return Ok(link.clone());
+    }
+    let link = Arc::new(Link::start(studio)?);
+    *one = Some(link.clone());
+    Ok(link)
+}
+
+impl Link {
+    /// The helper gets the writing end of its own input, too, so it outlives us: Studios of others may hang on it, and they would
+    /// lose their link with it (F266). `studio::clean` ends it when nobody needs it.
+    fn start(studio: &Path) -> Result<Link, String> {
+        let no = |e: std::io::Error| format!("Studio's link helper does not start: {e}");
+        let (reader, writer) = std::io::pipe().map_err(no)?;
+        win::inherited(&writer).map_err(no)?;
+        let mut command = Command::new(studio.join("StudioMCP.exe"));
+        command
+            .arg("--stdio")
+            .stdin(reader)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let mut helper = win::no_window(&mut command).spawn().map_err(no)?;
+        let out = BufReader::new(
+            helper
+                .stdout
+                .take()
+                .ok_or("the link helper has no output")?,
+        );
+        let waiting = Waiting::default();
+        let list = waiting.clone();
+        std::thread::spawn(move || {
+            for line in out.lines().map_while(Result::ok) {
+                let Ok(mut v) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                let who = v["id"]
+                    .as_u64()
+                    .and_then(|n| list.lock().unwrap().remove(&n));
+                let answer = match v["error"]["message"].as_str() {
+                    Some(e) => {
+                        json!({"isError": true, "content": [{"text": format!("the link refuses: {e}")}]})
+                    }
+                    None => v["result"].take(),
+                };
+                who.map(|who| who.send(answer));
+            }
+            list.lock().unwrap().clear(); // whoever still waits hears of the end at once
+        });
+        let link = Link {
+            input: Mutex::new(writer),
+            waiting,
+            next: AtomicU64::new(1),
+            helper: Mutex::new(helper),
+        };
+        let us = json!({"name": "kit", "version": env!("CARGO_PKG_VERSION")});
+        let hello = json!({"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": us});
+        link.ask("initialize", hello)?
+            .wait(Duration::from_secs(20))?;
+        link.write(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))?;
+        Ok(link)
+    }
+
+    /// One of the link's tools.
+    pub fn send(&self, tool: &str, arguments: Value) -> Result<Trip, String> {
+        self.ask("tools/call", json!({"name": tool, "arguments": arguments}))
+    }
+
+    fn ask(&self, method: &str, params: Value) -> Result<Trip, String> {
+        let n = self.next.fetch_add(1, Ordering::Relaxed);
+        let (tell, hear) = channel();
+        self.waiting.lock().unwrap().insert(n, tell);
+        self.write(&json!({"jsonrpc": "2.0", "id": n, "method": method, "params": params}))?;
+        Ok(Trip(hear))
+    }
+
+    fn write(&self, v: &Value) -> Result<(), String> {
+        let line = format!("{v}\n");
+        let sent = self.input.lock().unwrap().write_all(line.as_bytes());
+        sent.map_err(|e| format!("{ENDED}: {e}"))
+    }
+}

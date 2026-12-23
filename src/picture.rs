@@ -61,6 +61,15 @@ pub fn bright(dots: &[u8]) -> u32 {
     dots.iter().map(|&d| d as u32).sum::<u32>() / dots.len().max(1) as u32
 }
 
+/// How far two pictures are apart: the mean difference of their dots.
+pub fn apart(a: &[u8], b: &[u8]) -> f32 {
+    a.iter()
+        .zip(b)
+        .map(|(x, y)| x.abs_diff(*y) as f32)
+        .sum::<f32>()
+        / a.len().max(1) as f32
+}
+
 /// The piece `[x, y, wide, high]` in its own size, or all of it, 1,280 wide at most.
 pub fn cut(from: &Canvas, piece: Option<[i32; 4]>) -> Result<Canvas, String> {
     let ([x, y, w, h], most) =

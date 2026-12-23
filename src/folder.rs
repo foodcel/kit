@@ -5,6 +5,7 @@
 //! and whenever, the disk says one clear thing: `line/812` is there = job 812 will be played; `answer.json` is there = it is over.
 //! And `same/<key>` is there = an agent has asked this and has not read the answer: the same call again finds that job (F198).
 
+use crate::answer::Answer;
 use crate::win;
 use serde_json::{Value, json};
 use std::fs::{self, OpenOptions};
@@ -274,6 +275,31 @@ impl Folder {
 
     pub fn tries(&self) -> usize {
         fs::metadata(self.path("tries")).map_or(0, |m| m.len() as usize)
+    }
+
+    /// The end of a job that saves nothing. The first answer stands: `false` when there was one already.
+    pub fn end(&self, answer: &Answer) -> io::Result<bool> {
+        let whole = self.path(&format!(
+            "answer.{}.{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        fs::write(&whole, answer.to_json().to_string())?;
+        let made = loop {
+            match fs::hard_link(&whole, self.path("answer.json")) {
+                Ok(()) => break Ok(true),
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => break Ok(false),
+                // A save is making its answer in this very moment: a few milliseconds, then it is there, or was given up.
+                Err(e) if win::is_held(&e) => std::thread::sleep(Duration::from_millis(5)),
+                Err(e) => break Err(e),
+            }
+        };
+        let _ = fs::remove_file(whole);
+        made
+    }
+
+    pub fn answer(&self) -> Option<Answer> {
+        Answer::from_json(&serde_json::from_slice(&fs::read(self.path("answer.json")).ok()?).ok()?)
     }
 
     /// An empty file with a meaning: `once`, `stop`, `yes`, `no`.

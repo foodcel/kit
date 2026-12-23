@@ -5,8 +5,12 @@
 mod answer;
 mod folder;
 mod job;
+mod link;
+mod log;
 mod paint;
 mod picture;
+mod save;
+mod shot;
 mod win;
 
 fn main() {
