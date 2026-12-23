@@ -6,6 +6,8 @@ use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
+pub const SIGNED_IN: &str = "Login ready to enter User scope";
+
 pub struct Log {
     file: File,
     rest: Vec<u8>,
@@ -38,14 +40,11 @@ pub enum Line {
 }
 
 impl Log {
-    /// From its start.
     pub fn follow(path: &Path) -> Result<Log, String> {
-        let no = |e| format!("Studio's log can not be read: {e}");
-        let file = File::open(path).map_err(no)?;
+        let file = File::open(path).map_err(|e| format!("Studio's log can not be read: {e}"))?;
         Ok(Log { file, rest: vec![], said: false })
     }
 
-    /// What has been said since the last look.
     pub fn more(&mut self) -> Vec<Line> {
         let _ = self.file.read_to_end(&mut self.rest); // what a failed read misses comes with the next one
         let whole = self.rest.iter().rposition(|b| *b == b'\n').map_or(0, |end| end + 1);
@@ -78,13 +77,8 @@ fn is_head(l: &str) -> bool {
 
 fn line(l: &str) -> Option<Line> {
     let (kind, text) = l.split_once('[')?.1.split_once("] ")?;
-    if kind.starts_with("FLog::Creator") {
-        return Some(said(kind, text));
-    }
     match kind {
-        "FLog::LoginController" => {
-            text.contains("Login ready to enter User scope").then_some(Line::SignedIn)
-        }
+        "FLog::LoginController" => text.contains(SIGNED_IN).then_some(Line::SignedIn),
         "FLog::AssetsUploadApiFlow" => Some(Line::Upload),
         "DFLog::WebSocketTrace" => text.contains("received").then_some(Line::Message),
         "FLog::HeadlessMcp" => {
@@ -97,14 +91,13 @@ fn line(l: &str) -> Option<Line> {
             let (file, id) = text.strip_prefix("Opened ")?.split_once(" in headless session ")?;
             Some(Line::Opened { file: file.into(), id: id.trim().into() })
         }
-        _ => None,
+        _ => kind.starts_with("FLog::Creator").then(|| said(kind, text)),
     }
 }
 
 /// `text` begins with a word for its kind, except what `print` says.
 fn said(kind: &str, text: &str) -> Line {
-    let bare = |word: &str| text.strip_prefix(word).unwrap_or(text).to_string();
-    let of_studio = [
+    const OF_STUDIO: [&str; 6] = [
         "Info: Stack ",
         "Info: Script '",
         "Error: [Roblox][",
@@ -112,16 +105,15 @@ fn said(kind: &str, text: &str) -> Line {
         "Disconnect from 127.0.0.1|",
         "Loading Lua Ribbon",
     ];
-    if text.contains("Failed to upload TexturePack") && kind != "FLog::CreatorOutput" {
-        Line::Upload
-    } else if of_studio.iter().any(|s| text.starts_with(s)) {
-        Line::Noise
-    } else {
-        match kind {
-            "FLog::CreatorError" => Line::Error(bare("Error: ")),
-            "FLog::CreatorWarning" => Line::Warning(bare("Warning: ")),
-            _ => Line::Print(text.into()),
-        }
+    let bare = |word: &str| text.strip_prefix(word).unwrap_or(text).to_string();
+    if kind != "FLog::CreatorOutput" && text.contains("Failed to upload TexturePack") {
+        return Line::Upload;
+    }
+    match kind {
+        _ if OF_STUDIO.iter().any(|s| text.starts_with(s)) => Line::Noise,
+        "FLog::CreatorError" => Line::Error(bare("Error: ")),
+        "FLog::CreatorWarning" => Line::Warning(bare("Warning: ")),
+        _ => Line::Print(text.into()),
     }
 }
 

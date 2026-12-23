@@ -174,10 +174,10 @@ Numbers, control signs, spaces at the edges of our 800 letters, paths and addres
 
 Each line is one booking, from the root of the repo, with `KIT_HOME=C:\tmp\kit-new\lie\home`. First: `python -I -X utf8 lab/short/lie/gen.py C:/tmp/kit-new/lie/gen`.
 
-    python -I -u -X utf8 lab/short/real.py play::real small lab/short/lie/a4-dead.luau
-    python -I -u -X utf8 lab/short/real.py play::real small lab/short/lie/a4b-dead.luau lab/short/lie/a6-new.luau C:/tmp/kit-new/lie/gen/g1.luau C:/tmp/kit-new/lie/gen/g4.luau
-    python -I -u -X utf8 lab/short/real.py play::real small lab/short/lie/a2-time.luau lab/short/lie/a5-save.luau C:/tmp/kit-new/lie/gen/g2.luau C:/tmp/kit-new/lie/gen/g3.luau C:/tmp/kit-new/lie/gen/g5.luau
-    python -I -u -X utf8 lab/short/real.py play::real C:/tmp/kit-new/lie/deferred.rbxl lab/short/lie/b1-repaired.luau
+    python -I -u -X utf8 lab/short/real.py small lab/short/lie/a4-dead.luau
+    python -I -u -X utf8 lab/short/real.py small lab/short/lie/a4b-dead.luau lab/short/lie/a6-new.luau C:/tmp/kit-new/lie/gen/g1.luau C:/tmp/kit-new/lie/gen/g4.luau
+    python -I -u -X utf8 lab/short/real.py small lab/short/lie/a2-time.luau lab/short/lie/a5-save.luau C:/tmp/kit-new/lie/gen/g2.luau C:/tmp/kit-new/lie/gen/g3.luau C:/tmp/kit-new/lie/gen/g5.luau
+    python -I -u -X utf8 lab/short/real.py C:/tmp/kit-new/lie/deferred.rbxl lab/short/lie/b1-repaired.luau
 
 `deferred.rbxl` is `lab/saved.rbxl` with `SignalBehavior = Deferred` and `StreamingEnabled`. That kind of map, the saved files, the time limits and all spots repaired on 23 Dec are not attacked in a real Studio yet.
 

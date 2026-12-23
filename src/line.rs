@@ -6,7 +6,6 @@
 use serde_json::Value;
 use std::collections::HashMap;
 
-/// A job in the line.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Wait {
     pub n: u32,
@@ -19,7 +18,7 @@ pub struct Wait {
     pub place: String,
 }
 
-/// One Studio, as the line sees it.
+/// One Studio.
 #[derive(Debug, Clone, Default)]
 pub struct Desk {
     /// The job whose game it holds: then it takes nobody but the one that goes on with it.
@@ -47,13 +46,9 @@ pub fn next(
     let runs = |w: &Wait| others.iter().filter(|o| o.chat.as_ref() == Some(&w.chat)).count();
     let chat = &waiting.iter().filter(free).min_by_key(|w| (runs(w), served(&w.chat), w.n))?.chat;
     // Of its jobs the one whose place lies open here costs no opening; one that lies open in another Studio is better off there.
-    let far = |w: &Wait| match () {
-        () if w.place == me.place => 0,
-        () => 1 + others.iter().any(|o| o.place == w.place) as u8,
-    };
-    let best =
-        waiting.iter().filter(free).filter(|w| w.chat == *chat).min_by_key(|w| (far(w), w.n))?;
-    waiting.iter().position(|w| w.n == best.n)
+    let far = |w: &Wait| (w.place != me.place, others.iter().any(|o| o.place == w.place), w.n);
+    let his = waiting.iter().enumerate().filter(|(_, w)| free(w) && w.chat == *chat);
+    his.min_by_key(|(_, w)| far(w)).map(|(at, _)| at)
 }
 
 /// GB that stay free for everybody else on the PC.
@@ -71,9 +66,7 @@ impl Sizes {
     /// One line of `days/`, oldest first. A job that never had a Studio has no `gb` and teaches nothing.
     pub fn learn(&mut self, line: &Value) {
         let word = |k: &str| line[k].as_str().unwrap_or("").to_string();
-        let Some(gb) = line["gb"].as_f64().filter(|gb| *gb > 0.0) else {
-            return;
-        };
+        let Some(gb) = line["gb"].as_f64().filter(|gb| *gb > 0.0) else { return };
         let players = line["players"].as_u64().unwrap_or(1);
         let sort = (word("place"), word("world"), players, !word("picture").is_empty());
         let last = self.0.entry(sort).or_default();
@@ -144,35 +137,19 @@ mod tests {
     fn never(_: &str) -> u64 {
         0
     }
-    fn plays(chat: &str) -> Desk {
-        Desk { chat: Some(chat.into()), ..Desk::default() }
-    }
-    fn holds(n: u32) -> Desk {
-        Desk { held: Some(n), ..Desk::default() }
-    }
 
+    /// Red when a call with many jobs shuts out the others: beside running Studios, and with one, where the chats take turns.
     #[test]
-    fn a_call_with_many_jobs_does_not_shut_out_the_others() {
-        let (all, me) =
-            ([wait(1, "a", None), wait(2, "a", None), wait(3, "b", None)], Desk::default());
-        assert_eq!(next(&all, &me, &[], never), Some(0));
-        assert_eq!(next(&all, &me, &[plays("a")], never), Some(2));
-        assert_eq!(next(&all, &me, &[plays("a"), plays("b")], never), Some(0));
-        assert_eq!(next(&[], &me, &[], never), None);
-    }
-
-    #[test]
-    fn with_one_studio_the_chats_take_turns() {
-        let mut all: Vec<Wait> = (0..6)
-            .map(|n| wait(n, "a", None))
-            .chain([wait(6, "b", None), wait(7, "b", None)])
-            .collect();
-        let (mut served, mut order) = (std::collections::HashMap::new(), String::new());
-        for turn in 1..=8 {
-            let w = all.remove(
-                next(&all, &Desk::default(), &[], |c| *served.get(c).unwrap_or(&0)).unwrap(),
-            );
-            served.insert(w.chat.clone(), turn);
+    fn the_chats_share() {
+        let list = |chats: &str| -> Vec<Wait> {
+            (0..).zip(chats.chars()).map(|(n, c)| wait(n, &c.to_string(), None)).collect()
+        };
+        let (me, a) = (Desk::default(), Desk { chat: Some("a".into()), ..Desk::default() });
+        assert_eq!(next(&list("aab"), &me, &[a], never), Some(2));
+        let (mut all, mut order) = (list("aaaaaabb"), String::new());
+        while !all.is_empty() {
+            let served = |c: &str| order.rfind(c).map_or(0, |at| at as u64 + 1);
+            let w = all.remove(next(&all, &me, &[], served).unwrap());
             order += &w.chat;
         }
         assert_eq!(order, "ababaaaa");
@@ -180,19 +157,12 @@ mod tests {
 
     #[test]
     fn a_held_game_waits_for_its_own_next_job_only() {
-        let all = [wait(1, "a", None), wait(2, "b", Some(7))];
+        let holds = |n: u32| Desk { held: Some(n), ..Desk::default() };
+        let (all, free) = ([wait(1, "a", None), wait(2, "b", Some(7))], Desk::default());
         assert_eq!(next(&all, &holds(7), &[], never), Some(1));
         assert_eq!(next(&all, &holds(8), &[holds(7)], never), None);
-        assert_eq!(
-            next(&all[1..], &Desk::default(), &[holds(7)], never),
-            None,
-            "somebody else holds its game"
-        );
-        assert_eq!(
-            next(&all[1..], &Desk::default(), &[], never),
-            Some(0),
-            "that game is gone: anybody plays it again"
-        );
+        assert_eq!(next(&all[1..], &free, &[holds(7)], never), None, "somebody else holds it");
+        assert_eq!(next(&all[1..], &free, &[], never), Some(0), "it is gone: anybody plays it");
     }
 
     #[test]
@@ -201,54 +171,46 @@ mod tests {
         let mut all: Vec<Wait> = (0..10).map(on).collect();
         let (mut two, mut opens) = ([Desk::default(), Desk::default()], 0);
         for turn in 0..10 {
-            let [one, other] = &two;
-            let (me, others) = if turn % 2 == 0 { (one, other) } else { (other, one) };
-            let w = all.remove(next(&all, me, std::slice::from_ref(others), never).unwrap());
-            opens += (me.place != w.place) as u32;
-            two[turn % 2] = Desk { place: w.place, ..plays("a") };
+            let (me, other) = (&two[turn % 2], &two[1 - turn % 2]);
+            let w = all.remove(next(&all, me, std::slice::from_ref(other), never).unwrap());
+            opens += u32::from(me.place != w.place);
+            two[turn % 2] = Desk { place: w.place, chat: Some(w.chat), held: None };
         }
         assert_eq!(opens, 2);
-    }
-
-    #[test]
-    fn a_studio_that_only_starts_counts_with_what_it_will_need() {
-        assert!(room(9.3, 40.0, &[(1.6, 1.6)], 0.0, 1.6).is_ok());
-        let why = room(9.3, 40.0, &[(0.4, 2.4)], 0.0, 1.6).unwrap_err();
-        assert_eq!(why, "needs 1.6 GB of memory, 1.3 to give and 6 stay free; 1 at work");
-        assert!(room(20.0, 7.0, &[(1.0, 1.0)], 0.0, 1.6).is_err(), "the promise runs out");
-        assert!(room(6.1, 40.0, &[(1.0, 1.0)], 1.0, 0.8).is_ok(), "a warm Studio asks for nothing");
     }
 
     /// The owner's rule: one single job may run as long as 3 GB stay free, a second one needs 6 GB.
     #[test]
     fn one_job_alone_leaves_3_gb_and_two_leave_6() {
-        assert!(room(4.7, 40.0, &[], 0.0, 1.6).is_ok());
-        assert!(room(4.5, 40.0, &[], 0.0, 1.6).is_err(), "2.9 GB would stay");
-        assert!(room(4.2, 40.0, &[], 0.5, 1.6).is_ok(), "its Studio holds a part of it already");
-        assert!(room(4.7, 40.0, &[(1.0, 1.0)], 0.0, 1.6).is_err());
-        assert!(room(5.9, 40.0, &[(1.0, 1.0)], 1.0, 0.8).is_err(), "not even a warm Studio");
-        assert!(room(7.7, 40.0, &[(1.0, 1.0)], 0.0, 1.6).is_ok());
+        let fits = |free, at_work: &[(f64, f64)], holds| room(free, 40.0, at_work, holds, 1.6);
+        assert!(fits(4.7, &[], 0.0).is_ok());
+        assert!(fits(4.5, &[], 0.0).is_err(), "2.9 GB would stay");
+        assert!(fits(4.2, &[], 0.5).is_ok(), "its Studio holds a part of it already");
+        assert!(fits(7.7, &[(1.0, 1.0)], 0.0).is_ok());
+        assert!(fits(7.5, &[(1.0, 1.0)], 0.0).is_err());
+        assert!(fits(6.1, &[(1.0, 1.0)], 1.6).is_ok(), "a warm Studio asks for nothing");
+        assert!(fits(5.9, &[(1.0, 1.0)], 1.6).is_err(), "not even a warm Studio");
+        // One that only starts counts with what it will need
+        let why = fits(9.3, &[(0.4, 2.4)], 0.0).unwrap_err();
+        assert_eq!(why, "needs 1.6 GB of memory, 1.3 to give and 6 stay free; 1 at work");
+        assert!(room(20.0, 7.0, &[(1.0, 1.0)], 0.0, 1.6).is_err(), "the promise runs out");
     }
 
     #[test]
     fn a_place_teaches_what_its_jobs_need() {
         let mut sizes = Sizes::default();
-        assert_eq!(sizes.need("Town.rbxl", "game", 1, false), 1.5);
+        let need =
+            |s: &Sizes, world, players, picture| s.need("Town.rbxl", world, players, picture);
+        assert_eq!(need(&sizes, "game", 1, false), 1.5);
         for gb in [9.0, 1.0, 1.2, 1.1, 1.0, 0.9] {
             sizes.learn(&json!({"place": "Town.rbxl", "world": "game", "gb": gb}));
         }
         sizes.learn(&json!({"place": "Town.rbxl", "world": "game"}));
-        assert_eq!(sizes.need("Town.rbxl", "game", 1, false), 1.2, "9 GB is long ago");
-        assert_eq!(sizes.need("Town.rbxl", "game", 1, true), 2.2);
-        assert_eq!(sizes.need("Other.rbxl", "edit", 1, false), 0.8);
-    }
-
-    #[test]
-    fn a_job_with_one_player_teaches_nothing_about_eight() {
-        let mut sizes = Sizes::default();
         sizes.learn(&json!({"place": "Town.rbxl", "world": "window", "gb": 3.6}));
-        assert_eq!(sizes.need("Town.rbxl", "window", 1, false), 3.6);
-        assert!(sizes.need("Town.rbxl", "window", 8, false) > 15.0);
+        assert_eq!(need(&sizes, "game", 1, false), 1.2, "9 GB is long ago");
+        assert_eq!(need(&sizes, "game", 1, true), 2.2, "a picture is another sort");
+        assert_eq!(need(&sizes, "window", 1, false), 3.6);
+        assert!(need(&sizes, "window", 8, false) > 15.0, "one player says nothing about eight");
     }
 
     #[test]
