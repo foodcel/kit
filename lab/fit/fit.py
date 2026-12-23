@@ -4,7 +4,7 @@
 #   fit.py 4 60 new:flags=fps60 turns=2      old against new in turns: half of the Studios each way, side by side, the same jobs
 # keys: seed=1  prio=below|normal  cpus=0 (logical processors per Studio, 0 = all)  close=close|save|kill  gb=1.4 (booked per Studio)  alone=0
 #       kinds=a,b (only these)  threads=1 (which threads burn the processor)  flags=fps60+nopack (sets of flags.py)  new:<key>=<value> (what the second half gets)
-import sys,os; HERE=os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0,os.path.dirname(HERE))
+import sys,os; HERE=os.path.dirname(os.path.abspath(__file__)); sys.path[:0]=[HERE,os.path.dirname(HERE)]
 from link import *
 from turn import turn,free as room
 import flags,random,glob,re,contextlib,statistics as st
