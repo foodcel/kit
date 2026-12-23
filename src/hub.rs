@@ -157,6 +157,7 @@ impl Hub {
         self.state().trouble = None;
         let _ = seat.work(&mut studio); // why it is of no more use stands in the job it was playing
         studio.end();
+        seat.clear();
     }
 
     fn tell(&self, st: &State) {
@@ -290,15 +291,25 @@ impl Chair<'_> {
 
     /// A copy of the untouched copy, under a name nobody else has: Studio writes into what it opens.
     fn fresh(&self, place: &Path) -> Result<PathBuf, String> {
+        self.clear();
         let end = place.extension().unwrap_or_default().to_string_lossy();
-        let name = format!("{}-{}-{}.{end}", std::process::id(), self.id, now_ms());
-        let to = self.hub.home.dir.join("open").join(name);
+        let to = self.hub.home.dir.join("open").join(format!("{}-{}.{end}", self.id, now_ms()));
         copy_whole(place, &to).map(|()| to)
+    }
+
+    /// The copies this Studio had open, and what it has laid beside them.
+    fn clear(&self) {
+        let files = fs::read_dir(self.hub.home.dir.join("open")).into_iter().flatten().flatten();
+        let ours = format!("{}-", self.id);
+        files.filter(|f| f.file_name().to_string_lossy().starts_with(&ours)).for_each(|f| {
+            let _ = fs::remove_file(f.path()); // held for a moment: the next start of a hub takes it away
+        });
     }
 
     fn close(&self, studio: &mut Studio) -> Result<(), String> {
         self.is("closes");
         studio.close()?;
+        self.clear();
         self.is("empty");
         Ok(())
     }

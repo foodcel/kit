@@ -27,6 +27,7 @@ pub fn commit(home: &Home, job: &Folder, files: &[Write], good: &Answer) -> io::
                 break format!("{by} changed {} since this job copied it", w.to.display());
             }
             Err(_) if job.has("answer.json") => return Ok(()),
+            Err((path, _)) if read_only(path) => break format!("{} is read-only", path.display()),
             Err((_, e)) if win::is_held(&e) && Instant::now() < end => {
                 std::thread::sleep(Duration::from_millis(20))
             }
@@ -40,6 +41,10 @@ pub fn commit(home: &Home, job: &Folder, files: &[Write], good: &Answer) -> io::
     let why = format!("not saved: {why}. Your version lies in {}", ours.display());
     let answer = Answer { verdict: Verdict::Fail, why, ..good.clone() };
     job.end(&answer).map(drop)
+}
+
+pub fn read_only(file: &Path) -> bool {
+    fs::metadata(file).is_ok_and(|m| m.is_file() && m.permissions().readonly())
 }
 
 /// `Some`: this target is not what the job began with. An error comes with the file it is about.

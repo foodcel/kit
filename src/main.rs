@@ -271,12 +271,15 @@ fn plan(home: &Home, call: Call, job: &Job) -> Result<Plan, String> {
                 to.display()
             ));
         }
-        if !win::has_transactions(&to) {
-            return Err(format!(
-                "line {}: kit saves only onto NTFS drives, {} lies on another kind",
-                part.line,
-                to.display()
-            ));
+        let no = match () {
+            () if save::read_only(&to) => "is read-only",
+            () if !win::has_transactions(&to) => {
+                "lies on a drive without NTFS, where a save is not safe"
+            }
+            () => "",
+        };
+        if !no.is_empty() {
+            return Err(format!("line {}: {} {no}", part.line, to.display()));
         }
         if !call.saves.iter().any(|w| same_file(&w.to, &to)) {
             call.saves.push(Write { to, old, new: Some(call.saved().into()) });
