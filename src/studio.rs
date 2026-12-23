@@ -4,7 +4,7 @@
 //! The one idea: Studio's own log says what has happened, 0.35 s before the link does, and it names things nobody else can know.
 //! So a number on the link is ours when OUR log names the file we asked that number for.
 
-use crate::folder::Home;
+use crate::folder::{Home, alike};
 use crate::link::{self, Link, Trip};
 use crate::log::{Line, Log};
 use crate::win::{self, Program, StartLock};
@@ -24,6 +24,14 @@ const SWITCHES: &str = r#"{
   "FFlagGameBasicSettingsFramerateCap5": "False",
   "DFStringHttpRetryOverridesDsv2": "429:GET:apis.roblox.com:/studio-assistant/v1/skills/assets:none::"
 }"#;
+/// The other half of `was` in play.luau.
+const TIDY: &str = r#"
+local was = _G.KIT
+if not was then return true end
+for _, s in was.ours do s:Destroy() end
+was.ours, was.n = {}, nil
+game:GetService("HttpService").HttpEnabled = was.web
+return #game:GetDescendants() == was.count"#;
 const STUDIO: &str = "RobloxStudioBeta.exe";
 /// What one Studio may take at most, so that a job that eats memory ends itself and not the PC.
 const MOST_GB: f64 = 8.0;
@@ -48,7 +56,11 @@ pub struct Studio {
 struct Place {
     /// Its own number on the link while it is open.
     id: String,
+    /// Our private copy; a save lands here.
     file: PathBuf,
+    plays: bool,
+    /// Edit is no longer what the file holds.
+    changed: bool,
 }
 
 /// What comes in while we wait.
@@ -133,8 +145,14 @@ impl Studio {
         Err("the new Studio does not show up on Studio's own link".into())
     }
 
-    /// Opens a copy of `from`, which stays untouched. A missing file would open as an empty place (F2), so the copy is made here.
+    /// `from` lies open as it is on the disk, no game runs. The place of the job before is used again if it is the same and that job had
+    /// no edit parts (F288); else a copy of `from` is opened. A missing file would open as an empty place (F2), so the copy is made here.
     pub fn open(&mut self, from: &Path) -> Result<(), String> {
+        let same = |p: &Place| !p.changed && alike(from, &p.file).unwrap_or(false);
+        if self.place.as_ref().is_some_and(same) && self.tidy()? {
+            return Ok(());
+        }
+        self.close()?;
         self.opened += 1;
         let name = format!("{}-{}", self.program.pid, self.opened);
         let file = self.dir.join(name).with_extension(from.extension().unwrap_or("rbxl".as_ref()));
@@ -156,7 +174,7 @@ impl Studio {
         let id = self
             .wait(secs(120), Some(&mut trip), opened)?
             .ok_or("the place was not open after 2 minutes")??;
-        self.place = Some(Place { id, file });
+        self.place = Some(Place { id, file, plays: false, changed: false });
         // The link learns of the new number a moment later. Until then it refuses, and a refused trip has done nothing.
         while let Err(e) = self.luau("Edit", "return 42", secs(60)) {
             if !e.contains("not connected") {
@@ -165,6 +183,37 @@ impl Studio {
             std::thread::sleep(Duration::from_millis(5));
         }
         Ok(())
+    }
+
+    /// Stops the game and takes our scripts out of Edit. Does it then hold as many things as before our first trip?
+    fn tidy(&mut self) -> Result<bool, String> {
+        if self.plays() {
+            self.tool("start_stop_play", json!({"is_start": false}))?;
+        }
+        if let Some(p) = &mut self.place {
+            p.plays = false;
+        }
+        Ok(self.luau("Edit", TIDY, secs(30))? == "true")
+    }
+
+    pub fn plays(&self) -> bool {
+        self.place.as_ref().is_some_and(|p| p.plays)
+    }
+
+    /// Asks for the game. Its scripts speak in the log long before this trip is answered.
+    pub fn start_game(&mut self) -> Result<Trip, String> {
+        let trip = self.send("start_stop_play", json!({"is_start": true}))?;
+        if let Some(p) = &mut self.place {
+            p.plays = true;
+        }
+        Ok(trip)
+    }
+
+    /// The next job can not have this place.
+    pub fn changed(&mut self) {
+        if let Some(p) = &mut self.place {
+            p.changed = true;
+        }
     }
 
     /// Back to an empty Studio. Refused while a game still starts, so it is asked again. An error: this Studio is of no use any more.
@@ -261,7 +310,6 @@ impl Studio {
         let _ = self.wait(Duration::ZERO, None, |_| None::<()>);
     }
 
-    /// The private file of the open place: a save lands here.
     pub fn file(&self) -> Option<&Path> {
         self.place.as_ref().map(|p| p.file.as_path())
     }

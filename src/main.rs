@@ -9,6 +9,7 @@ mod job;
 mod line;
 mod link;
 mod log;
+mod play;
 mod save;
 mod studio;
 mod win;

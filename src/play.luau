@@ -99,7 +99,9 @@ end
 
 if SIDE == "Edit" then
 	-- CHECK: { line, code } of every part. PLANT: { side, before, after }: between them comes a line with the values so far.
-	-- One trip may run a part, the next one goes on: `_G` lives as long as the place.
+	-- `_G` lives as long as the place: values for the next trip, and what `tidy` in studio.rs needs to use the place again.
+	local was = _G.KIT or { count = #game:GetDescendants(), web = HttpService.HttpEnabled, ours = {} }
+	_G.KIT = was
 	local function plant(side, before, after)
 		local s, n, lines = Instance.new("Script"), 0, {}
 		local function say(v) -- a value as code of that script: numbers, colours and paths of things survive only as attributes
@@ -119,9 +121,10 @@ if SIDE == "Edit" then
 		for i, v in KIT.R do table.insert(lines, `KIT.R[{i}]={say(carry(v, {}))} `) end
 		s.Name, s.RunContext, s.Source = N .. side, Enum.RunContext[side], before .. table.concat(lines) .. after
 		s.Parent = HOME
+		table.insert(was.ours, s)
 	end
-	KIT.R = _G[N] or KIT.R
-	_G[N] = KIT.R
+	if was.n ~= N then was.n, was.R = N, KIT.R end
+	KIT.R = was.R
 	for _, c in CHECK do
 		local _, wrong = loadstring(string.rep("\n", c[1]) .. c[2], N)
 		if wrong then return HttpService:JSONEncode({ spelling = safe(wrong) }) end
