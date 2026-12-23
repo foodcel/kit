@@ -29,7 +29,7 @@ Jobs come from standard input, a file, or the call: kit do Town.rbxl '--@ shot o
 --@ click "Buy"  looks 3 s for the button with these words, scrolls to it, clicks, waits for the game's answer. Or by path: --@ click PlayerGui.Shop.Buy. --@ hover: the same
 --@ wait 3s
 --@ shot [name] [of=Workspace.A,Workspace.B] [to=file.png] [light]  a picture of what the player sees, or of the place if no game runs. of= aims the camera at these things, without menus (to see one alone, destroy the rest in an edit part), or cuts out a piece of the screen (of=PlayerGui.Shop). light: true light and shadow, 10 s longer
---@ noerrors  fails if the game logs an error at any time (the answer lists errors anyway)
+--@ noerrors  fails if the game logs an error, wherever this line stands (the answer lists errors anyway)
 --@ save [out.rbxl]  keeps what the edit parts changed, in the place file or another one
 --@ keep  the game stays 2 minutes (30 s when others wait) for a call that must look first: kit do j812 '--@ click "Next"'. After that, kit plays j812 again first
 --@ diff other.rbxl  what differs between the two

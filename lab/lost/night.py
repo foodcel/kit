@@ -121,7 +121,7 @@ def guard():
     global halt, until
     sys.path.insert(0, str(HERE.parent.parent / 'proof')); from adapter import detect_signout
     def away():
-        try: socket.create_connection(('apis.roblox.com', 443), 5).close()
+        try: [socket.create_connection((f'{name}.roblox.com', 443), 5).close() for name in ('apis', 'www', 'auth')]
         except OSError: return True
     for k in range(10**6):
         why = away() and (time.sleep(10) or away()) and 'Roblox does not answer' or k % 4 == 0 and (f := detect_signout(T0)) and f'the PC may be SIGNED OUT, see {f}'
