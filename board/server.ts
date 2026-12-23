@@ -48,14 +48,14 @@ class Home {
 }
 
 export default function plugin(bb: BbPluginApi) {
-  const settings = bb.settings.define({ home: { type: "string", label: "kit's folder", description: "Leave blank for the usual one, kit-new in your local app data.", default: "" } });
+  const settings = bb.settings.define({ home: { type: "string", label: "kit's folder", description: "Leave blank for the usual one, kit-jobs in your local app data.", default: "" } });
   const db = bb.storage.database();
   bb.storage.migrate(db, ["CREATE TABLE load (t INTEGER PRIMARY KEY, mem REAL, cpu REAL, gb REAL, own REAL)"]);
   let loads: Load[] = db.prepare("SELECT t, mem, cpu, gb, own FROM load WHERE t > ? ORDER BY t").all(Date.now() - DAY).map((r: unknown) => Object.values(r as object) as Load);
   let home: Home | null = null, opened = 0;
 
   async function here(): Promise<Home> {
-    const dir = (await settings.get()).home.trim() || join(process.env.LOCALAPPDATA ?? "", "kit-new");
+    const dir = (await settings.get()).home.trim() || join(process.env.LOCALAPPDATA ?? "", "kit-jobs");
     if (home?.dir !== dir) home = new Home(dir);
     if (home.day.file !== dayFile(dir, Date.now())) home.day = new Day(dayFile(dir, Date.now()));
     await home.day.read();

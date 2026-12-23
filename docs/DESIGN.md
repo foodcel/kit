@@ -14,7 +14,7 @@ Draft 2, 23 Dec 2026, after the first attacks. `F12` = fact 12 in `FACTS.md`. Wh
 ## The folders: all there is to know about a job
 
 ```
-%LOCALAPPDATA%/kit/            or KIT_HOME; one hub for each home
+%LOCALAPPDATA%/kit-jobs/       or KIT_HOME; one hub for each home
   hub.lock                     held by the running hub (File::try_lock), taken before it looks at anything
   leave                        the hub ends its running jobs and goes: a newer kit waits
   now.json                     once a second while the hub works: its exe, Studios (job, since, GB, processor), who waits, what is wrong
