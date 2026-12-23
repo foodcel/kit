@@ -6,6 +6,7 @@
 #![allow(dead_code)] // until all parts are there
 
 mod answer;
+mod cloud;
 mod folder;
 mod hub;
 mod job;
