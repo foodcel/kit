@@ -108,7 +108,7 @@ impl Studio {
         fs::create_dir_all(&dir).map_err(no)?;
         let link = link::shared(&folder)?;
         all_signed_in(secs(90))?;
-        let others = numbers(&link)?;
+        let others = numbers(&link, window)?;
         let args: &[&str] = if window { &[] } else { &["--headless"] };
         let program: Arc<Program> =
             Program::start(&folder.join(STUDIO), args, &dir, gb).map_err(no)?.into();
@@ -148,7 +148,7 @@ impl Studio {
     fn our_number(&mut self, others: &[String]) -> Result<String, String> {
         let end = Instant::now() + secs(60);
         while Instant::now() < end && self.program.lives() {
-            if let Some(id) = whose(&self.link, &mut self.logs[0], others)? {
+            if let Some(id) = whose(&self.link, &mut self.logs[0], self.window, others)? {
                 return Ok(id);
             }
         }
@@ -425,9 +425,15 @@ pub fn lock() -> Result<Lock, String> {
 /// Which of the new numbers has the Studio that writes this log? Nothing says it (F250), and those of strangers must not be harmed: one that
 /// is told to open a file that does not exist loses its number (F297). So each gets many small questions at once. The log of the asked
 /// one has them all within a millisecond, any other only what goes to everybody: one message for each list that somebody asks for (F300).
-fn whose(link: &Link, log: &mut Log, others: &[String]) -> Result<Option<String>, String> {
+fn whose(
+    link: &Link,
+    log: &mut Log,
+    window: bool,
+    others: &[String],
+) -> Result<Option<String>, String> {
     const MANY: usize = 20;
-    let new: Vec<_> = numbers(link)?.into_iter().filter(|id| !others.contains(id)).collect();
+    let new: Vec<_> =
+        numbers(link, window)?.into_iter().filter(|id| !others.contains(id)).collect();
     // Another kit that asks for our number at this moment would be counted, too
     let _one =
         Lock::take(win::WHOSE, secs(30)).map_err(|e| format!("another kit is asking: {e}"))?;
@@ -468,11 +474,12 @@ fn list(link: &Link) -> Result<Vec<Value>, String> {
     Ok(v["studios"].as_array().or(v.as_array()).cloned().unwrap_or_default())
 }
 
-/// The empty ones among them. A place that is open has a number of its own.
-fn numbers(link: &Link) -> Result<Vec<String>, String> {
+/// The empty ones among them, with a `window` or without. A place that is open has a number of its own.
+fn numbers(link: &Link, window: bool) -> Result<Vec<String>, String> {
     let all = list(link)?;
-    let empty =
-        |s: &&Value| s["headless"] == true && s.to_string().to_lowercase().contains("not open");
+    let empty = |s: &&Value| {
+        (s["headless"] != true) == window && s.to_string().to_lowercase().contains("not open")
+    };
     Ok(all.iter().filter(empty).filter_map(|s| Some(s["id"].as_str()?.to_string())).collect())
 }
 
@@ -707,18 +714,22 @@ mod tests {
                 return "the link refuses: Request timeout".into(); // some Studio was slow: that is nobody's end
             }
             let id = args["studio_id"].as_str().unwrap_or_default().to_string();
-            if id.is_empty() || id == "ours" {
+            if ["", "ours", "window"].contains(&&*id) {
                 writeln!(&ours, "2026-12-23T15:41:36.372Z,0.372715,647c,7 [DFLog::WebSocketTrace] ws: 1 received type: 2").unwrap();
             }
             tell.send((id, tool.to_string())).unwrap();
             let one = |id| json!({"id": id, "headless": true, "state": "Place is not open"});
-            json!({"studios": (["old", "stranger", "ours"].map(one))}).to_string()
+            let mut all = ["old", "stranger", "ours", "window"].map(one);
+            all[3]["headless"] = Value::Null; // so says one with a window: the owner's start page, or ours
+            json!({"studios": all}).to_string()
         });
-        assert_eq!(whose(&link, &mut log, &["old".into()]), Ok(Some("ours".into())));
-        assert_eq!(whose(&link, &mut log, &["old".into(), "ours".into()]), Ok(None));
+        assert_eq!(whose(&link, &mut log, false, &["old".into()]), Ok(Some("ours".into())));
+        assert_eq!(whose(&link, &mut log, false, &["old".into(), "ours".into()]), Ok(None));
         let asked: Vec<_> = asked.try_iter().filter(|(id, _)| !id.is_empty()).collect();
-        assert!(asked.iter().all(|(id, tool)| id != "old" && tool == "get_studio_state"));
+        assert!(asked.iter().all(|(_, tool)| tool == "get_studio_state"));
+        assert!(!asked.iter().any(|(id, _)| id == "old" || id == "window"));
         assert!(asked.iter().any(|(id, _)| id == "stranger"));
+        assert_eq!(whose(&link, &mut log, true, &["old".into()]), Ok(Some("window".into())));
         let _ = fs::remove_file(path);
     }
 
