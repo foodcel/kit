@@ -234,7 +234,7 @@ impl Studio {
                 Heard::Log(_) => None,
             };
             match self
-                .wait(secs(60), Some(&mut trip), closed)?
+                .wait(secs(30), Some(&mut trip), closed)?
                 .ok_or("Studio does not say that the place is closed")?
             {
                 Ok(()) => break,
