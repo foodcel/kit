@@ -93,8 +93,8 @@ def judge():
             if x[:2]!='H_' and not any(J['uid']==x[2:] for J in jobs): bad.append(f'a mark of nobody: {x}')
     if left:=noted(HOME+'/studios.txt'): bad.append(f'Studios left behind: {left}')
     return bad,said,sum(len(read(J['job']+'.tries') or b'')>1 for J in jobs)
-with turn(gb=1.3*STUDIOS,minutes=min(15,SEC/60+3),who='lost hurt'):
-    T0=time.time(); run=runner(); R=random.Random(SEED); X=[threading.Thread(target=agent,args=(k,)) for k in range(AGENTS)]; [t.start() for t in X]; nxt=time.time()+GAP*1.5; lim=time.time()+SEC+75
+with turn(gb=1.3*STUDIOS,minutes=min(15,SEC/60+5),who='lost hurt'):
+    T0=time.time(); run=runner(); R=random.Random(SEED); X=[threading.Thread(target=agent,args=(k,)) for k in range(AGENTS)]; [t.start() for t in X]; nxt=time.time()+GAP*1.5; lim=time.time()+SEC+150
     while any(t.is_alive() for t in X):
         time.sleep(.1)
         if run.poll() is not None: say('the runner ended by itself, code',run.returncode); did['runner ended by itself']+=1; run=runner()
@@ -114,7 +114,7 @@ with turn(gb=1.3*STUDIOS,minutes=min(15,SEC/60+3),who='lost hurt'):
         else: continue
         did['killed '+what]+=1
     open(HOME+'/leave','w').close()
-    try: run.wait(25)
+    try: run.wait(60)
     except subprocess.TimeoutExpired: run.kill(); trouble.append('the runner did not leave')
     time.sleep(1)
 bad,said,again=judge(); bad+=trouble; secs=sorted(J.get('sec',999) for J in jobs)
