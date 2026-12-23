@@ -207,7 +207,9 @@ fn split(args: &[String]) -> Result<(Vec<String>, String), String> {
                 let mut bytes = Vec::new();
                 send.send(std::io::stdin().read_to_end(&mut bytes).map(|_| bytes))
             });
-            let bytes = come.recv_timeout(Duration::from_secs(10)).map_err(|_| "no text came through standard input within 10 s")?;
+            let bytes = come
+                .recv_timeout(Duration::from_secs(10))
+                .map_err(|_| "no text came through standard input within 10 s")?;
             words(bytes.map_err(|e| format!("standard input: {e}"))?)?
         }
         [one] if Path::new(one).is_file() => {
@@ -276,7 +278,8 @@ fn plan(home: &Home, call: Call, job: &Job) -> Result<Plan, String> {
         own = was.place.clone().map(|p| {
             let saved =
                 was.saves.iter().find(|w| w.to == p).filter(|_| ended.verdict == Verdict::Ok);
-            let left = saved.and_then(|w| w.new.clone()).unwrap_or_else(|| was.copy.clone().into());
+            let left = saved.and_then(|w| w.new.clone()).filter(|new| old.dir.join(new).exists());
+            let left = left.unwrap_or_else(|| was.copy.clone().into());
             (p, Some(old.dir.join(left)))
         });
         (call.after, call.copy, call.place) = (Some(n), was.copy, was.place);

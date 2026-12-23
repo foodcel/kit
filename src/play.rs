@@ -9,7 +9,7 @@
 
 use crate::answer::{Answer, Ended, Verdict};
 use crate::folder::Folder;
-use crate::job::{Kind, Part};
+use crate::job::{Kind, Part, starts};
 use crate::link::Trip;
 use crate::log::Line;
 use crate::studio::{Heard, Studio};
@@ -110,15 +110,6 @@ impl Studio {
     }
 }
 
-/// These start the game. What stands behind the first of them belongs to the game, too.
-pub fn starts(kind: &Kind) -> bool {
-    use Kind::*;
-    matches!(
-        kind,
-        Server { .. } | Client { .. } | Game { .. } | Key { .. } | Type { .. } | Click { .. }
-    )
-}
-
 /// These are not played: the hub does them before or behind the play.
 pub fn of_the_hub(kind: &Kind) -> bool {
     use Kind::*;
@@ -148,15 +139,8 @@ impl Play<'_> {
         };
         let (before, in_game) = (played(before), played(game));
         let plays = first < all.len() || silent.is_some();
-        if let Some((_, p)) = game.iter().find(|(_, p)| p.kind == Kind::Edit) {
-            let why = format!(
-                "line {}: `edit` stands behind the start of the game. Right: above it",
-                p.line
-            );
-            return Err(Stop::Over(Verdict::Bad, why));
-        }
         let scripts = if plays { self.scripts(parts, &in_game)? } else { vec![] };
-        let check = Some(self.spelling(parts));
+        let check = Some(self.spelling(parts)).filter(|code| !code.is_empty());
         let edits = before.iter().any(|n| parts[n - 1].kind == Kind::Edit);
         let save = edits
             && parts.iter().any(|p| {
@@ -169,12 +153,9 @@ impl Play<'_> {
             let part = &parts[n - 1];
             match &part.kind {
                 Kind::Edit => trip.edits.push((n, part)),
-                kind => {
+                _ => {
                     self.edit(parts, &mut trip)?;
                     let began = Instant::now();
-                    if let Kind::Wait { time } = kind {
-                        std::thread::sleep(*time);
-                    }
                     let said = self.outside(n, part, false)?;
                     self.over(n, part, said, began)?;
                 }
@@ -479,7 +460,6 @@ impl Play<'_> {
             self.in_game("Client", "return 42")?;
         }
         Ok(match &part.kind {
-            Kind::Wait { .. } => Ok((String::new(), vec![])),
             Kind::Studio { tool, args } => {
                 self.studio.tool(tool, args.clone()).map(|v| (crate::link::text(&v), vec![]))
             }

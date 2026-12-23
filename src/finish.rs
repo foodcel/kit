@@ -5,7 +5,7 @@
 //! later, after a kill or after the owner's yes, goes on behind it. What `cloud.rs` had begun and not ended, it says itself.
 
 use crate::answer::{Answer, Ended, Verdict};
-use crate::folder::{Call, Folder, Home, Write, copy_whole};
+use crate::folder::{Call, Folder, Home, Write};
 use crate::job::{Kind, Part};
 use crate::{cloud, place, pull, save};
 use std::fs;
@@ -38,11 +38,10 @@ pub fn finish(
     if a.verdict != Verdict::Ok {
         files.clear();
     }
+    // Has no part changed the place, the untouched copy is what is kept and sent: no Studio has written it (F113).
     let saved = call.saved();
-    if !job.has(&saved) && !files.is_empty() {
-        copy_whole(&job.path(&call.copy), &job.path(&saved))?; // no part changed the place
-    }
     let place = if job.has(&saved) { &saved } else { &call.copy };
+    files.iter_mut().for_each(|w| w.new = Some(place.into()));
     // `pull` comes last: it runs again after a kill, what stands before it does not.
     let (last, first): (Vec<_>, Vec<_>) = (1..)
         .zip(parts)

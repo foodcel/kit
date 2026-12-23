@@ -7,9 +7,10 @@
 use crate::answer::{Answer, Verdict};
 use crate::finish::{asks, finish, note, so_far, takes_time};
 use crate::folder::{Call, Folder, Home, now_ms};
-use crate::job::{self, Kind, Part};
-use crate::line::{self, Sizes, Wait};
-use crate::play::{End, of_the_hub, starts};
+use crate::job::{self, Kind, Part, starts};
+use crate::line::{self, Desk, Sizes, Wait};
+use crate::place;
+use crate::play::{End, of_the_hub};
 use crate::studio::{self, Studio};
 use crate::win::{self, Program};
 use serde_json::{Value, json};
@@ -87,6 +88,8 @@ struct Seat {
     since: u64,
     job: Option<Wait>,
     held: Option<u32>,
+    /// `Wait::place` of what lies open there, unchanged.
+    place: String,
     studio: Option<Arc<Program>>,
     needs: f64,
     gb: f64,
@@ -108,6 +111,12 @@ pub fn run(home: Home, source: &Path) -> Result<(), String> {
         }
         sleep(Duration::from_millis(10));
     }
+    // Nobody sees what we say. A thread of ours that falls leaves its last words here, and its job gets another try.
+    let words = home.dir.join("hub.log");
+    std::panic::set_hook(Box::new(move |fall| {
+        let file = OpenOptions::new().append(true).create(true).open(&words);
+        let _ = file.and_then(|mut f| writeln!(f, "{} {fall}", win::today()));
+    }));
     let left = studio::clean(&home).err();
     fs::create_dir_all(home.dir.join("open")).map_err(|e| format!("open: {e}"))?;
     home.sweep();
@@ -231,7 +240,8 @@ impl Hub {
         let alone = job.has("played.json")
             || c.after.is_none() && !parts.is_empty() && world(&parts) == "file";
         let sort = (!alone).then(|| sort(&c, &parts));
-        Some((Wait { n, chat: c.chat, after: c.after }, sort))
+        let place = lies(&c, &job.path(&c.copy));
+        Some((Wait { n, chat: c.chat, after: c.after, place }, sort))
     }
 
     /// Empty when the text can not be read: `play` says why.
@@ -363,34 +373,42 @@ impl Chair<'_> {
 
     /// Job after job until this Studio is of no more use (an error) or not needed any more.
     fn work(&self, studio: &mut Studio) -> Result<(), String> {
-        let mut last: Option<PathBuf> = None; // the place as the job before has left it: it shall lie ready
+        let mut last: Option<(PathBuf, String)> = None; // the place as the job before has left it: it shall lie ready
         let (mut held, mut free) = (None, Instant::now());
         self.set(|s| s.studio = Some(studio.program.clone()));
         self.is("empty");
         loop {
             self.set(|s| s.held = held);
             let Some(job) = self.take(held) else {
-                let st = self.hub.state();
+                let mut st = self.hub.state();
                 let (closed, need) = (st.closed.is_some(), !st.open().is_empty());
-                // The PC gets short of memory: an empty Studio is the first thing to go.
-                let goes = closed || free.elapsed() > EMPTY || win::memory().0 < line::ONE_RUNS;
+                // An empty Studio is a guess at the next call. The PC gets short of memory: all of them go but one, then the last.
+                let empty = |s: &&Seat| {
+                    s.job.is_none() && s.held.is_none() && !["starts", "ends"].contains(&s.state)
+                };
+                let spare = held.is_none() && st.seats.values().filter(empty).count() > 1;
+                let short = win::memory().0 < if spare { line::FLOOR } else { line::ONE_RUNS };
+                let goes = closed || short || free.elapsed() > EMPTY;
                 if held.is_some() {
                     if goes || free.elapsed() > if need { HELD_IN_NEED } else { HELD } {
                         held = None;
                     }
                 } else if goes {
+                    st.seats.entry(self.id).and_modify(|s| s.state = "ends");
                     return Ok(());
-                } else if let Some(place) = last.take() {
+                } else if let Some((file, place)) = last.take() {
                     drop(st);
                     if need {
                         // Somebody waits, and there is no room for his job: this Studio gives back what it can.
                         self.is("closes");
                         studio.close()?;
+                        self.set(|s| s.place.clear());
                         self.is("empty");
                     } else {
                         // Nobody waits: the next call is mostly about the same place, so it is opened ahead.
                         self.is("opens");
-                        studio.open(&place)?;
+                        studio.open(&file)?;
+                        self.set(|s| s.place = place);
                         self.is("ready");
                     }
                     continue;
@@ -408,10 +426,12 @@ impl Chair<'_> {
                     .play(studio, &job, &call, held.is_some(), began)
                     .map_err(|why| died(&job, why))?;
                 held = on.then_some(job.n);
+                let saved_as = call.saved();
                 let saved = job.has("answer.json")
                     && call.saves.iter().any(|w| Some(&w.to) == call.place.as_ref())
-                    && job.has(&call.saved());
-                last = Some(job.path(&if saved { call.saved() } else { call.copy }));
+                    && job.has(&saved_as);
+                let file = job.path(if saved { &saved_as } else { &call.copy });
+                last = Some((file.clone(), lies(&call, &file)));
                 free = Instant::now();
             }
             self.set(|s| s.job = None);
@@ -425,12 +445,17 @@ impl Chair<'_> {
         if st.closed.is_some() {
             return None;
         }
-        let taken: Vec<&Wait> = st.seats.values().filter_map(|s| s.job.as_ref()).collect();
-        let open: Vec<Wait> =
-            st.waiting.iter().filter(|w| !taken.iter().any(|t| t.n == w.n)).cloned().collect();
-        let others: Vec<u32> = st.seats.values().filter_map(|s| s.held).collect();
-        let chats: Vec<String> = taken.iter().map(|t| t.chat.clone()).collect();
-        let w = open[line::next(&open, held, &others, &chats)?].clone();
+        let free =
+            |w: &&Wait| !st.seats.values().any(|s| s.job.as_ref().is_some_and(|j| j.n == w.n));
+        let open: Vec<Wait> = st.waiting.iter().filter(free).cloned().collect();
+        let desk = |s: &Seat| Desk {
+            held: s.held,
+            place: s.place.clone(),
+            chat: s.job.as_ref().map(|j| j.chat.clone()),
+        };
+        let others: Vec<Desk> =
+            st.seats.iter().filter(|(id, _)| **id != self.id).map(|(_, s)| desk(s)).collect();
+        let w = open[line::next(&open, &desk(st.seats.get(&self.id)?), &others)?].clone();
         // The list is some milliseconds old: it may have got its answer since.
         let Some(job) = self.hub.home.job(w.n).filter(|j| !j.has("answer.json")) else {
             st.waiting.retain(|x| x.n != w.n);
@@ -459,7 +484,9 @@ impl Chair<'_> {
                 "Studio or kit ended after this had begun, and kit does not repeat it: {once}. {files}"
             ),
             _ if job.tries() >= 3 => {
-                let died = fs::read_to_string(job.path("died")).unwrap_or_default();
+                let died = fs::read_to_string(job.path("died"));
+                let died =
+                    died.unwrap_or("it is kit's own fault, see hub.log in kit's folder".into());
                 format!("Studio failed three times: {}. {files}", died.trim().replace('\n', "; "))
             }
             _ => {
@@ -492,7 +519,21 @@ impl Chair<'_> {
         let mut file = None;
         if !held || saves {
             self.is("opens");
-            studio.open(&job.path(&call.copy))?;
+            self.set(|s| s.place.clear());
+            let place = job.path(&call.copy);
+            if let Err(why) = studio.open(&place) {
+                // Is it the file and not Studio? Then our own reader stumbles over it, too, and no other Studio needs to try.
+                return match place::ask("facts", &[&place]) {
+                    Err(e) if studio.program.lives() => {
+                        let why = format!(
+                            "{} does not open. Studio: {why}. kit's own reader: {e}",
+                            call.what
+                        );
+                        self.end(job, &Answer::short(Verdict::Fail, why), began).map(|()| false)
+                    }
+                    _ => Err(why),
+                };
+            }
             self.is("plays");
             for level in &before {
                 let from = call.after.unwrap_or_default();
@@ -533,6 +574,9 @@ impl Chair<'_> {
             End::Done { answer, saved, held } => (answer, saved.or(file), held),
         };
         let edits = before.iter().flatten().chain(&own).any(is(|k| *k == Kind::Edit));
+        if !edits {
+            self.set(|s| s.place = lies(call, &job.path(&call.copy)));
+        }
         if answer.verdict != Verdict::Ok {
             self.end(job, &answer, began)?;
         } else if saves && edits && saved.is_none() {
@@ -598,6 +642,12 @@ pub fn levels(home: &Home, call: &Call) -> Result<Vec<Vec<Part>>, String> {
 fn sort(call: &Call, parts: &[Part]) -> Sort {
     let place = call.place.as_ref().map_or(call.what.clone(), |p| p.display().to_string());
     (place, world(parts), parts.iter().any(|p| matches!(p.kind, Kind::Shot { .. })))
+}
+
+/// The words by which the line knows what lies open: the place's path and its size. A wrong guess costs one opening, `Studio::open` compares.
+fn lies(call: &Call, file: &Path) -> String {
+    let size = fs::metadata(file).map_or(0, |m| m.len());
+    format!("{} {size}", call.place.clone().unwrap_or(call.cwd.join(&call.what)).display())
 }
 
 /// What a job needs at least: no Studio, a place, its game, a window.
