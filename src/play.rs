@@ -491,8 +491,31 @@ impl Play<'_> {
                 self.studio.changed();
                 self.studio.tool(tool, args.clone()).map(|v| (crate::link::text(&v), vec![]))
             }
-            _ => Err(format!("part {n}: not built yet")),
+            Kind::Shot { light: true, .. } => {
+                Err("`light` needs a Studio with a window, and kit has none yet. Without `light` the picture comes at once".into())
+            }
+            Kind::Shot { name, of, to, .. } => {
+                let to = to.as_ref().map(|to| self.job.call().unwrap_or_default().cwd.join(to));
+                self.picture(n, name, of, game, to)
+            }
+            _ => Err(format!("part {n}: kit can not do this from outside the game")),
         })
+    }
+
+    /// Its line for the answer, and the file: in the job's folder, or where the agent wants it.
+    fn picture(
+        &mut self,
+        n: usize,
+        name: &str,
+        of: &[String],
+        game: bool,
+        to: Option<PathBuf>,
+    ) -> Result<(String, Vec<PathBuf>), String> {
+        let name = if name.is_empty() { "shot" } else { name };
+        let file = to.unwrap_or_else(|| self.job.path(&format!("{n}-{name}.jpg")));
+        let said = file.parent().map_or(Ok(()), fs::create_dir_all);
+        said.map_err(|e| format!("{}: {e}", file.display()))?;
+        crate::shot::take(self.studio, game, of, &file).map(|said| (said, vec![file]))
     }
 
     // ------------------------------------------------------------------------------------------------ what comes back
@@ -543,7 +566,12 @@ impl Play<'_> {
         if error.contains(OURS) {
             return Err(Stop::Dead(format!("kit's own code failed in part {n}: {error}")));
         }
-        self.note(n, part, some(prints), Some(error), vec![], ms)
+        // What did the screen show when a click or an `until` came to nothing?
+        let looks = input::code(part).is_some() || error.starts_with("not true within");
+        let picture = (looks && self.studio.plays() && !self.studio.hangs)
+            .then(|| self.picture(n, "failed", &[], true, None).ok());
+        let files = picture.flatten().map_or(vec![], |(_, files)| files);
+        self.note(n, part, some(prints), Some(error), files, ms)
     }
 
     fn note(
