@@ -174,23 +174,25 @@ impl Studio {
         fs::copy(from, &file).map_err(|e| format!("{} can not be copied: {e}", from.display()))?;
         let ours = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
         // What Studio had open before (at the start: our question for its number) takes a moment to go
-        let id = self.again(secs(15), "already has a place open", |s| {
-            let to = json!({"studio_id": s.host, "file_path": file});
-            let mut trip = s.link.send("open_place", to)?;
-            let opened = |h: Heard| match h {
-                Heard::Log(Line::Opened { file, id }) if file.ends_with(&ours) => Some(Ok(id)),
-                Heard::Link(v) => {
-                    let text = link::text(&v);
-                    let id = serde_json::from_str::<Value>(&text)
-                        .ok()
-                        .and_then(|v| Some(v["studio_id"].as_str()?.to_string()));
-                    Some(id.ok_or(text))
-                }
-                Heard::Log(_) => None,
-            };
-            s.wait(secs(120), Some(&mut trip), opened)?
-                .ok_or("the place was not open after 2 minutes")?
-        })?;
+        let id = self
+            .again(secs(15), "already has a place open", |s| {
+                let to = json!({"studio_id": s.host, "file_path": file});
+                let mut trip = s.link.send("open_place", to)?;
+                let opened = |h: Heard| match h {
+                    Heard::Log(Line::Opened { file, id }) if file.ends_with(&ours) => Some(Ok(id)),
+                    Heard::Link(v) => {
+                        let text = link::text(&v);
+                        let id = serde_json::from_str::<Value>(&text)
+                            .ok()
+                            .and_then(|v| Some(v["studio_id"].as_str()?.to_string()));
+                        Some(id.ok_or(text))
+                    }
+                    Heard::Log(_) => None,
+                };
+                s.wait(secs(120), Some(&mut trip), opened)?
+                    .ok_or("the place was not open after 2 minutes")?
+            })
+            .inspect_err(|_| away(&file))?;
         self.place = Some(Place { id, file, plays: false, used: false, changed: false });
         // The link learns of the new number a moment later
         self.again(secs(60), "not connected", |s| s.luau("Edit", "return 42", secs(60)))
@@ -285,7 +287,7 @@ impl Studio {
             s.over(trip, Line::Closed(place.id.clone()))
         })
         .map_err(|e| format!("the place does not close: {e}"))?;
-        let _ = fs::remove_file(place.file);
+        away(&place.file);
         Ok(())
     }
 
@@ -375,7 +377,7 @@ impl Studio {
     pub fn end(&mut self) {
         self.program.end();
         if let Some(place) = self.place.take() {
-            let _ = fs::remove_file(place.file);
+            away(&place.file);
         }
     }
 }
@@ -449,6 +451,12 @@ fn all_signed_in(limit: Duration) -> Result<(), String> {
     Ok(())
 }
 
+/// Our copy of a place, and the lock that Studio lays beside it.
+fn away(file: &Path) {
+    let _ = fs::remove_file(file);
+    let _ = fs::remove_file(format!("{}.lock", file.display()));
+}
+
 /// Our own folder of the newest Studio on this PC: hard links, so it takes no space, and what runs from here is ours.
 pub fn folder(home: &Home) -> Result<PathBuf, String> {
     let versions =
@@ -485,6 +493,18 @@ fn mirror(from: &Path, to: &Path) -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Our folders of older Studios: their hard links would keep the 1 to 2 GB of a version that Roblox has long taken away.
+pub fn old_versions(home: &Home) {
+    let Ok(newest) = folder(home) else { return };
+    let runs = win::programs();
+    for dir in fs::read_dir(home.dir.join("studio")).into_iter().flatten().flatten() {
+        let dir = dir.path();
+        if dir != newest && !runs.iter().any(|(_, p)| p.starts_with(&dir)) {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
 }
 
 /// When a hub starts: what one before us has left behind. Only what runs from our own folder is ours. Our old link helpers end only
