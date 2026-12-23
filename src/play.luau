@@ -3,6 +3,8 @@
 --   Edit    checks the spelling of all parts, runs the edit parts, plants the two scripts: one trip
 --   Server  goes through the parts of the game in their order, and writes each answer into Studio's log
 --   Client  runs a part when the server asks for it
+-- `ours` in play.rs gives SIDE, N (the random word of this try), PARTS, KEEP, START (seconds for the players to come) and COUNT; INPUT and
+-- `wait_for` come from input.luau, which stands in front of this text.
 -- COUNT: so many players. ALONE (players=0): nobody joins. Edit itself then runs as the server, for a quarter of what a whole game costs.
 -- PARTS: { n = its number, kind = "edit|server|client|wait|out", max = seconds, stand = it needs a character, try = go on after an error, measure = frame times, player = whose }
 local HttpService, Players = game:GetService("HttpService"), game:GetService("Players")

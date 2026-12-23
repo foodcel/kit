@@ -216,6 +216,10 @@ fn misfits(at: usize, before: &[Part], parts: &[Part]) -> Vec<(usize, String)> {
             Kind::Edit if any(above, starts) => say(
                 "`edit` comes before the game, and a line above it has started the game. Right: move it up, or --@ server",
             ),
+            // Studio's preview version writes the file of such a job (cloud.rs knows it again when it is published later)
+            Kind::Publish { draft: false, .. } if both(|k| *k == Kind::Edit) => say(
+                "`publish` sends no edits live: nobody has proven yet that players can play what Studio's preview version saves. Right: `draft` behind it",
+            ),
             Kind::Save { to: None } if !both(|k| *k == Kind::Edit) => {
                 say("`save` keeps what edit parts changed, here is none. Right: --@ edit above it")
             }
@@ -360,18 +364,22 @@ impl Line {
             "edit" => Kind::Edit,
             "keep" => Kind::Keep,
             "tree" => Kind::Tree,
-            _ => Kind::NoErrors,
+            "noerrors" => Kind::NoErrors,
+            _ => unreachable!("`{word}` stands in WORDS and nothing is made of it here"),
         };
         let usual = (own + Duration::from_secs(30)).min(Duration::from_secs(1800));
         let max = self.take("max").map_or(usual, |max| self.time(&max));
+        if word == "cloud" && max > Duration::from_secs(300) {
+            self.say("Roblox ends such code after 5 minutes, so max=5m is the most".into()); // F184
+        }
         let player = self.take("player").map_or(1, |p| self.count(&p).unwrap_or(1));
         self.nothing_left(left);
         let code = if line == 0 { code.into() } else { format!("{first}\n{code}") };
         Part { kind, line, code, max, go_on, measure, player }
     }
 
-    /// Takes the options off a line, wherever they stand, and gives back the rest. Several spaces in a
-    /// row become one, except in quotes.
+    /// Takes the options off a line, wherever they stand, and gives back the rest: `door of=Workspace.Big Door max=5s` is `door`, with
+    /// two options. Several spaces in a row become one, except in quotes.
     fn options(&mut self, text: &str) -> String {
         let mut all = tokens(text);
         let name = |t: &str| t.starts_with(char::is_uppercase) && !t.contains('='); // a `Street Light` is no option
@@ -789,6 +797,8 @@ mod tests {
             ("--@ save out.txt", "`out.txt`"),
             ("--@ publish draft", "missing: a number of a place"),
             ("--@ cloud 5", "missing: a line of code"),
+            ("--@ cloud 5 max=6m\nx()", "Roblox ends such code after 5 minutes"),
+            ("--@ edit\nx()\n--@ publish 5", "line 3: `publish` sends no edits live"),
             ("--@ game players=2\n--@ shot player=3", "line 2: `player=3`, but players=2"),
             ("--@ key W\n--@ game players=0\n--@ shot", "line 1: this needs|line 3: this needs"),
             ("--@ game players=0 size=9x9\n--@ shot of=Workspace.A", "line 1: this needs a player"),

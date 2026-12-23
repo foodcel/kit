@@ -72,7 +72,7 @@ type MemoryKey = (String, &'static str, u64, bool);
 
 impl State {
     fn waiting(&self) -> impl Iterator<Item = &Wait> {
-        self.jobs.values().filter(|(_, sort)| sort.is_some()).map(|(w, _)| w)
+        self.jobs.values().filter(|(_, key)| key.is_some()).map(|(w, _)| w)
     }
     fn taken(&self, w: &Wait) -> bool {
         self.seats.values().any(|s| s.job.as_ref().is_some_and(|j| j.n == w.n))
@@ -125,8 +125,9 @@ impl State {
             let holds = if not_here { 0.0 } else { holds };
             match line::room(free, promise, &at_work, holds, needs) {
                 Err(why) if desk_of_me.held.is_none() => {
-                    let alone = line::room(free + theirs, promise + theirs, &[], holds, needs);
-                    let last = alone.is_ok() && now_ms().saturating_sub(w.sent) > PASSED;
+                    let beside_nobody =
+                        line::room(free + theirs, promise + theirs, &[], holds, needs);
+                    let last = beside_nobody.is_ok() && now_ms().saturating_sub(w.sent) > PASSED;
                     if full.is_empty() || last {
                         full = why;
                     }
@@ -275,7 +276,7 @@ impl Hub {
             for job in new {
                 let n = job.0.n;
                 if job.1.is_none() {
-                    threads.spawn(move || self.alone(n));
+                    threads.spawn(move || self.without_studio(n));
                 }
                 st.jobs.insert(n, job);
                 self.bell.notify_all();
@@ -348,12 +349,12 @@ impl Hub {
         let (before, own) = self.parts(&c);
         let file = !own.is_empty() && world(&own) == "file";
         let file = file && (c.after.is_none() || own[0].kind == Kind::Tree);
-        let alone = job.has("played.json") || file;
-        let sort = (!alone).then(|| sort(&c, &[before, own].concat()));
+        let needs_none = job.has("played.json") || file;
+        let key = (!needs_none).then(|| memory_key(&c, &[before, own].concat()));
         let place = lies(&c, &job.path(&c.copy));
         // A Studio that holds a game has no window: such a job plays all from the start.
-        let after = c.after.filter(|_| sort.as_ref().is_none_or(|s| s.1 != "window"));
-        Some((Wait { n, chat: c.chat, after, sent: c.sent, place }, sort))
+        let after = c.after.filter(|_| key.as_ref().is_none_or(|k| k.1 != "window"));
+        Some((Wait { n, chat: c.chat, after, sent: c.sent, place }, key))
     }
 
     /// What the jobs before have played that it goes on with, and its own. Empty when the text can not be read: `play` says why.
@@ -414,7 +415,7 @@ impl Hub {
     }
 
     /// The thread of a job that needs no Studio (any more). It may wait for the owner's yes for days.
-    fn alone(&self, n: u32) {
+    fn without_studio(&self, n: u32) {
         while let Some(job) = self.home.waits(n) {
             let closed = self.state().closed;
             if closed == Some(NEW_KIT) {
@@ -493,7 +494,7 @@ impl Hub {
         self.home.off_the_line(job.n);
         let Ok(c) = job.call() else { return };
         let (before, own) = self.parts(&c);
-        let (place, world, players, picture) = sort(&c, &[&before[..], &own].concat());
+        let (place, world, players, picture) = memory_key(&c, &[&before[..], &own].concat());
         let ok = a.verdict == Verdict::Ok;
         let verdict = if a.why.starts_with(STOPPED) { "STOPPED" } else { a.verdict.word() };
         let published = (1..).zip(&own).find_map(|(n, p)| {
@@ -834,14 +835,14 @@ pub fn levels(home: &Home, call: &Call) -> Result<Vec<Vec<Part>>, String> {
             || matches!(p.kind, Kind::Shot { .. } | Kind::NoErrors)
             || then.is_none() && !of_the_hub(&p.kind)
         {
-            (p.kind, p.code) = (Kind::Keep, String::new()); // nothing to play, but it keeps its number, for `R`
+            (p.kind, p.code) = (Kind::Keep, String::new()); // stands for "nothing to play": the part keeps its number, for `R`
         }
     }
     all.push(own);
     Ok(all)
 }
 
-fn sort(call: &Call, parts: &[Part]) -> MemoryKey {
+fn memory_key(call: &Call, parts: &[Part]) -> MemoryKey {
     let players = |p: &Part| {
         if let Kind::Game { players, .. } = p.kind { Some(players as u64) } else { None }
     };

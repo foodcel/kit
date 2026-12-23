@@ -136,6 +136,8 @@ impl<'a> Play<'a> {
         &self.parts[n - 1]
     }
 
+    /// The trips of a job, most have one or two of them: into Edit with all `edit` parts, one more behind each picture that is taken there;
+    /// the save; the one that plants the parts of the game, in the same trip as the edits when nothing is saved; the start of the game.
     fn run(&mut self) -> Result<(), Stop> {
         let parts = self.parts;
         if let Some((line, why)) = window::misfit(parts) {

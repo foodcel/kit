@@ -20,7 +20,7 @@ EOF
 2. `cargo install --path .` (Rust from rustup.rs).
 3. `kit do blank '--@ shot to=hello.png'` makes a picture of an empty place. The first call ever takes about 15 seconds: kit makes its own copy of Studio's folder and starts a Studio. The next ones take seconds.
 
-A project folder needs Rojo from Rokit, in the version the project names. There is nothing to configure. `KIT_HOME` gives kit another folder of its own (the usual one is `%LOCALAPPDATA%/kit-jobs`), and so a second kit beside the first: that is how it is tested.
+A project folder needs Rojo from Rokit, in the version the project names. There is nothing to configure, only `publish` and `cloud` need a Roblox key: the file `key` in kit's folder (`cloud.rs`). `KIT_HOME` gives kit another folder of its own (the usual one is `%LOCALAPPDATA%/kit-jobs`), and so a second kit beside the first: that is how it is tested.
 
 ## How it works, in five lines
 
