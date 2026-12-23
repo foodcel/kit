@@ -1,7 +1,7 @@
 //! `--@ shot`: aims, waits until the picture is drawn, takes it, and says what is on it. `play.rs` calls `take`, on the job's own thread.
 //!
-//! The one idea: `shot.luau` looks around and answers where the camera should stand. Studio's own `screen_capture` puts it
-//! there for one picture. The menus are off meanwhile, and the same Luau puts camera and menus back in the frame after it.
+//! The one idea: `shot.luau` looks around, aims, and holds the camera; Studio takes its picture; one more trip, for which nobody
+//! waits, gives the game's camera and menus back.
 
 use crate::paint::Canvas;
 use crate::picture;
@@ -10,8 +10,11 @@ use serde_json::{Value, json};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-/// One call to Studio's link: tool, arguments, its `result`.
-type Ask<'a> = &'a dyn Fn(&str, Value) -> Result<Value, String>;
+/// One call to Studio's link: tool, arguments, whether we wait for it; its `result`.
+type Ask<'a> = &'a dyn Fn(&str, Value, bool) -> Result<Value, String>;
+
+/// Nobody waits for it (0.08 s): what comes next to this Studio comes after it.
+const BACK: &str = "if _G.kit_back then _G.kit_back() end";
 
 /// Under this mean brightness a picture is as good as black: not drawn yet, or the game fades in (F109, F231).
 const DARK: u32 = 4;
@@ -19,7 +22,11 @@ const DARK: u32 = 4;
 /// One picture into the file `to`; gives the line for the answer.
 /// `light` and a phone's screen will need a Studio with a window; the same call works there.
 pub fn take(studio: &Studio, game: bool, of: &[String], to: &Path) -> Result<String, String> {
-    shoot(&|tool, args| studio.tool(tool, args), game, of, to)
+    let ask = |tool: &str, args, wait| match wait {
+        true => studio.tool(tool, args),
+        false => studio.send(tool, args).map(|_| Value::Null),
+    };
+    shoot(&ask, game, of, to)
 }
 
 fn shoot(ask: Ask, game: bool, of: &[String], to: &Path) -> Result<String, String> {
@@ -67,12 +74,10 @@ fn look(ask: Ask, game: bool, of: &[String], to: &Path) -> Result<(Value, Canvas
         let more = " The server has it: this player has not loaded it yet. Move him nearer first.";
         return Err(format!("{wrong}{}", if there { more } else { "" }));
     }
-    let mut args = json!({ "datamodel_type": world, "capture_id": "kit" });
-    if plan["from"].is_array() {
-        args["camera_position"] = plan["from"].clone();
-        args["look_at_position"] = plan["to"].clone();
-    }
-    let answer = ask("screen_capture", args)?;
+    let answer =
+        ask("screen_capture", json!({ "datamodel_type": world, "capture_id": "kit" }), true);
+    ask("execute_luau", json!({ "datamodel_type": world, "code": BACK }), false)?;
+    let answer = answer?;
     let parts = answer["content"].as_array().into_iter().flatten();
     let sent = parts.filter_map(|c| c["data"].as_str()).next();
     let sent = sent.ok_or_else(|| format!("Studio sent no picture: {answer}"))?;
@@ -86,7 +91,7 @@ fn aim(ask: Ask, world: &str, of: &[String]) -> Result<Value, String> {
         json!(of).to_string().trim_matches(['[', ']']),
         include_str!("shot.luau")
     );
-    let answer = ask("execute_luau", json!({ "datamodel_type": world, "code": code }))?;
+    let answer = ask("execute_luau", json!({ "datamodel_type": world, "code": code }), true)?;
     let text = answer["content"][0]["text"].as_str().unwrap_or_default();
     let why =
         || format!("The camera could not be aimed: {}", text.chars().take(300).collect::<String>());
@@ -110,8 +115,11 @@ mod tests {
             println!("\n@{v}");
             std::io::stdout().flush().unwrap();
         };
-        let ask = |tool: &str, args: Value| {
-            say(json!({ "tool": tool, "args": args }));
+        let ask = |tool: &str, args: Value, wait: bool| {
+            say(json!({ "tool": tool, "args": args, "wait": wait }));
+            if !wait {
+                return Ok(Value::Null);
+            }
             let answer = next().unwrap();
             match answer["isError"] == true || answer["content"].is_null() {
                 true => Err(answer.to_string()),

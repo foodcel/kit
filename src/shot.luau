@@ -1,5 +1,6 @@
--- Where the camera has to stand, or which piece of the screen is meant. shot.rs sends it into the world that is looked at, with `OF` (a list of paths) before it.
+-- Puts the camera where it has to stand, or finds which piece of the screen is meant. shot.rs sends it into the world that is looked at, with `OF` (a list of paths) before it.
 -- It looks, hides the menus for the one picture, and puts everything back. It answers with JSON: { error } or { from, to, piece, say, first, whole }; piece = x, y, wide, high as shares of the view.
+if _G.kit_back then _G.kit_back() end -- the last picture's, should its own trip have got lost
 local GRID, MOST = 7, 1000 -- 7 x 7 rays for each thing and view; a model of more parts is measured by its first 1,000
 local http, players = game:GetService("HttpService"), game:GetService("Players")
 local me, camera = players.LocalPlayer, workspace.CurrentCamera
@@ -64,7 +65,10 @@ local function thing(path)
 	if mine == "PlayerGui" then root, rest = gui, behind elseif mine == "Character" and me then root, rest = me.Character, behind end
 	local deep = { at = root, rest = rest .. " " }
 	local got = root and find(root, rest, deep)
-	if got then return got end
+	if got then
+		local layer = got:IsA("LayerCollector") and got or got:FindFirstAncestorWhichIsA("LayerCollector")
+		return layer and not layer:IsA("ScreenGui") and layer.Adornee or got -- words that hang on a thing in the world
+	end
 	local at = root and (deep.at == game and workspace or deep.at) or game
 	no("There is no %s: %s has no %s. %s.", path, called(at), deep.rest, nearest(at, string.match(deep.rest, "^[^.%[]+") or deep.rest))
 end
@@ -264,17 +268,26 @@ local function whole()
 	return stand(points, cf.Position, way(CFrame.identity, 35, 35), 0.9), cf.Position
 end
 
--- Studio's picture gives the camera only its place back: not its direction in Edit, not its `Scriptable` in a game (measured). And the
--- menus would cover the thing. So: menus off, wait until Studio has come to `eye` and gone again, all back as it was.
-local function putBack(eye)
-	local was, menus, frame, start = {}, {}, game:GetService("RunService").Heartbeat, os.clock()
-	for _, k in { "CameraType", "CameraSubject", "FieldOfView", "Focus", "CFrame" } do was[k] = (camera :: any)[k] end
+-- Studio's own picture can aim, too, but a game that moves its camera in every frame wins against it, and a `Scriptable` one comes back as
+-- `Custom` (measured). So we hold the camera; `BACK`, sent right behind the picture, gives it and the menus back. Without `Focus` the
+-- camera of Edit turns by itself.
+local function hold(eye, middle)
+	local was, menus, order = {}, {}, { "CFrame", "Focus", "FieldOfView", "CameraSubject", "CameraType" }
+	for _, k in order do was[k] = (camera :: any)[k] end
 	for _, m in gui:GetChildren() do if m:IsA("ScreenGui") and m.Enabled then m.Enabled = false; table.insert(menus, m) end end
-	local function there() return camera.CFrame.Position:FuzzyEq(eye, 0.001) end
-	while not there() and os.clock() - start < 5 do frame:Wait() end
-	while there() and os.clock() - start < 5 do frame:Wait() end
-	for k, v in was do (camera :: any)[k] = v end
-	for _, m in menus do m.Enabled = true end
+	local function set()
+		if camera.CameraType ~= Enum.CameraType.Scriptable then camera.CameraType = Enum.CameraType.Scriptable end
+		if not camera.CFrame:FuzzyEq(eye) then camera.CFrame, camera.Focus = eye, CFrame.new(middle) end
+		if camera.FieldOfView ~= was.FieldOfView then camera.FieldOfView = was.FieldOfView end
+	end
+	set()
+	local held = camera.Changed:Connect(set)
+	_G.kit_back = function()
+		held:Disconnect()
+		for _, k in order do (camera :: any)[k] = was[k] end
+		for _, m in menus do m.Enabled = true end
+		_G.kit_back = nil
+	end
 end
 
 local ok, wrong = pcall(function()
@@ -290,10 +303,7 @@ local ok, wrong = pcall(function()
 			eye, middle = aim(OF)
 		end
 	end
-	if eye then
-		out.from, out.to = { eye.X, eye.Y, eye.Z }, { middle.X, middle.Y, middle.Z }
-		task.spawn(putBack, eye.Position)
-	end
+	if eye then hold(eye, middle) end
 end)
 if not ok then out.error = type(wrong) == "table" and wrong[1] or tostring(wrong) end
 return http:JSONEncode(out)

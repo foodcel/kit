@@ -33,6 +33,7 @@ with turn(gb=2.6, minutes=3, who='shot'):
                 if not line.startswith('@'): continue
                 q = json.loads(line[1:])
                 if 'said' in q: say(name, q['ms'], 'ms', steps, f'{sum(m[1] for m in J.mem())} MB', q['said'].replace(OUT, '')); break
+                if not q['wait']: L.send({'jsonrpc': '2.0', 'id': 'back', 'method': 'tools/call', 'params': {'name': q['tool'], 'arguments': {**q['args'], 'studio_id': i}}}); continue
                 t = time.time(); r = tool(q['tool'], q['args']); steps.append(f"{q['args']['datamodel_type'][:1]}{q['tool'][:4]} {(time.time() - t) * 1000:.0f}")
                 R.stdin.write(json.dumps(r.get('result', {'isError': True, 'why': r.get('error')})) + '\n'); R.stdin.flush()
         J.say('at the end'); L.call('close_place', {'studio_id': i}); time.sleep(1); J.say('a second after the place was closed')
