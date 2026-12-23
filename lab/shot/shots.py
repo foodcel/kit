@@ -9,7 +9,7 @@ OUT = 'C:/tmp/kit-new/shot/'; KIND, WISHES = sys.argv[1], [l.strip() for l in op
 PLACE = {'small': 'saved.rbxl', 'big': 'C:/tmp/kit-new/short/real-harmless.rbxl'}[KIND]      # big = only the harmless copy, made by fit/nopbr.py (F271)
 def say(*a): print(f'{time.time() - T:6.2f}', *a, flush=True)
 exe = max(glob.glob(HERE + '/../../target/debug/deps/kit-*.exe'), key=os.path.getmtime)
-with turn(gb=2.6, minutes=3, who='shot'):
+with turn(gb=2.6, minutes=3, who='shot', core='core' in sys.argv):
     T = time.time(); J = Job(4000, minutes=3); J.x = flags.exe('fps60+norest'); L = Link(J.x)
     R = subprocess.Popen([exe, 'shot::tests::lab', '--ignored', '--nocapture'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding='utf8', creationflags=0x08000000)
     try:

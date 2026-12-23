@@ -1,9 +1,8 @@
--- Puts the camera where it has to stand, or finds which piece of the screen is meant. shot.rs sends it into the world that is looked at, with `OF` (a list of paths) before it.
--- It looks, hides the menus for the one picture, and puts everything back. It answers with JSON: { error } or { from, to, piece, say, first, whole }; piece = x, y, wide, high as shares of the view.
+-- Turns the camera to the things, or finds the piece of the screen that is meant. `shot.rs` sends it into the world that is looked at, with `OF`, a
+-- list of paths, before it. It answers with JSON: { error } or { piece, say, first }; piece = x, y, wide, high as shares of the view.
 if _G.kit_back then _G.kit_back() end -- the last picture's, should its own trip have got lost
-local GRID, MOST = 7, 1000 -- 7 x 7 rays for each thing and view; a model of more parts is measured by its first 1,000
-local http, players = game:GetService("HttpService"), game:GetService("Players")
-local me, camera = players.LocalPlayer, workspace.CurrentCamera
+local GRID = 7 -- 7 x 7 rays for each thing and view, 1.3 us each
+local me, camera = game:GetService("Players").LocalPlayer, workspace.CurrentCamera
 local gui = me and me:FindFirstChildOfClass("PlayerGui") or game:GetService("StarterGui")
 local view = camera.ViewportSize
 local out = { first = not _G.kit_drawn, say = {} }
@@ -16,7 +15,6 @@ local function called(o)
 	return me and (string.gsub(name, me.Name, "LocalPlayer")) or name
 end
 
--- Finding ------------------------------------------------------------------------------------------------------------------------
 -- Names may hold dots and spaces, siblings may share one: every child that fits is tried. Also gives the deepest one it reached, and the rest of the path.
 local function find(at, rest, deep)
 	if rest == "" then return at end
@@ -73,7 +71,6 @@ local function thing(path)
 	no("There is no %s: %s has no %s. %s.", path, called(at), deep.rest, nearest(at, string.match(deep.rest, "^[^.%[]+") or deep.rest))
 end
 
--- A piece of the screen ----------------------------------------------------------------------------------------------------------
 local function draws(o)
 	return o.BackgroundTransparency < 1 or (o:IsA("TextLabel") or o:IsA("TextButton") or o:IsA("TextBox")) and o.Text ~= "" or (o:IsA("ImageLabel") or o:IsA("ImageButton")) and o.Image ~= ""
 end
@@ -104,7 +101,6 @@ local function piece(o, path)
 	return { a.X / view.X, a.Y / view.Y, (b.X - a.X) / view.X, (b.Y - a.Y) / view.Y }
 end
 
--- Things in the world ------------------------------------------------------------------------------------------------------------
 local function parts(o, path)
 	if not o:IsA("PVInstance") then o = o:FindFirstAncestorWhichIsA("BasePart") or o end -- a decal, a light, a SurfaceGui: the part that wears it
 	if o ~= workspace and not o:IsDescendantOf(workspace) then no("%s is not in the world: nothing outside Workspace is drawn.", path) end
@@ -121,19 +117,16 @@ local function parts(o, path)
 	if #shown == 0 then table.insert(out.say, path .. " is invisible (Transparency 1)") end
 	return o, #shown > 0 and shown or all
 end
--- The box around parts, seen along the axes of `frame`: its middle and half its size.
+-- The box around parts, along the axes of `frame`: its middle and its eight corners.
 local function around(list, frame)
-	local lo, hi = Vector3.one * math.huge, -Vector3.one * math.huge
-	for i = 1, #list, math.ceil(#list / MOST) do
-		local c, s = frame:ToObjectSpace(list[i].CFrame), list[i].Size / 2
-		local r, u, l = c.RightVector * s.X, c.UpVector * s.Y, c.LookVector * s.Z
-		local half = r:Abs() + u:Abs() + l:Abs()
+	local lo, hi, corners = Vector3.one * math.huge, -Vector3.one * math.huge, {}
+	for _, p in list do
+		local c, s = frame:ToObjectSpace(p.CFrame), p.Size / 2
+		local half = (c.RightVector * s.X):Abs() + (c.UpVector * s.Y):Abs() + (c.LookVector * s.Z):Abs()
 		lo, hi = lo:Min(c.Position - half), hi:Max(c.Position + half)
 	end
-	return frame * CFrame.new((lo + hi) / 2), (hi - lo) / 2
-end
-local function corners(cf, half, into)
-	for x = -1, 1, 2 do for y = -1, 1, 2 do for z = -1, 1, 2 do table.insert(into, cf * (half * Vector3.new(x, y, z))) end end end
+	for _, x in { lo.X, hi.X } do for _, y in { lo.Y, hi.Y } do for _, z in { lo.Z, hi.Z } do table.insert(corners, frame * Vector3.new(x, y, z)) end end end
+	return frame * ((lo + hi) / 2), corners
 end
 local TALL = math.tan(math.rad(camera.FieldOfView / 2))
 local FLAT = TALL * view.X / view.Y
@@ -145,7 +138,7 @@ local function seen(it, eye)
 		local z = math.max(-q.Z, 0.1)
 		x0, x1, y0, y1 = math.min(x0, q.X / z), math.max(x1, q.X / z), math.min(y0, q.Y / z), math.max(y1, q.Y / z)
 	end
-	local meets, free, by = 0, 0, {}
+	local meets, free = 0, 0
 	for i = 1, GRID do for j = 1, GRID do
 		local x, y = x0 + (x1 - x0) * (i - 0.5) / GRID, y0 + (y1 - y0) * (j - 0.5) / GRID
 		local way = eye:VectorToWorldSpace(Vector3.new(x, y, -1).Unit * 10000)
@@ -160,17 +153,11 @@ local function seen(it, eye)
 				others:AddToFilter(first.Instance)
 				first = workspace:Raycast(eye.Position, way, others)
 			end
-			if first and first.Distance < hit.Distance - 0.01 then
-				local name = called(first.Instance)
-				by[name] = (by[name] or 0) + 1
-			elseif math.abs(x) <= FLAT and math.abs(y) <= TALL then
-				free += 1
-			end
+			local open = not first or first.Distance >= hit.Distance - 0.01
+			if open and math.abs(x) <= FLAT and math.abs(y) <= TALL then free += 1 end
 		end
 	end end
-	local most
-	for name, n in by do if not most or n > by[most] then most = name end end
-	return meets > 0 and free / meets or nil, most
+	return meets > 0 and free / meets or nil
 end
 -- A camera that looks at `middle` along `way`, as near as it can be when the points shall fill the share `fill` of the picture.
 local function stand(points, middle, way, fill)
@@ -182,128 +169,92 @@ local function stand(points, middle, way, fill)
 	end
 	return look + middle + way * far
 end
-local function way(frame, side, up)
-	local a, b = math.rad(side), math.rad(up)
-	local flat = frame:VectorToWorldSpace(Vector3.new(math.sin(a), 0, -math.cos(a))) * Vector3.new(1, 0, 1)
-	flat = flat.Magnitude > 0.1 and flat.Unit or Vector3.zAxis
-	return flat * math.cos(b) + Vector3.yAxis * math.sin(b)
-end
-local function ways(things, frame, half)
-	local list = {}
-	for k, up in { 25, 50, 8 } do
+-- The views to try, best first: raised three quarters, then from high up, then low. `front`: something is to be read there, so straight at it.
+local function ways(frame, front)
+	local list = front and { front } or {}
+	for _, up in { 25, 50, 8 } do
 		for _, side in { 35, -35, 145, -145, 90, -90, 0, 180 } do
-			table.insert(list, { way(frame, side, up), 0.13 - 0.03 * k - 0.001 * #list })
-		end
-	end
-	-- A sign or a door: straight from its front.
-	local thin, broad = half.X < half.Z and "X" or "Z", half.X < half.Z and "Z" or "X"
-	if #things == 1 and half[thin] < 0.2 * math.min(half.Y, half[broad]) then
-		local to = frame:VectorToWorldSpace(thin == "X" and Vector3.xAxis or Vector3.zAxis)
-		if math.abs(to.Y) < 0.5 then
-			table.insert(list, { -to, 0.31 })
-			table.insert(list, { to, 0.3 })
+			local flat = frame:VectorToWorldSpace(CFrame.Angles(0, math.rad(side), 0).LookVector) * Vector3.new(1, 0, 1)
+			flat = flat.Magnitude > 0.1 and flat.Unit or Vector3.zAxis
+			table.insert(list, flat * math.cos(math.rad(up)) + Vector3.yAxis * math.sin(math.rad(up)))
 		end
 	end
 	return list
 end
 local function aim(list)
-	local things, points, all = {}, {}, {}
+	local things, all, frame = {}, {}, CFrame.identity
 	for i, path in list do
 		local root, own = parts(thing(path), path)
-		local only = RaycastParams.new()
-		only.FilterType, only.FilterDescendantsInstances = Enum.RaycastFilterType.Include, own
-		local it = { path = path, root = root, only = only, corners = {} }
-		for _, d in root:GetDescendants() do -- something is to be read on it: its front is there
-			if (d:IsA("Decal") or d:IsA("SurfaceGui")) and d.Parent:IsA("BasePart") then it.front = d.Parent.CFrame:VectorToWorldSpace(Vector3.fromNormalId(d.Face)) end
+		local it = { path = path, only = RaycastParams.new() }
+		it.only.FilterType, it.only.FilterDescendantsInstances = Enum.RaycastFilterType.Include, own
+		if #list == 1 then frame = root:GetPivot().Rotation end
+		it.middle, it.corners = around(own, frame)
+		for _, d in root:IsA("BasePart") and root:GetChildren() or {} do -- a sign: seen from its front. Not one that lies on the floor
+			local face = (d:IsA("Decal") or d:IsA("SurfaceGui")) and root.CFrame:VectorToWorldSpace(Vector3.fromNormalId(d.Face))
+			if face and math.abs(face.Y) < 0.9 then it.front = face end
 		end
-		local cf, half = around(own, #list == 1 and root:GetPivot().Rotation or CFrame.identity)
-		corners(cf, half, it.corners)
-		corners(cf, half, points)
 		table.move(own, 1, #own, #all + 1, all)
 		things[i] = it
 	end
-	local frame = #list == 1 and things[1].root:GetPivot().Rotation or CFrame.identity
-	local box, half = around(all, frame)
-	local best
+	local middle, corners = around(all, frame)
+	local best = { worth = -math.huge }
 	for _, fill in { 0.67, 1, 1.7 } do -- nearer only where walls leave no room
-		for _, w in ways(things, frame, half) do
-			local eye = stand(points, box.Position, w[1], fill)
-			local sum, least, shares, by = 0, 1, {}, {}
+		for n, way in ways(frame, #list == 1 and things[1].front) do
+			local eye = stand(corners, middle, way, fill)
+			local least, shares, worth = 1, {}, -0.005 * n
 			for i, it in things do
-				local s, who = seen(it, eye)
-				shares[i], by[i] = s or -1, who or ""
-				if it.front and it.front:Dot(eye.Position - it.root:GetPivot().Position) < 0 then sum -= 0.5 end
-				sum += s or 1
-				least = math.min(least, s or 1)
+				local s = seen(it, eye)
+				shares[i], least = s or -1, math.min(least, s or 1)
+				if it.front and it.front:Dot(eye.Position - it.middle) < 0 then worth -= 0.5 / #things end
 			end
-			local worth = (sum / #things + least) / 2 + w[2]
-			if not best or worth > best.worth then best = { worth = worth, eye = eye, least = least, shares = shares, by = by } end
+			worth += least
+			if worth > best.worth then best = { worth = worth, eye = eye, least = least, shares = shares } end
 		end
 		if best.least > 0.5 then break end
 	end
-	for i, it in things do
-		local share = best.shares[i]
-		local said = share < 0 and "in the middle, rays do not meet it (CanQuery is off)" or string.format("%d %% in view", math.round(share * 100))
-		table.insert(out.say, it.path .. " " .. said .. (share >= 0 and share < 0.9 and best.by[i] ~= "" and ", " .. best.by[i] .. " stands before it" or ""))
+	for i, share in best.shares do
+		table.insert(out.say, things[i].path .. (share < 0 and " is in the middle (CanQuery is off, so how much of it is free is not known)" or string.format(" %d %% in view", math.round(share * 100))))
 	end
-	return best.eye, box.Position
+	return best.eye, middle
 end
 
--- Nothing was named: the camera as it stands, or the whole place when no ray from it meets anything.
-local function whole()
+-- The place's own camera shows nothing: no ray from it meets anything.
+local function blind()
 	for x = -0.8, 0.8, 0.2 do for y = -0.8, 0.8, 0.4 do
-		if workspace:Raycast(camera.CFrame.Position, camera.CFrame:VectorToWorldSpace(Vector3.new(x * FLAT, y * TALL, -1)) * 5000) then return nil end
+		if workspace:Raycast(camera.CFrame.Position, camera.CFrame:VectorToWorldSpace(Vector3.new(x * FLAT, y * TALL, -1)) * 5000) then return false end
 	end end
-	if not workspace:FindFirstChildWhichIsA("BasePart", true) then return nil end
-	local _, all = parts(workspace, "This place")
-	-- One lost part far away must not make the rest a dot: on each side of each axis the outermost 2 % do not count.
-	for _, axis in { "X", "Y", "Z" } do
-		table.sort(all, function(a, b) return a.Position[axis] < b.Position[axis] end)
-		all = table.move(all, 1 + #all // 50, #all - #all // 50, 1, {})
-	end
-	local cf, half = around(all, CFrame.identity)
-	local points = {}
-	corners(cf, half, points)
-	table.insert(out.say, "the whole place, because its own camera shows nothing")
-	return stand(points, cf.Position, way(CFrame.identity, 35, 35), 0.9), cf.Position
+	return workspace:FindFirstChildWhichIsA("BasePart", true) ~= nil
 end
 
--- Studio's own picture can aim, too, but a game that moves its camera in every frame wins against it, and a `Scriptable` one comes back as
--- `Custom` (measured). So we hold the camera; `BACK`, sent right behind the picture, gives it and the menus back. Without `Focus` the
--- camera of Edit turns by itself.
+-- Studio's own picture can aim, too, but a game that moves its camera in every frame wins against it (measured). So we hold the camera, and `BACK`,
+-- sent right behind the picture, gives it and the menus back. `CameraType` stays untouched: set back in the same way, it came out as `Scriptable`.
+-- `Focus` goes along, else the camera of Edit turns by itself.
 local function hold(eye, middle)
-	local was, menus, order = {}, {}, { "CFrame", "Focus", "FieldOfView", "CameraSubject", "CameraType" }
-	for _, k in order do was[k] = (camera :: any)[k] end
+	if not me and game:GetService("RunService"):IsRunning() then return end -- the server was only asked whether the thing exists
+	local was, focus, menus = camera.CFrame, camera.Focus, {}
 	for _, m in gui:GetChildren() do if m:IsA("ScreenGui") and m.Enabled then m.Enabled = false; table.insert(menus, m) end end
-	local function set()
-		if camera.CameraType ~= Enum.CameraType.Scriptable then camera.CameraType = Enum.CameraType.Scriptable end
-		if not camera.CFrame:FuzzyEq(eye) then camera.CFrame, camera.Focus = eye, CFrame.new(middle) end
-		if camera.FieldOfView ~= was.FieldOfView then camera.FieldOfView = was.FieldOfView end
-	end
+	local function set() if not camera.CFrame:FuzzyEq(eye) then camera.CFrame, camera.Focus = eye, CFrame.new(middle) end end
 	set()
-	local held = camera.Changed:Connect(set)
+	local held = camera:GetPropertyChangedSignal("CFrame"):Connect(set)
 	_G.kit_back = function()
-		held:Disconnect()
-		for _, k in order do (camera :: any)[k] = was[k] end
-		for _, m in menus do m.Enabled = true end
 		_G.kit_back = nil
+		held:Disconnect()
+		camera.CFrame, camera.Focus = was, focus
+		for _, m in menus do m.Enabled = true end
 	end
 end
 
 local ok, wrong = pcall(function()
-	local eye, middle
-	if #OF == 0 then
-		if not me then eye, middle = whole() end
-	else
-		local first = thing(OF[1])
-		if first:IsA("GuiBase2d") and not first:FindFirstAncestorWhichIsA("BasePart") or first == gui then
-			if #OF > 1 then no("A picture is a piece of the screen or things in the world: ask for %s in a shot of its own.", OF[1]) end
-			out.piece = piece(first, OF[1])
-		else
-			eye, middle = aim(OF)
-		end
+	local first = OF[1] and thing(OF[1])
+	if first and (first == gui or first:IsA("GuiBase2d") and not first:FindFirstAncestorWhichIsA("BasePart")) then
+		if #OF > 1 then no("A picture is a piece of the screen or things in the world: ask for %s in a shot of its own.", OF[1]) end
+		out.piece = piece(first, OF[1])
+	elseif first then
+		hold(aim(OF))
+	elseif not me and blind() then
+		table.insert(out.say, "its own camera shows nothing, so this is the whole place")
+		hold(aim({ "Workspace" }))
 	end
-	if eye then hold(eye, middle) end
 end)
 if not ok then out.error = type(wrong) == "table" and wrong[1] or tostring(wrong) end
-return http:JSONEncode(out)
+return game:GetService("HttpService"):JSONEncode(out)

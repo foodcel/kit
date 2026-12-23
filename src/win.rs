@@ -470,3 +470,72 @@ pub fn end(pid: u32) {
 pub fn end(pid: u32) {
     let _ = std::process::Command::new("kill").arg(pid.to_string()).status();
 }
+
+/// The piece `[x, y, wide, high]` (shares of the whole) of a JPEG or PNG in its own size, or all of it, `most` wide at most, as a new file: a PNG
+/// when its name ends so, else a JPEG. By GDI+, which every Windows has. Gives the new size.
+#[cfg(windows)]
+pub fn picture(
+    from: &Path,
+    piece: Option<[f64; 4]>,
+    most: f64,
+    to: &Path,
+) -> Result<(i32, i32), String> {
+    use std::result::Result::Ok; // GDI+ has an `Ok` of its own
+    use windows_sys::Win32::Graphics::GdiPlus::*;
+    use windows_sys::core::GUID;
+    const RGB24: i32 = 0x21808;
+    let png = to.extension().is_some_and(|e| e.eq_ignore_ascii_case("png"));
+    // Windows' own numbers for its two writers.
+    let kind =
+        GUID::from_u128(0x557cf400_1a04_11d3_9a73_0000f81ef32e + ((if png { 6 } else { 1 }) << 96));
+    let start = GdiplusStartupInput { GdiplusVersion: 1, ..Default::default() };
+    let (mut token, mut old, mut new, mut on) = (0, null_mut(), null_mut(), null_mut());
+    let (mut w, mut h) = (0, 0);
+    unsafe {
+        GdiplusStartup(&mut token, &start, null_mut());
+        GdipCreateBitmapFromFile(wide(from).as_ptr(), &mut old);
+        GdipGetImageWidth(old.cast(), &mut w);
+        GdipGetImageHeight(old.cast(), &mut h);
+        let (w, h) = (w as f64, h as f64);
+        let [x, y, w, h] =
+            piece.map_or([0.0, 0.0, w, h], |p| [p[0] * w, p[1] * h, p[2] * w, p[3] * h]);
+        let by = if piece.is_none() { (most / w).min(1.0) } else { 1.0 };
+        let [x, y, w, h, tw, th] = [x, y, w, h, w * by, h * by].map(|n| n.round() as i32);
+        GdipCreateBitmapFromScan0(tw, th, 0, RGB24, null(), &mut new);
+        GdipGetImageGraphicsContext(new.cast(), &mut on);
+        GdipSetInterpolationMode(on, InterpolationModeHighQualityBicubic);
+        GdipSetPixelOffsetMode(on, PixelOffsetModeHalf);
+        GdipDrawImageRectRectI(
+            on,
+            old.cast(),
+            0,
+            0,
+            tw,
+            th,
+            x,
+            y,
+            w,
+            h,
+            UnitPixel,
+            null(),
+            0,
+            null_mut(),
+        );
+        // Whatever went wrong before, this call says it: each one gets what the last one made.
+        let status = GdipSaveImageToFile(new.cast(), wide(to).as_ptr(), &kind, null());
+        GdipDeleteGraphics(on);
+        GdipDisposeImage(new.cast());
+        GdipDisposeImage(old.cast());
+        GdiplusShutdown(token);
+        match status {
+            0 => Ok((tw, th)),
+            n => {
+                Err(format!("Windows could not make the picture {} (GDI+ says {n})", to.display()))
+            }
+        }
+    }
+}
+#[cfg(not(windows))]
+pub fn picture(_: &Path, _: Option<[f64; 4]>, _: f64, _: &Path) -> Result<(i32, i32), String> {
+    Err("pictures need Windows".into())
+}

@@ -9,8 +9,6 @@ mod job;
 mod line;
 mod link;
 mod log;
-mod paint;
-mod picture;
 mod place;
 mod play;
 mod pull;
