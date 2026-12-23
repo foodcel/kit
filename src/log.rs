@@ -3,7 +3,7 @@
 //! The log also holds the account's name: only what games print may leave this file (F27).
 
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::Read;
 use std::path::Path;
 
 pub struct Log {
@@ -38,13 +38,10 @@ pub enum Line {
 }
 
 impl Log {
-    /// From its present end, or from its start for a log that was just born.
-    pub fn follow(path: &Path, from_start: bool) -> Result<Log, String> {
+    /// From its start.
+    pub fn follow(path: &Path) -> Result<Log, String> {
         let no = |e| format!("Studio's log can not be read: {e}");
-        let mut file = File::open(path).map_err(no)?;
-        if !from_start {
-            file.seek(SeekFrom::End(0)).map_err(no)?;
-        }
+        let file = File::open(path).map_err(no)?;
         Ok(Log { file, rest: vec![], said: false })
     }
 
@@ -138,7 +135,7 @@ mod tests {
     fn a_log_that_grows_in_bad_places() {
         let path = std::env::temp_dir().join(format!("kit-test-log-{}", std::process::id()));
         let mut out = File::create(&path).unwrap();
-        let mut log = Log::follow(&path, true).unwrap();
+        let mut log = Log::follow(&path).unwrap();
         let head = "2026-12-23T15:41:36.372Z,0.372715,647c,6";
         let mut say = |t: String| {
             out.write_all(t.as_bytes()).unwrap();

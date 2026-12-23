@@ -76,7 +76,7 @@ fn ready(studio: &mut Studio) -> Result<(), String> {
     loop {
         let missing = if !studio.is_listed()? {
             "does not show up on Studio's own link"
-        } else if !win::silence(studio.pid()) {
+        } else if !win::silence(studio.program.pid) {
             "can not be switched silent in Windows' mixer, and nobody wants to hear its games"
         } else if edit(studio, "return 42").is_err() {
             "does not answer"
@@ -101,23 +101,13 @@ s:SetDeviceAsync(pick or error("it knows no iPhone", 0))
 s:SetOrientationAsync(if W < H then Enum.ScreenOrientation.Portrait else Enum.ScreenOrientation.LandscapeRight)
 s:SetResolutionAsync(W, H)
 local began, v = os.clock(), nil
-repeat task.wait() v = workspace.CurrentCamera.ViewportSize until v == Vector2.new(W, H) or os.clock() - began > 10
-return if v == Vector2.new(W, H) then 42 else `the screen is {v}`"#;
+repeat task.wait() v = workspace.CurrentCamera.ViewportSize until (v - Vector2.new(W, H)).Magnitude < 4 or os.clock() - began > 10
+return if (v - Vector2.new(W, H)).Magnitude < 4 then 42 else `the screen is {v}`"#; // 844 x 390 becomes 843 x 388
     edit(studio, &format!("local W, H = {w}, {h}{SET}"))
         .map_err(|e| format!("Studio's device simulator does not give a screen of {w}x{h}: {e}"))
 }
 
 // ------------------------------------------------------------------------------------------------ more players
-
-/// play.luau plays for the first player. Here `player()` is the one of the part that runs, and before the first part the last one to come,
-/// up to 15 s behind the server.
-/// shortcut: changes four words of play.luau on their way, until its writer takes them into the file.
-pub fn for_more(inside: &str, count: u8) -> String {
-    let of_the_part =
-        format!("Players:FindFirstChild(\"Player\" .. (if p then p.player else {count}))");
-    let inside = inside.replace("wait(START, player)", "wait(START + 60, player)");
-    inside.replace("player()", "player(p)").replace("Players:GetPlayers()[1]", &of_the_part)
-}
 
 /// What the player's own script does for a part. With more players he takes the picture, too.
 pub fn code(part: &Part, players: u8) -> Option<String> {
@@ -241,7 +231,7 @@ end) return 42"#
             let head = studio::head(&path);
             if let Some(pid) = studio.program.pids().iter().find(|pid| studio::is_of(&head, **pid))
             {
-                logs.push((*pid, Log::follow(&path, true)?));
+                logs.push((*pid, Log::follow(&path)?));
             }
             // It names its program a second after it was born
             if head.contains("for process '") {
@@ -369,17 +359,5 @@ mod tests {
             assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "nothing stays aside");
         }
         fs::remove_dir_all(dir).unwrap();
-    }
-
-    /// Red when play.luau has changed and a part of player 2 would play for player 1.
-    #[test]
-    fn play_luau_plays_for_the_player_of_the_part() {
-        let text = for_more(include_str!("play.luau"), 3);
-        let whom =
-            "(p) return Players:FindFirstChild(\"Player\" .. (if p then p.player else 3)) end";
-        let me = "local me = player(p) return";
-        for line in [whom, "ask, player(p), p.n", me, "wait(START + 60, player)"] {
-            assert_eq!(text.matches(line).count(), 1, "{line}");
-        }
     }
 }

@@ -48,4 +48,4 @@ Every number says how it was made; the night's numbers (PC alone, 10 runs) go in
 
 ## How to run it
 - `lab/short/real.py play::real small a.luau b.luau`: job texts through kit's own code. `bench.py a small 10`: old against new.
-- `night.py 10 24`: everything, 22 minutes, into `C:/tmp/kit-new/short/night.out`.
+- `night.py 8 00:20 alone`: everything, the most important kinds first; it ends by itself at the hour named, and writes `C:/tmp/kit-new/short/night.out`.

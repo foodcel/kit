@@ -1,14 +1,21 @@
 -- What runs inside Studio. kit sends it into Edit, and plants it as one script on the server and one on the client; it is the same
--- text, so a value looks the same wherever it comes from. `SIDE, N, PARTS, KEEP, START, ALONE` stand before it, the agent's code behind it.
+-- text, so a value looks the same wherever it comes from. `SIDE, N, PARTS, KEEP, START, COUNT` are given to it. In the game it is a module
+-- under each of the two scripts: they hold the agent's code alone, on its own lines, and share no global with us.
 --   Edit    checks the spelling of all parts, runs the edit parts, plants the two scripts: one trip
 --   Server  goes through the parts of the game in their order, and writes each answer into Studio's log
 --   Client  runs a part when the server asks for it
--- ALONE (players=0): nobody joins. Edit itself then runs as the server, for a quarter of what a whole game costs.
--- PARTS: { n = its number, kind = "edit|server|client|wait|out", max = seconds, stand = it needs a character, try = go on after an error, measure = frame times }
+-- COUNT: so many players. ALONE (players=0): nobody joins. Edit itself then runs as the server, for a quarter of what a whole game costs.
+-- PARTS: { n = its number, kind = "edit|server|client|wait|out", max = seconds, stand = it needs a character, try = go on after an error, measure = frame times, player = whose }
 local HttpService, Players = game:GetService("HttpService"), game:GetService("Players")
+local ALONE = COUNT == 0
 local HOME = game:GetService("TestService") -- where our scripts live: games do not look there, and both sides run them there
-local KIT = { R = {}, F = {}, UNTIL = {}, INPUT = INPUT } -- all the agent's code can see of us: values, its parts, their `until`
-local said = {} -- what the part that runs now has printed
+local big = {} -- values of edit parts that do not fit into a script: an error for who asks for one, never something else in its place
+local KIT = { F = {}, UNTIL = {}, INPUT = INPUT } -- all the agent's code can see of us: values, its parts, their `until`
+KIT.R = setmetatable({}, { __index = function(_, n)
+	return big[n] and error(`R[{n}] is too big to go from edit into the game: {big[n]} letters, a script takes 200,000`, 2)
+end })
+function KIT.big(n, letters) big[n] = letters end
+local said, now = {}, 0 -- what the part that runs now has printed, and its number
 
 -- Never a byte that is not UTF-8: Studio's link would not answer at all. Never a zero: it stands between our own words.
 local function safe(s)
@@ -62,20 +69,24 @@ end
 
 local size = 0 -- letters in `said`, also those that were not kept
 local function prints() return cut(table.concat(said, "\n"), size) end
-function KIT.print(...)
-	local out = table.pack(...)
-	for i = 1, out.n do out[i] = words(out[i]) end
-	local line = table.concat(out, " ")
-	if size <= 60000 then table.insert(said, line) end
-	size += #line + 1
-	print(table.unpack(out, 1, out.n))
+function KIT.printer(n) -- what a part prints when it is long over is not the next one's: it stands in the log only
+	return function(...)
+		local out = table.pack(...)
+		for i = 1, out.n do out[i] = words(out[i]) end
+		local line = table.concat(out, " ")
+		if n == now then
+			if size <= 60000 then table.insert(said, line) end
+			size += #line + 1
+		end
+		print(table.unpack(out, 1, out.n))
+	end
 end
 
 -- What a part gives back, as the answer shows it: its prints, then its values. One text alone stands there as it is.
 local function whole(v)
 	local out = if #said > 0 then { prints() } else {}
 	left = 20000
-	if v.n == 1 and type(v[1]) == "string" then
+	if v.n == 1 and type(v[1]) == "string" and v[1] ~= "" then
 		table.insert(out, cut(safe(v[1])))
 	elseif v.n > 0 then
 		local all = {}
@@ -88,10 +99,13 @@ end
 -- A value on its way to another world: each table as its keys and its values, because Roblox drops the rest of a list with a hole and the
 -- names in a list. `lost` counts what can not travel at all.
 local lost, packed = 0, {}
-local function pack(v, seen)
+local probe = SIDE == "Edit" and Instance.new("Folder") -- from Edit only what an attribute can hold goes into the game
+local function pack(v, seen, deep)
 	left -= 1
 	local t = type(v)
-	if t == "function" or t == "thread" or t == "table" and seen[v] or left < 0 then
+	local fits = t ~= "function" and t ~= "thread" and left >= 0 and (t ~= "table" or not seen[v] and deep < 100)
+	if fits and probe and t ~= "table" and typeof(v) ~= "Instance" then fits = pcall(probe.SetAttribute, probe, "R", v) end
+	if not fits then
 		lost += 1
 		return nil
 	end
@@ -99,7 +113,7 @@ local function pack(v, seen)
 	seen[v] = true
 	local keys, values = {}, {}
 	for k, x in next, v do
-		local key, value = pack(k, seen), pack(x, seen)
+		local key, value = pack(k, seen, deep + 1), pack(x, seen, deep + 1)
 		if key ~= nil and value ~= nil then
 			table.insert(keys, key)
 			table.insert(values, value)
@@ -132,7 +146,7 @@ end
 local function run(p)
 	local began, over, good, text, met = os.clock(), false, false, "", not KIT.UNTIL[p.n]
 	table.clear(said)
-	size = 0
+	now, size = p.n, 0
 	local frames = p.measure and INPUT.frames()
 	local thread = task.spawn(function()
 		while not met do
@@ -150,8 +164,8 @@ local function run(p)
 		end)
 		if good and KEEP then
 			KIT.R[p.n], left, lost = if v.n > 1 then v else v[1], 20000, 0
-			packed[p.n] = pack(KIT.R[p.n], {})
-			if lost > 0 then text ..= `\n(in other worlds R[{p.n}] lacks {lost} of its things: a function, a table inside itself, or more than 20,000 things)` end
+			packed[p.n] = pack(KIT.R[p.n], {}, 0)
+			if lost > 0 then text ..= `\n(in other worlds R[{p.n}] lacks {lost} of its things: {if probe then "a kind that no attribute can hold" else "a function"}, a table inside itself or 100 deep, or more than 20,000 things)` end
 		end
 		over = true
 	end)
@@ -217,7 +231,9 @@ if SIDE == "Edit" then
 	local function plant(side, before, after)
 		local s, n, lines, room = Instance.new("Script"), 0, {}, 199000 - #before - #after -- a script takes 200,000 letters
 		local function code(v) -- a value as code of that script: numbers, colours and paths of things survive only as attributes
-			if type(v) == "string" then return '"' .. string.gsub(v, "[^%w ]", function(c) return string.format("\\%03d", string.byte(c)) end) .. '"' end
+			if type(v) == "string" and #v < 1000 then return '"' .. string.gsub(v, "[^%w ]", function(c) return string.format("\\%03d", string.byte(c)) end) .. '"' end
+			if type(v) == "boolean" then return tostring(v) end
+			if type(v) == "number" and v - v == 0 then return string.format("%.17g", v) end
 			if type(v) == "table" then
 				local out = {}
 				for k, x in v do table.insert(out, `[{code(k)}]={code(x)}`) end
@@ -229,15 +245,18 @@ if SIDE == "Edit" then
 				o.Name, o.Value, o.Parent = "R" .. n, v, s
 				return `script.R{n}.Value`
 			end
-			return if pcall(s.SetAttribute, s, "R" .. n, v) then `script:GetAttribute("R{n}")` else `"<{typeof(v)}: it can not go from edit into the game>"`
+			s:SetAttribute("R" .. n, v)
+			return `script:GetAttribute("R{n}")`
 		end
 		for i, v in packed do
 			local line = `KIT.R[{i}]={code(unpacked(v))} `
-			if #line > room then line = `KIT.R[{i}]="R[{i}] is too big to go from edit into the game: {#line} letters" ` end
+			if #line > room then line = `KIT.big({i},{#line}) ` end
 			room -= #line
 			table.insert(lines, line)
 		end
 		s.Name, s.RunContext, s.Source = N .. side, Enum.RunContext[if ALONE then "Legacy" else side], before .. table.concat(lines) .. after
+		local ours = Instance.new("ModuleScript")
+		ours.Name, ours.Source, ours.Parent = "Ours", OURS, s
 		s.Parent = if ALONE then game:GetService("ServerScriptService") else HOME
 		table.insert(was.ours, s)
 	end
@@ -250,8 +269,7 @@ if SIDE == "Edit" then
 	local no = ALONE and notices(#PARTS == 0 and #PLANT > 0)
 	if no then return no end
 	for _, p in PARTS do
-		local code = loadstring("local R, print = ... " .. string.rep("\n", p.line - 1) .. p.code, N)
-		KIT.F[p.n] = function() return code(KIT.R, KIT.print) end
+		KIT.F[p.n] = loadstring(`local R, print = ... return function(...) {string.rep("\n", p.line - 1)}{p.code}\nend`, N)(KIT.R, KIT.printer(p.n))
 		say(p.n, "begins", "")
 		local good, text = run(p)
 		say(p.n, if good then "good" else "bad", text)
@@ -284,17 +302,13 @@ end
 function KIT.go()
 	local ask = Instance.new("RemoteFunction")
 	ask.Name, ask.Parent = N .. "ask", HOME
-	local function wait(seconds, f)
-		local began = os.clock()
-		while not f() and os.clock() - began < seconds do task.wait() end
-		return f()
-	end
-	local function player() return Players:GetPlayers()[1] end
-	if not ALONE and not wait(START, player) then return say(0, "nobody", "") end
-	local stands = Players.CharacterAutoLoads
+	-- One player has the owner's name; more are Player1, Player2 in any order
+	local function player(p) return if COUNT > 1 then Players:FindFirstChild("Player" .. p.player) else Players:GetPlayers()[1] end
+	if not wait_for(START, function() return #Players:GetPlayers() >= COUNT end) then return say(0, "nobody", "") end
+	local stands = Players.CharacterAutoLoads and not ALONE
 	for _, p in PARTS do
 		if p.stand and stands then -- a game may spawn nobody, for ever: that is asked for once
-			stands = wait(5, function() local me = player() return me and me.Character and me.Character:IsDescendantOf(workspace) end)
+			stands = wait_for(5, function() local me = player(p) return me and me.Character and me.Character:IsDescendantOf(workspace) end)
 		end
 		say(p.n, "begins", "")
 		local good, text = true, ""
@@ -307,9 +321,9 @@ function KIT.go()
 			task.spawn(function()
 				local values = {}
 				for k, v in packed do values[tostring(k)] = v end
-				got = table.pack(pcall(ask.InvokeClient, ask, player(), p.n, values))
+				got = table.pack(pcall(ask.InvokeClient, ask, player(p), p.n, values))
 			end)
-			if not wait(p.max + 10, function() return got end) then
+			if not wait_for(p.max + 10, function() return got end) then
 				good, text = false, "\0the player's side does not answer any more: does its code run for ever without a task.wait()?\0"
 			elseif not got[1] then
 				good, text = false, "\0the player's side broke off: " .. safe(tostring(got[2])) .. "\0"

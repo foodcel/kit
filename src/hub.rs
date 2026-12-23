@@ -427,6 +427,10 @@ impl Hub {
     /// The thread of one Studio, from its start to its end.
     fn seat(&self, id: usize) {
         let seat = Chair { hub: self, id }; // whatever happens below, its job is free again and the seat is gone
+        // Started without Roblox it hangs for a minute, and signs in at some moment after that. So we look first.
+        if !roblox_answers() {
+            return self.no_start(AWAY.into());
+        }
         let its = self.state().seats.get(&id).and_then(|s| s.job.as_ref().map(|j| j.n));
         if let Some(job) = its {
             return seat.window(job);
@@ -489,8 +493,12 @@ impl Hub {
                                        "since": s.since, "gb": s.gb, "cpu": s.burns, "needs": s.needs,
                                        "window": s.job.as_ref().is_some_and(|j| st.has_window(j))})
         };
+        let starts = st.seats.values().filter(|s| s.state == "starts");
+        let since = starts.map(|s| now_ms().saturating_sub(s.since) / 1000).max().unwrap_or(0);
+        let slow = format!("its Studio starts since {since} s: Roblox is slow to answer it");
         let why = st.closed.unwrap_or(match () {
             () if st.away() => "no Studio can start",
+            () if since > 20 => &slow,
             () if st.full.is_empty() => "its Studio starts",
             () => &st.full,
         });
@@ -634,11 +642,8 @@ impl Chair<'_> {
                     s.job.is_none() && s.held.is_none() && !["starts", "ends"].contains(&s.state)
                 };
                 let spare = held.is_none() && st.seats.values().filter(empty).count() > 1;
-                let mine = st.seats.get(&self.id).map_or(0.0, |s| s.gb); // free for its own next job
-                let free_gb = win::memory().0;
-                let short =
-                    if spare { free_gb < line::FLOOR } else { free_gb + mine < line::ONE_RUNS };
-                let goes = closed || short || free.elapsed() > EMPTY;
+                let floor = if spare { line::FLOOR } else { line::FLOOR_OF_ONE };
+                let goes = closed || win::memory().0 < floor || free.elapsed() > EMPTY;
                 if held.is_some() {
                     if goes
                         || free.elapsed() > if need { took.clamp(HELD_IN_NEED, HELD) } else { HELD }
@@ -861,7 +866,11 @@ fn roblox_answers() -> bool {
     let names = "apis.roblox.com:443 www.roblox.com:443 auth.roblox.com:443";
     let names = std::env::var("KIT_ROBLOX").unwrap_or(names.into());
     let takes = |a| TcpStream::connect_timeout(&a, Duration::from_secs(3)).is_ok();
-    names.split(' ').all(|n| n.to_socket_addrs().is_ok_and(|all| all.take(2).any(takes)))
+    let one = |n: &str| n.to_socket_addrs().is_ok_and(|all| all.take(2).any(takes));
+    std::thread::scope(|threads| {
+        let all: Vec<_> = names.split(' ').map(|n| threads.spawn(move || one(n))).collect();
+        all.into_iter().all(|t| t.join().unwrap_or(false))
+    })
 }
 
 /// Written down for the answer of a job that fails three times. While Roblox is away it is no fault of the job, and costs it no try.

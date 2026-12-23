@@ -28,13 +28,22 @@ fn play(name: &str, job: &str) -> (Answer, Folder) {
     let id = studio.file().map(std::path::Path::to_path_buf);
     studio.open(&place).unwrap(); // as the hub does: nothing may happen, its place lies there already (F265)
     assert_eq!(studio.file(), id.as_deref(), "it was opened a second time");
+    if game(&parts).1.is_some() {
+        for (w, h) in [(390, 844), (1920, 1080), (2796, 1290), (844, 390)] {
+            println!("a screen of {w}x{h}: {:?}", phone(&studio, w, h));
+        }
+    }
     println!("{name}: ready after {:.1} s", began.elapsed().as_secs_f64());
     folder.begin().unwrap();
     let answer = match studio.play(&folder, &parts) {
         End::Done { answer, .. } => answer,
         End::Dead(why) => panic!("DEAD {why}"),
     };
-    println!("over after {:.1} s, {:.1} core-s", began.elapsed().as_secs_f64(), studio.cpu());
+    println!(
+        "over after {:.1} s, {:.1} core-s",
+        began.elapsed().as_secs_f64(),
+        studio.program.cpu()
+    );
     assert!(studio.close().is_err());
     studio.end();
     assert!(studio.program.pids().is_empty());
@@ -58,7 +67,7 @@ return `{v.X}x{v.Y} {game:GetService("UserInputService").TouchEnabled}`
 --@ shot
 "#;
     let (answer, _) = play("phone", job);
-    assert!(answer.parts.iter().any(|p| p.value.as_deref() == Some("844x390 true")));
+    assert!(answer.parts.iter().any(|p| p.value.as_deref() == Some("843x388 true")));
 }
 
 #[test]

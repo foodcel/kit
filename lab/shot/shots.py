@@ -1,6 +1,6 @@
 # src/shot.rs on a real Studio: this program holds the Studio, the Rust code (its test `lab`) says what it wants from it. Each wish gives a picture, its line and its time.
 # usage: shots.py small|big wishes.txt [core] [until=00:25] (starts nothing it could not end by then)        a line of wishes: [game] name = path, path      (nothing behind = : no `of`)      `lua World code` runs code between them
-import sys, os, json, time, subprocess, glob, base64
+import sys, os, json, time, subprocess, glob, socket
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path[:0] = [HERE + '/..', HERE + '/../fit']
 import raw, flags
 from link import Job, Link, copy
@@ -15,6 +15,7 @@ for a in sys.argv[3:]:
         h, m = map(int, a[6:].split(':')); n = time.localtime(); left = (h * 60 + m - n.tm_hour * 60 - n.tm_min - n.tm_sec / 60) % 1440 - 3
         if not 0 < left < 180: sys.exit(f'nothing started: {left + 3:.0f} minutes to {a[6:]}, a run may take 3')
 with turn(wait_minutes=left, gb=2.6, minutes=3, who='shot', core='core' in sys.argv):
+    for door in ('www', 'auth', 'apis'): socket.create_connection((door + '.roblox.com', 443), 5).close()      # one of them silent = an error here, and no Studio is started
     T = time.time(); J = Job(4000, minutes=3); J.x = flags.exe('fps60+norest'); L = Link(J.x)
     R = subprocess.Popen([exe, 'shot::tests::lab', '--ignored', '--nocapture'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding='utf8', creationflags=0x08000000)
     try:
