@@ -7,9 +7,10 @@
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Verdict {
     /// Every part passed, and what was to be saved is saved.
+    #[default]
     Ok,
     /// The agent's code or test did not hold, or somebody else changed the file. Nothing was saved, but for one case: a `pull` with edits
     /// that have no file to go to has written all others, and says so.
@@ -22,7 +23,7 @@ pub enum Verdict {
     Broken,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Answer {
     pub verdict: Verdict,
     /// One sentence. Empty only for a plain OK.
@@ -51,32 +52,25 @@ pub struct Ended {
     pub files: Vec<PathBuf>,
 }
 
+/// Each verdict with its word, in the order of the enum.
+const VERDICTS: [(Verdict, &str); 5] = [
+    (Verdict::Ok, "OK"),
+    (Verdict::Fail, "FAIL"),
+    (Verdict::Bad, "BAD"),
+    (Verdict::Wait, "WAIT"),
+    (Verdict::Broken, "BROKEN"),
+];
+
 impl Verdict {
-    const ALL: [Verdict; 5] =
-        [Verdict::Ok, Verdict::Fail, Verdict::Bad, Verdict::Wait, Verdict::Broken];
     pub fn word(self) -> &'static str {
-        match self {
-            Verdict::Ok => "OK",
-            Verdict::Fail => "FAIL",
-            Verdict::Bad => "BAD",
-            Verdict::Wait => "WAIT",
-            Verdict::Broken => "BROKEN",
-        }
+        VERDICTS[self as usize].1
     }
 }
 
 impl Answer {
     /// An answer without parts.
     pub fn short(verdict: Verdict, why: impl Into<String>) -> Answer {
-        Answer {
-            verdict,
-            why: why.into(),
-            ms: 0,
-            parts: vec![],
-            errors: vec![],
-            warnings: 0,
-            noise: 0,
-        }
+        Answer { verdict, why: why.into(), ..Answer::default() }
     }
 
     pub fn to_json(&self) -> Value {
@@ -88,31 +82,26 @@ impl Answer {
     /// `None` when a field is missing: then the file is not one of ours.
     pub fn from_json(v: &Value) -> Option<Answer> {
         let word = |v: &Value| v.as_str().map(String::from);
-        let number = |v: &Value| v.as_u64();
-        let mut parts = Vec::new();
-        for p in v["parts"].as_array()? {
-            parts.push(Ended {
-                n: number(&p["n"])? as usize,
-                line: number(&p["line"])? as usize,
+        let words = |v: &Value| Some(v.as_array()?.iter().filter_map(word).collect::<Vec<_>>());
+        let part = |p: &Value| {
+            Some(Ended {
+                n: p["n"].as_u64()? as usize,
+                line: p["line"].as_u64()? as usize,
                 what: word(&p["what"])?,
-                ms: number(&p["ms"])?,
+                ms: p["ms"].as_u64()?,
                 value: word(&p["value"]),
                 error: word(&p["error"]),
-                files: p["files"]
-                    .as_array()?
-                    .iter()
-                    .filter_map(|f| f.as_str().map(PathBuf::from))
-                    .collect(),
-            });
-        }
+                files: words(&p["files"])?.into_iter().map(PathBuf::from).collect(),
+            })
+        };
         Some(Answer {
-            verdict: Verdict::ALL.into_iter().find(|k| v["verdict"] == k.word())?,
+            verdict: VERDICTS.iter().find(|k| v["verdict"] == k.1)?.0,
             why: word(&v["why"])?,
-            ms: number(&v["ms"])?,
-            parts,
-            errors: v["errors"].as_array()?.iter().filter_map(word).collect(),
-            warnings: number(&v["warnings"])? as u32,
-            noise: number(&v["noise"])? as u32,
+            ms: v["ms"].as_u64()?,
+            parts: v["parts"].as_array()?.iter().map(part).collect::<Option<_>>()?,
+            errors: words(&v["errors"])?,
+            warnings: v["warnings"].as_u64()? as u32,
+            noise: v["noise"].as_u64()? as u32,
         })
     }
 }
@@ -133,28 +122,19 @@ pub const ALL: usize = 8000;
 /// The whole answer to a call. `note` stands under line 1: "your same call from 10:31", for instance.
 pub fn text(jobs: &[Shown], note: &str) -> String {
     let count = |v: Verdict| jobs.iter().filter(|j| j.answer.verdict == v).count();
-    let counts: Vec<String> = Verdict::ALL
-        .into_iter()
-        .filter(|v| count(*v) > 0)
-        .map(|v| format!("{} {}", count(v), v.word()))
-        .collect();
-    let bad: Vec<String> = jobs
-        .iter()
-        .filter(|j| j.answer.verdict != Verdict::Ok)
-        .map(|j| format!("j{} {}", j.n, j.answer.verdict.word()))
-        .collect();
+    let counts = VERDICTS.iter().map(|(v, word)| (count(*v), word)).filter(|(n, _)| *n > 0);
+    let counts: Vec<_> = counts.map(|(n, word)| format!("{n} {word}")).collect();
+    let bad = jobs.iter().filter(|j| j.answer.verdict != Verdict::Ok);
+    let bad: Vec<_> = bad.map(|j| format!("j{} {}", j.n, j.answer.verdict.word())).collect();
     let mut line1 = counts.join(", ");
     if !bad.is_empty() && jobs.len() > 1 {
         line1 += &format!(" ({})", bad.join(", "));
     }
-    let mut out = line1.clone() + "\n";
+    let mut out = format!("{line1}\n");
     if !note.is_empty() {
         out += &format!("{note}\n");
     }
-    let room = ALL / jobs.len().max(1);
-    for j in jobs {
-        out += &block(j, room);
-    }
+    out.extend(jobs.iter().map(|j| block(j, ALL / jobs.len())));
     if out.lines().count() > 6 {
         out += &format!("= {line1}\n");
     }
@@ -164,11 +144,9 @@ pub fn text(jobs: &[Shown], note: &str) -> String {
 fn block(j: &Shown, room: usize) -> String {
     let a = &j.answer;
     let mut head = format!("j{} {}", j.n, a.verdict.word());
-    for (more, sep) in [(&j.title, " "), (&a.why, ": ")] {
-        if !more.is_empty() {
-            head += sep;
-            head += more;
-        }
+    for (sep, more) in [(" ", &j.title), (": ", &a.why)].iter().filter(|(_, more)| !more.is_empty())
+    {
+        head += &format!("{sep}{more}");
     }
     let mut lines = Vec::new();
     for (k, p) in a.parts.iter().enumerate() {
@@ -187,23 +165,20 @@ fn block(j: &Shown, room: usize) -> String {
     }
     // The head keeps 600 letters whatever else there is: verdict and reason stand in it. The rest shares what is left.
     let short = cut(&head, 600);
-    let mut whole = short.len() == head.len();
+    let mut whole = short == head;
     let mut out = format!("{short} ({:.1} s)\n", a.ms as f64 / 1000.0);
     let each = (room.saturating_sub(out.len()) / lines.len().max(1)).max(120);
-    let mut left = lines.len();
-    for l in &lines {
+    for (n, l) in lines.iter().enumerate() {
         if out.len() + 120 > room.max(720) {
+            out += &format!("  and {} lines more\n", lines.len() - n);
+            whole = false;
             break;
         }
         let short = cut(l, each);
-        whole &= short.len() == l.len();
+        whole &= short == *l;
         out += &format!("  {short}\n");
-        left -= 1;
     }
-    if left > 0 {
-        out += &format!("  and {left} lines more\n");
-    }
-    if left > 0 || !whole {
+    if !whole {
         out += &format!("  whole: {}\n", j.file.display());
     }
     out
@@ -247,7 +222,7 @@ mod tests {
 
     #[test]
     fn json_there_and_back() {
-        for v in Verdict::ALL {
+        for (v, _) in VERDICTS {
             let a = answer(v, "because \"so\"\nand so");
             assert_eq!(Answer::from_json(&a.to_json()), Some(a));
         }
