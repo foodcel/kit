@@ -5,6 +5,7 @@
 //! then on `open` stays true until Roblox has surely refused, and while it is true an error says "may have", never "not".
 
 use crate::job::{Kind, Part};
+use crate::win;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions, TryLockError};
@@ -32,6 +33,8 @@ const NOT_LEFT: [i32; 8] = [1, 3, 5, 6, 7, 26, 35, 60];
 /// These and all classes under them (F190).
 const ONLY_STUDIO: [&str; 5] =
     ["PartOperation", "SurfaceAppearance", "EditableMesh", "EditableImage", "BaseWrap"];
+/// The owner's rule (F113). It goes when a test place has shown that players can enter such a file.
+const PREVIEW: &str = "`edit` parts let Studio's preview version write the file, and nobody has proven yet that players can play such a file.";
 const DONE: [&str; 3] = ["COMPLETE", "FAILED", "CANCELLED"];
 
 /// A test talks to its own server, or to none.
@@ -157,6 +160,9 @@ impl Web<'_> {
 
     fn publish(&mut self, file: &str, place: u64, draft: bool) -> Result<Option<Sent>, String> {
         self.end += UPLOAD;
+        if !draft && file.starts_with("saved") {
+            return Err(format!("{PREVIEW} Right: --@ publish {place} draft"));
+        }
         let name = self.job.file_name().unwrap_or_default().to_string_lossy();
         let number: u64 = name.parse().map_err(|_| "this job has no number.")?;
         // Two uploads at once can get the same version number (F190). The last line is the last job that sent there.
@@ -167,7 +173,10 @@ impl Web<'_> {
         if last > number {
             return Err(format!("the newer job {last} has sent its file there."));
         }
-        let bytes = tell("read the place file", fs::read(self.job.join(file)))?;
+        // Held until it is sent: nobody can put another file under the owner's yes.
+        let mut held = tell("open the place file", win::open_unwritten(&self.job.join(file)))?;
+        let mut bytes = Vec::new();
+        tell("read the place file", held.read_to_end(&mut bytes))?;
         let kind = match &bytes {
             b if b.starts_with(b"<roblox!") => "application/octet-stream",
             b if b.starts_with(b"<roblox") => "application/xml",
@@ -176,7 +185,7 @@ impl Web<'_> {
         let state = if draft { "saved, not live" } else { "live" };
         let studio = left_out(&bytes);
         let mb = bytes.len() as f64 / 1e6;
-        let say = format!("Send the tested place ({mb:.1} MB) to place {place}: {state}{studio}");
+        let say = format!("Send this place file ({mb:.1} MB) to place {place}: {state}{studio}");
         if !self.allowed(if draft { "draft" } else { "publish" }, place, &say, bytes)? {
             return Ok(None);
         }
@@ -193,18 +202,28 @@ impl Web<'_> {
         } else if version.is_err() {
             tell("note the job", writeln!(log, "{last}"))?;
         }
-        let version = version?;
+        let (version, live) = version?;
         let say = match draft {
             true => {
                 format!("saved as version {version}, not live (newest before: {before}){studio}")
             }
+            false if live != version => format!(
+                "version {version} went live (was {before}), but somebody has sent version {live} since: players get that one{studio}"
+            ),
             false => format!("version {version} is live (was {before}){studio}"),
         };
         Ok(Some(Sent { say, ..Sent::default() }))
     }
 
-    /// Sends the file, waits until Roblox has worked through it, and until the place's list of versions shows it.
-    fn upload(&mut self, file: &str, kind: &str, place: u64, draft: bool) -> Result<u64, String> {
+    /// Sends the file, waits until Roblox has worked through it, and until the place's list of versions shows it. Its
+    /// version, and the newest one that is live.
+    fn upload(
+        &mut self,
+        file: &str,
+        kind: &str,
+        place: u64,
+        draft: bool,
+    ) -> Result<(u64, u64), String> {
         let request = json!({"assetId": place, "assetType": "Place", "published": !draft});
         let request = format!("request={request}");
         let form = format!("form = \"fileContent=@{file};type={kind}\"");
@@ -222,12 +241,14 @@ impl Web<'_> {
         let version = number(&answer["response"]["revisionId"]);
         let version = version.ok_or("Roblox's answer names no version.")?;
         self.end = Instant::now() + 20 * SECOND; // the list may lag behind
-        let listed = |v: Vec<(u64, bool)>| v.contains(&(version, !draft));
-        while !self.versions(place).is_ok_and(listed) {
+        loop {
+            let all = self.versions(place).unwrap_or_default();
+            if all.contains(&(version, !draft)) {
+                return Ok((version, all.iter().find(|v| v.1).map_or(0, |v| v.0)));
+            }
             let why = format!("Roblox took it as version {version} but does not list it so.");
             self.wait(SECOND).map_err(|_| why)?;
         }
-        Ok(version)
     }
 
     fn cloud(&mut self, place: u64, r: &[String]) -> Result<Option<Sent>, String> {
@@ -235,10 +256,8 @@ impl Web<'_> {
         if r.iter().any(|value| value.contains(['\n', '\r'])) {
             return Err("a value in R has a line break, the line numbers would be wrong.".into());
         }
-        let tests = text(&self.home.join("test-places"));
-        let is_test = tests.lines().any(|l| l.trim().parse() == Ok(place));
         let say = format!("Run in place {place}, with the game's real saved data:\n{code}");
-        if !is_test && !self.allowed("cloud", place, &say, vec![])? {
+        if !self.allowed("cloud", place, &say, vec![])? {
             return Ok(None);
         }
 
@@ -297,17 +316,20 @@ impl Web<'_> {
         if self.job.join("no").exists() {
             return Err("the owner said no.".into());
         }
-        // The print is of the whole question, so a late click on an old one cannot count for this one.
-        sent.extend(format!("{what} {place} {say}").bytes());
+        // The print is of the whole question, so a late click on an old one cannot count for this one. With the line: the
+        // same part twice in a job is two questions.
+        sent.extend(format!("{} {what} {place} {say}", self.part.line).bytes());
         let print = rbx_dom_weak::types::SharedString::new(sent).hash().to_string();
         let asks = json!({"what": what, "place": place, "say": say, "file": print}).to_string();
         if fs::read_to_string(self.job.join("asks")).is_ok_and(|a| a == asks) {
-            let yes = text(&self.job.join("yes"));
-            if !yes.is_empty() && yes != print {
+            let yes = self.job.join("yes");
+            if text(&yes) == print {
+                return Ok(true);
+            } else if yes.exists() {
                 // The board hides a question that has a `yes`, so a wrong one would keep the job waiting for ever.
-                tell("take away a wrong `yes`", fs::remove_file(self.job.join("yes")))?;
+                tell("take away a wrong `yes`", fs::remove_file(yes))?;
             }
-            return Ok(yes == print);
+            return Ok(false);
         }
         self.use_up_yes()?; // it was for something else
         tell("ask the owner", fs::write(self.job.join("asks"), asks))?;
@@ -404,7 +426,7 @@ impl Web<'_> {
             if answer.is_null() {
                 said = body.trim().chars().take(200).collect();
             }
-            let time = retry_after.parse().map_or(pause, |s: u32| s * SECOND);
+            let time = retry_after.parse().map_or(pause, |s: u32| s.max(1) * SECOND);
             let why = match status {
                 0 => format!("The connection to Roblox failed ({said})."),
                 401 | 403 => format!(
@@ -419,7 +441,7 @@ impl Web<'_> {
                 return Err(why);
             }
             self.wait(time).map_err(|end| format!("{why} {end}"))?;
-            pause *= 2;
+            pause = (2 * pause).min(60 * SECOND);
         }
     }
 
@@ -699,12 +721,7 @@ mod tests {
         fake.yes(2);
         fs::write(fake.job(2).join("no"), "").unwrap();
         has(&fake.send(2, LIVE).unwrap_err(), &["Nothing was sent", "said no"]);
-        fs::write(fake.home.join("test-places"), "77\r\n70\r\n").unwrap();
-        assert!(fake.send(3, CLOUD).unwrap().is_none());
         assert_eq!(fake.writes(), 0);
-        fs::write(fake.home.join("test-places"), "77\r\n7\r\n").unwrap();
-        assert!(fake.send(3, CLOUD).unwrap().is_some());
-        assert!(fake.send(4, LIVE).unwrap().is_none(), "the list is for cloud only");
     }
 
     #[test]
@@ -733,8 +750,8 @@ mod tests {
         for wrong in [b"", late.as_slice()] {
             fs::write(fake.job(1).join("yes"), wrong).unwrap();
             assert!(fake.send(1, DRAFT).unwrap().is_none());
+            assert!(!fake.job(1).join("yes").exists(), "the board must show the question again");
         }
-        assert!(!fake.job(1).join("yes").exists(), "the board must show the question again");
         assert_eq!(fake.writes(), 0);
         let asks = fs::read_to_string(fake.job(1).join("asks")).unwrap();
         has(&asks, &[r#""what":"draft""#]); // for "publish" the board says "It goes live"
@@ -742,6 +759,60 @@ mod tests {
         assert!(fake.send(1, DRAFT).unwrap().is_some());
         assert!(fake.send(2, LIVE).unwrap().is_none());
         has(&fs::read_to_string(fake.job(2).join("asks")).unwrap(), &[r#""what":"publish""#]);
+    }
+
+    /// He said yes to one file; another one lies there before curl reads it.
+    #[test]
+    #[cfg(windows)]
+    fn the_file_under_the_yes_cannot_be_changed() {
+        let fake = Fake::new("held", &[("GET", "hang")]);
+        assert!(fake.send(1, LIVE).unwrap().is_none());
+        fake.yes(1);
+        std::thread::scope(|s| {
+            let sending = s.spawn(|| fake.send(1, LIVE));
+            while fake.count("GET") == 0 {
+                sleep(Duration::from_millis(5));
+            }
+            assert!(fs::write(fake.job(1).join("place.rbxl"), "<roblox!two").is_err());
+            fs::write(fake.job(1).join("stop"), "").unwrap();
+            has(&sending.join().unwrap().unwrap_err(), &["Nothing was sent", "Stopped"]);
+        });
+    }
+
+    #[test]
+    fn the_same_part_twice_is_two_questions() {
+        let fake = Fake::new("twice", &[]);
+        fake.with_yes(1, CLOUD).unwrap();
+        let mut second = part(CLOUD);
+        second.line = 20;
+        let again =
+            |r: &str| send(&fake.home, &fake.job(1), &second, "place.rbxl", &[r.into()]).unwrap();
+        assert!(again("nil").is_none());
+        let asks = fs::read_to_string(fake.job(1).join("asks")).unwrap();
+        second.line = 30;
+        let third = send(&fake.home, &fake.job(1), &second, "place.rbxl", &["nil".into()]);
+        assert!(third.unwrap().is_none());
+        assert_ne!(asks, fs::read_to_string(fake.job(1).join("asks")).unwrap());
+    }
+
+    #[test]
+    fn what_the_preview_studio_wrote_does_not_go_live() {
+        let fake = Fake::new("preview", &[]);
+        fs::write(fake.job(1).join("saved.rbxl"), place(&[])).unwrap();
+        let send = |kind| send(&fake.home, &fake.job(1), &part(kind), "saved.rbxl", &[]);
+        has(&send(LIVE).unwrap_err(), &["Nothing was sent", "--@ publish 7 draft"]);
+        assert!(send(DRAFT).unwrap().is_none(), "a draft may be asked for");
+    }
+
+    #[test]
+    fn a_version_sent_right_after_ours_is_named() {
+        let list = |n: &str| format!("200 OK\r\n\r\n{{\"assetVersions\":[{n}]}}");
+        let one = |n| format!("{{\"path\":\"assets/7/versions/{n}\",\"published\":true}}");
+        let before = list(&one(40)).leak();
+        let after = list(&[one(42), one(41), one(40)].join(",")).leak();
+        let path = "GET /assets/v1/assets/7/versions";
+        let fake = Fake::new("newer", &[(path, before), (path, after)]);
+        has(&fake.with_yes(1, LIVE).unwrap().say, &["version 41 went live", "sent version 42"]);
     }
 
     #[test]
@@ -817,6 +888,9 @@ mod tests {
         let fake = Fake::new("late", &[("POST", "429 Slow\r\nretry-after: 3252\r\n\r\n{}")]);
         has(&fake.with_yes(1, CLOUD).unwrap_err(), &["Nothing was sent", "limit", "65.04s"]);
         assert_eq!(fake.writes(), 1);
+        // "Again at once", without end: the pause grew until this died. Now its time runs out, maybe in the middle of a try.
+        let again = ("POST", "429 Slow\r\nretry-after: 0\r\n\r\n{}");
+        Fake::new("at-once", &[again; 200]).with_yes(1, CLOUD).unwrap_err();
     }
 
     #[test]
