@@ -83,7 +83,8 @@ def agent(w,c):
         if 'answer' not in O: w.line[old]=1
         c.older=on('older') and not c.on and J['copy'] not in(O['copy'],O.get('left') if on('left') and target=='a' else None); j,J=old,O
     else:
-        if any(o.wish is c.wish and o.read for o in w.calls+w.gone): w.may[c.text]+=1     # its answer was read before this one came: a new wish
+        its={o.job for o in w.calls+w.gone if o.wish is c.wish}
+        if any(o.read and o.job in its for o in w.calls+w.gone): w.may[c.text]+=1                      # somebody has read its answer before this one came: a new wish
         w.same[c.text]=j; yield
         w.line[j]=1
     c.job=j; yield
@@ -92,7 +93,7 @@ def agent(w,c):
     if on('read') and (w.same.get(c.text)==j or not on('own key')): w.same.pop(c.text,0)
     c.read=True
     if c.older: w.may[c.text]+=1; w.calls.append(Call(c.text,c.must,c.on))                              # it was told: from before your change. So it sends again
-    if c.more: w.may[c.text]+=1; w.calls.append(Call(c.text)); w.calls[-1].after=j
+    if c.more: w.may[c.text]+=1; w.calls.insert(0,Call(c.text)); w.calls[0].after=j           # quicker than a twin that still prints
 class stop:
     "`kit stop`: a program of its own beside the hub"
     text='stop'; wish=None; must=(); on=None; more=older=read=False; job=None; answer='-'

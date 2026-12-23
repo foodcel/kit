@@ -333,17 +333,19 @@ impl Hub {
             return None;
         };
         let c = job.call().unwrap_or_default();
-        let parts = self.parts(&c);
-        let alone = job.has("played.json")
-            || c.after.is_none() && !parts.is_empty() && world(&parts) == "file";
-        let sort = (!alone).then(|| sort(&c, &parts));
+        let (before, own) = self.parts(&c);
+        let alone =
+            job.has("played.json") || c.after.is_none() && !own.is_empty() && world(&own) == "file";
+        let sort = (!alone).then(|| sort(&c, &[before, own].concat()));
         let place = lies(&c, &job.path(&c.copy));
         Some((Wait { n, chat: c.chat, after: c.after, sent: c.sent, place }, sort))
     }
 
-    /// Empty when the text can not be read: `play` says why.
-    fn parts(&self, call: &Call) -> Vec<Part> {
-        levels(&self.home, call).and_then(|l| own_parts(call, &l.concat())).unwrap_or_default()
+    /// What the jobs before have played that it goes on with, and its own. Empty when the text can not be read: `play` says why.
+    fn parts(&self, call: &Call) -> (Vec<Part>, Vec<Part>) {
+        let before = levels(&self.home, call).unwrap_or_default().concat();
+        let own = own_parts(call, &before).unwrap_or_default();
+        (before, own)
     }
 
     /// The thread of one Studio, from its start to its end.
@@ -431,12 +433,12 @@ impl Hub {
         let Some(a) = job.answer() else { return }; // could not be written: the job is tried again
         self.home.off_the_line(job.n);
         let Ok(c) = job.call() else { return };
-        let parts = self.parts(&c);
-        let (place, world, players, picture) = sort(&c, &parts);
+        let (before, own) = self.parts(&c);
+        let (place, world, players, picture) = sort(&c, &[&before[..], &own].concat());
         let ok = a.verdict == Verdict::Ok;
         let verdict = if a.why.starts_with(STOPPED) { "STOPPED" } else { a.verdict.word() };
         let went = |n: usize| a.parts.iter().any(|p| p.n == n && p.error.is_none());
-        let published = (1..).zip(&parts).find_map(|(n, p)| match p.kind {
+        let published = (1..).zip(&own).find_map(|(n, p)| match p.kind {
             Kind::Publish { place, .. } if went(n) => Some(place),
             _ => None,
         });
@@ -674,6 +676,12 @@ impl Chair<'_> {
         if let Some(p) = own.iter().find(|p| web(p)) {
             let say = format!("line {}: the game may have changed something on the web", p.line);
             job.mark("once", &say).map_err(|e| format!("{}: {e}", job.dir.display()))?;
+            if job.has("stop") {
+                // `kit stop` marks first and looks for `once` then, we the other way round: so one of us sees the other.
+                return self
+                    .end(job, &Answer::short(Verdict::Fail, STOPPED), began)
+                    .map(|()| false);
+            }
         }
         let (answer, saved, held) = match studio.play(job, &own) {
             End::Dead(why) => return Err(why),
@@ -746,9 +754,10 @@ pub fn levels(home: &Home, call: &Call) -> Result<Vec<Vec<Part>>, String> {
 }
 
 fn sort(call: &Call, parts: &[Part]) -> Sort {
-    let players =
-        |p: &Part| if let Kind::Game { players, .. } = p.kind { players as u64 } else { 1 };
-    let players = parts.iter().map(players).max().unwrap_or(1);
+    let players = |p: &Part| {
+        if let Kind::Game { players, .. } = p.kind { Some(players as u64) } else { None }
+    };
+    let players = parts.iter().find_map(players).unwrap_or(1);
     let place = call.place.as_ref().map_or(call.what.clone(), |p| p.display().to_string());
     (place, world(parts), players, parts.iter().any(|p| matches!(p.kind, Kind::Shot { .. })))
 }
