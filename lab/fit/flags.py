@@ -6,6 +6,7 @@ import raw,link
 HOME='C:/tmp/kit-new/fit/rs/'                                     # one place for all programs of this build: the copy takes 1.6 GB once
 SETS={
  'fps60':{'DFIntTaskSchedulerTargetFps':'60','FFlagGameBasicSettingsFramerateCap5':'False'},          # else the owner's own setting counts (240 on this PC)
+ 'norest':{k:'503:POST:gamejoin.roblox.com:/v1/{join-endpoint}:linear:10:6|429:POST:gamejoin.roblox.com:/v1/{join-endpoint}:linear:10:6|429:GET:apis.roblox.com:/studio-assistant/v1/skills/assets:none::' for k in ('DFStringHttpRetryOverridesDsv2','FStringHttpRetryOverridesDsv2Static')},   # Roblox's own value and one rule more: no 5 s rest after a refused call of the assistant (F286)
  'fps30':{'DFIntTaskSchedulerTargetFps':'30','FFlagGameBasicSettingsFramerateCap5':'False'},
  'nopack':{'FFlagEnableTexturePackGeneratorOnClient2':'False'},           # does NOT stop the uploads: 302 lines of tries on the 19 MB map with it on
  'noup':{'FFlagTexturePackUploadUnpublished':'False'},
