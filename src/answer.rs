@@ -197,24 +197,13 @@ mod tests {
     use super::*;
 
     fn answer(verdict: Verdict, why: &str) -> Answer {
-        let part = |n, value: Option<&str>, error: Option<&str>| Ended {
-            n,
-            line: n * 2,
-            what: "server".into(),
-            ms: 5,
-            value: value.map(String::from),
-            error: error.map(String::from),
-            files: vec!["C:/a/door.jpg".into()],
-        };
-        let parts = vec![part(1, Some("[1,2]"), None), part(2, None, Some("line 9: oh"))];
-        Answer {
-            parts,
-            errors: vec!["Shop:4: nil".into()],
-            warnings: 3,
-            noise: 70,
-            ms: 4210,
-            ..Answer::short(verdict, why)
-        }
+        let shot = json!({"n": 1, "line": 2, "what": "shot", "ms": 5, "value": "[1,2]", "error": null, "files": ["a.jpg"]});
+        let bad = json!({"n": 2, "line": 4, "what": "server", "ms": 5, "value": null, "error": "line 9: oh", "files": []});
+        let all = json!({"verdict": verdict.word(), "why": why, "ms": 4210, "parts": [shot, bad],
+                         "errors": ["Shop:4: nil"], "warnings": 3, "noise": 70});
+        let answer = Answer::from_json(&all).unwrap();
+        assert_eq!((answer.to_json(), answer.verdict), (all, verdict));
+        answer
     }
     fn shown(n: u32, answer: Answer) -> Shown {
         Shown { n, title: "does it open?".into(), answer, file: "C:/kit/jobs/7/answer.json".into() }
@@ -222,10 +211,7 @@ mod tests {
 
     #[test]
     fn json_there_and_back() {
-        for (v, _) in VERDICTS {
-            let a = answer(v, "because \"so\"\nand so");
-            assert_eq!(Answer::from_json(&a.to_json()), Some(a));
-        }
+        VERDICTS.iter().for_each(|(v, _)| _ = answer(*v, "because \"so\"\nand so"));
         assert_eq!(Answer::from_json(&json!({"verdict": "OK"})), None);
     }
 
@@ -249,11 +235,7 @@ mod tests {
         a.parts[0].error = Some("nil".into());
         a.errors = (0..90).map(|k| format!("Shop:{k}: {}", "x".repeat(300))).collect();
         let t = text(&[shown(7, a)], "");
-        assert!(t.contains("R[1] server: error: nil") && !t.contains("error: line 9"), "{t}");
-        assert!(
-            t.contains("lines more") && t.contains("whole: ") && t.len() < 8_300,
-            "{} {t}",
-            t.len()
-        );
+        assert!(t.contains("R[1] shot: error: nil") && !t.contains("error: line 9"), "{t}");
+        assert!(t.contains("lines more\n  whole: ") && t.len() < 8_300, "{} {t}", t.len());
     }
 }

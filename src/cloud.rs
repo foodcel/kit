@@ -608,37 +608,34 @@ mod tests {
             let found = rules.iter().position(|r| head.starts_with(r.0));
             found.map(|i| rules.remove(i).1)
         };
-        // The newest first, as "is it live"
-        let mut versions = vec![true];
+        let mut versions = vec![json!({"path": "assets/7/versions/40", "published": true})];
         for upload in seen.lock().unwrap().iter().filter(|r| r.starts_with("PATCH")) {
-            versions.insert(0, upload.contains(r#""published":true"#));
+            let path = format!("assets/7/versions/{}", 40 + versions.len());
+            let live = upload.contains(r#""published":true"#);
+            versions.push(json!({ "path": path, "published": live }));
         }
-        let newest = 39 + versions.len();
-        let version = |(n, live)| json!({"path": format!("assets/7/versions/{}", newest - n), "published": live});
+        let newest = (39 + versions.len()).to_string();
         let task = "universes/5/places/7/versions/41/luau-execution-sessions/s/tasks/t";
+        let boom = json!({"message": "TaskScript:12: boom"});
+        let usual = [
+            ("/assets/7", json!({"path": "operations/o1"})),
+            ("/o1", json!({"done": true, "response": {"revisionId": newest}})),
+            ("/versions", json!({ "assetVersions": versions })),
+            ("/universe", json!({"universeId": 5})),
+            ("-tasks", json!({"path": task, "state": "QUEUED"})),
+            (
+                "/logs",
+                json!({"luauExecutionSessionTaskLogs": [{"messages": ["one", "two\nlines"]}]}),
+            ),
+            ("/tasks/t", json!({"path": task, "state": "FAILED", "error": boom})),
+        ];
         let path = head.split(' ').nth(1).unwrap();
-        let usual = || match path {
-            "/assets/v1/assets/7" => json!({"path": "operations/o1"}),
-            "/assets/v1/operations/o1" => {
-                json!({"done": true, "response": {"revisionId": newest.to_string()}})
-            }
-            "/assets/v1/assets/7/versions" => {
-                json!({"assetVersions": versions.iter().enumerate().map(version).collect::<Vec<_>>()})
-            }
-            "/universes/v1/places/7/universe" => json!({"universeId": 5}),
-            _ if head.starts_with("POST") => json!({"path": task, "state": "QUEUED"}),
-            _ if path.ends_with("/logs") => {
-                json!({"luauExecutionSessionTaskLogs": [{"messages": ["one", "two\nlines"]}]})
-            }
-            _ => {
-                json!({"path": task, "state": "FAILED", "error": {"message": "TaskScript:12: boom"}})
-            }
-        };
+        let usual = usual.iter().find(|(end, _)| path.ends_with(end));
         let reply = match rule {
             Some("hang") => return sleep(Duration::from_secs(60)),
             Some("") => return,
             Some(reply) => reply.into(),
-            None => format!("200 OK\r\n\r\n{}", usual()),
+            None => format!("200 OK\r\n\r\n{}", usual.unwrap().1),
         };
         let reply = reply.replacen("\r\n", "\r\nConnection: close\r\n", 1);
         let _ = write!(stream, "HTTP/1.1 {reply}");

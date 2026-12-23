@@ -46,14 +46,12 @@ fn main() -> ExitCode {
         ["stop", ..] => numbers(&args[1..]).and_then(|(home, jobs)| stop(&home, jobs)),
         ["list"] => Home::open().map(|home| (Verdict::Ok, list(&home), vec![])),
         ["_file", op, ref paths @ ..] => {
-            println!("{}", child(op, &paths.iter().map(Path::new).collect::<Vec<_>>()));
-            return ExitCode::SUCCESS;
+            let paths: Vec<_> = paths.iter().map(Path::new).collect();
+            Ok((Verdict::Ok, child(op, &paths).to_string(), vec![]))
         }
-        ["hub", source] => {
-            return Home::open()
-                .and_then(|h| hub::run(h, Path::new(source)))
-                .map_or(ExitCode::FAILURE, |()| ExitCode::SUCCESS);
-        }
+        ["hub", source] => Home::open()
+            .and_then(|home| hub::run(home, Path::new(source)))
+            .map(|()| (Verdict::Ok, String::new(), vec![])),
         [] | ["help" | "--help" | "-h"] => {
             Ok((Verdict::Ok, include_str!("../PAGE.md").into(), vec![]))
         }
@@ -331,23 +329,18 @@ fn plan(home: &Home, call: Call, job: &Job) -> Result<Plan, String> {
         let Kind::Save { to } = &part.kind else { continue };
         let wrong = |why: String| Err(format!("line {}: {why}", part.line));
         let to = to.as_ref().map(|to| call.cwd.join(to));
-        let (to, old) = match (to, &own) {
-            (None, None) => {
-                let what = &call.what;
-                return wrong(format!(
-                    "{what} has no place file of its own. Right: --@ save out.rbxl"
-                ));
+        let own = own.as_ref().filter(|own| to.as_ref().is_none_or(|to| same_file(&own.0, to)));
+        let (to, old) = match (own, to) {
+            (Some((place, copy)), _) => (place.clone(), Some(copy.clone())),
+            (_, None) => {
+                return wrong(format!("{} is no place file. Right: --@ save out.rbxl", call.what));
             }
-            (None, Some((own, copy))) => (own.clone(), Some(copy.clone())),
-            (Some(to), Some((own, copy))) if same_file(own, &to) => {
-                (own.clone(), Some(copy.clone()))
-            }
-            (Some(to), _) if to.exists() => {
+            (_, Some(to)) if to.exists() => {
                 let copy = format!("over{}", copies.len());
                 copies.push((to.clone(), copy.clone()));
                 (to, Some(copy.into()))
             }
-            (Some(to), _) => (to, None),
+            (_, Some(to)) => (to, None),
         };
         let (file, end) = (to.display(), ending(call.copy.as_ref()));
         if ending(&to) != end {
@@ -547,6 +540,8 @@ fn list(home: &Home) -> String {
 mod tests {
     use super::*;
 
+    const EDIT: &str = "--@ edit\nreturn 1";
+
     /// A home and a folder for places; each `did` is a job that has ended OK, each `next` the plan of a new one.
     struct Try(Home, PathBuf);
     impl Try {
@@ -558,9 +553,10 @@ mod tests {
         }
         fn next(&self, what: &str, text: &str) -> Plan {
             let (cwd, after) = (self.1.clone(), number(what));
-            let (what, text_) = (what.into(), text.into());
-            let call = Call { what, cwd, text: text_, sent: now_ms(), after, ..Call::default() };
-            plan(&self.0, call, &job::read(text).unwrap()[0]).unwrap()
+            let job = &job::read(text).unwrap()[0];
+            let (what, text) = (what.into(), text.into());
+            let call = Call { what, cwd, text, sent: now_ms(), after, ..Call::default() };
+            plan(&self.0, call, job).unwrap()
         }
         fn did(&self, what: &str, text: &str) {
             let (p, job) = (self.next(what, text), self.0.new_folder().unwrap());
@@ -587,7 +583,6 @@ mod tests {
 
     #[test]
     fn going_on_says_when_the_place_is_another_one_now() {
-        const EDIT: &str = "--@ edit\nreturn 1";
         let t = Try::new("goes-on");
         t.write("Town.rbxl", "old");
         t.did("Town.rbxl", EDIT);
@@ -610,11 +605,10 @@ mod tests {
 
     #[test]
     fn going_on_says_when_the_project_is_another_one_now() {
-        const EDIT: &str = "--@ edit\nreturn 1";
         let t = Try::new("project");
         t.write("default.project.json", r#"{"name":"P","tree":{"$path":"src"}}"#);
         t.write("src/a.luau", "return 1");
-        std::thread::sleep(Duration::from_millis(5));
+        t.write("other", ""); // a moment later
         t.did(t.1.to_str().unwrap(), EDIT);
         assert_eq!(t.next("j1", EDIT).note, None);
         t.write("src/a.luau", "return 2");

@@ -204,9 +204,7 @@ fn misfits(at: usize, before: &[Part], parts: &[Part]) -> Vec<(usize, String)> {
         let above = &parts[..n];
         let mut say = |text: &str| wrong.push((part.line, text.to_string()));
         if both(|k| matches!(k, Kind::Game { players: 0, .. })) && needs_a_player(part) {
-            say(
-                "this needs a player, and `players=0` is the server alone. Right: --@ game without it",
-            );
+            say("this needs a player, `players=0` has none. Right: --@ game without it");
         }
         match &part.kind {
             Kind::Tree if parts.len() > 1 => say(
