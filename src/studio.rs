@@ -390,7 +390,7 @@ impl Studio {
 
 /// Which of the new numbers has the Studio that writes this log? Nothing says it (F250), and those of strangers must not be harmed: one that
 /// is told to open a file that does not exist loses its number (F297). So each gets many small questions at once. The log of the asked
-/// one has them all within a millisecond, any other only what goes to everybody: one message for each list that somebody asks for (F299).
+/// one has them all within a millisecond, any other only what goes to everybody: one message for each list that somebody asks for (F300).
 fn whose(link: &Link, log: &mut Log, others: &[String]) -> Result<Option<String>, String> {
     const MANY: usize = 20;
     let new: Vec<_> = numbers(link)?.into_iter().filter(|id| !others.contains(id)).collect();
