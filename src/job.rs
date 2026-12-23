@@ -83,6 +83,7 @@ pub enum Kind {
     Diff {
         other: PathBuf,
     },
+    Tree,
     Pull {
         place: PathBuf,
         dry: bool,
@@ -125,6 +126,7 @@ noerrors|errors error log logs console output||--@ noerrors
 save|store write|to|--@ save out.rbxl
 keep|stay hold||--@ keep
 diff|compare||--@ diff other.rbxl
+tree|list ls outline contents explorer dump read source sources scripts hierarchy||--@ tree
 pull|sync|dry|--@ pull edited.rbxl dry
 publish|upload deploy|draft|--@ publish 123456 draft
 cloud|||--@ cloud 123456, its code on the lines under it
@@ -250,6 +252,10 @@ fn misfits(at: usize, before: &[Part], parts: &[Part]) -> Vec<(usize, String)> {
             say("this needs a player, and `players=0` is the server alone. Right: --@ game without it".into())
         }
         match &part.kind {
+            Kind::Tree if n >= before.len() && parts.len() > 1 => {
+                say("`tree` reads the file as it lies there and stands alone in its job. Right: --@ job of its own; in a changed place or a game ask with Luau: --@ server"
+                    .into())
+            }
             Kind::Game { players: p, .. } => {
                 players = players.max(*p);
                 match game.replace(n) {
@@ -332,7 +338,7 @@ impl Line {
         let [web, dry, draft, light] = ["web", "dry", "draft", "light"].map(|o| self.flag(o));
         let [go_on, measure] = ["try", "measure"].map(|o| self.flag(o));
         let mut own = Duration::ZERO;
-        let takes_none = has("edit server client noerrors keep", word);
+        let takes_none = has("edit server client noerrors keep tree", word);
         let mut left = if takes_none { &text } else { "" };
         let kind = match word {
             "type" => Kind::Type { text: self.words(bare) },
@@ -419,6 +425,7 @@ impl Line {
             "client" => Kind::Client { until },
             "edit" => Kind::Edit,
             "keep" => Kind::Keep,
+            "tree" => Kind::Tree,
             _ => Kind::NoErrors,
         };
         let usual = (own + Duration::from_secs(30)).min(Duration::from_secs(1800));
@@ -903,6 +910,8 @@ mod tests {
                 "--@ game size=9x9\n--@ job a\n--@ game players=2\n--@ shot player=2",
                 &["line 3: a second game in one job"],
             ),
+            ("--@ tree\n--@ shot", &["line 1: `tree` reads the file"]),
+            ("--@ tree Workspace", &["`Workspace` does not belong here"]),
             ("--@ banana", &["There are: job, edit"]),
             ("return 1\n--@ shot", &["line 1: `return 1` stands under no part"]),
             (

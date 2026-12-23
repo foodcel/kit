@@ -20,6 +20,7 @@ mod save;
 mod shot;
 mod studio;
 mod surfaces;
+mod tree;
 mod win;
 mod window;
 
@@ -122,12 +123,13 @@ fn ask(args: &[String]) -> Done {
         }
     }
     // First every copy, then every promise: a place that can not be read is BAD, and nothing of the call is in the line.
+    let jobs = plans.len();
     let (mut ready, mut laid, mut made, mut notes) = (vec![], vec![], vec![], vec![]);
     let lay_all = || {
         for p in plans {
             notes.extend(p.note);
             let job = home.new_folder()?;
-            ready.push((p.call, job.clone()));
+            ready.push((Call { jobs, ..p.call }, job.clone()));
             for (from, name) in p.copies {
                 lay(&home, &from, &job.path(&name), &mut laid, &mut notes)?;
             }

@@ -7,7 +7,7 @@
 use crate::answer::{Answer, Ended, Verdict};
 use crate::folder::{Call, Folder, Home, Write};
 use crate::job::{Kind, Part};
-use crate::{cloud, place, pull, save};
+use crate::{answer, cloud, place, pull, save};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
@@ -16,7 +16,7 @@ use std::time::Instant;
 /// Does this part need more than a moment, or the owner's yes? Then it is not for the thread of a Studio.
 pub fn takes_time(kind: &Kind) -> bool {
     use Kind::*;
-    matches!(kind, Diff { .. } | Pull { .. } | Publish { .. } | Cloud { .. })
+    matches!(kind, Diff { .. } | Tree | Pull { .. } | Publish { .. } | Cloud { .. })
 }
 
 /// The answer of what has been played, for whoever goes on.
@@ -68,6 +68,7 @@ pub fn finish(
                 let all = place::list("diff", &[&job.path(place), &call.cwd.join(other)]);
                 all.map(|l| if l.is_empty() { "no difference".into() } else { l.join("\n") })
             }
+            Kind::Tree => tree(home, job, call),
             Kind::Pull { place: from, dry } => {
                 // A folder for each: the files of the one before wait there for the end of the job.
                 let dir = job.path(&format!("pull{n}"));
@@ -112,7 +113,8 @@ pub fn finish(
         if let Err(e) = &done
             && !part.go_on
         {
-            a.verdict = Verdict::Fail;
+            // Only a file that can not be read stops a `tree`, and nothing ran.
+            a.verdict = if part.kind == Kind::Tree { Verdict::Bad } else { Verdict::Fail };
             a.why = format!("line {}: {e}", part.line);
             files.clear();
         }
@@ -146,6 +148,23 @@ pub fn finish(
         let _ = fs::remove_dir(dir); // Windows takes away an empty folder only
     }
     Ok(true)
+}
+
+/// `kit do j812 '--@ tree'` shows what j812 saved.
+fn tree(home: &Home, job: &Folder, call: &Call) -> Result<String, String> {
+    let (mut file, mut which) = (job.path(&call.copy), String::new());
+    if let Some(n) = call.after {
+        let saved = home.job(n).map(|old| old.path(&call.saved())).filter(|f| f.exists());
+        which = match saved {
+            Some(_) => format!("as j{n} saved it"),
+            None => format!("as j{n} got it: it saved nothing, what it changed is not in here"),
+        };
+        file = saved.unwrap_or(file);
+    }
+    let room = (answer::ALL / call.jobs.max(1)).saturating_sub(700).max(300).to_string();
+    let text = place::ask("tree", &[&file, &job.dir, room.as_ref()]);
+    let text = text.map_err(|e| e.replace(&file.display().to_string(), &call.what))?;
+    Ok(format!("{which}\n{}", text.as_str().unwrap_or_default()))
 }
 
 fn word(w: &Write) -> String {

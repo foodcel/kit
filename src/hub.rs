@@ -400,8 +400,9 @@ impl Hub {
         };
         let c = job.call().unwrap_or_default();
         let (before, own) = self.parts(&c);
-        let alone =
-            job.has("played.json") || c.after.is_none() && !own.is_empty() && world(&own) == "file";
+        let file = !own.is_empty() && world(&own) == "file";
+        let file = file && (c.after.is_none() || own[0].kind == Kind::Tree);
+        let alone = job.has("played.json") || file;
         let sort = (!alone).then(|| sort(&c, &[before, own].concat()));
         let place = lies(&c, &job.path(&c.copy));
         // A Studio that holds a game has no window: such a job plays all from the start.
