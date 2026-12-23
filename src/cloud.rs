@@ -25,6 +25,8 @@ pub struct Sent {
 }
 
 const SECOND: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 1000 });
+/// For what is only asked when the main thing is over. In a test it is long, too: curl may need a second to start on a full PC.
+const AFTER: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 20 });
 /// An upload cut off after the usual 30 s would only leave a "may be live" behind.
 const UPLOAD: Duration = Duration::from_secs(600);
 const RIGHTS: &str = "asset:read, universe:publish, universe-places:write, universe.place.luau-execution-session:write";
@@ -196,7 +198,7 @@ impl Web<'_> {
         tell("note the job", writeln!(log, "{number}"))?;
         let version = self.upload(file, kind, place, draft);
         if version.is_err() && self.open {
-            self.end = Instant::now() + 20 * SECOND;
+            self.end = Instant::now() + AFTER;
             let now = self.versions(place).map(|v| v[0].0.to_string());
             self.doubt += &format!(", now it is {}", now.unwrap_or("unknown".into()));
         } else if version.is_err() {
@@ -240,7 +242,7 @@ impl Web<'_> {
         }
         let version = number(&answer["response"]["revisionId"]);
         let version = version.ok_or("Roblox's answer names no version.")?;
-        self.end = Instant::now() + 20 * SECOND; // the list may lag behind
+        self.end = Instant::now() + AFTER; // the list may lag behind
         loop {
             let all = self.versions(place).unwrap_or_default();
             if all.contains(&(version, !draft)) {
@@ -286,7 +288,7 @@ impl Web<'_> {
             self.wait(SECOND)?;
             task = self.call(&url, "")?;
         }
-        self.end = Instant::now() + 20 * SECOND;
+        self.end = Instant::now() + AFTER;
         let logs = self.call(&format!("{url}/logs"), "").unwrap_or_default();
         let chunks = list(&logs["luauExecutionSessionTaskLogs"]);
         let prints = chunks.flat_map(|c| list(&c["messages"]));
@@ -585,7 +587,7 @@ mod tests {
     }
 
     fn part(kind: Kind) -> Part {
-        let max = Duration::from_secs(2);
+        let max = Duration::from_secs(5);
         Part {
             kind,
             line: 10,
@@ -705,7 +707,7 @@ mod tests {
         assert_eq!(body["script"].as_str().unwrap().lines().nth(11), Some("error('boom')"));
         let first = body["script"].as_str().unwrap().lines().nth(10);
         assert_eq!(first, Some("local R={Vector3.new(1, 2, 3),nil} local a = 1"));
-        assert_eq!(body["timeout"], "2s");
+        assert_eq!(body["timeout"], "5s");
     }
 
     #[test]
