@@ -2,7 +2,10 @@
 //! Studio opens one), `tidy` (a copy without Studio's own noise). Others call `ask`, never the readers.
 //! The idea: a damaged file makes the readers take 17 GB or die (F118), so the work runs in a short
 //! child of this same exe with a cap on its memory, and only the child dies.
-//! Measured (4 cores, Linux, 20,000 items, with the child's start): `facts` 0.09 s, `diff` of two 0.21 s.
+//! `quiet` and `put_back` hide the maps of surfaces from Studio and bring them back, `unread` names what the reader
+//! drops: these three look at the raw chunks, for there nothing gets lost.
+//! Measured on the owner's PC, others at work, with the child's start: `diff` of two places of 4.5 MB 0.15 s, of two of
+//! 346 MB 3.4 s and 1.7 GB; `quiet` and `put_back` of 19 MB with 151 surfaces 0.10 s each.
 
 use crate::win;
 use rbx_dom_weak::types::{Ref, Variant};
