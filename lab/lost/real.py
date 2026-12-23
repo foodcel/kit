@@ -1,10 +1,10 @@
 """The real kit with real Studios: a list of calls one after the other, the time of each as an agent sees it.
-    python -I -X utf8 lab/lost/real.py <kit.exe> <home> [first|window|players]      `first`: only the first so many calls; `window`: a phone (4 GB); `players`: two of them (10.5 GB)"""
+    python -I -X utf8 lab/lost/real.py <kit.exe> <home> [first|window|players|light]      `first`: only the first so many calls; `window`: a phone (4 GB); `players`: two of them (10.5 GB); `light`: a lamp above a floor, no window"""
 import json, os, re, subprocess, sys, time
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from turn import turn
-EXE, HOME = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(); WHAT = (sys.argv[3:] or ['99'])[0]; WINDOW = WHAT in ('window', 'players'); FIRST = 99 if WINDOW else int(WHAT)
+EXE, HOME = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(); WHAT = (sys.argv[3:] or ['99'])[0]; WINDOW = WHAT in ('window', 'players', 'light'); FIRST = 99 if WINDOW else int(WHAT)
 WORK = HOME.with_name(HOME.name + '-work'); WORK.mkdir(parents=True, exist_ok=True); HOME.mkdir(exist_ok=True); (HOME / 'pause').unlink(missing_ok=True)
 (WORK / 'a.rbxl').write_bytes((Path(__file__).parent.parent / 'saved.rbxl').read_bytes())
 CALLS = [
@@ -22,6 +22,13 @@ CALLS = [
     ('save as, no Studio', ['a.rbxl', '--@ save b.rbxl']),
     ('a broken file', ['bad.rbxl', '--@ edit\nreturn 1']),
 ]
+LAMP = '''--@ edit
+local function part(name, size, at) local p = Instance.new("Part") p.Name = name p.Anchored = true p.Size = size p.Position = at p.Color = Color3.new(.7, .7, .7) p.Material = Enum.Material.SmoothPlastic p.Parent = workspace return p end
+game:GetService("Lighting").ClockTime = 0 part("Floor", Vector3.new(60, 1, 60), Vector3.new(0, 210, 0)) part("Post", Vector3.new(2, 8, 2), Vector3.new(7, 214, 0))
+local b = part("Bulb", Vector3.one * 2, Vector3.new(0, 215, 0)) b.Material = Enum.Material.Neon b.Color = Color3.new(1, .2, .2) b.CastShadow = false
+local l = Instance.new("PointLight") l.Range = 40 l.Brightness = 6 l.Shadows = true l.Color = b.Color l.Parent = b
+--@ shot light of=Workspace.Bulb,Workspace.Post,Workspace.Floor to=floor.png
+'''
 if WINDOW:
     jobs = (Path(__file__).parent.parent / 'two' / 'window.rs').read_text('utf8'); text = lambda name: re.search(name + r'.*?r#"(.*?)"#', jobs, re.S)[1]
     CALLS = [
@@ -36,7 +43,7 @@ return v.X, v.Y, game:GetService("UserInputService").TouchEnabled
         ('a window, then save', ['a.rbxl', '--@ edit\nInstance.new("Folder", workspace).Name = "Mine"\n--@ save\n--@ game size=844x390\n--@ client\nreturn 1']),
         ('true light, without a window', ['a.rbxl', text('const SCENE') + '--@ shot light of=Workspace.Lamp to=glow.png']),
         ('is it in the file? without a window', ['a.rbxl', '--@ edit\nreturn workspace:FindFirstChild("Mine") ~= nil']),
-    ] if WHAT == 'window' else [('two players', ['a.rbxl', text('const SCENE') + text('fn two_players')])]
+    ] if WHAT == 'window' else [('a lamp above a floor', ['a.rbxl', LAMP])] if WHAT == 'light' else [('two players', ['a.rbxl', text('const SCENE') + text('fn two_players')])]
 (WORK / 'bad.rbxl').write_bytes((WORK / 'a.rbxl').read_bytes()[:20000])
 now = lambda: json.loads((HOME / 'now.json').read_bytes())
 last = ''
