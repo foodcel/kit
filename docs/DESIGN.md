@@ -95,7 +95,7 @@ A slip in the Luau itself is found by Studio, in the first trip of step 9: also 
 - **A new kit:** the hub runs from a copy of the exe, so installing never meets a file in use. The hub looks at that exe once a second: is it another one, it ends its jobs, goes, and starts the new one itself if jobs still wait.
 - **Who is next** (`line.rs`): the chat with the fewest running jobs, then the one served longest ago; of its jobs one whose place lies open here, then the oldest. A job without room is passed by smaller ones, for two minutes. One Studio starts at a time.
 - **Memory** (the owner's rule): one single job may run as long as 3 GB stay free, a second one needs 6 GB. What a job will take counts before it begins.
-- **An empty Studio** goes after ten minutes, sooner when less than 6 GB are free (all but one) or 3 GB (the last). A held game stays two minutes; when others wait, as long as its job took, but at least 30 s.
+- **An empty Studio** goes after ten minutes, sooner when less than 6 GB are free (all but one) or 3 GB (the last). And when a job with a window finds room only without it. A held game stays two minutes; when others wait, as long as its job took, but at least 30 s.
 
 ## The files
 
@@ -125,7 +125,7 @@ A slip in the Luau itself is found by Studio, in the first trip of step 9: also 
 | Step | Lowest time (measured on real Studios) | How kit gets there |
 |---|---|---|
 | start a Studio | 2.0 to 3.3 s, 4 core-s | rarely: one takes a hundred places |
-| open a small place | 0.6 to 1.1 s; 6.5 s while Roblox refuses the assistant service (F278) | behind the last answer: the place used last lies ready as a fresh copy, if its stamp still fits; never while a job waits |
+| open a small place | 0.6 to 1.1 s; 6.5 s while Roblox refuses the assistant service (F278) | behind the last answer: the place used last lies ready as a fresh copy, if its stamp still fits; never while a job waits. Has a job only read a place (`tree`, `diff`), that one: in an idle Studio, else a new one starts for it when 6 GB stay free |
 | open a 19 MB map | 1.1 to 2.7 s | the same |
 | edit and read | 0.02 to 0.05 s | one trip for all parts |
 | start a game, first value | 2.2 s through the log (3.0 through the link, 3.9 when Studio says "started") | parts lie in the place before the game starts |

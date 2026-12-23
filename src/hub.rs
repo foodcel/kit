@@ -65,6 +65,16 @@ struct State {
     uploads: u32,
     /// Why the last start of a Studio failed, and since when.
     trouble: Option<(String, u64)>,
+    guess: Option<Guess>,
+}
+
+/// Somebody has only read this place so far: his first real job shall find it open. Never before a job, one at a time, one try.
+struct Guess {
+    file: PathBuf,
+    /// As in `Wait::place`.
+    place: String,
+    needs: f64,
+    since: u64,
 }
 
 /// Place, world, players, with a picture: what the line learns sizes by.
@@ -92,12 +102,41 @@ impl State {
         };
         self.sizes.need(place, world, *players, *picture)
     }
+    /// The others of ours that have a job or start: what each holds, and what it will need.
+    fn at_work(&self, me: Option<usize>) -> Vec<(f64, f64)> {
+        let works = |k: usize, s: &Seat| Some(k) != me && (s.job.is_some() || s.state == "starts");
+        self.seats.iter().filter(|(k, s)| works(**k, s)).map(|(_, s)| (s.gb, s.needs)).collect()
+    }
+    /// GB for one more Studio that opens the guess: when nobody waits, none is idle, and all 6 GB stay free.
+    fn ahead(&self, (free, promise): (f64, f64)) -> Option<f64> {
+        let needs = self.guess.as_ref()?.needs;
+        let none = self.open().is_empty() && !self.seats.values().any(Seat::idle);
+        let all = free.min(promise) >= needs + line::FLOOR;
+        let room = || line::room(free, promise, &self.at_work(None), 0.0, needs).is_ok();
+        (none && all && room()).then_some(needs)
+    }
+    /// A job with a window can not use an idle Studio. Does it find room only when the idle ones go?
+    fn in_the_way(&self, (free, promise): (f64, f64)) -> bool {
+        let idle: f64 = self.seats.values().filter(|s| s.idle()).map(|s| s.gb).sum();
+        let at_work = self.at_work(None);
+        self.open().iter().filter(|w| self.has_window(w)).any(|w| {
+            let with = |gb| line::room(free + gb, promise + gb, &at_work, 0.0, self.needs(w));
+            with(0.0).is_err() && with(idle).is_ok()
+        })
+    }
     /// The job for this Studio, or for a new one: that is for those who find no empty one, and for a window. A job that finds no room is
     /// passed by those that do; but one that would fit beside nobody and has waited long enough is passed no more.
     fn pick(&mut self, id: Option<usize>, (free, promise): (f64, f64)) -> Option<Wait> {
         let empty = self.seats.values().filter(|s| s.job.is_none() && s.held.is_none()).count();
         let more = self.open().iter().filter(|w| !self.has_window(w)).count() > empty;
-        let ours = |w: &&Wait| !self.taken(w) && (id.is_some() || more || self.has_window(w));
+        // It lies ready in an idle Studio: that one takes it. In a second it has, or it can not.
+        let ready = |w: &Wait| {
+            let there = |(k, s): (&usize, &Seat)| Some(*k) != id && s.idle() && s.place == w.place;
+            now_ms().saturating_sub(w.sent) < 1000 && self.seats.iter().any(there)
+        };
+        let ours = |w: &&Wait| {
+            !self.taken(w) && (self.has_window(w) || (id.is_some() || more) && !ready(w))
+        };
         let mut open: Vec<Wait> = self.waiting().filter(ours).cloned().collect();
         if open.is_empty() {
             return None; // `full` still says why the others wait
@@ -111,8 +150,7 @@ impl State {
         let (desk_of_me, holds) = me.map_or((Desk::default(), 0.0), |s| (desk(s), s.gb));
         let others = || self.seats.iter().filter(|(k, _)| Some(**k) != id).map(|(_, s)| s);
         let desks: Vec<Desk> = others().map(desk).collect();
-        let works = |s: &&Seat| s.job.is_some() || s.state == "starts";
-        let at_work: Vec<_> = others().filter(works).map(|s| (s.gb, s.needs)).collect();
+        let at_work = self.at_work(id);
         let theirs: f64 = at_work.iter().map(|(holds, _)| holds).sum();
         let served = |chat: &str| self.served.get(chat).copied().unwrap_or(0);
         let (mut full, mut found) = (String::new(), None);
@@ -160,6 +198,13 @@ struct Seat {
     /// Seconds of a processor since its start, and processors it burns now.
     cpu: f64,
     burns: f64,
+}
+
+impl Seat {
+    /// It could take a job now.
+    fn idle(&self) -> bool {
+        self.job.is_none() && self.held.is_none() && !["starts", "ends"].contains(&self.state)
+    }
 }
 
 /// Works until there is nothing more to do. `source`: the kit.exe that was called; this is a copy of it, so that installing
@@ -288,6 +333,7 @@ impl Hub {
                 if st.waiting().next().is_none() {
                     st.trouble = None; // nobody needs what does not go
                 }
+                st.guess.take_if(|g| now_ms() - g.since > 60_000); // he has gone, or his job has been here
                 let paused = || self.home.dir.join("pause").exists();
                 st.closed = (made() != mine)
                     .then_some(NEW_KIT)
@@ -313,15 +359,17 @@ impl Hub {
             if st.closed.is_none()
                 && !starts
                 && (st.trouble.is_none() || started.is_none_or(|t| t.elapsed().as_secs() >= 5))
-                && let Some(w) = st.pick(None, win::memory())
+                && let memory = win::memory()
+                && let w = st.pick(None, memory)
+                && let Some(needs) = w.as_ref().map_or(st.ahead(memory), |w| Some(st.needs(w)))
             {
-                let (needs, burnt) = (st.needs(&w), st.seats.values().map(|s| s.burns).sum());
+                let burnt = st.seats.values().map(|s| s.burns).sum();
                 match line::pays(all, burnt, st.seats.len()) {
                     Ok(()) => {
                         (next, started) = (next + 1, Some(Instant::now()));
                         let mut seat =
                             Seat { state: "starts", since: now_ms(), needs, ..Seat::default() };
-                        if st.has_window(&w) {
+                        if let Some(w) = w.filter(|w| st.has_window(w)) {
                             st.served.insert(w.chat.clone(), now_ms());
                             seat.job = Some(w);
                         }
@@ -410,6 +458,7 @@ impl Hub {
     }
     fn trouble(&self, why: String) {
         let mut st = self.state();
+        st.guess = None; // one try
         let known = st.trouble.as_ref().filter(|(old, _)| *old == why).map(|(_, since)| *since);
         st.trouble = Some((why, known.unwrap_or_else(now_ms)));
     }
@@ -446,7 +495,21 @@ impl Hub {
         let nothing = (world(&own) == "file").then(|| Answer::short(Verdict::Ok, ""));
         let so_far = so_far(job)?.or(nothing);
         let so_far = so_far.ok_or("what this job has played is gone from its folder")?;
-        finish(&self.home, job, &c, &own, so_far, edits)
+        let over = finish(&self.home, job, &c, &own, so_far, edits)?;
+        // It has only read a place, and that is a good one.
+        if world(&own) == "file"
+            && c.after.is_none()
+            && job.answer().is_some_and(|a| a.verdict == Verdict::Ok)
+        {
+            let file = job.path(&c.copy);
+            let (place, mut st) = (lies(&c, &file), self.state());
+            if !st.seats.values().any(|s| s.idle() && s.place == place) {
+                let needs = st.sizes.need(&memory_key(&c, &[]).0, "edit", 1, false);
+                st.guess = Some(Guess { file, place, needs, since: now_ms() });
+                self.bell.notify_all();
+            }
+        }
+        Ok(over)
     }
 
     fn tell(&self, st: &State) {
@@ -595,18 +658,22 @@ impl Chair<'_> {
             let mut st = self.hub.state();
             let need = !st.open().is_empty();
             // An empty Studio is a guess at the next call. The PC gets short of memory: all of them go but one, then the last.
-            let empty = |s: &&Seat| {
-                s.job.is_none() && s.held.is_none() && !["starts", "ends"].contains(&s.state)
-            };
-            let spare = held.is_none() && st.seats.values().filter(empty).count() > 1;
+            let spare = held.is_none() && st.seats.values().filter(|s| s.idle()).count() > 1;
             let floor = if spare { line::FLOOR } else { line::FLOOR_OF_ONE };
             let goes = st.closed.is_some() || win::memory().0 < floor || free.elapsed() > EMPTY;
+            if held.is_none()
+                && !need
+                && last.is_none()
+                && let Some(g) = st.guess.take()
+            {
+                (last, free) = (Some((g.file, g.place)), Instant::now());
+            }
             if held.is_some() {
                 let patience = if need { took.clamp(HELD_IN_NEED, HELD) } else { HELD };
                 if goes || free.elapsed() > patience {
                     held = None;
                 }
-            } else if goes {
+            } else if goes || st.in_the_way(win::memory()) {
                 st.seats.entry(self.id).and_modify(|s| s.state = "ends"); // at once, so that the next one counts one less
                 return Ok(());
             } else if let Some((file, place)) = last.take() {
@@ -620,8 +687,8 @@ impl Chair<'_> {
                 } else if let Ok(quiet) = self.hub.quiet(&file) {
                     // Nobody waits: the next call is mostly about the same place, so it is opened ahead.
                     self.is("opens");
+                    self.set(|s| s.place = place); // from now on its jobs are for us
                     studio.open(&quiet)?;
-                    self.set(|s| s.place = place);
                     self.is("ready");
                 }
                 continue;
@@ -645,6 +712,7 @@ impl Chair<'_> {
         };
         st.served.insert(w.chat.clone(), now_ms());
         let needs = st.needs(&w);
+        st.guess.take_if(|g| g.place == w.place); // this was it
         let s = st.seats.get_mut(&self.id)?;
         (s.job, s.needs, s.most, s.since) = (Some(w), needs, s.gb, now_ms());
         Some(job)
@@ -893,6 +961,39 @@ mod tests {
     }
     fn waits_long(st: &mut State, n: u32) {
         st.jobs.get_mut(&n).unwrap().0.sent -= PASSED + 1;
+    }
+
+    #[test]
+    fn a_guess_never_goes_before_a_job() {
+        let mut st = State::default();
+        let (file, place) = ("".into(), "Town 5".into());
+        st.guess = Some(Guess { file, place, needs: 1.0, since: 0 });
+        let memory = (7.5, 40.0);
+        assert_eq!(st.ahead(memory), Some(1.0));
+        assert_eq!(st.ahead((6.5, 40.0)), None, "the 6 GB of the others");
+        st.jobs = waiting(&["edit"]).jobs;
+        assert_eq!(st.ahead(memory), None, "a job waits");
+        st.jobs.clear();
+        st.seats.insert(1, Seat { state: "ready", gb: 0.8, ..Seat::default() });
+        assert_eq!(st.ahead(memory), None, "one is idle and can open it");
+        // A window needs 4 GB more than the 3 that stay free, and the idle one holds 0.8.
+        st.jobs = waiting(&["window"]).jobs;
+        let goes = [6.0, 6.5, 7.5].map(|free| st.in_the_way((free, 40.0)));
+        assert_eq!(goes, [false, true, false], "only when that makes the room");
+    }
+
+    #[test]
+    fn a_job_is_left_to_the_idle_studio_in_which_its_place_lies() {
+        let mut st = waiting(&["edit"]);
+        st.jobs.get_mut(&1).unwrap().0.place = "Town 5".into();
+        for (id, place) in [(1, "Hill 5"), (2, "Town 5")] {
+            st.seats.insert(id, Seat { state: "ready", place: place.into(), ..Seat::default() });
+        }
+        let memory = (20.0, 40.0);
+        assert_eq!(st.pick(Some(1), memory), None);
+        assert!(st.pick(Some(2), memory).is_some());
+        st.jobs.get_mut(&1).unwrap().0.sent -= 1000;
+        assert!(st.pick(Some(1), memory).is_some(), "that one does not come: it waits no longer");
     }
 
     #[test]
