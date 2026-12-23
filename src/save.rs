@@ -13,6 +13,7 @@ use crate::win::{self, Transaction};
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Seek, Write as _};
 use std::path::Path;
+use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 /// Does all of `files` and ends the job with `good`; or ends it with FAIL and touches nothing.
@@ -23,8 +24,13 @@ pub fn commit(home: &Home, job: &Folder, files: &[Write], good: &Answer) -> io::
         match once(home, job, files, good) {
             Ok(()) => return Ok(()),
             Err(_) if job.has("answer.json") => return Ok(()),
-            Err((_, true)) if Instant::now() < end => std::thread::sleep(Duration::from_millis(20)),
-            Err((why, _)) => break why,
+            Err(No::Held(_)) if Instant::now() < end => sleep(Duration::from_millis(20)),
+            Err(No::Held(why) | No::Refused(why)) => break why,
+            // This takes a while, and nobody waits for it: the transaction is gone already.
+            Err(No::Changed(w)) => {
+                let by = who(home, job, w).map_or("somebody else".into(), |n| format!("j{n}"));
+                break format!("{by} changed {} since this job copied it", w.to.display());
+            }
         }
     };
     let ours = match files {
@@ -40,17 +46,22 @@ pub fn read_only(file: &Path) -> bool {
     fs::metadata(file).is_ok_and(|m| m.is_file() && m.permissions().readonly())
 }
 
-/// An error: why nothing has happened, and whether to try again, because somebody has the file in his hand just now.
-fn once(home: &Home, job: &Folder, files: &[Write], good: &Answer) -> Result<(), (String, bool)> {
+/// Why nothing has happened. `Held`: somebody has the file in his hand just now, so try again.
+enum No<'a> {
+    Held(String),
+    Refused(String),
+    Changed(&'a Write),
+}
+
+fn once<'a>(home: &Home, job: &Folder, files: &'a [Write], good: &Answer) -> Result<(), No<'a>> {
     let refused = |path: &Path, e: io::Error| match read_only(path) {
-        true => (format!("{} is read-only", path.display()), false),
-        false => (format!("{} can not be written: {e}", path.display()), win::is_held(&e)),
+        true => No::Refused(format!("{} is read-only", path.display())),
+        false => {
+            let why = format!("{} can not be written: {e}", path.display());
+            if win::is_held(&e) { No::Held(why) } else { No::Refused(why) }
+        }
     };
     let own = |e| refused(&job.dir, e);
-    let changed = |w: &Write| {
-        let by = who(home, job, w).map_or("somebody else".into(), |n| format!("j{n}"));
-        (format!("{by} changed {} since this job copied it", w.to.display()), false)
-    };
     let all = Transaction::new().map_err(own)?;
     let mut open = Vec::new();
     for w in files {
@@ -59,15 +70,15 @@ fn once(home: &Home, job: &Folder, files: &[Write], good: &Answer) -> Result<(),
             all.folders_for(&w.to).map_err(at)?;
         }
         let f = all.file(&w.to, w.old.is_none()).map_err(|e| match e.kind() {
-            ErrorKind::AlreadyExists => changed(w),
-            ErrorKind::NotFound if w.old.is_some() => changed(w),
+            ErrorKind::AlreadyExists => No::Changed(w),
+            ErrorKind::NotFound if w.old.is_some() => No::Changed(w),
             _ => at(e),
         })?;
         // From here on nobody else can write there.
         if let Some(old) = &w.old {
             let old = File::open(job.dir.join(old)).map_err(own)?;
             if !copied(home, &old, &f) && !same_bytes(&f, &old).map_err(at)? {
-                return Err(changed(w));
+                return Err(No::Changed(w));
             }
         }
         open.push((w, f));
@@ -153,6 +164,23 @@ mod tests {
         refused(&job(&h, "E's", &t.join("in a file.rbxl"), None), "can not be written");
     }
 
+    /// Red when a refused save holds the file while it looks who has changed it: here that takes a second, for one answer is cut short.
+    #[test]
+    fn a_refused_save_is_in_nobodys_way() {
+        let h = home("way");
+        let t = h.dir.join("Town.rbxl");
+        fs::write(&t, "his").unwrap();
+        fs::write(h.new_folder().unwrap().path("answer.json"), "{").unwrap();
+        let j = job(&h, "ours", &t, Some("old"));
+        std::thread::scope(|s| {
+            let ours = s.spawn(|| run(&h, &j));
+            sleep(Duration::from_millis(400));
+            fs::write(&t, "his next").unwrap();
+            assert!(!ours.is_finished(), "it looked for less than 0.4 s: this proves nothing");
+            assert!(ours.join().unwrap().why.contains("somebody else changed"));
+        });
+    }
+
     /// What a pull does: one file changed, two made in folders that are not there yet, one taken away. All or nothing.
     #[test]
     fn many_files_are_one_move() {
@@ -230,9 +258,9 @@ mod tests {
             let mut c = c.stdout(quiet()).stderr(quiet()).spawn().unwrap();
             let first = h.dir.join("jobs/1/answer.json");
             while !first.exists() && c.try_wait().unwrap().is_none() {
-                std::thread::sleep(Duration::from_millis(1));
+                sleep(Duration::from_millis(1));
             }
-            std::thread::sleep(Duration::from_millis(3 + 7 * i));
+            sleep(Duration::from_millis(3 + 7 * i));
             c.kill().unwrap();
             c.wait().unwrap();
             let ended = |n: &u32| h.job(*n).is_some_and(|j| j.has("answer.json"));

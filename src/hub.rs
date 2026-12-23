@@ -255,7 +255,7 @@ impl Hub {
 
     /// The first thread: reads the line, starts Studios, writes `now.json`. `true` at its end: a new kit shall take over.
     fn lead<'s>(&'s self, threads: &'s Scope<'s, '_>, source: &Path) -> bool {
-        let made = || fs::metadata(source).and_then(|m| m.modified()).ok();
+        let made = || fs::metadata(source).ok().map(|m| (m.modified().ok(), m.len()));
         let (mine, mut next, mut told) = (made(), 0, None::<Instant>);
         let (mut busy, mut started) = (Instant::now(), None::<Instant>);
         threads.spawn(|| self.learn());
@@ -922,5 +922,12 @@ mod tests {
         assert_eq!(new.as_ref().map(|w| w.n), Some(1), "though one is empty");
         st.seats.insert(2, Seat { state: "starts", job: new, needs: 4.0, ..Seat::default() });
         assert_eq!(st.pick(None, memory), None, "the other job has the empty one");
+        // It waits for room: small ones pass it, but not for ever, also when a warm Studio looks for its next job.
+        st.seats.remove(&2);
+        let little = Seat { job: Some(Wait::default()), needs: 3.0, gb: 3.0, ..Seat::default() };
+        st.seats.insert(3, little);
+        assert_eq!(warm(&mut st, (7.5, 40.0)), Some(2));
+        waits_long(&mut st, 1);
+        assert_eq!(warm(&mut st, (7.5, 40.0)), None);
     }
 }
