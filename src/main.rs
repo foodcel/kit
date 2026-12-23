@@ -111,7 +111,12 @@ fn ask(args: &[String]) -> Done {
         for (nth_job, job) in job::read_on(&before, &text)?.iter().enumerate() {
             let call =
                 Call { what: what.clone(), nth_place, nth_job, text: text.clone(), ..caller()? };
-            plans.push(plan(&home, call, job)?);
+            let mut plan = plan(&home, call, job)?;
+            if whats.len() > 1 {
+                // Which place does this block of the answer speak of?
+                plan.call.title = format!("{what}: {}", plan.call.title);
+            }
+            plans.push(plan);
         }
     }
     // First every copy, then every promise: a place that can not be read is BAD, and nothing of the call is in the line.
