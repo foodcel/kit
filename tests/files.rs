@@ -1,6 +1,5 @@
 //! `place.rs` and `pull.rs` from the outside, through `kit _file`: small projects, places Rojo 7.7.1 makes of them, and edits
-//! as a hand in Studio would leave them. No Studio is needed. `cargo test --release --test files -- --ignored --nocapture`
-//! prints the times that stand in the two files.
+//! as a hand in Studio would leave them. No Studio is needed.
 
 use rbx_dom_weak::types::{
     Attributes, BinaryString, CFrame, Content, Enum, Matrix3, Ref, Variant, Vector3,
@@ -32,7 +31,7 @@ const PROJECT: &str = r#"{
 }
 "#;
 
-const FILES: [(&str, &str); 15] = [
+const FILES: [(&str, &str); 17] = [
     ("default.project.json", PROJECT),
     ("src/shared/A.luau", "local a = 1\nreturn a\n"),
     ("src/shared/Windows.luau", "local a = 1\r\nreturn a\r\n"),
@@ -47,10 +46,12 @@ const FILES: [(&str, &str); 15] = [
     ("src/shared/Bang.model.json", BANG),
     ("src/shared/Kit/default.project.json", KIT),
     ("src/shared/Kit/code/K.luau", "return 'k'\n"),
+    ("src/shared/Kit/code/hidden.txt", "ignored"),
+    ("src/shared/Zed/note.txt", "what a project in a project ignores, its neighbours keep"),
     ("../outside/Main.server.luau", "print('main')\n"),
 ];
 const BANG: &str = r#"{"ClassName": "Sound", "Properties": {"Volume": 0.7}}"#;
-const KIT: &str = r#"{"name": "Kit", "tree": {"$path": "code"}}"#;
+const KIT: &str = r#"{"name": "Kit", "globIgnorePaths": ["**/*.txt"], "tree": {"$path": "code"}}"#;
 
 // ---- places
 
@@ -94,30 +95,19 @@ fn module(name: &str, source: &str) -> InstanceBuilder {
     new("ModuleScript", name).with_property("Source", source.to_owned())
 }
 
-fn place(services: Vec<InstanceBuilder>) -> WeakDom {
-    WeakDom::new(InstanceBuilder::new("DataModel").with_children(services))
+/// Writes a place with these services.
+fn store_new(services: Vec<InstanceBuilder>, path: &Path) {
+    let all = InstanceBuilder::new("DataModel").with_children(services);
+    store(&WeakDom::new(all), path);
 }
 
-// ---- a project in a folder of its own, which goes away with it
-
-struct Project(PathBuf);
-
-impl Drop for Project {
-    fn drop(&mut self) {
-        _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-fn answer(run: &mut Command) -> Result<Value, String> {
-    let bytes = run.output().unwrap().stdout;
-    let answer: Value = serde_json::from_slice(&bytes).expect("one JSON line");
-    let error = answer["error"].as_str().map(str::to_owned);
-    error.map_or(Ok(answer["ok"].clone()), Err)
+/// Writes a place with these things in its Workspace.
+fn store_world(things: Vec<InstanceBuilder>, path: &Path) {
+    store_new(vec![new("Workspace", "Workspace").with_children(things)], path);
 }
 
 fn texts(list: &Value) -> Vec<&str> {
-    let list = list.as_array().unwrap();
-    list.iter().map(|v| v.as_str().unwrap()).collect()
+    list.as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect()
 }
 
 fn has(text: &str, words: &[&str]) {
@@ -125,17 +115,38 @@ fn has(text: &str, words: &[&str]) {
     assert_eq!(missing, None, "in: {text}");
 }
 
+// ---- a project in a folder of its own, which goes away with it
+
+struct Project(PathBuf);
+
+impl Drop for Project {
+    /// Without the kit that was called a hub takes itself for an old one, and goes.
+    fn drop(&mut self) {
+        _ = fs::remove_file(self.at("kit.exe"));
+        let end = Instant::now() + Duration::from_secs(10);
+        while fs::remove_dir_all(&self.0).is_err() && Instant::now() < end {
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
 impl Project {
     fn new(name: &str) -> Project {
         let top = env::temp_dir().join(format!("kit-test-{}-{name}", std::process::id()));
         _ = fs::remove_dir_all(&top);
-        fs::create_dir_all(top.join("small/maps")).unwrap();
         let project = Project(top);
+        for folder in ["maps", "src/shared/Empty"] {
+            fs::create_dir_all(project.path(folder)).unwrap();
+        }
         FILES.iter().for_each(|(file, text)| project.write(file, text));
-        fs::create_dir(project.path("src/shared/Empty")).unwrap();
         let map = new("Model", "Map").with_children([part("Step", 1.0), part("Step", 2.0)]);
-        store(&place(vec![map]), &project.path("maps/Map.rbxm"));
+        store_new(vec![map], &project.path("maps/Map.rbxm"));
         project
+    }
+
+    /// Beside the project.
+    fn at(&self, file: &str) -> PathBuf {
+        self.0.join(file)
     }
 
     fn path(&self, file: &str) -> PathBuf {
@@ -148,30 +159,61 @@ impl Project {
         fs::write(path, text).unwrap();
     }
 
-    fn kit(&self, op: &str, paths: &[&Path]) -> Command {
-        let mut run = Command::new(env!("CARGO_BIN_EXE_kit"));
-        run.args(["_file", op]).args(paths);
-        run.env("KIT_HOME", self.0.join("home"));
-        run
+    fn read(&self, file: &str) -> String {
+        fs::read_to_string(self.path(file)).unwrap()
     }
 
-    fn build(&self, out: &Path) -> Command {
+    fn kit(&self, op: &str, paths: &[&Path]) -> Result<Value, String> {
+        let mut run = Command::new(env!("CARGO_BIN_EXE_kit"));
+        run.args(["_file", op]).args(paths).env("KIT_HOME", self.at("home"));
+        if self.at("rojo").exists() {
+            run.env("KIT_ROJO", self.at("rojo"));
+        }
+        let answer: Value =
+            serde_json::from_slice(&run.output().unwrap().stdout).expect("one JSON line");
+        answer["error"].as_str().map_or(Ok(answer["ok"].clone()), |e| Err(e.to_owned()))
+    }
+
+    fn build(&self, out: &Path) -> Result<Value, String> {
         self.kit("build", &[&self.path(""), out])
     }
 
     fn pull(&self, place: &Path) -> Result<Value, String> {
-        let dir = self.0.join("job/pull");
-        answer(&mut self.kit("pull", &[&self.path(""), place, &dir]))
+        self.kit("pull", &[&self.path(""), place, &self.at("job/pull")])
+    }
+
+    /// What differs between two places with these things in their Workspace.
+    fn diff(&self, old: Vec<InstanceBuilder>, new: Vec<InstanceBuilder>) -> Vec<String> {
+        let [x, y] = ["a.rbxl", "b.rbxl"].map(|n| self.at(n));
+        store_world(old, &x);
+        store_world(new, &y);
+        serde_json::from_value(self.kit("diff", &[&x, &y]).unwrap()).unwrap()
     }
 
     /// Builds it, lets `hand` edit the place, and answers where the edited place is.
     fn edited(&self, hand: impl FnOnce(&mut WeakDom)) -> PathBuf {
-        let (built, place) = (self.0.join("built.rbxl"), self.0.join("place.rbxl"));
-        answer(&mut self.build(&built)).unwrap();
+        let (built, place) = (self.at("built.rbxl"), self.at("place.rbxl"));
+        self.build(&built).unwrap();
         let mut dom = load(&built);
         hand(&mut dom);
         store(&dom, &place);
         place
+    }
+
+    /// A whole job through `kit do` and a hub. None here needs a Studio.
+    fn job(&self, text: &str) -> String {
+        let exe = self.at("kit.exe");
+        if !exe.exists() {
+            fs::copy(env!("CARGO_BIN_EXE_kit"), &exe).unwrap();
+        }
+        let mut run = Command::new(exe);
+        run.args(["do", "small", text]).current_dir(&self.0).env("KIT_HOME", self.at("home"));
+        String::from_utf8(run.output().unwrap().stdout).unwrap()
+    }
+
+    /// `small/src/shared/A.luau`
+    fn name(&self, path: &Path) -> String {
+        path.strip_prefix(&self.0).unwrap().display().to_string().replace('\\', "/")
     }
 
     /// Does what `save.rs` does with the list, and names each file.
@@ -187,25 +229,19 @@ impl Project {
                 None => fs::remove_file(to).unwrap(),
             }
             let word = if new.is_none() { "gone" } else { old.map_or("new", |_| "changed") };
-            names.push(
-                format!("{word} {}", to.strip_prefix(&self.0).unwrap().display())
-                    .replace('\\', "/"),
-            );
+            names.push(format!("{word} {}", self.name(to)));
         }
-        let emptied = texts(&done["emptied"]).into_iter();
-        emptied.for_each(|dir| fs::remove_dir(dir).unwrap());
+        texts(&done["emptied"]).iter().for_each(|dir| fs::remove_dir(dir).unwrap());
         names
     }
 
     /// Every file and folder with its bytes.
     fn files(&self) -> BTreeMap<String, Vec<u8>> {
         let mut all = BTreeMap::new();
-        let mut open = vec![self.path(""), self.0.join("outside")];
+        let mut open = vec![self.path(""), self.at("outside")];
         while let Some(dir) = open.pop() {
             for path in fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()) {
-                let name =
-                    path.strip_prefix(&self.0).unwrap().display().to_string().replace('\\', "/");
-                all.insert(name, fs::read(&path).unwrap_or_default());
+                all.insert(self.name(&path), fs::read(&path).unwrap_or_default());
                 open.extend(path.is_dir().then_some(path));
             }
         }
@@ -222,7 +258,7 @@ type Names = &'static [&'static str];
 #[test]
 fn each_edit_comes_home_or_is_named() {
     #[rustfmt::skip]
-    let table: [(&str, Hand, Names, Names, Names); 8] = [
+    let table: [(&str, Hand, Names, Names, Names); 9] = [
         ("nothing", |_| {}, &[], &[], &[]),
         ("text", |d| {
             write(d, "ReplicatedStorage.A", "local a = 2\nreturn a\n");
@@ -252,6 +288,16 @@ fn each_edit_comes_home_or_is_named() {
             let second = d.get_by_ref(find(d, "Workspace.Maps.Map")).unwrap().children()[1];
             d.get_by_ref_mut(second).unwrap().properties.insert(ustr("Transparency"), 0.5f32.into());
         }, &["changed small/maps/Map.rbxm"], &[], &[]),
+        // To Windows `a.luau` and `A.luau` are one file: a script renamed like that was deleted.
+        ("renamed in case only", |d| {
+            for (path, name) in [("ReplicatedStorage.A", "a"), ("ReplicatedStorage.Tools", "tools")] {
+                let r = find(d, path);
+                d.get_by_ref_mut(r).unwrap().name = name.into();
+            }
+            write(d, "ReplicatedStorage.a", "return 'new'\n");
+        }, &["changed small/src/shared/A.luau"], &[],
+            &["ReplicatedStorage.a: renamed in upper and lower case only, was \"A\"",
+            "ReplicatedStorage.tools: renamed in upper and lower case only, was \"Tools\""]),
         // The last two are what Studio writes by itself, but here the project says something else.
         ("values in JSON files", |d| {
             set(d, "Workspace.Lamp", "Transparency", 0.6f32);
@@ -310,8 +356,11 @@ fn check(name: &str, hand: Hand, files: Names, folders: Names, left: Names) {
     assert!(same && named.len() == left.len(), "{name}: {done:#}");
     let notes = texts(&done["notes"]).join(" ");
     has(&notes, &["Workspace.Lamp: Rojo loses `Position`"]);
-    let unsure = notes.contains("ReplicatedStorage.NewerToo");
-    assert_eq!(unsure, name.contains("Studio"), "{notes}");
+    for (row, note) in
+        [("Studio", "ReplicatedStorage.NewerToo"), ("case", "rename its file yourself")]
+    {
+        assert_eq!(notes.contains(note), name.contains(row), "{name}: {notes}");
+    }
     let after = project.files();
     for path in before.keys().chain(after.keys()) {
         let mut told = files.iter().chain(folders);
@@ -319,82 +368,12 @@ fn check(name: &str, hand: Hand, files: Names, folders: Names, left: Names) {
         assert_eq!(before.get(path) != after.get(path), told, "{name}: {path}");
     }
     let copies = project.0.join("job/pull/a/small/src/shared");
-    let copied = ["keep.spec.luau", "big", "Tools/a.spec.luau", "big/deep"];
+    let copied = ["keep.spec.luau", "big", "Tools/a.spec.luau", "big/deep", "Kit/code/hidden.txt"];
     let copied = copied.map(|file| copies.join(file).exists());
-    assert_eq!(copied, [true, true, false, false], "{name}");
+    assert_eq!(copied, [true, true, false, false, false], "{name}");
     let again = project.pull(&place).unwrap();
     assert!(project.save(&again).is_empty(), "{name}: {again:#}");
     assert_eq!(again["left"], done["left"], "{name}");
-}
-
-/// To Windows `a.luau` and `A.luau` are one file: a script renamed like that was deleted.
-#[test]
-fn a_rename_in_case_only_deletes_nothing() {
-    let project = Project::new("case");
-    let place = project.edited(|d| {
-        for (path, name) in [("ReplicatedStorage.A", "a"), ("ReplicatedStorage.Tools", "tools")] {
-            let r = find(d, path);
-            d.get_by_ref_mut(r).unwrap().name = name.into();
-        }
-        write(d, "ReplicatedStorage.a", "return 'new'\n");
-    });
-    let done = project.pull(&place).unwrap();
-    let left = texts(&done["left"]).join("\n");
-    assert_eq!(project.save(&done), ["changed small/src/shared/A.luau"], "{done:#}");
-    let how = "renamed in upper and lower case only, was";
-    has(
-        &left,
-        &[
-            &format!("ReplicatedStorage.a: {how} \"A\""),
-            &format!("ReplicatedStorage.tools: {how} \"Tools\""),
-        ],
-    );
-    has(&done["notes"].to_string(), &["rename its file yourself"]);
-    assert_eq!(fs::read_to_string(project.path("src/shared/A.luau")).unwrap(), "return 'new'\n");
-}
-
-/// What a project in a project ignores, its neighbours keep: else every pull names `Zed.note` as new.
-#[test]
-fn a_nested_project_ignores_only_for_itself() {
-    let project = Project::new("nested");
-    let kit = r#"{"name": "Kit", "globIgnorePaths": ["**/*.txt"], "tree": {"$path": "code"}}"#;
-    project.write("src/shared/Kit/default.project.json", kit);
-    project.write("src/shared/Kit/code/hidden.txt", "hidden");
-    project.write("src/shared/Zed/note.txt", "seen");
-    let place = project.edited(|d| write(d, "ReplicatedStorage.A", "return 'new'\n"));
-    let done = project.pull(&place).unwrap();
-    assert_eq!(project.save(&done), ["changed small/src/shared/A.luau"]);
-    assert!(texts(&done["left"]).is_empty(), "{done:#}");
-}
-
-/// Whole jobs through `kit do` and a hub; none of them needs a Studio.
-struct Hub<'a>(&'a Project, PathBuf);
-
-impl Hub<'_> {
-    fn over(project: &Project) -> Hub<'_> {
-        let exe = project.0.join("kit.exe");
-        fs::copy(env!("CARGO_BIN_EXE_kit"), &exe).unwrap();
-        Hub(project, exe)
-    }
-    fn job(&self, text: &str) -> String {
-        let mut run = Command::new(&self.1);
-        run.args(["do", "small", text])
-            .current_dir(&self.0.0)
-            .env("KIT_HOME", self.0.0.join("home"));
-        String::from_utf8(run.output().unwrap().stdout).unwrap()
-    }
-}
-
-impl Drop for Hub<'_> {
-    /// Without the kit that was called the hub takes itself for an old one, and goes.
-    fn drop(&mut self) {
-        _ = fs::remove_file(&self.1);
-        let end = Instant::now() + Duration::from_secs(10);
-        while self.0.0.join("home").exists() && Instant::now() < end {
-            _ = fs::remove_dir_all(self.0.0.join("home"));
-            thread::sleep(Duration::from_millis(50));
-        }
-    }
 }
 
 /// `save` only if every part has passed; each pull brings its own files; and a pull that was refused takes no folder away.
@@ -410,32 +389,30 @@ fn a_job_keeps_all_it_says_and_no_more() {
                 d.insert(d.root_ref(), new("Teams", "Teams").with_child(new("Team", "Reds")));
             }
         });
-        fs::rename(place, project.0.join(name)).unwrap();
+        fs::rename(place, project.at(name)).unwrap();
     };
     edited("one.rbxl", "return 'one'\n", true);
     edited("two.rbxl", "return 'two'\n", false);
     edited("three.rbxl", "return 'three'\n", true);
-    let hub = Hub::over(&project);
-    let source = || fs::read_to_string(project.path("src/shared/A.luau")).unwrap();
 
-    has(&hub.job("--@ save out.rbxl\n--@ pull two.rbxl dry"), &["FAIL", "no file for these"]);
-    assert!(!project.0.join("out.rbxl").exists(), "a job that failed has saved");
+    has(&project.job("--@ save out.rbxl\n--@ pull two.rbxl dry"), &["FAIL", "no file for these"]);
+    assert!(!project.at("out.rbxl").exists(), "a job that failed has saved");
 
     // Nobody is asked for his yes to a job that fails.
-    has(&hub.job("--@ publish 123\n--@ pull two.rbxl dry"), &["FAIL", "no file for these"]);
+    has(&project.job("--@ publish 123\n--@ pull two.rbxl dry"), &["FAIL", "no file for these"]);
 
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
         let held =
             fs::File::options().read(true).share_mode(1).open(project.path("src/shared/A.luau"));
-        has(&hub.job("--@ pull one.rbxl"), &["FAIL", "not saved", "can not be written"]);
+        has(&project.job("--@ pull one.rbxl"), &["FAIL", "not saved", "can not be written"]);
         drop(held);
     }
     assert!(project.path("src/shared/Empty").exists(), "nothing was pulled, but a folder is gone");
 
-    has(&hub.job("--@ pull one.rbxl\n--@ pull three.rbxl dry"), &["OK"]);
-    assert_eq!(source(), "return 'one'\n");
+    has(&project.job("--@ pull one.rbxl\n--@ pull three.rbxl dry"), &["OK"]);
+    assert_eq!(project.read("src/shared/A.luau"), "return 'one'\n");
     assert!(!project.path("src/shared/Empty").exists());
 }
 
@@ -458,19 +435,14 @@ fn newer_work_is_never_put_back() {
     assert_eq!(project.save(&done), ["changed outside/Main.server.luau"]);
     let left = texts(&done["left"]);
     for (file, sentence) in files.iter().zip(&left) {
-        has(
-            sentence,
-            &[&format!("small/{file}: not written: changed "), "s ago. Studio's version"],
-        );
-        let mine = fs::read_to_string(project.path(file)).unwrap();
-        assert_eq!(mine, "return 'somebody'\n");
+        let words = [&format!("small/{file}: not written: changed "), "s ago. Studio's version"];
+        has(sentence, &words);
+        assert_eq!(project.read(file), "return 'somebody'\n");
     }
     let studio = left[0].split("lies in ").nth(1).unwrap().split(". Is").next().unwrap();
     assert_eq!(fs::read_to_string(studio).unwrap(), "return 'studio'\n");
-    has(
-        left[2],
-        &["has no such file. Is that change in the place already? Pull a copy of the place"],
-    );
+    let words = "has no such file. Is that change in the place already? Pull a copy of the place";
+    has(left[2], &[words]);
 }
 
 #[test]
@@ -481,14 +453,11 @@ fn what_rojo_cannot_do_is_said() {
     // Rojo itself would put all of `Tools` into one Tools.rbxm and delete its scripts.
     let twin: Hand = |d| _ = d.insert(find(d, "ReplicatedStorage.Tools"), module("Saw", ""));
     has(&pull(twin), &["share a name"]);
-    let out = project.0.join("out.rbxl");
-    let lost = PROJECT.replace("../outside", "nowhere");
-    project.write("default.project.json", &lost);
-    let notes = answer(&mut project.build(&out)).unwrap().to_string();
-    has(&notes, &["ServerScriptService: there is no"]);
+    let out = project.at("out.rbxl");
+    project.write("default.project.json", &PROJECT.replace("../outside", "nowhere"));
+    has(&project.build(&out).unwrap().to_string(), &["ServerScriptService: there is no"]);
     project.write("src/shared/Bang.model.json", "{");
-    let error = answer(&mut project.build(&out)).unwrap_err();
-    has(&error, &["Rojo: ", "Bang.model.json"]);
+    has(&project.build(&out).unwrap_err(), &["Rojo: ", "Bang.model.json"]);
 }
 
 /// The same project is built once, and no change is overlooked, also one that keeps size and time (F156).
@@ -500,7 +469,7 @@ fn a_build_is_not_done_twice() {
     let real = ".rokit/tool-storage/rojo-rbx/rojo/7.7.1/rojo";
     let real = env::home_dir().unwrap().join(real);
     let real = env::var_os("KIT_ROJO").map_or(real, PathBuf::from);
-    let [rojo, ran, late, out] = ["rojo", "ran", "late", "out.rbxl"].map(|n| project.0.join(n));
+    let [rojo, ran, late, out] = ["rojo", "ran", "late", "out.rbxl"].map(|n| project.at(n));
     let file = project.path("src/shared/A.luau");
     // While `late` is there, somebody saves it over A right after Rojo has read A.
     let [r, n, l, f] = [&real, &ran, &late, &file].map(|p| p.display());
@@ -511,7 +480,7 @@ fn a_build_is_not_done_twice() {
     let build = |text: &str| {
         thread::sleep(Duration::from_millis(80));
         let _ = fs::remove_file(&ran);
-        answer(project.build(&out).env("KIT_ROJO", &rojo)).unwrap();
+        project.build(&out).unwrap();
         let dom = load(&out);
         let a = dom.get_by_ref(find(&dom, "ReplicatedStorage.A")).unwrap();
         let source = Variant::String(text.to_owned());
@@ -535,62 +504,45 @@ fn a_build_is_not_done_twice() {
     project.write("src/shared/A.luau", "early");
     fs::write(&late, "later").unwrap();
     assert!(build("early") && build("later") && !build("later"));
-    let kept = fs::read_dir(project.0.join("home/built")).unwrap().count();
+    let kept = fs::read_dir(project.at("home/built")).unwrap().count();
     assert_eq!(kept, 1);
 }
 
 // ---- diff, facts, damaged files
 
-fn diff(name: &str, old: Vec<InstanceBuilder>, new: Vec<InstanceBuilder>) -> Vec<String> {
-    let project = Project::new(name);
-    let [x, y] = ["a.rbxl", "b.rbxl"].map(|n| project.0.join(n));
-    let space = |all| place(vec![InstanceBuilder::new("Workspace").with_children(all)]);
-    store(&space(old), &x);
-    store(&space(new), &y);
-    let lines = answer(&mut project.kit("diff", &[&x, &y])).unwrap();
-    texts(&lines).into_iter().map(str::to_owned).collect()
-}
-
 /// Names that repeat (F121), hold dots or change, items in another order, links, NaN (F127) and scripts.
 #[test]
 fn diff_says_who_is_who() {
+    let project = Project::new("diff");
     let p = |y: f32| part("P", y);
     let old = vec![p(1.0), p(2.0), p(3.0), part("a.b", 4.0), part("Name", 7.0)];
     let glass = p(3.0).with_property("Transparency", 0.5f32);
     let neon = part("a.b", 4.0).with_property("Material", Enum::from_u32(288));
     // The first P is gone, the third is glass, all stand in another order.
+    let new_ones = vec![part("Other", 7.0), neon, glass, p(2.0)];
     let wanted = [
         "Workspace.Other: renamed, was \"Name\"",
         "Workspace.P[1]: Transparency 0.0 -> 0.5",
         "Workspace.P[1]: gone Part, 0 items inside",
         "Workspace[\"a.b\"]: Material Plastic -> Neon",
     ];
-    let new_ones = vec![part("Other", 7.0), neon, glass, p(2.0)];
-    assert_eq!(diff("names", old, new_ones), wanted);
+    assert_eq!(project.diff(old, new_ones), wanted);
 
     // 250 new parts are one thing to know, not 250 lines.
     let many = (1..=250).map(|n| part(&format!("Block{n}"), n as f32)).collect();
-    assert_eq!(
-        diff("many", vec![], many),
-        ["Workspace: 250 new Part: Block1, Block2 ... Block250"]
-    );
+    let wanted = ["Workspace: 250 new Part: Block1, Block2 ... Block250"];
+    assert_eq!(project.diff(vec![], many), wanted);
 
     // Empty is not the same as never set: that would be "Label".
     let label = |text: &str| vec![new("TextLabel", "L").with_property("Text", text.to_owned())];
     let wanted = ["Workspace.L: Text \"Label\" -> \"\""];
-    assert_eq!(diff("empty", label("Label"), label("")), wanted);
+    assert_eq!(project.diff(label("Label"), label("")), wanted);
 
     // A file that says nothing about its light opens at 1 (F70): an edit or not, it is named.
-    let light = |has: bool| {
-        let all = new("Lighting", "Lighting").with_property("ClockTime", 9.0f32);
-        vec![if has { all.with_property("Brightness", 1.0f32) } else { all }]
-    };
-    let project = Project::new("light");
-    let [x, y] = ["a.rbxl", "b.rbxl"].map(|n| project.0.join(n));
-    store(&place(light(false)), &x);
-    store(&place(light(true)), &y);
-    let lines = answer(&mut project.kit("diff", &[&x, &y])).unwrap();
-    has(&lines.to_string(), &["Lighting.Brightness 1.0"]);
+    let dark = new("Lighting", "Lighting").with_property("ClockTime", 9.0f32);
+    let light = new("Lighting", "Lighting").with_property("ClockTime", 9.0f32);
+    let lines = project.diff(vec![dark], vec![light.with_property("Brightness", 1.0f32)]);
+    has(&lines.join("\n"), &["Lighting.Brightness 1.0"]);
 
     // The part is another one, at the same path.
     let link = |class: &str| {
@@ -598,14 +550,11 @@ fn diff_says_who_is_who() {
         let weld = new("WeldConstraint", "W").with_property("Part0Internal", x.referent());
         vec![x, weld]
     };
-    let lines = diff("same path", link("Part"), link("MeshPart")).join("\n");
+    let lines = project.diff(link("Part"), link("MeshPart")).join("\n");
     has(&lines, &["X: gone Part", "X: new MeshPart", "points to another Workspace.X"]);
 
     // Studio makes it by itself.
-    let look = new("SurfaceAppearance", "Look");
-    let pack = Content::from_uri("rbxassetid://4");
-    let packed = new("SurfaceAppearance", "Look").with_property("TexturePackContent", pack);
-    assert!(diff("pack", vec![look], vec![packed]).is_empty());
+    assert!(project.diff(vec![look("Look", "")], vec![look("Look", "T4")]).is_empty());
 
     let world = |to: usize, source: &str| {
         let [x, y] = [part("X", 1.0), part("Y", 2.0)];
@@ -614,10 +563,12 @@ fn diff_says_who_is_who() {
         let nan = new("NumberValue", "N").with_property("Value", f64::NAN);
         vec![x, y, weld, module("S", source), nan]
     };
-    let lines = diff("links", world(0, "a\nb\nc\nd"), world(1, "a\nB\nc\nD"));
-    let wanted = ["S: Source 2 lines changed, first line 2: B", "X -> Workspace.Y"];
-    assert!(lines.len() == 2 && lines[0].ends_with(wanted[0]), "{lines:?}");
-    assert!(lines[1].ends_with(wanted[1]), "{lines:?}");
+    let lines = project.diff(world(0, "a\nb\nc\nd"), world(1, "a\nB\nc\nD"));
+    let wanted = [
+        "Workspace.S: Source 2 lines changed, first line 2: B",
+        "Workspace.W: Part0 Workspace.X -> Workspace.Y",
+    ];
+    assert_eq!(lines, wanted);
 }
 
 /// Puts a property of a kind that no reader knows yet into a place, for its first class.
@@ -640,12 +591,12 @@ fn add_newer_kind(file: &Path, value: &[u8], packed: bool) {
 #[test]
 fn what_the_reader_drops_is_named() {
     let project = Project::new("newer-kind");
-    let [x, y] = ["a.rbxl", "b.rbxl"].map(|n| project.0.join(n));
+    let [x, y] = ["a.rbxl", "b.rbxl"].map(|n| project.at(n));
     let make = |file: &Path, value: Option<&[u8]>, packed| {
-        store(&place(vec![new("Workspace", "Workspace")]), file);
+        store_world(vec![], file);
         value.into_iter().for_each(|v| add_newer_kind(file, v, packed));
     };
-    let diff = || texts(&answer(&mut project.kit("diff", &[&x, &y])).unwrap()).join(" ");
+    let diff = || texts(&project.kit("diff", &[&x, &y]).unwrap()).join(" ");
     let named = "Workspace.NewerKind: differs, but kit cannot read it: look at it in Studio";
     for packed in [false, true] {
         make(&x, Some(b"one"), packed);
@@ -664,7 +615,40 @@ fn what_the_reader_drops_is_named() {
     assert!(left.len() == 1 && left[0].contains(".NewerKind: differs, but kit cannot"), "{left:?}");
 }
 
-const NOTE: &str = "kit_maps_5e1b0c7d9a42";
+const LETTERS: [(&str, &str); 5] = [
+    ("C", "ColorMapContent"),
+    ("M", "MetalnessMapContent"),
+    ("N", "NormalMapContent"),
+    ("R", "RoughnessMapContent"),
+    ("T", "TexturePackContent"),
+];
+
+/// Sets maps of a surface: `C1 T4` is asset 1 as its colour, and 4 as its pack.
+fn with_maps(surface: InstanceBuilder, maps: &str) -> InstanceBuilder {
+    maps.split_whitespace().fold(surface, |surface, map| {
+        let (_, name) = LETTERS.iter().find(|(letter, _)| map.starts_with(letter)).unwrap();
+        surface.with_property(*name, Content::from_uri(format!("rbxassetid://{}", &map[1..])))
+    })
+}
+
+fn look(name: &str, maps: &str) -> InstanceBuilder {
+    with_maps(new("SurfaceAppearance", name), maps)
+}
+
+/// All things in the Workspace of a place, by name, with their maps in the same letters.
+fn maps(file: &Path) -> String {
+    let dom = load(file);
+    let line = |i: &rbx_dom_weak::Instance| {
+        let map = |(letter, name): &(&str, &str)| match i.properties.get(&ustr(name)) {
+            Some(Variant::Content(c)) => Some(format!(" {letter}{}", &c.as_uri()?[13..])),
+            _ => None,
+        };
+        i.name.clone() + &LETTERS.iter().filter_map(map).collect::<String>()
+    };
+    let mut all: Vec<_> = dom.descendants().skip(2).map(line).collect();
+    all.sort();
+    all.join(", ")
+}
 
 /// What Studio would make an asset of on the owner's account (F271): it must not see one map, and every map comes back,
 /// whatever an edit did meanwhile. Without the maps in the note, or with one forgotten, it is red.
@@ -672,86 +656,56 @@ const NOTE: &str = "kit_maps_5e1b0c7d9a42";
 fn studio_sees_no_maps_and_all_come_back() {
     let project = Project::new("surfaces");
     let [mine, quiet, saved, back, packs] =
-        ["mine.rbxl", "quiet.rbxl", "saved.rbxl", "back.rbxl", "packs.json"]
-            .map(|n| project.0.join(n));
-    let uri = |n: u32| Content::from_uri(format!("rbxassetid://{n}"));
+        ["mine.rbxl", "quiet.rbxl", "saved.rbxl", "back.rbxl", "packs.json"].map(|n| project.at(n));
     let hand = BinaryString::from(b"hand".to_vec()); // so a text comes back (F127)
     // Looks like the note kit itself writes, and is none.
     let trap = b"AAA\x08\0\0\0kit_maps\x02\x02\0\0\0{}BBB".to_vec();
     let note = Attributes::new().with("Mine", hand).with("kit_maps", 42.0);
     let note = note.with("Atrap", BinaryString::from(trap));
-    let look = |name: &str| new("SurfaceAppearance", name);
-    let surfaces = [
-        look("Plain")
-            .with_property("ColorMapContent", uri(1))
-            .with_property("NormalMapContent", uri(2)),
-        look("Packed")
-            .with_property("ColorMapContent", uri(3))
-            .with_property("TexturePackContent", uri(4)),
-        look("Known").with_property("ColorMapContent", uri(3)),
-        look("Swap")
-            .with_property("ColorMapContent", uri(3))
-            .with_property("TexturePackContent", uri(4)),
-        look("Anew")
-            .with_property("ColorMapContent", uri(5))
-            .with_property("RoughnessMapContent", uri(6))
-            .with_property("TexturePackContent", uri(4))
-            .with_property("Attributes", note.clone()),
-        look("Bare").with_property("Attributes", note.clone()),
-        look("Goes").with_property("ColorMapContent", uri(8)),
-        new("MaterialVariant", "Mud")
-            .with_property("MetalnessMapContent", uri(9))
-            .with_property("TexturePackContent", uri(12)),
-        new("TerrainDetail", "Side").with_property("ColorMapContent", uri(10)),
-        part("Trap", 1.0).with_property("Attributes", note.clone()),
+    let noted = |thing: InstanceBuilder| thing.with_property("Attributes", note.clone());
+    let surfaces = vec![
+        look("Plain", "C1 N2"),
+        look("Packed", "C3 T4"),
+        look("Known", "C3"),
+        look("Swap", "C3 T4"),
+        noted(look("Anew", "C5 R6 T4")),
+        noted(look("Bare", "")),
+        look("Goes", "C8"),
+        with_maps(new("MaterialVariant", "Mud"), "M9 T12"),
+        with_maps(new("TerrainDetail", "Side"), "C10"),
+        noted(part("Trap", 1.0)),
     ];
-    store(&place(vec![new("Workspace", "Workspace").with_children(surfaces)]), &mine);
-    let n = answer(&mut project.kit("quiet", &[&mine, &quiet, &packs])).unwrap();
+    store_world(surfaces, &mine);
+    let n = project.kit("quiet", &[&mine, &quiet, &packs]).unwrap();
     assert_eq!(n, 6, "all but the bare one and those with their own pack");
     let known = fs::read_to_string(&packs).unwrap();
     assert_eq!(known, r#"{"ColorMap=3":"rbxassetid://4"}"#, "not the old pack beside new maps");
-    let maps = |file: &Path| {
-        let dom = load(file);
-        let line = |i: &rbx_dom_weak::Instance| {
-            let all = i.properties.iter().filter_map(|(name, value)| match value {
-                Variant::Content(c) => Some((name.as_str(), c.as_uri()?)),
-                _ => None,
-            });
-            let all: BTreeMap<_, _> = all.collect();
-            let all = all.iter().map(|(name, uri)| format!(" {}{}", &name[..1], &uri[13..]));
-            i.name.clone() + &all.collect::<String>()
-        };
-        let mut all: Vec<_> = dom.descendants().skip(2).map(line).collect();
-        all.sort();
-        all.join(", ")
-    };
-    assert_eq!(
-        maps(&quiet),
-        "Anew, Bare, Goes, Known C3 T4, Mud, Packed C3 T4, Plain, Side, Swap C3 T4, Trap"
-    );
+    let wanted = "Anew, Bare, Goes, Known C3 T4, Mud, Packed C3 T4, Plain, Side, Swap C3 T4, Trap";
+    assert_eq!(maps(&quiet), wanted);
 
     let mut dom = load(&quiet);
-    let twin = dom.clone_within(find(&dom, "Workspace.Plain"));
-    dom.get_by_ref_mut(twin).unwrap().name = "Twin".into();
-    dom.transfer_within(twin, find(&dom, "Workspace"));
+    let add = |dom: &mut WeakDom, thing| _ = dom.insert(find(dom, "Workspace"), thing);
+    let twin = |dom: &mut WeakDom, of: &str, name: &str| {
+        let twin = dom.clone_within(find(dom, of));
+        dom.get_by_ref_mut(twin).unwrap().name = name.into();
+        dom.transfer_within(twin, find(dom, "Workspace"));
+    };
+    let asset = |n: u32| Content::from_uri(format!("rbxassetid://{n}"));
+    twin(&mut dom, "Workspace.Plain", "Twin");
     dom.destroy(find(&dom, "Workspace.Goes"));
-    set(&mut dom, "Workspace.Anew", "ColorMapContent", uri(50));
+    set(&mut dom, "Workspace.Anew", "ColorMapContent", asset(50));
     // The old pack would go on showing the old picture: of a surface that kept it, of the copy of one that got it, and one
     // set by hand.
-    set(&mut dom, "Workspace.Swap", "ColorMapContent", uri(61));
-    let copy = dom.clone_within(find(&dom, "Workspace.Known"));
-    dom.get_by_ref_mut(copy).unwrap().name = "Copy".into();
-    dom.transfer_within(copy, find(&dom, "Workspace"));
-    set(&mut dom, "Workspace.Copy", "NormalMapContent", uri(62));
-    let hand = look("Hand").with_property("ColorMapContent", uri(1));
-    dom.insert(find(&dom, "Workspace"), hand.with_property("TexturePackContent", uri(4)));
+    set(&mut dom, "Workspace.Swap", "ColorMapContent", asset(61));
+    twin(&mut dom, "Workspace.Known", "Copy");
+    set(&mut dom, "Workspace.Copy", "NormalMapContent", asset(62));
+    add(&mut dom, look("Hand", "C1 T4"));
     store(&dom, &saved);
-    answer(&mut project.kit("put_back", &[&saved, &quiet, &back])).unwrap();
+    project.kit("put_back", &[&saved, &quiet, &back]).unwrap();
     let wanted = "Anew C50 R6, Bare, Copy C3 N62, Hand C1, Known C3 T4, Mud M9 T12, Packed C3 T4, \
                   Plain C1 N2, Side C10, Swap C61, Trap, Twin C1 N2";
     assert_eq!(maps(&back), wanted);
-    let dom = load(&back);
-    for i in dom.descendants() {
+    for i in load(&back).descendants() {
         let left = i.properties.get(&ustr("Attributes")).cloned();
         let left = left.filter(|a| *a != Variant::Attributes(Attributes::new()));
         let had = ["Anew", "Bare", "Trap"].contains(&i.name.as_str());
@@ -759,45 +713,35 @@ fn studio_sees_no_maps_and_all_come_back() {
     }
 
     // A pull must not take the old pack into the project either, nor name it as left.
-    let looks = |maps: [u32; 2]| {
-        let look = |n: u32| {
-            let look = new("SurfaceAppearance", ["One", "Two"][usize::from(n > 0)]);
-            let look = look.with_property("ColorMapContent", uri(maps[n as usize]));
-            look.with_property("TexturePackContent", uri(80 + n))
-        };
-        place(vec![new("Workspace", "Workspace").with_children([look(0), look(1)])])
-    };
     let [base, edited, a, b] =
-        ["base.rbxl", "edited.rbxl", "ta.rbxl", "tb.rbxl"].map(|n| project.0.join(n));
-    store(&looks([70, 71]), &base);
-    store(&looks([70, 72]), &edited);
-    answer(&mut project.kit("tidy", &[&base, &edited, &a, &b])).unwrap();
+        ["base.rbxl", "edited.rbxl", "ta.rbxl", "tb.rbxl"].map(|n| project.at(n));
+    store_world(vec![look("One", "C70 T80"), look("Two", "C71 T81")], &base);
+    store_world(vec![look("One", "C70 T80"), look("Two", "C72 T81")], &edited);
+    project.kit("tidy", &[&base, &edited, &a, &b]).unwrap();
     assert_eq!([maps(&a), maps(&b)], ["One C70 T80, Two C71 T81", "One C70 T80, Two C72"]);
-    assert_eq!(answer(&mut project.kit("left", &[&b, &edited])).unwrap().to_string(), "[]");
+    assert_eq!(project.kit("left", &[&b, &edited]).unwrap().to_string(), "[]");
 
     // Nothing edited: the same place. Somebody changed the note, or copied it to a part: nothing may be saved.
-    answer(&mut project.kit("put_back", &[&quiet, &quiet, &back])).unwrap();
-    let lines = answer(&mut project.kit("diff", &[&mine, &back])).unwrap();
+    project.kit("put_back", &[&quiet, &quiet, &back]).unwrap();
+    let lines = project.kit("diff", &[&mine, &back]).unwrap();
     let lines = texts(&lines);
     assert!(lines.len() == 1 && lines[0].starts_with("Workspace.Known: TexturePack"), "{lines:?}");
     for (item, text, words) in
         [("Plain", "{", "was changed"), ("Block", "{}", "take that attribute away")]
     {
         let mut dom = load(&quiet);
-        dom.insert(find(&dom, "Workspace"), part("Block", 1.0));
-        let bad = Attributes::new().with(NOTE, text.to_owned());
+        add(&mut dom, part("Block", 1.0));
+        let bad = Attributes::new().with("kit_maps_5e1b0c7d9a42", text.to_owned());
         set(&mut dom, &format!("Workspace.{item}"), "Attributes", bad);
         store(&dom, &saved);
-        has(&answer(&mut project.kit("put_back", &[&saved, &quiet, &back])).unwrap_err(), &[words]);
+        has(&project.kit("put_back", &[&saved, &quiet, &back]).unwrap_err(), &[words]);
     }
     // A copy made for Studio is no place to begin with.
-    has(
-        &answer(&mut project.kit("quiet", &[&quiet, &back, &packs])).unwrap_err(),
-        &["take the place itself"],
-    );
-    store(&place(vec![new("Workspace", "Workspace")]), &mine);
-    let none = project.0.join("none.rbxl");
-    assert_eq!(answer(&mut project.kit("quiet", &[&mine, &none, &packs])).unwrap(), 0);
+    let error = project.kit("quiet", &[&quiet, &back, &packs]).unwrap_err();
+    has(&error, &["take the place itself"]);
+    let none = project.at("none.rbxl");
+    store_world(vec![], &mine);
+    assert_eq!(project.kit("quiet", &[&mine, &none, &packs]).unwrap(), 0);
     assert!(!none.exists());
 }
 
@@ -822,15 +766,16 @@ fn a_tree_hides_no_script_and_no_value() {
         new("Folder", "Deep").with_children([main, script("main", "c()"), script("..", "d()")]);
     let buy = new("TextButton", "Buy").with_property("Text", "Buy 50");
     let shop = new("ScreenGui", "Shop").with_child(buy.with_property("Visible", false));
-    let service = |class: &str, all: Vec<InstanceBuilder>| new(class, class).with_children(all);
-    let file = project.0.join("tree.rbxl");
+    let [file, dir] = ["tree.rbxl", "out"].map(|n| project.at(n));
     let all = [("StarterGui", vec![shop]), ("Workspace", inside), ("ServerStorage", vec![deep])];
-    store(&place(all.map(|(class, all)| service(class, all)).into()), &file);
-    let dir = project.0.join("out");
+    let all = all.map(|(class, all)| new(class, class).with_children(all));
+    store_new(all.into(), &file);
     fs::create_dir(&dir).unwrap();
-    let ask =
-        |room: &str| answer(&mut project.kit("tree", &[&file, &dir, Path::new(room)])).unwrap();
-    let text = ask("6000").as_str().unwrap().to_owned();
+    let ask = |room: &str| {
+        let text = project.kit("tree", &[&file, &dir, room.as_ref()]).unwrap();
+        text.as_str().unwrap().to_owned()
+    };
+    let text = ask("6000");
     let wanted = "\
 Workspace
   Block1 to Block60: 60 Part
@@ -852,24 +797,20 @@ ServerStorage
     .. Script, 1 lines
 ";
     assert!(text.starts_with(wanted), "{text}");
-    has(
-        &text,
-        &["\n3 scripts, 4 lines: ", "--- code/ServerStorage/Deep/Main.server.luau\na()\nb()"],
-    );
+    let main = "--- code/ServerStorage/Deep/Main.server.luau\na()\nb()";
+    has(&text, &["\n3 scripts, 4 lines: ", main]);
     let code = dir.join("code/ServerStorage/Deep");
-    for (name, source) in [("Main", "a()\nb()"), ("main.server~", "c()"), ("_", "d()")] {
-        let name =
-            if name.contains('~') { format!("{name}.luau") } else { format!("{name}.server.luau") };
-        assert_eq!(fs::read_to_string(code.join(name)).unwrap(), source);
+    let files = [("Main.server", "a()\nb()"), ("main.server~", "c()"), ("_.server", "d()")];
+    for (name, source) in files {
+        let file = code.join(format!("{name}.luau"));
+        assert_eq!(fs::read_to_string(file).unwrap(), source);
     }
     let whole = fs::read_to_string(dir.join("tree.txt")).unwrap();
     has(&whole, &["\nWorkspace.Block7 Part at [", "\nWorkspace.Coin3.Worth IntValue = 7\n"]);
-    let short = ask("500");
-    has(short.as_str().unwrap(), &["6 IntValue", "3 Script", "TextButton", "/tree.txt"]);
+    has(&ask("500"), &["6 IntValue", "3 Script", "TextButton", "/tree.txt"]);
 
-    let hub = Hub::over(&project);
-    has(&hub.job("--@ tree"), &["1 OK", "code/ReplicatedStorage/A.luau"]);
-    has(&hub.job("--@ tree\n--@ shot"), &["BAD", "stands alone"]);
+    has(&project.job("--@ tree"), &["1 OK", "code/ReplicatedStorage/A.luau"]);
+    has(&project.job("--@ tree\n--@ shot"), &["BAD", "stands alone"]);
 }
 
 #[test]
@@ -892,50 +833,15 @@ fn a_bad_file_ends_in_one_sentence() {
         ("x.rbxl", &huge, if cfg!(windows) { "takes more than 3 GB" } else { "reader crash" }),
     ];
     for (name, bytes, wanted) in table {
-        let path = project.0.join(name);
+        let path = project.at(name);
         fs::write(&path, bytes).unwrap();
         // `read` is such a child itself. A pull asks one, and some of these kill it.
         let error = match name {
             "x.rbxl" => project.pull(&path).err(),
-            _ => answer(&mut project.kit("read", &[&path])).err(),
+            _ => project.kit("read", &[&path]).err(),
         };
         let error = error.unwrap_or_default();
         assert_eq!(error.is_empty(), wanted.is_empty(), "{name}: {error}");
         has(&error, &[wanted]);
-    }
-}
-
-#[test]
-#[ignore = "prints times"]
-fn times() {
-    let project = Project::new("times");
-    let [x, y, out, job] = ["a.rbxl", "b.rbxl", "c.rbxl", "job"].map(|n| project.0.join(n));
-    let town = |moved: usize| {
-        let house = |n: usize| part(&format!("P{}", n % 50), (n + usize::from(n < moved)) as f32);
-        let houses = |s: usize| (0..199).map(move |n| house(s * 200 + n));
-        let streets = (0..100).map(|s| new("Model", "Street").with_children(houses(s)));
-        place(vec![new("Workspace", "Workspace").with_children(streets)])
-    };
-    store(&town(0), &x);
-    store(&town(1), &y);
-    let text = "local x = 1\n".repeat(100);
-    (0..200).for_each(|n| project.write(&format!("src/shared/Many/M{n}.luau"), &text));
-    let edited = project.edited(|d| {
-        write(d, "ReplicatedStorage.Many.M7", "return 'new'\n");
-        write(d, "ReplicatedStorage.Many.M8", "return 'new'\n");
-    });
-    let time = |what: &str, mut run: Command| {
-        let start = Instant::now();
-        answer(&mut run).unwrap();
-        println!("{what}: {:?}", start.elapsed());
-    };
-    for n in 0..3 {
-        time("read 20,000 items", project.kit("read", &[&x]));
-        time("diff of 20,000 and 20,000", project.kit("diff", &[&x, &y]));
-        project.write("src/shared/A.luau", &format!("return {n}\n"));
-        thread::sleep(Duration::from_millis(100));
-        time("build 200 files", project.build(&out));
-        time("the same again", project.build(&out));
-        time("pull 2 of 200 files", project.kit("pull", &[&project.path(""), &edited, &job]));
     }
 }
