@@ -1,23 +1,22 @@
-# Whose are the texture packs that Studio made by itself, and does a set of flags stop it? usage: packs.py nopack <places saved by Studio, with packs in them ...>
-# No id and no name is shown. Opens the big map once, only with the given flags on. About 40 s, 1.6 GB.
+# The texture packs that Studio makes by itself on the owner's account. Two questions, nothing is changed and no id or name is shown:
+# 1. What are the ones that exist (places saved by Studio that hold some, on the command line)?   2. Does Studio still try with a map that nopbr.py cleaned?
+# It opens only places without a single SurfaceAppearance or MaterialVariant, so it can make no pack. usage: packs.py [saved.rbxl ...]      40 s, 1.6 GB
 import sys,os; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
 from fit import *
-import base64
-node=lambda *a: subprocess.run(['node',HERE+'/packs.mjs',*a],capture_output=True,text=True).stdout.strip()
-ids=node('ids',*sys.argv[2:]) if sys.argv[2:] else ''
+ids=subprocess.run(['node',HERE+'/packs.mjs','ids',*sys.argv[1:]],capture_output=True,text=True).stdout.strip() if sys.argv[1:] else ''
 ASK='''local me=game:GetService("StudioService"):GetUserId() local a={} for _,id in {%s} do local ok,i=pcall(function() return game:GetService("MarketplaceService"):GetProductInfo(id) end)
-a[#a+1]=ok and `type {i.AssetTypeId}, made {string.sub(i.Created,1,16)}, by a {i.Creator.CreatorType}, {if i.Creator.CreatorTargetId==me then "THE LOGIN OF THIS PC" else "somebody else"}` or "no answer: "..string.gsub(string.sub(tostring(i),1,60),"%%d+","#") end return table.concat(a," / ")'''
+if ok then a[#a+1]=`type {i.AssetTypeId}, made {string.sub(i.Created,1,16)}, by a {i.Creator.CreatorType}, this PC's login: {i.Creator.CreatorTargetId==me}, free for all: {i.IsPublicDomain}, for sale: {i.IsForSale}, price: {i.PriceInRobux}, sales: {i.Sales}, name like: {string.gsub(string.sub(i.Name,1,40),"%%d","#")}`
+else a[#a+1]="no answer: "..string.gsub(string.sub(tostring(i),1,60),"%%d+","#") end end return table.concat(a," / ")'''
+assert nopbr.pbr(open(REAL,'rb').read())==0
 with turn(gb=1.8,minutes=3,who='fit packs'):
     with Fleet(2.5,4) as F:
-        F.grow(1,[{'flags':sys.argv[1]}]); x=F.S[0]
+        F.grow(1,[{'flags':'fps60'}]); x=F.S[0]; tries=lambda: open(x.logs[-1],'rb').read().count(b'user-auth')
         def opened(src,n):
             f=copy(src,x.name+n); i=json.loads(x.call('open_place',{"studio_id":x.id,"file_path":f},60))['studio_id']
             while 'is not connected' in x.lu(i,'return 1'): time.sleep(.05)
-            return i,f
+            return i
         if ids:
-            i,_=opened('saved.rbxl','_a'); r=x.call('execute_luau',{"studio_id":i,"datamodel_type":"Edit","code":ASK%ids},40); print(r.replace(' / ','\n').replace('\\u003c','<')[:3000],flush=True); x.call('close_place',{"studio_id":i},40)
-        i,f=opened(REAL,'_b'); say('the big map is open, flags',sys.argv[1]); time.sleep(12)
-        r=x.F.L.rpc('tools/call',{"name":"screen_capture","arguments":{"studio_id":i,"datamodel_type":"Edit","capture_id":"packs"}},40)
-        for c in r.get('result',{}).get('content',[]):
-            if c.get('data'): p=raw.OUT+f'packs-{sys.argv[1]}.'+c.get('mimeType','image/png').split('/')[1]; open(p,'wb').write(base64.b64decode(c['data'])); print('picture',p)
-        print('saved:',x.call('save_place',{"studio_id":i},40)[:60]); print(node(f)); logs(x.logs)
+            i=opened('saved.rbxl','_a'); r=x.call('execute_luau',{"studio_id":i,"datamodel_type":"Edit","code":ASK%ids},40); print(r.replace(' / ','\n')[:4000],flush=True); x.call('close_place',{"studio_id":i},40)
+        i=opened(REAL,'_b'); say('the cleaned big map is open:',x.lu(i,'local n,m=0,0 for _,d in game:GetDescendants() do if d:IsA("SurfaceAppearance") or d:IsA("MaterialVariant") then n+=1 end if d:IsA("MeshPart") then m+=1 end end return `{n} PBR instances, {m} mesh parts`'))
+        time.sleep(8); print('   upload tries after 8 s in Edit:',tries()); x.call('screen_capture',{"studio_id":i,"datamodel_type":"Edit","capture_id":"packs"},40); time.sleep(4); print('   after a picture:',tries())
+        x.call('start_stop_play',{"studio_id":i,"is_start":True},60); time.sleep(10); print('   after 10 s of game:',tries()); t=time.time(); x.call('close_place',{"studio_id":i},40); print(f'   closed in {time.time()-t:.1f} s'); logs(x.logs)

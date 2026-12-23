@@ -7,9 +7,10 @@
 import sys,os; HERE=os.path.dirname(os.path.abspath(__file__)); sys.path[:0]=[HERE,os.path.dirname(HERE)]
 from link import *
 from turn import turn,free as room
-import flags,random,glob,re,contextlib,statistics as st
+import flags,nopbr,random,glob,re,contextlib,statistics as st
 raw.OUT='C:/tmp/kit-new/fit/rs/'                                # our own scratch, also for our copy of Studio's folder
-REAL='C:/AgentWork/kit-final/private/real7.rbxl'
+REAL=raw.OUT+'real7-clean.rbxl'                                  # the owner's 19 MB map, never as it is: Studio would make texture packs on his account
+if not os.path.exists(REAL): os.makedirs(raw.OUT,exist_ok=True); b=nopbr.clean(open('C:/AgentWork/kit-final/private/real7.rbxl','rb').read()); open(REAL,'wb').write(b)
 MIX={'edit small':6,'edit real':2,'play small':7,'play real':3,'shot small':2}                     # of 20
 K.OpenThread.restype=K.CreateToolhelp32Snapshot.restype=w.HANDLE
 class PMC2(ctypes.Structure): _fields_=PMC._fields_+[('pws2',ctypes.c_size_t),('shc',ctypes.c_uint64)]           # with the PRIVATE working set (Windows 11)
