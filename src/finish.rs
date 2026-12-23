@@ -9,6 +9,7 @@ use crate::folder::{Call, Folder, Home, Write};
 use crate::job::{Kind, Part};
 use crate::{cloud, place, pull, save};
 use std::fs;
+use std::io::ErrorKind;
 use std::path::Path;
 use std::time::Instant;
 
@@ -149,8 +150,17 @@ fn values(a: &Answer, n: usize) -> Vec<String> {
 }
 
 /// Reads what `note` wrote. `None`: nothing was played yet.
-pub fn so_far(job: &Folder) -> Option<Answer> {
-    Answer::from_json(&serde_json::from_slice(&fs::read(job.path("played.json")).ok()?).ok()?)
+pub fn so_far(job: &Folder) -> Result<Option<Answer>, String> {
+    let file = job.path("played.json");
+    let bytes = match fs::read(&file) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        other => other.map_err(|e| format!("{}: {e}", file.display()))?,
+    };
+    let answer = serde_json::from_slice(&bytes).ok().and_then(|v| Answer::from_json(&v));
+    answer.map(Some).ok_or(format!(
+        "{} can not be read, so nobody knows what this job has done",
+        file.display()
+    ))
 }
 
 /// Is somebody asked, and has not said yes or no?
