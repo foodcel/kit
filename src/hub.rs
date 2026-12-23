@@ -46,11 +46,8 @@ struct State {
 impl State {
     /// The jobs that no Studio plays yet, without those that go on in a game that is held: its own Studio takes them.
     fn open(&self) -> impl Iterator<Item = &Wait> {
-        let taken = |w: &Wait| {
-            self.seats
-                .values()
-                .any(|s| s.job.as_ref().is_some_and(|j| j.n == w.n))
-        };
+        let taken =
+            |w: &Wait| self.seats.values().any(|s| s.job.as_ref().is_some_and(|j| j.n == w.n));
         let its = |w: &Wait| w.after.is_some() && self.seats.values().any(|s| s.held == w.after);
         self.waiting.iter().filter(move |w| !taken(w) && !its(w))
     }
@@ -82,11 +79,7 @@ pub fn run(home: Home, source: &Path) -> Result<(), String> {
     fs::create_dir_all(home.dir.join("open")).map_err(|e| format!("open: {e}"))?;
     Studio::end_leftovers(&home);
     home.sweep();
-    let hub = Hub {
-        home,
-        state: Mutex::default(),
-        bell: Condvar::new(),
-    };
+    let hub = Hub { home, state: Mutex::default(), bell: Condvar::new() };
     std::thread::scope(|s| hub.lead(s, source));
     Ok(())
 }
@@ -110,22 +103,14 @@ impl Hub {
             st.closed = if stamp(source) != mine {
                 Some("a new kit takes over")
             } else {
-                self.home
-                    .dir
-                    .join("pause")
-                    .exists()
-                    .then_some("the owner has paused kit")
+                self.home.dir.join("pause").exists().then_some("the owner has paused kit")
             };
             if let Some(waiting) = news {
                 st.waiting = waiting;
                 self.bell.notify_all();
             }
             let waits = st.open().count();
-            let free = st
-                .seats
-                .values()
-                .filter(|s| s.job.is_none() && s.held.is_none())
-                .count();
+            let free = st.seats.values().filter(|s| s.job.is_none() && s.held.is_none()).count();
             if waits > 0 || !st.seats.is_empty() {
                 busy = Instant::now();
             }
@@ -138,11 +123,7 @@ impl Hub {
                         st.full.clear();
                         st.seats.insert(
                             next,
-                            Seat {
-                                state: "starts",
-                                since: now_ms(),
-                                ..Seat::default()
-                            },
+                            Seat { state: "starts", since: now_ms(), ..Seat::default() },
                         );
                         threads.spawn(move || self.seat(next));
                     }
@@ -180,11 +161,8 @@ impl Hub {
 
     fn tell(&self, st: &State) {
         let studio = |s: &Seat| json!({"pid": s.pid, "state": s.state, "job": s.job.as_ref().map(|j| j.n).or(s.held), "since": s.since, "gb": s.gb});
-        let why = st.closed.unwrap_or(if st.full.is_empty() {
-            "its Studio starts"
-        } else {
-            &st.full
-        });
+        let why =
+            st.closed.unwrap_or(if st.full.is_empty() { "its Studio starts" } else { &st.full });
         let waiting: Vec<Value> = st.open().map(|w| json!({"job": w.n, "why": why})).collect();
         let trouble: Vec<Value> = st
             .trouble
@@ -194,10 +172,7 @@ impl Hub {
         let exe = std::env::current_exe().unwrap_or_default();
         let now = json!({"at": now_ms(), "pid": std::process::id(), "exe": exe, "studios": st.seats.values().map(studio).collect::<Vec<_>>(),
                          "waiting": waiting, "trouble": trouble});
-        let (new, file) = (
-            self.home.dir.join("now.new"),
-            self.home.dir.join("now.json"),
-        );
+        let (new, file) = (self.home.dir.join("now.new"), self.home.dir.join("now.json"));
         let _ = fs::write(&new, now.to_string()).and_then(|()| fs::rename(&new, &file)); // somebody reads it just now: in a second again
     }
 }
@@ -264,10 +239,8 @@ impl Chair<'_> {
             let began = now_ms();
             let place = job.path(&call.copy);
             if held.is_none() {
-                let same = ready
-                    && last
-                        .as_ref()
-                        .is_some_and(|l| alike(l, &place).unwrap_or(false));
+                let same =
+                    ready && last.as_ref().is_some_and(|l| alike(l, &place).unwrap_or(false));
                 if ready && !same {
                     self.close(studio)?;
                 }
@@ -300,12 +273,8 @@ impl Chair<'_> {
             return None;
         }
         let taken: Vec<&Wait> = st.seats.values().filter_map(|s| s.job.as_ref()).collect();
-        let open: Vec<Wait> = st
-            .waiting
-            .iter()
-            .filter(|w| !taken.iter().any(|t| t.n == w.n))
-            .cloned()
-            .collect();
+        let open: Vec<Wait> =
+            st.waiting.iter().filter(|w| !taken.iter().any(|t| t.n == w.n)).cloned().collect();
         let others: Vec<u32> = st.seats.values().filter_map(|s| s.held).collect();
         let chats: Vec<String> = taken.iter().map(|t| t.chat.clone()).collect();
         let w = open[line::next(&open, held, &others, &chats)?].clone();
@@ -346,13 +315,9 @@ impl Chair<'_> {
             )
         } else if tries >= 3 {
             let died = fs::read_to_string(job.path("died")).unwrap_or_default();
-            format!(
-                "Studio failed three times: {}. {files}",
-                died.trim().replace('\n', "; ")
-            )
+            format!("Studio failed three times: {}. {files}", died.trim().replace('\n', "; "))
         } else {
-            job.begin()
-                .map_err(|e| format!("{}: {e}", job.dir.display()))?;
+            job.begin().map_err(|e| format!("{}: {e}", job.dir.display()))?;
             return Ok(call.ok());
         };
         self.end(job, &Answer::short(Verdict::Broken, why), 0)?;
@@ -369,20 +334,16 @@ impl Chair<'_> {
         goes_on: bool,
         began: u64,
     ) -> Result<bool, String> {
-        let mut parts = if goes_on {
-            vec![]
-        } else {
-            earlier_parts(&self.hub.home, call)?
-        };
+        let mut parts = earlier(&self.hub.home, call)?;
+        let own = own_parts(call, &parts)?;
+        if goes_on {
+            parts.clear();
+        }
         let before = parts.len();
-        parts.append(&mut own_parts(call)?);
+        parts.extend(own);
         let (mut answer, saved, held) = match studio.play(job, &parts) {
             End::Dead(why) => return Err(why),
-            End::Done {
-                answer,
-                saved,
-                held,
-            } => (answer, saved, held),
+            End::Done { answer, saved, held } => (answer, saved, held),
         };
         answer.parts.retain(|p| p.n > before);
         if answer.verdict != Verdict::Ok || call.saves.is_empty() {
@@ -398,8 +359,7 @@ impl Chair<'_> {
     }
 
     fn end(&self, job: &Folder, answer: &Answer, began: u64) -> Result<(), String> {
-        job.end(answer)
-            .map_err(|e| format!("{}: {e}", job.dir.display()))?;
+        job.end(answer).map_err(|e| format!("{}: {e}", job.dir.display()))?;
         self.log(job, began);
         Ok(())
     }
@@ -410,11 +370,7 @@ impl Chair<'_> {
         let (Some(a), Ok(c)) = (job.answer(), job.call()) else {
             return;
         };
-        let verdict = if a.why == STOPPED {
-            "STOPPED"
-        } else {
-            a.verdict.word()
-        };
+        let verdict = if a.why == STOPPED { "STOPPED" } else { a.verdict.word() };
         let gb = self.hub.state().seats.get(&self.id).map(|s| s.gb);
         let line = json!({"job": job.n, "chat": c.chat, "cwd": c.cwd, "title": c.title, "place": c.what, "verdict": verdict, "why": a.why, "sent": c.sent,
                           "began": began, "ended": now_ms(), "tries": job.tries(), "gb": gb, "saved": c.saves.first().filter(|_| a.verdict == Verdict::Ok).map(|s| &s.to)});
@@ -434,51 +390,42 @@ pub const STOPPED: &str = "stopped";
 /// What the line has to know. A job whose folder can not be read stays in it, too: the Studio that takes it says so.
 fn wait(job: &Folder) -> Wait {
     let c = job.call().unwrap_or_default();
-    Wait {
-        n: job.n,
-        chat: c.chat,
-        after: c.after,
-    }
+    Wait { n: job.n, chat: c.chat, after: c.after }
 }
 
 /// Written down for the answer of a job that fails three times.
 fn died(job: &Folder, why: String) -> String {
-    let file = OpenOptions::new()
-        .append(true)
-        .create(true)
-        .open(job.path("died"));
+    let file = OpenOptions::new().append(true).create(true).open(job.path("died"));
     let _ = file.and_then(|mut f| writeln!(f, "{why}"));
     why
 }
 
-fn own_parts(call: &Call) -> Result<Vec<Part>, String> {
-    let mut all = job::read(&call.text)?;
+fn own_parts(call: &Call, before: &[Part]) -> Result<Vec<Part>, String> {
+    let mut all = job::read_on(before, &call.text)?;
     if call.nth_job >= all.len() {
         return Err(format!("its text has no job {}", call.nth_job + 1));
     }
     Ok(all.swap_remove(call.nth_job).parts)
 }
 
-/// `kit do j812`, and the game of j812 is gone: what ran in j812 runs once more before the new parts. Nothing of it saves or
-/// goes out a second time, and an error that was there the first time stops nothing now.
-fn earlier_parts(home: &Home, call: &Call) -> Result<Vec<Part>, String> {
-    let Some(n) = call.after else {
-        return Ok(vec![]);
-    };
-    let old = home
-        .job(n)
-        .ok_or(format!("j{n} is gone: jobs stay three days"))?;
-    let (ran, call) = (old.answer().map_or(0, |a| a.parts.len()), old.call()?);
-    let mut all = earlier_parts(home, &call)?;
+/// `kit do j812`, and the game of j812 is gone: what ran in j812, and in the job that went on with, runs once more before the new parts.
+/// Nothing of it saves or goes out a second time, and an error that was there the first time stops nothing now.
+pub fn ran(home: &Home, old: &Folder) -> Result<Vec<Part>, String> {
+    let (count, call) = (old.answer().map_or(0, |a| a.parts.len()), old.call()?);
+    let mut all = earlier(home, &call)?;
     let again = |p: &Part| {
         !matches!(
             p.kind,
             Kind::Save { .. } | Kind::Publish { .. } | Kind::Cloud { .. } | Kind::Keep
         )
     };
-    let own = own_parts(&call)?.into_iter().take(ran).filter(again);
+    let own = own_parts(&call, &all)?.into_iter().take(count).filter(again);
     all.extend(own.map(|p| Part { go_on: true, ..p }));
     Ok(all)
+}
+fn earlier(home: &Home, call: &Call) -> Result<Vec<Part>, String> {
+    let Some(n) = call.after else { return Ok(vec![]) };
+    ran(home, &home.job(n).ok_or(format!("j{n} is gone: jobs stay three days"))?)
 }
 
 /// Another file at the same path has another stamp.

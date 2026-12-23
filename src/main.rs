@@ -53,20 +53,11 @@ fn main() -> ExitCode {
     let (verdict, text, read) =
         done.unwrap_or_else(|why| (Verdict::Bad, format!("1 BAD\n{why}\n"), vec![]));
     let mut out = std::io::stdout();
-    if out
-        .write_all(text.as_bytes())
-        .and_then(|()| out.flush())
-        .is_ok()
-    {
+    if out.write_all(text.as_bytes()).and_then(|()| out.flush()).is_ok() {
         // Only now has somebody read it. Dies the call before this line, the same call again gets the same answer.
-        read.iter()
-            .for_each(|(home, job): &(Home, Folder)| home.read(job));
+        read.iter().for_each(|(home, job): &(Home, Folder)| home.read(job));
     }
-    if verdict == Verdict::Ok {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    }
+    if verdict == Verdict::Ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
 
 /// The verdict of the whole call, its text, and the jobs whose answers are in it.
@@ -84,30 +75,21 @@ struct Plan {
 fn ask(args: &[String]) -> Done {
     let home = Home::open()?;
     let (whats, text) = split(args)?;
-    let jobs = job::read(&text)?;
     let mut plans = Vec::new();
     for (nth_place, what) in whats.iter().enumerate() {
-        for (nth_job, job) in jobs.iter().enumerate() {
-            // A job with a place of its own is one job, however many places the call names.
-            if job.place.is_none() || nth_place == 0 {
-                let what = job.place.as_ref().unwrap_or(what).clone();
-                let call = Call {
-                    what,
-                    nth_place,
-                    nth_job,
-                    text: text.clone(),
-                    ..caller()?
-                };
-                plans.push(plan(&home, call, job)?);
-            }
+        // `kit do j812`: its text is read as the rest of j812's.
+        let before =
+            number(what).and_then(|n| home.job(n)).map(|old| hub::ran(&home, &old)).transpose()?;
+        for (nth_job, job) in job::read_on(&before.unwrap_or_default(), &text)?.iter().enumerate() {
+            let call =
+                Call { what: what.clone(), nth_place, nth_job, text: text.clone(), ..caller()? };
+            plans.push(plan(&home, call, job)?);
         }
     }
     let (mut made, mut notes) = (Vec::new(), Vec::new());
     for p in plans {
         let fill = |dir: &Path| {
-            p.copies
-                .iter()
-                .try_for_each(|(from, name)| copy_whole(from, &dir.join(name)))
+            p.copies.iter().try_for_each(|(from, name)| copy_whole(from, &dir.join(name)))
         };
         made.push(match home.make(&p.call, fill)? {
             Made::New(job) => job,
@@ -130,29 +112,17 @@ fn ask(args: &[String]) -> Done {
 }
 
 fn caller() -> Result<Call, String> {
-    let chat = [
-        "ROOM_THREAD_ID",
-        "CLAUDE_CODE_SESSION_ID",
-        "CODEX_THREAD_ID",
-    ]
-    .iter()
-    .find_map(|k| std::env::var(k).ok());
+    let chat = ["ROOM_THREAD_ID", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"]
+        .iter()
+        .find_map(|k| std::env::var(k).ok());
     let cwd = std::env::current_dir().map_err(|e| format!("the folder this was called in: {e}"))?;
-    Ok(Call {
-        chat: chat.unwrap_or_default(),
-        cwd,
-        sent: now_ms(),
-        ..Call::default()
-    })
+    Ok(Call { chat: chat.unwrap_or_default(), cwd, sent: now_ms(), ..Call::default() })
 }
 
 /// The places and the text. What is no place is the text: a file, or the text itself; none of it: standard input.
 fn split(args: &[String]) -> Result<(Vec<String>, String), String> {
     let is_place = |a: &str| {
-        let end = Path::new(a)
-            .extension()
-            .unwrap_or_default()
-            .to_ascii_lowercase();
+        let end = Path::new(a).extension().unwrap_or_default().to_ascii_lowercase();
         a == "blank"
             || number(a).is_some()
             || !a.contains('\n')
@@ -162,9 +132,8 @@ fn split(args: &[String]) -> Result<(Vec<String>, String), String> {
     for a in args {
         if !is_place(a) {
             texts.push(a);
-        } else if let Some((dir, mask)) = a
-            .contains('*')
-            .then(|| a.rsplit_once(['/', '\\']).unwrap_or((".", a)))
+        } else if let Some((dir, mask)) =
+            a.contains('*').then(|| a.rsplit_once(['/', '\\']).unwrap_or((".", a)))
         {
             let before = places.len();
             places.extend(matching(dir, mask));
@@ -184,9 +153,7 @@ fn split(args: &[String]) -> Result<(Vec<String>, String), String> {
         }
         [] => {
             let mut bytes = Vec::new();
-            std::io::stdin()
-                .read_to_end(&mut bytes)
-                .map_err(|e| format!("standard input: {e}"))?;
+            std::io::stdin().read_to_end(&mut bytes).map_err(|e| format!("standard input: {e}"))?;
             words(bytes)?
         }
         [one] if Path::new(one).is_file() => {
@@ -194,9 +161,7 @@ fn split(args: &[String]) -> Result<(Vec<String>, String), String> {
         }
         [one] if one.contains("--@") || one.contains(char::is_whitespace) => one.clone(),
         [one] => {
-            return Err(format!(
-                "{one} is no place, no project folder and no file here"
-            ));
+            return Err(format!("{one} is no place, no project folder and no file here"));
         }
         [a, b, ..] => {
             return Err(format!(
@@ -228,10 +193,8 @@ fn matching(dir: &str, mask: &str) -> Vec<String> {
 /// PowerShell writes UTF-16 and a mark in front (F200).
 fn words(bytes: Vec<u8>) -> Result<String, String> {
     if let Some(rest) = bytes.strip_prefix(&[0xff, 0xfe]) {
-        let wide: Vec<u16> = rest
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
-            .collect();
+        let wide: Vec<u16> =
+            rest.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
         return String::from_utf16(&wide)
             .map_err(|_| "the text is neither UTF-8 nor UTF-16".into());
     }
@@ -246,47 +209,28 @@ fn number(word: &str) -> Option<u32> {
 
 /// Everything about one job that can be wrong before Studio is asked.
 fn plan(home: &Home, call: Call, job: &Job) -> Result<Plan, String> {
-    let mut call = Call {
-        title: job.title.clone(),
-        ..call
-    };
+    let mut call = Call { title: job.title.clone(), ..call };
     let mut copies: Vec<(PathBuf, String)> = Vec::new();
     // What a `save` without a name goes to, and the copy of what must still lie there.
-    let mut own: Option<(PathBuf, Option<PathBuf>)> = None;
+    let own: Option<(PathBuf, Option<PathBuf>)>;
     if let Some(n) = number(&call.what) {
-        let old = home
-            .job(n)
-            .ok_or(format!("there is no j{n}: jobs stay three days"))?;
-        let ended = old
-            .answer()
-            .ok_or(format!("j{n} has not ended yet: kit wait j{n}"))?;
+        let old = home.job(n).ok_or(format!("there is no j{n}: jobs stay three days"))?;
+        let ended = old.answer().ok_or(format!("j{n} has not ended yet: kit wait j{n}"))?;
         let was = old.call()?;
         copies.push((old.path(&was.copy), was.copy.clone()));
         // The file has to be as that job left it.
         own = was.place.clone().map(|p| {
-            let saved = was
-                .saves
-                .iter()
-                .find(|w| w.to == p)
-                .filter(|_| ended.verdict == Verdict::Ok);
-            let left = saved
-                .and_then(|w| w.new.clone())
-                .unwrap_or_else(|| was.copy.clone().into());
+            let saved =
+                was.saves.iter().find(|w| w.to == p).filter(|_| ended.verdict == Verdict::Ok);
+            let left = saved.and_then(|w| w.new.clone()).unwrap_or_else(|| was.copy.clone().into());
             (p, Some(old.dir.join(left)))
         });
         (call.after, call.copy, call.place) = (Some(n), was.copy, was.place);
     } else if call.what == "blank" || Path::new(&call.what).is_dir() {
-        return Err(format!(
-            "{}: projects and blank places are not built yet",
-            call.what
-        ));
+        return Err(format!("{}: projects and blank places are not built yet", call.what));
     } else {
         let place = call.cwd.join(&call.what);
-        let end = place
-            .extension()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .to_ascii_lowercase();
+        let end = place.extension().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
         File::open(&place).map_err(|e| format!("{}: {e}", place.display()))?;
         call.copy = format!("place.{end}");
         copies.push((place.clone(), call.copy.clone()));
@@ -335,11 +279,7 @@ fn plan(home: &Home, call: Call, job: &Job) -> Result<Plan, String> {
             ));
         }
         if !call.saves.iter().any(|w| same_file(&w.to, &to)) {
-            call.saves.push(Write {
-                to,
-                old,
-                new: Some(call.saved().into()),
-            });
+            call.saves.push(Write { to, old, new: Some(call.saved().into()) });
         }
     }
     Ok(Plan { call, copies })
@@ -365,8 +305,7 @@ fn numbers(args: &[String]) -> Result<(Home, Vec<Folder>), String> {
     let home = Home::open()?;
     let find = |a: &String| {
         let n = number(a).ok_or(format!("{a:?} is no job: like j812"))?;
-        home.job(n)
-            .ok_or(format!("there is no j{n}: jobs stay three days"))
+        home.job(n).ok_or(format!("there is no j{n}: jobs stay three days"))
     };
     let jobs: Vec<Folder> = args.iter().map(find).collect::<Result<_, _>>()?;
     if jobs.is_empty() {
@@ -397,40 +336,21 @@ fn wait(home: &Home, jobs: Vec<Folder>, note: &str) -> Done {
                 format!("{}. kit wait j{} gives the rest", where_is(&now, j), j.n),
             )
         });
-        shown.push(Shown {
-            n: j.n,
-            title: j.call()?.title,
-            answer,
-            file: j.path("answer.json"),
-        });
+        shown.push(Shown { n: j.n, title: j.call()?.title, answer, file: j.path("answer.json") });
     }
-    let worst = shown
-        .iter()
-        .map(|s| s.answer.verdict)
-        .find(|v| *v != Verdict::Ok)
-        .unwrap_or(Verdict::Ok);
-    let read = jobs
-        .into_iter()
-        .filter(|j| j.has("answer.json"))
-        .map(|j| (home.clone(), j))
-        .collect();
+    let worst =
+        shown.iter().map(|s| s.answer.verdict).find(|v| *v != Verdict::Ok).unwrap_or(Verdict::Ok);
+    let read =
+        jobs.into_iter().filter(|j| j.has("answer.json")).map(|j| (home.clone(), j)).collect();
     Ok((worst, answer::text(&shown, note), read))
 }
 
 /// What the hub says about a job without an answer.
 fn where_is(now: &Value, job: &Folder) -> String {
     let of = |list: &str| {
-        now[list]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|x| x["job"] == job.n)
-            .cloned()
+        now[list].as_array().into_iter().flatten().find(|x| x["job"] == job.n).cloned()
     };
-    let trouble = now["trouble"][0]["say"]
-        .as_str()
-        .map(|t| format!("; {t}"))
-        .unwrap_or_default();
+    let trouble = now["trouble"][0]["say"].as_str().map(|t| format!("; {t}")).unwrap_or_default();
     match (of("studios"), of("waiting")) {
         (Some(s), _) => format!(
             "it plays since {} s",
@@ -457,20 +377,14 @@ fn wake(home: &Home) -> Result<(), String> {
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .unwrap_or_default();
-    let exe = home
-        .dir
-        .join(format!("kit-{}-{}.exe", at.as_millis(), m.len()));
+    let exe = home.dir.join(format!("kit-{}-{}.exe", at.as_millis(), m.len()));
     if !exe.exists() {
         let new = exe.with_extension("new");
         let copied = fs::copy(&source, &new).and_then(|_| fs::rename(&new, &exe));
         copied.map_err(|e| format!("{}: {e}", exe.display()))?;
     }
     let mut command = Command::new(&exe);
-    command
-        .arg("hub")
-        .arg(&source)
-        .env("KIT_HOME", &home.dir)
-        .current_dir(&home.dir);
+    command.arg("hub").arg(&source).env("KIT_HOME", &home.dir).current_dir(&home.dir);
     win::start_alone(&mut command).map_err(|e| format!("the hub does not start: {e}"))?;
     let end = Instant::now() + Duration::from_secs(5);
     while Instant::now() < end && open("hub.lock")?.try_lock().is_ok() {
@@ -502,13 +416,7 @@ fn list(home: &Home) -> String {
     let mut out = format!("{} jobs without an answer\n", jobs.len());
     for j in jobs {
         let c = j.call().unwrap_or_default();
-        out += &format!(
-            "j{} {} ({}): {}\n",
-            j.n,
-            c.title,
-            c.what,
-            where_is(&now, &j)
-        );
+        out += &format!("j{} {} ({}): {}\n", j.n, c.title, c.what, where_is(&now, &j));
     }
     out
 }
