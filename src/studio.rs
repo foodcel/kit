@@ -1,5 +1,5 @@
 //! One Studio without a window. It is started once, signs in, and then takes a fresh copy of one place after the other (F222, F234).
-//! The hub starts, opens, closes and ends it; `play.rs` plays a job in the open place; `shot.rs` and `input.rs` ask it through `tool`.
+//! The hub starts, opens, closes and ends it; `play.rs` plays a job in the open place; `shot.rs` asks it through `tool`.
 //!
 //! The one idea: Studio's own log says what has happened, 0.35 s before the link does, and it names things nobody else can know.
 //! So a number on the link is ours when OUR log names the file we asked that number for.

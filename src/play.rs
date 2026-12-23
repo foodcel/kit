@@ -2,7 +2,7 @@
 //!
 //! The one idea: a job is one trip. It carries all edit parts and plants the parts of the game as scripts; the game then goes through them
 //! by itself and writes each answer into Studio's log, where we read it 20 to 45 ms later (F274). Only what comes from outside the game
-//! (a click, a key, a picture) needs trips of its own: there the game waits for us.
+//! (a picture) needs trips of its own: there the game waits for us.
 //!
 //! An answer is never a guess: every line of ours carries a random word of this try, the part's number and how many pieces it has.
 //! What we can not tell from the agent's code is `Dead`, and the hub plays the job again in another Studio.

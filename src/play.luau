@@ -3,7 +3,7 @@
 --   Edit    checks the spelling of all parts, runs the edit parts, plants the two scripts: one trip
 --   Server  goes through the parts of the game in their order, and writes each answer into Studio's log
 --   Client  runs a part when the server asks for it
--- PARTS: { n = its number, kind = "edit|server|client|wait|out", max = seconds, stand = it needs a character, try = go on after an error }
+-- PARTS: { n = its number, kind = "edit|server|client|wait|out", max = seconds, stand = it needs a character, try = go on after an error, measure = frame times }
 local HttpService, Players = game:GetService("HttpService"), game:GetService("Players")
 local HOME = game:GetService("TestService") -- where our scripts live: games do not look there, and both sides run them there
 local KIT = { R = {}, F = {}, UNTIL = {}, INPUT = INPUT } -- all the agent's code can see of us: values, its parts, their `until`
@@ -216,7 +216,7 @@ function KIT.go()
 				good, text = got[2], got[3]
 				KIT.R[p.n] = got[4]
 			end
-		else -- a click, a key, a picture: kit does it from outside, and says when it is over
+		else -- a picture, a tool of Studio: kit does it from outside, and says when it is over
 			while script:GetAttribute("over") ~= p.n do script:GetAttributeChangedSignal("over"):Wait() end
 			continue
 		end

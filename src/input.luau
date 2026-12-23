@@ -151,7 +151,8 @@ local function by_words(text)
 	if #hits == 1 then return hits[1][1], hits[1][2] end
 	if #hits == 0 then return nil, wrong or `no button says "{text}". On the screen: {some(there, want)}`, next(there) == nil end
 	local first, second = named(hits[1][1]), named(hits[2][1])
-	return nil, `{#hits} buttons say "{text}". ` .. if first == second then `All are {first}: give yours a Name of its own in a client part, then click it by its path` else `Name one by its path: --@ click {first}, or {second}`
+	return nil, `{#hits} buttons say "{text}". ` .. if first ~= second then `Name one by its path: --@ click {first}, or {second}`
+		else `All are {first}: give yours a Name of its own in a client part, then click it by its path`
 end
 
 -- The thing at this path. A name may hold dots and several things may share one, so every way is tried; `far` is how far the best came.
@@ -176,7 +177,8 @@ local function by_path(text)
 	end
 	if x:IsA("ClickDetector") then x = x.Parent end
 	if x:IsA("GuiObject") or x:IsA("BasePart") or x:IsA("Model") then return x, x end
-	return nil, if x:IsA("ProximityPrompt") then `{named(x)} takes a key: --@ key {x.KeyboardKeyCode.Name} {x.HoldDuration + 0.2}s, within {x.MaxActivationDistance} studs of it` else `{named(x)} is a {x.ClassName}: nothing to click`
+	return nil, if not x:IsA("ProximityPrompt") then `{named(x)} is a {x.ClassName}: nothing to click`
+		else `{named(x)} takes a key: --@ key {x.KeyboardKeyCode.Name} {x.HoldDuration + 0.2}s, within {x.MaxActivationDistance} studs of it`
 end
 
 ------------------------------------------------------------------------------------------------------------------- what he does
@@ -225,16 +227,20 @@ function INPUT.click(find, text, hover, max)
 	while not x:IsA("GuiObject") and not detector and o ~= workspace do
 		detector, o = o:FindFirstChildWhichIsA("ClickDetector", o == x), o.Parent
 	end
-	-- `Activated` is silent on a button that is not Active
-	local signs = if detector then { detector.MouseClick } elseif button:IsA("GuiButton") then { button.Activated, button.MouseButton1Click } elseif button:IsA("TextBox") then {} else { UIS.InputBegan }
-	for i, sign in signs do signs[i] = sign:Connect(function(e) done = done or typeof(e) ~= "InputObject" or e.UserInputType ~= Enum.UserInputType.MouseMovement end) end
+	-- `Activated` is silent on a button that is not Active, and a box shows it by its focus
+	local signs = if detector then { detector.MouseClick }
+		elseif button:IsA("GuiButton") then { button.Activated, button.MouseButton1Click }
+		elseif button:IsA("TextBox") then {}
+		else { UIS.InputBegan }
+	for i, sign in signs do signs[i] = sign:Connect(function() done = true end) end
 	send("SendMouseButton", at, LEFT, true)
 	task.wait()
 	send("SendMouseButton", at, LEFT, false)
 	local came = wait_for(1, function() return done or UIS:GetFocusedTextBox() == button or not button:IsDescendantOf(game) end)
 	for _, hook in signs do hook:Disconnect() end
 	if not came then
-		fail(`the click came, but {named(button)} did not react` .. if detector and ME.Character then `: it reaches {detector.MaxActivationDistance} studs, the player stands {(ME.Character:GetPivot().Position - x:GetPivot().Position).Magnitude // 1} away`
+		local far = detector and ME.Character and (ME.Character:GetPivot().Position - x:GetPivot().Position).Magnitude
+		fail(`the click came, but {named(button)} did not react` .. if far then `: it reaches {detector.MaxActivationDistance} studs, the player stands {far // 1} away`
 			elseif button:IsA("GuiButton") and not button.Interactable then ": its Interactable is false"
 			elseif UIS.MouseBehavior ~= Enum.MouseBehavior.Default then ": the game holds the mouse"
 			else "")
@@ -246,7 +252,9 @@ function INPUT.click(find, text, hover, max)
 		for s in before do if fresh[s] then fresh[s], gone[s] = nil, nil end end
 		return next(fresh) or next(gone)
 	end)
-	return `clicked {named(x)}. ` .. if next(fresh) then `New on the screen: {some(fresh, "")}` elseif next(gone) then `Gone from the screen: {some(gone, "")}` else "No word on the screen has changed"
+	return `clicked {named(x)}. ` .. if next(fresh) then `New on the screen: {some(fresh, "")}`
+		elseif next(gone) then `Gone from the screen: {some(gone, "")}`
+		else "No word on the screen has changed"
 end
 
 function INPUT.key(name, seconds)
