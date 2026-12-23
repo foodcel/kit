@@ -9,7 +9,7 @@ use crate::answer::Answer;
 use crate::win;
 use serde_json::{Value, json};
 use std::fs::{self, OpenOptions};
-use std::io::{self, ErrorKind, Read, Write};
+use std::io::{self, ErrorKind, Read, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -27,7 +27,7 @@ pub struct Folder {
 }
 
 /// What a call says about one of its jobs. Goes into `call.json`, the text into `job.luau`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Call {
     /// Who asks: the chat's number, or whatever names the shell.
     pub chat: String,
@@ -44,19 +44,21 @@ pub struct Call {
     pub place: Option<PathBuf>,
     /// The name of the untouched copy in the folder. Studio goes by the ending (F128).
     pub copy: String,
-    pub saves: Vec<Save>,
+    pub saves: Vec<Write>,
     /// The words of the job for the answer and the board.
     pub title: String,
     /// `kit do j812`: this job goes on where that one ended.
     pub after: Option<u32>,
 }
 
-/// A file the job writes at its end.
+/// A file the job changes at its end. `old` and `new` are names in the job's folder, or whole paths.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Save {
+pub struct Write {
     pub to: PathBuf,
-    /// The copy in the job's folder that `to` must still be equal to. `None`: there was no such file, and there must be none.
-    pub over: Option<String>,
+    /// The copy of what must still lie at `to`. `None`: there was nothing, and there must be nothing.
+    pub old: Option<PathBuf>,
+    /// The file with the new bytes. `None`: `to` goes away.
+    pub new: Option<PathBuf>,
 }
 
 /// What a call gets: its new job, or the one that is there already.
@@ -340,11 +342,8 @@ impl Call {
     }
 
     fn to_json(&self, n: u32) -> Value {
-        let saves: Vec<Value> = self
-            .saves
-            .iter()
-            .map(|s| json!({"to": s.to, "over": s.over}))
-            .collect();
+        let save = |w: &Write| json!({"to": w.to, "old": w.old, "new": w.new});
+        let saves: Vec<Value> = self.saves.iter().map(save).collect();
         json!({"job": n, "chat": self.chat, "cwd": self.cwd, "what": self.what, "nth_place": self.nth_place, "nth_job": self.nth_job,
                "place": self.place, "copy": self.copy, "saves": saves, "title": self.title, "after": self.after, "sent": now_ms()})
     }
@@ -352,10 +351,12 @@ impl Call {
     fn from_json(v: &Value, text: String) -> Option<Call> {
         let word = |k: &str| Some(v[k].as_str()?.to_string());
         let mut saves = Vec::new();
-        for s in v["saves"].as_array()? {
-            saves.push(Save {
-                to: s["to"].as_str()?.into(),
-                over: s["over"].as_str().map(String::from),
+        for w in v["saves"].as_array()? {
+            let path = |k: &str| w[k].as_str().map(PathBuf::from);
+            saves.push(Write {
+                to: path("to")?,
+                old: path("old"),
+                new: path("new"),
             });
         }
         Some(Call {
@@ -430,9 +431,10 @@ mod tests {
         Home::at(dir).unwrap()
     }
     fn call(nth_job: usize) -> Call {
-        let saves = vec![Save {
+        let saves = vec![Write {
             to: "C:/maps/Town.rbxl".into(),
-            over: Some("place.rbxl".into()),
+            old: Some("place.rbxl".into()),
+            new: Some("saved.rbxl".into()),
         }];
         let place = Some("C:/maps/Town.rbxl".into());
         Call {

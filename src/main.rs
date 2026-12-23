@@ -6,6 +6,8 @@ mod answer;
 mod folder;
 mod job;
 mod line;
+mod link;
+mod log;
 mod save;
 mod win;
 

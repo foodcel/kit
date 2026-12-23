@@ -1,12 +1,19 @@
 //! Every call to Windows, one small function each, with a stand-in for other systems so that the rest builds and passes its tests there.
 
 use std::fs::File;
-use std::io;
-use std::path::Path;
+use std::io::{self, ErrorKind};
+#[cfg(windows)]
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::path::{Path, PathBuf};
 #[cfg(windows)]
 use std::ptr::{null, null_mut};
+use std::time::Duration;
 #[cfg(windows)]
-use windows_sys::Win32::{Foundation::*, Storage::FileSystem::*};
+use windows_sys::Win32::{
+    Foundation::*,
+    Storage::FileSystem::*,
+    System::{JobObjects::*, ProcessStatus::*, StationsAndDesktops::*, Threading::*},
+};
 #[cfg(windows)]
 use windows_sys::core::BOOL;
 
@@ -43,14 +50,13 @@ fn check(ok: BOOL) -> io::Result<()> {
 /// Dropped, or the program killed: nothing has happened. An old interface of NTFS; `save.rs` has the test that turns red when
 /// Windows drops it. The stand-in for other systems writes at once.
 #[cfg(windows)]
-pub struct Transaction(std::os::windows::io::OwnedHandle);
+pub struct Transaction(OwnedHandle);
 #[cfg(not(windows))]
 pub struct Transaction;
 
 impl Transaction {
     #[cfg(windows)]
     pub fn new() -> io::Result<Transaction> {
-        use std::os::windows::io::{FromRawHandle, OwnedHandle};
         let h = unsafe { CreateTransaction(null_mut(), null_mut(), 0, 0, 0, 0, null()) };
         if h == INVALID_HANDLE_VALUE {
             return Err(io::Error::last_os_error());
@@ -61,12 +67,11 @@ impl Transaction {
     /// `new`: the file must not exist yet; else it must. Close it before `commit`.
     #[cfg(windows)]
     pub fn file(&self, path: &Path, new: bool) -> io::Result<File> {
-        use std::os::windows::io::{AsRawHandle, FromRawHandle};
         let h = unsafe {
             CreateFileTransactedW(
                 wide(path).as_ptr(),
                 GENERIC_READ | GENERIC_WRITE,
-                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                 null(),
                 if new { CREATE_NEW } else { OPEN_EXISTING },
                 FILE_ATTRIBUTE_NORMAL,
@@ -82,9 +87,33 @@ impl Transaction {
         Ok(unsafe { File::from_raw_handle(h) })
     }
 
+    /// The folders this file will lie in, as far as they are missing.
+    #[cfg(windows)]
+    pub fn folders_for(&self, file: &Path) -> io::Result<()> {
+        use std::os::windows::io::AsRawHandle;
+        let missing: Vec<&Path> = file
+            .ancestors()
+            .skip(1)
+            .take_while(|d| !d.exists())
+            .collect();
+        for dir in missing.into_iter().rev() {
+            let (dir, h) = (wide(dir), self.0.as_raw_handle());
+            match check(unsafe { CreateDirectoryTransactedW(null(), dir.as_ptr(), null(), h) }) {
+                Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
+                _ => {} // made for the file before this one
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    pub fn delete(&self, path: &Path) -> io::Result<()> {
+        use std::os::windows::io::AsRawHandle;
+        check(unsafe { DeleteFileTransactedW(wide(path).as_ptr(), self.0.as_raw_handle()) })
+    }
+
     #[cfg(windows)]
     pub fn commit(self) -> io::Result<()> {
-        use std::os::windows::io::AsRawHandle;
         check(unsafe { CommitTransaction(self.0.as_raw_handle()) })
     }
 
@@ -99,6 +128,14 @@ impl Transaction {
             .write(true)
             .create_new(new)
             .open(path)
+    }
+    #[cfg(not(windows))]
+    pub fn folders_for(&self, file: &Path) -> io::Result<()> {
+        file.parent().map_or(Ok(()), std::fs::create_dir_all)
+    }
+    #[cfg(not(windows))]
+    pub fn delete(&self, path: &Path) -> io::Result<()> {
+        std::fs::remove_file(path)
     }
     #[cfg(not(windows))]
     pub fn commit(self) -> io::Result<()> {
@@ -148,36 +185,6 @@ pub fn memory() -> (f64, f64) {
 pub fn memory() -> (f64, f64) {
     (64.0, 64.0)
 }
-#[cfg(windows)]
-const GB: f64 = (1u64 << 30) as f64;
-
-/// GB of its own that a process holds, and the processor seconds it has used.
-#[cfg(windows)]
-pub fn usage(pid: u32) -> Option<(f64, f64)> {
-    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-    use windows_sys::Win32::System::{ProcessStatus::*, Threading::*};
-    let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-    if h.is_null() {
-        return None;
-    }
-    let h = unsafe { OwnedHandle::from_raw_handle(h) };
-    let mut m = PROCESS_MEMORY_COUNTERS_EX::default();
-    let size = size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
-    let mut t = [FILETIME::default(); 4];
-    let [a, b, kernel, user] = &mut t;
-    let ok = unsafe {
-        GetProcessMemoryInfo(h.as_raw_handle(), (&raw mut m).cast(), size) != 0
-            && GetProcessTimes(h.as_raw_handle(), a, b, kernel, user) != 0
-    };
-    let seconds = |t: &FILETIME| {
-        ((u64::from(t.dwHighDateTime) << 32) + u64::from(t.dwLowDateTime)) as f64 / 1e7
-    };
-    ok.then(|| (m.PrivateUsage as f64 / GB, seconds(kernel) + seconds(user)))
-}
-#[cfg(not(windows))]
-pub fn usage(_: u32) -> Option<(f64, f64)> {
-    None
-}
 
 /// Today where the owner lives, like `2026-12-23`.
 #[cfg(windows)]
@@ -221,4 +228,271 @@ pub fn start_alone(command: &mut std::process::Command) -> io::Result<()> {
 /// Is this the error of a file that somebody else has in his hand just now?
 pub fn is_held(e: &io::Error) -> bool {
     cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 33 | 1224 | 6800))
+}
+
+/// Studio as `Program::start` made it, in a job object of Windows together with all it starts itself (the crash handler).
+#[cfg(windows)]
+pub struct Program {
+    process: OwnedHandle,
+    group: OwnedHandle,
+    gb: f64,
+    pub pid: u32,
+}
+
+#[cfg(windows)]
+impl Program {
+    /// On a desktop nobody sees, so not even a crash window reaches the owner's screen; behind everything else on the processor;
+    /// with `gb` of memory at most. It outlives us until `ends_with_us`: nobody may be killed while it signs in (F24).
+    pub fn start(exe: &Path, args: &[&str], cwd: &Path, gb: f64) -> io::Result<Program> {
+        let mut line = format!("\"{}\"", exe.display());
+        for a in args {
+            line += &format!(" \"{a}\"");
+        }
+        let (mut line, mut desktop) = (wide(line.as_ref()), wide("kit".as_ref()));
+        unsafe {
+            // It lives as long as somebody holds it (F168), so its handle is never closed.
+            let desk = CreateDesktopW(desktop.as_ptr(), null(), null(), 0, GENERIC_ALL, null());
+            check((!desk.is_null()).into())?;
+            let group = CreateJobObjectW(null(), null());
+            check((!group.is_null()).into())?;
+            let group = OwnedHandle::from_raw_handle(group);
+            let how = STARTUPINFOW {
+                cb: size_of::<STARTUPINFOW>() as u32,
+                lpDesktop: desktop.as_mut_ptr(),
+                ..std::mem::zeroed()
+            };
+            let mut made = std::mem::zeroed();
+            check(CreateProcessW(
+                wide(exe).as_ptr(),
+                line.as_mut_ptr(),
+                null(),
+                null(),
+                0,
+                CREATE_SUSPENDED | CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS,
+                null(),
+                wide(cwd).as_ptr(),
+                &how,
+                &mut made,
+            ))?;
+            let thread = OwnedHandle::from_raw_handle(made.hThread);
+            let process = OwnedHandle::from_raw_handle(made.hProcess);
+            let pid = made.dwProcessId;
+            let program = Program {
+                process,
+                group,
+                gb,
+                pid,
+            };
+            let ready = program.limit(false).and_then(|()| {
+                check(AssignProcessToJobObject(
+                    program.group.as_raw_handle(),
+                    made.hProcess,
+                ))
+            });
+            if ready.is_err() || ResumeThread(thread.as_raw_handle()) == u32::MAX {
+                TerminateProcess(made.hProcess, 1);
+                return Err(ready.err().unwrap_or_else(io::Error::last_os_error));
+            }
+            Ok(program)
+        }
+    }
+
+    /// From now on Windows ends it when we end, however we end.
+    pub fn ends_with_us(&self) -> io::Result<()> {
+        self.limit(true)
+    }
+
+    fn limit(&self, with_us: bool) -> io::Result<()> {
+        let mut l: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+        l.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_JOB_MEMORY;
+        if with_us {
+            l.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        }
+        l.JobMemoryLimit = (self.gb * GB) as usize;
+        let (kind, size) = (JobObjectExtendedLimitInformation, size_of_val(&l) as u32);
+        check(unsafe {
+            SetInformationJobObject(
+                self.group.as_raw_handle(),
+                kind,
+                (&raw const l).cast(),
+                size,
+            )
+        })
+    }
+
+    pub fn lives(&self) -> bool {
+        unsafe { WaitForSingleObject(self.process.as_raw_handle(), 0) == WAIT_TIMEOUT }
+    }
+
+    /// Ends it and all it started, and waits until its files are free.
+    pub fn end(&self) {
+        unsafe {
+            TerminateJobObject(self.group.as_raw_handle(), 1);
+            WaitForSingleObject(self.process.as_raw_handle(), 10_000);
+        }
+    }
+
+    /// Memory that nobody else can have meanwhile.
+    pub fn gb(&self) -> f64 {
+        let mut m: PROCESS_MEMORY_COUNTERS_EX = unsafe { std::mem::zeroed() };
+        let size = size_of_val(&m) as u32;
+        unsafe { K32GetProcessMemoryInfo(self.process.as_raw_handle(), (&raw mut m).cast(), size) };
+        m.PrivateUsage as f64 / GB
+    }
+
+    /// Seconds of one core it has used since it was started.
+    pub fn cpu(&self) -> f64 {
+        let mut a: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = unsafe { std::mem::zeroed() };
+        let (kind, size) = (JobObjectBasicAccountingInformation, size_of_val(&a) as u32);
+        unsafe {
+            QueryInformationJobObject(
+                self.group.as_raw_handle(),
+                kind,
+                (&raw mut a).cast(),
+                size,
+                null_mut(),
+            );
+        }
+        (a.TotalUserTime + a.TotalKernelTime) as f64 / 1e7
+    }
+}
+#[cfg(windows)]
+const GB: f64 = (1u64 << 30) as f64;
+
+#[cfg(not(windows))]
+pub struct Program(std::sync::Mutex<std::process::Child>, pub u32);
+#[cfg(not(windows))]
+impl Program {
+    pub fn start(exe: &Path, args: &[&str], cwd: &Path, _gb: f64) -> io::Result<Program> {
+        let child = std::process::Command::new(exe)
+            .args(args)
+            .current_dir(cwd)
+            .spawn()?;
+        let pid = child.id();
+        Ok(Program(child.into(), pid))
+    }
+    pub fn ends_with_us(&self) -> io::Result<()> {
+        Ok(())
+    }
+    pub fn lives(&self) -> bool {
+        matches!(self.0.lock().unwrap().try_wait(), Ok(None))
+    }
+    pub fn end(&self) {
+        let mut child = self.0.lock().unwrap();
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    pub fn gb(&self) -> f64 {
+        0.0
+    }
+    pub fn cpu(&self) -> f64 {
+        0.0
+    }
+}
+
+/// Only one Studio of the whole PC starts at a time, whoever starts it (F20). Windows gives the lock back when its holder dies.
+pub struct StartLock(#[cfg(windows)] HANDLE);
+
+impl StartLock {
+    #[cfg(windows)]
+    pub fn take(limit: Duration) -> io::Result<StartLock> {
+        unsafe {
+            let h = CreateMutexW(
+                null(),
+                0,
+                wide("Local\\kit-lab-one-start".as_ref()).as_ptr(),
+            );
+            check((!h.is_null()).into())?;
+            match WaitForSingleObject(h, limit.as_millis() as u32) {
+                WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(StartLock(h)),
+                _ => {
+                    CloseHandle(h);
+                    Err(ErrorKind::TimedOut.into())
+                }
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    pub fn take(_: Duration) -> io::Result<StartLock> {
+        Ok(StartLock())
+    }
+}
+#[cfg(windows)]
+impl Drop for StartLock {
+    fn drop(&mut self) {
+        unsafe {
+            ReleaseMutex(self.0);
+            CloseHandle(self.0);
+        }
+    }
+}
+
+/// The program started next gets this end of the pipe, too, and holds it for as long as it lives.
+#[cfg(windows)]
+pub fn inherited(end: &io::PipeWriter) -> io::Result<()> {
+    let flag = HANDLE_FLAG_INHERIT;
+    check(unsafe { SetHandleInformation(end.as_raw_handle(), flag, flag) })
+}
+#[cfg(not(windows))]
+pub fn inherited(_: &io::PipeWriter) -> io::Result<()> {
+    Ok(())
+}
+
+/// A console program that opens no window.
+pub fn no_window(command: &mut std::process::Command) -> &mut std::process::Command {
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(command, CREATE_NO_WINDOW);
+    command
+}
+
+/// All programs of this PC that we may ask about: number and path.
+#[cfg(windows)]
+pub fn programs() -> Vec<(u32, PathBuf)> {
+    use std::os::windows::ffi::OsStringExt;
+    let (mut all, mut bytes) = (vec![0u32; 16384], 0);
+    unsafe { K32EnumProcesses(all.as_mut_ptr(), (all.len() * 4) as u32, &mut bytes) };
+    all.truncate(bytes as usize / 4);
+    let path = |pid: u32| unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return None;
+        }
+        let h = OwnedHandle::from_raw_handle(h);
+        let (mut name, mut n) = ([0u16; 1024], 1024);
+        let ok = QueryFullProcessImageNameW(h.as_raw_handle(), 0, name.as_mut_ptr(), &mut n);
+        (ok != 0).then(|| std::ffi::OsString::from_wide(&name[..n as usize]).into())
+    };
+    all.into_iter()
+        .filter_map(|p| Some((p, path(p)?)))
+        .collect()
+}
+#[cfg(not(windows))]
+pub fn programs() -> Vec<(u32, PathBuf)> {
+    let all = std::fs::read_dir("/proc").into_iter().flatten().flatten();
+    let one = |d: std::fs::DirEntry| {
+        Some((
+            d.file_name().to_str()?.parse().ok()?,
+            std::fs::read_link(d.path().join("exe")).ok()?,
+        ))
+    };
+    all.filter_map(one).collect()
+}
+
+/// Ends a program that nobody holds any more, and waits until it is gone.
+#[cfg(windows)]
+pub fn end(pid: u32) {
+    unsafe {
+        let h = OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, 0, pid);
+        if !h.is_null() {
+            TerminateProcess(h, 1);
+            WaitForSingleObject(h, 10_000);
+            CloseHandle(h);
+        }
+    }
+}
+#[cfg(not(windows))]
+pub fn end(pid: u32) {
+    let _ = std::process::Command::new("kill")
+        .arg(pid.to_string())
+        .status();
 }
