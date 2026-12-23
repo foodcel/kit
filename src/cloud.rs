@@ -177,7 +177,7 @@ impl Web<'_> {
         let studio = left_out(&bytes);
         let mb = bytes.len() as f64 / 1e6;
         let say = format!("Send the tested place ({mb:.1} MB) to place {place}: {state}{studio}");
-        if !self.allowed("publish", place, &say, bytes)? {
+        if !self.allowed(if draft { "draft" } else { "publish" }, place, &say, bytes)? {
             return Ok(None);
         }
 
@@ -733,8 +733,12 @@ mod tests {
         }
         assert!(!fake.job(1).join("yes").exists(), "the board must show the question again");
         assert_eq!(fake.writes(), 0);
+        let asks = fs::read_to_string(fake.job(1).join("asks")).unwrap();
+        has(&asks, &[r#""what":"draft""#]); // for "publish" the board says "It goes live"
         fake.yes(1);
         assert!(fake.send(1, DRAFT).unwrap().is_some());
+        assert!(fake.send(2, LIVE).unwrap().is_none());
+        has(&fs::read_to_string(fake.job(2).join("asks")).unwrap(), &[r#""what":"publish""#]);
     }
 
     #[test]
