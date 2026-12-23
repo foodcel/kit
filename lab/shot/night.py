@@ -29,5 +29,10 @@ with turn(gb=2.6, minutes=4, who='shot', wait_minutes=(left(UNTIL) - 90) / 60):
         while time.time() < end and now()['studios']: time.sleep(.2)
         print('at the end:', json.dumps(now())[:300])
         if not now()['studios'] and now()['pid']: subprocess.run(['taskkill', '/F', '/PID', str(now()['pid'])], capture_output=True)
+        # The hub's link helper outlives it. Ours is what runs from our own folder; the one that listens stays: all Studios of the PC hang on it.
+        tidy = '''$listens = (Get-NetTCPConnection -LocalPort 13469 -State Listen -EA SilentlyContinue).OwningProcess
+foreach ($p in Get-CimInstance Win32_Process -Filter "Name='StudioMCP.exe'") { if ($p.ExecutablePath -like '*\\kit-new\\shot\\home3\\*') {
+if ($listens -and $listens -ne $p.ProcessId) { Stop-Process -Id $p.ProcessId -Force; "link helper $($p.ProcessId) ended" } else { "link helper $($p.ProcessId) stays: it listens, or nobody does" } } }'''
+        if not now()['studios']: print(subprocess.run(['powershell', '-NoProfile', '-Command', tidy], capture_output=True, text=True, creationflags=0x08000000).stdout.strip())
         os.remove(HOME + '/pause')
 print('Town.raw says:', open(W + '/Town.raw').read() if os.path.exists(W + '/Town.raw') else 'GONE')
