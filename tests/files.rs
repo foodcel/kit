@@ -1,37 +1,56 @@
-//! `place.rs` and `pull.rs` from the outside, through `kit _file`: small projects, places Rojo 7.7.1
-//! makes of them, and edits as a hand in Studio would leave them. No Studio is needed.
-//! `cargo test --release -- --ignored --nocapture` prints the times that stand in the two files.
+//! `place.rs` and `pull.rs` from the outside, through `kit _file`: small projects, places Rojo 7.7.1 makes of them, and edits
+//! as a hand in Studio would leave them. No Studio is needed. `cargo test --release --test files -- --ignored --nocapture`
+//! prints the times that stand in the two files.
 
-use rbx_dom_weak::types::{Attributes, CFrame, Matrix3, Ref, Tags, Variant, Vector3};
+use rbx_dom_weak::types::{Attributes, CFrame, Enum, Matrix3, Ref, Variant, Vector3};
 use rbx_dom_weak::{InstanceBuilder, WeakDom, ustr};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, Instant};
+use std::{env, fs, thread};
 
-type Files = BTreeMap<String, Vec<u8>>;
-
-fn kit(args: &[&Path]) -> Result<Value, String> {
-    let run = Command::new(env!("CARGO_BIN_EXE_kit"))
-        .arg("_file")
-        .args(args)
-        .output()
-        .unwrap();
-    let answer: Value = serde_json::from_slice(&run.stdout).expect("one JSON line");
-    match answer["error"].as_str() {
-        Some(error) => Err(error.to_owned()),
-        None => Ok(answer["ok"].clone()),
-    }
+const PROJECT: &str = r#"{
+  // the owner's own note, "quoted" and with { brackets
+  "name": "small",
+  "globIgnorePaths": ["**/*.spec.luau", "!**/keep.spec.luau", "src/shared/big/**"],
+  "tree": {
+    "$className": "DataModel",
+    "Workspace": {
+      "$properties": { "Gravity": 100.45, "FallenPartsDestroyHeight": -500 },
+      "Lamp": { "$className": "Part", "$properties": { "Transparency": 0.45, "Position": [1, 2, 3] } },
+      "Maps": { "$path": "maps" },
+    },
+    "ReplicatedStorage": { "$path": "src/shared" }, /* two */
+    "ServerScriptService": { "$path": "../outside" },
+    "Lighting": { "$properties": { "Brightness": 3 } },
+    "StarterGui": { "$properties": { "NewerThanOurList": { "Bool": true } } }
+  }
 }
+"#;
 
-fn texts(list: &Value) -> Vec<&str> {
-    list.as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v.as_str().unwrap())
-        .collect()
-}
+const FILES: [(&str, &str); 15] = [
+    ("default.project.json", PROJECT),
+    ("src/shared/A.luau", "local a = 1\nreturn a\n"),
+    ("src/shared/Windows.luau", "local a = 1\r\nreturn a\r\n"),
+    ("src/shared/Box/init.luau", "return {}\n"),
+    ("src/shared/Pair/One.luau", "return 1\n"),
+    ("src/shared/Tools/Saw.luau", "return 'saw'\n"),
+    ("src/shared/Tools/Axe.luau", "return 'axe'\n"),
+    ("src/shared/Tools/a.spec.luau", "ignored"),
+    ("src/shared/keep.spec.luau", "return 'kept'\n"),
+    ("src/shared/big/deep/film.luau", "ignored"),
+    ("src/shared/data.json", "{ \"a\": 1 }\n"),
+    ("src/shared/Bang.model.json", BANG),
+    ("src/shared/Kit/default.project.json", KIT),
+    ("src/shared/Kit/code/K.luau", "return 'k'\n"),
+    ("../outside/Main.server.luau", "print('main')\n"),
+];
+const BANG: &str = r#"{"ClassName": "Sound", "Properties": {"Volume": 0.7}}"#;
+const KIT: &str = r#"{"name": "Kit", "tree": {"$path": "code"}}"#;
+
+// ---- places
 
 fn load(path: &Path) -> WeakDom {
     rbx_binary::from_reader(fs::read(path).unwrap().as_slice()).unwrap()
@@ -47,868 +66,483 @@ fn find(dom: &WeakDom, path: &str) -> Ref {
     path.split('.').fold(dom.root_ref(), |r, name| {
         let mut all = dom.get_by_ref(r).unwrap().children().iter();
         *all.find(|c| dom.get_by_ref(**c).unwrap().name == name)
-            .unwrap_or_else(|| panic!("no {path}"))
+            .expect(path)
     })
 }
 
 fn set(dom: &mut WeakDom, path: &str, name: &str, value: impl Into<Variant>) {
     let r = find(dom, path);
-    dom.get_by_ref_mut(r)
-        .unwrap()
-        .properties
-        .insert(ustr(name), value.into());
+    let item = dom.get_by_ref_mut(r).unwrap();
+    item.properties.insert(ustr(name), value.into());
+}
+
+fn write(dom: &mut WeakDom, path: &str, source: &str) {
+    set(dom, path, "Source", source.to_owned());
+}
+
+fn new(class: &str, name: &str) -> InstanceBuilder {
+    InstanceBuilder::new(class).with_name(name)
 }
 
 fn part(name: &str, y: f32) -> InstanceBuilder {
     let at = CFrame::new(Vector3::new(0.0, y, 0.0), Matrix3::identity());
-    InstanceBuilder::new("Part")
-        .with_name(name)
-        .with_property("CFrame", at)
+    new("Part", name).with_property("CFrame", at)
 }
 
-fn module(name: &str) -> InstanceBuilder {
-    InstanceBuilder::new("ModuleScript")
-        .with_name(name)
-        .with_property("Source", "return 42\n".to_owned())
+fn module(name: &str, source: &str) -> InstanceBuilder {
+    new("ModuleScript", name).with_property("Source", source.to_owned())
 }
 
-/// A project folder in a folder of its own, which goes away with it.
-struct Project {
-    top: PathBuf,
-    jobs: std::cell::Cell<u32>,
+fn place(services: Vec<InstanceBuilder>) -> WeakDom {
+    WeakDom::new(InstanceBuilder::new("DataModel").with_children(services))
 }
 
-const PROJECT: &str = r#"{
-  // the owner's own note, "quoted" and with { brackets
-  "name": "small",
-  "tree": {
-    "$className": "DataModel",
-    "Workspace": {
-      "$properties": { "Gravity": 100.45, "FallenPartsDestroyHeight": -500 },
-      "Lamp": { "$className": "Part", "$properties": { "Transparency": 0.45,   "Size": [1, 2.1, 3], "Anchored": false } },
-      "Maps": { "$path": "maps" },
-    },
-    "ReplicatedStorage": { "$path": "src/shared" }, /* two */
-    "ServerScriptService": { "$path": "../outside" },
-    "StarterGui": {}
-  }
-}
-"#;
+// ---- a project in a folder of its own, which goes away with it
+
+struct Project(PathBuf);
 
 impl Drop for Project {
     fn drop(&mut self) {
-        _ = fs::remove_dir_all(&self.top);
+        _ = fs::remove_dir_all(&self.0);
     }
+}
+
+fn answer(run: &mut Command) -> Result<Value, String> {
+    let bytes = run.output().unwrap().stdout;
+    let answer: Value = serde_json::from_slice(&bytes).expect("one JSON line");
+    let error = answer["error"].as_str().map(str::to_owned);
+    error.map_or(Ok(answer["ok"].clone()), Err)
+}
+
+fn texts(list: &Value) -> Vec<&str> {
+    let list = list.as_array().unwrap();
+    list.iter().map(|v| v.as_str().unwrap()).collect()
+}
+
+fn has(text: &str, words: &[&str]) {
+    let missing = words.iter().find(|word| !text.contains(**word));
+    assert_eq!(missing, None, "in: {text}");
 }
 
 impl Project {
     fn new(name: &str) -> Project {
-        let top = std::env::temp_dir().join(format!("kit-test-{}-{name}", std::process::id()));
+        let top = env::temp_dir().join(format!("kit-test-{}-{name}", std::process::id()));
         _ = fs::remove_dir_all(&top);
-        let project = Project {
-            top,
-            jobs: 0.into(),
-        };
-        project.write("small/default.project.json", PROJECT);
-        project.write(
-            "small/src/shared/A.luau",
-            "local a = 1\nlocal b = 2\nreturn a + b\n",
-        );
-        project.write(
-            "small/src/shared/Windows.luau",
-            "local a = 1\r\nreturn a\r\n",
-        );
-        project.write("small/src/shared/Box/init.luau", "return {}\n");
-        project.write("small/src/shared/Box/Inner.luau", "return 'inner'\n");
-        project.write("small/src/shared/Tools/Saw.luau", "return 'saw'\n");
-        project.write("small/src/shared/Tools/Axe.luau", "return 'axe'\n");
-        project.write("small/src/shared/data.json", "{ \"a\": 1 }\n");
-        project.write("small/src/shared/Tagged.luau", "return 1\n");
-        project.write(
-            "small/src/shared/Tagged.meta.json",
-            "{\n    \"properties\": {   \"Tags\": [\"x\"] }\n}",
-        );
-        project.write(
-            "small/src/shared/Bang.model.json",
-            "{\"ClassName\": \"Sound\", \"Properties\": {\"Volume\": 0.7, \"Looped\": true}}",
-        );
-        project.write(
-            "small/src/shared/Kit/default.project.json",
-            "{\"name\": \"Kit\", \"tree\": {\"$path\": \"code\"}}",
-        );
-        project.write("small/src/shared/Kit/code/K.luau", "return 'k'\n");
-        project.write("small/src/shared/picture.png", "no picture");
-        project.write("small/node_modules/big.bin", "not of the project");
-        project.write("small/.git/config", "not of the project");
-        project.write("outside/Main.server.luau", "print('main')\n");
-        fs::create_dir_all(project.top.join("small/src/shared/Empty")).unwrap();
-        let map = InstanceBuilder::new("Model").with_name("Map");
-        let map = map
-            .with_child(part("Step", 1.0))
-            .with_child(part("Step", 2.0));
-        let map = WeakDom::new(
-            InstanceBuilder::new("DataModel").with_child(map.with_child(part("Roof", 9.0))),
-        );
-        fs::create_dir(project.top.join("small/maps")).unwrap();
-        store(&map, &project.top.join("small/maps/Map.rbxm"));
+        fs::create_dir_all(top.join("small/maps")).unwrap();
+        let project = Project(top);
+        FILES
+            .iter()
+            .for_each(|(file, text)| project.write(file, text));
+        fs::create_dir(project.path("src/shared/Empty")).unwrap();
+        let map = new("Model", "Map").with_children([part("Step", 1.0), part("Step", 2.0)]);
+        store(&place(vec![map]), &project.path("maps/Map.rbxm"));
         project
     }
 
+    fn path(&self, file: &str) -> PathBuf {
+        self.0.join("small").join(file)
+    }
+
     fn write(&self, file: &str, text: &str) {
-        let path = self.top.join(file);
+        let path = self.path(file);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
     }
 
-    fn folder(&self) -> PathBuf {
-        self.top.join("small")
+    fn kit(&self, op: &str, paths: &[&Path]) -> Command {
+        let mut run = Command::new(env!("CARGO_BIN_EXE_kit"));
+        run.args(["_file", op]).args(paths);
+        run.env("KIT_HOME", self.0.join("home"));
+        run
+    }
+
+    fn build(&self, out: &Path) -> Command {
+        self.kit("build", &[&self.path(""), out])
+    }
+
+    fn pull(&self, place: &Path) -> Result<Value, String> {
+        let job = self.0.join("job");
+        answer(&mut self.kit("pull", &[&self.path(""), place, &job]))
     }
 
     /// Builds it, lets `hand` edit the place, and answers where the edited place is.
     fn edited(&self, hand: impl FnOnce(&mut WeakDom)) -> PathBuf {
-        let place = self.top.join("place.rbxl");
-        kit(&["build".as_ref(), &self.folder(), &place]).unwrap();
-        let mut dom = load(&place);
+        let (built, place) = (self.0.join("built.rbxl"), self.0.join("place.rbxl"));
+        answer(&mut self.build(&built)).unwrap();
+        let mut dom = load(&built);
         hand(&mut dom);
         store(&dom, &place);
         place
     }
 
-    fn job(&self) -> PathBuf {
-        self.jobs.set(self.jobs.get() + 1);
-        let job = self.top.join(format!("job{}", self.jobs.get()));
-        fs::create_dir_all(&job).unwrap();
-        job
+    /// Does what `save.rs` does with the list, and names each file.
+    fn save(&self, done: &Value) -> Vec<String> {
+        let mut names = Vec::new();
+        for w in done["writes"].as_array().unwrap() {
+            let [to, old, new] = [0, 1, 2].map(|n| w[n].as_str().map(Path::new));
+            let to = to.unwrap();
+            assert_eq!(fs::read(to).ok(), old.map(|old| fs::read(old).unwrap()));
+            fs::create_dir_all(to.parent().unwrap()).unwrap();
+            match new {
+                Some(new) => _ = fs::copy(new, to).unwrap(),
+                None => fs::remove_file(to).unwrap(),
+            }
+            let word = if new.is_none() {
+                "gone"
+            } else {
+                old.map_or("new", |_| "changed")
+            };
+            names.push(format!(
+                "{word} {}",
+                to.strip_prefix(&self.0).unwrap().display()
+            ));
+        }
+        let emptied = texts(&done["emptied"]).into_iter();
+        emptied.for_each(|dir| fs::remove_dir(dir).unwrap());
+        names
     }
 
-    fn pull(&self, op: &str, place: &Path) -> Result<Value, String> {
-        kit(&[op.as_ref(), &self.folder(), place, &self.job()])
-    }
-
-    fn files(&self) -> Files {
-        fn walk(dir: &Path, top: &Path, all: &mut Files) {
-            for entry in fs::read_dir(dir).unwrap() {
-                let path = entry.unwrap().path();
-                let name = path
-                    .strip_prefix(top)
-                    .unwrap()
-                    .to_string_lossy()
-                    .replace('\\', "/");
-                if name.starts_with("job") || name == "place.rbxl" {
-                } else if path.is_dir() {
-                    all.insert(name + "/", vec![]);
-                    walk(&path, top, all);
-                } else {
-                    all.insert(name, fs::read(&path).unwrap());
-                }
+    /// Every file and folder with its bytes.
+    fn files(&self) -> BTreeMap<String, Vec<u8>> {
+        let mut all = BTreeMap::new();
+        let mut open = vec![self.path(""), self.0.join("outside")];
+        while let Some(dir) = open.pop() {
+            for path in fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()) {
+                let name = path.strip_prefix(&self.0).unwrap().display().to_string();
+                all.insert(name, fs::read(&path).unwrap_or_default());
+                open.extend(path.is_dir().then_some(path));
             }
         }
-        let mut all = Files::new();
-        walk(&self.top, &self.top, &mut all);
         all
-    }
-
-    fn text(&self, file: &str) -> String {
-        fs::read_to_string(self.top.join(file)).unwrap()
     }
 }
 
-/// One edit: exactly `files` change, every other file and folder stays byte for byte, `left` is named,
-/// a dry pull touches nothing and a second pull neither.
-fn check(
-    name: &str,
-    hand: impl FnOnce(&mut WeakDom),
-    files: &[&str],
-    left: &[&str],
-    folders: &[&str],
-) -> Project {
+// ---- pull
+
+type Hand = fn(&mut WeakDom);
+type Names = &'static [&'static str];
+
+/// Edits, the files they change, the folders that go, and what has no home. Without the naming of what is left it is red.
+#[test]
+fn each_edit_comes_home_or_is_named() {
+    #[rustfmt::skip]
+    let table: [(&str, Hand, Names, Names, Names); 8] = [
+        ("nothing", |_| {}, &[], &[], &[]),
+        ("text", |d| {
+            write(d, "ReplicatedStorage.A", "local a = 2\nreturn a\n");
+            write(d, "ReplicatedStorage.Windows", "local a = 5\nreturn a\n");
+            write(d, "ServerScriptService.Main", "print('new')\n");
+            write(d, "ReplicatedStorage.Kit.K", "return 'new'\n");
+        }, &["changed outside/Main.server.luau", "changed small/src/shared/A.luau",
+            "changed small/src/shared/Kit/code/K.luau", "changed small/src/shared/Windows.luau"], &[], &[]),
+        ("deleted, new, renamed, moved", |d| {
+            d.destroy(find(d, "ReplicatedStorage.A"));
+            d.insert(find(d, "ReplicatedStorage.Tools"), module("ByHand", "return 42\n"));
+            let saw = find(d, "ReplicatedStorage.Tools.Saw");
+            d.get_by_ref_mut(saw).unwrap().name = "Drill".into();
+            d.transfer_within(find(d, "ReplicatedStorage.Tools.Axe"), find(d, "ServerScriptService"));
+        }, &["new outside/Axe.luau", "gone small/src/shared/A.luau", "gone small/src/shared/Tools/Axe.luau",
+            "new small/src/shared/Tools/ByHand.luau", "new small/src/shared/Tools/Drill.luau",
+            "gone small/src/shared/Tools/Saw.luau"], &[], &[]),
+        // Rojo drops the child of a script that is one file, and leaves the folders of a nested project, without a word.
+        ("folders", |d| {
+            d.insert(find(d, "ReplicatedStorage.A"), module("Child", ""));
+            d.insert(find(d, "ReplicatedStorage.Box"), module("New", "return 42\n"));
+            ["Kit", "Pair", "Empty"].iter().for_each(|n| d.destroy(find(d, &format!("ReplicatedStorage.{n}"))));
+        }, &["new small/src/shared/Box/New.luau", "gone small/src/shared/Pair/One.luau"],
+            &["small/src/shared/Empty", "small/src/shared/Pair"],
+            &["ReplicatedStorage.A.Child: new ModuleScript", "ReplicatedStorage.Kit: gone Folder"]),
+        ("one of two namesakes in a model", |d| {
+            let second = d.get_by_ref(find(d, "Workspace.Maps.Map")).unwrap().children()[1];
+            d.get_by_ref_mut(second).unwrap().properties.insert(ustr("Transparency"), 0.5f32.into());
+        }, &["changed small/maps/Map.rbxm"], &[], &[]),
+        // The last two are what Studio writes by itself, but here the project says something else.
+        ("values in JSON files", |d| {
+            set(d, "Workspace.Lamp", "Transparency", 0.6f32);
+            set(d, "Workspace", "Attributes", Attributes::new().with("HandNote", "hi".to_owned()));
+            set(d, "ReplicatedStorage.Bang", "Volume", 0.9f32);
+            write(d, "ReplicatedStorage.data", "return {a = 2}");
+            set(d, "Lighting", "Brightness", 1.0f32);
+            set(d, "StarterGui", "NewerThanOurList", false);
+        }, &[], &[], &["Lighting: Brightness 3.0 -> 1.0", "ReplicatedStorage.Bang: Volume 0.7 -> 0.9",
+            "ReplicatedStorage.data: Source 3 lines changed", "StarterGui: NewerThanOurList true -> false",
+            "Workspace.Lamp: Transparency 0.45 -> 0.6", "Workspace: attribute HandNote unset -> \"hi\""]),
+        ("no home", |d| {
+            d.insert(find(d, "Workspace"), new("Model", "HandMade").with_child(part("Step", 1.0)));
+            d.insert(find(d, "Workspace"), new("Terrain", "Terrain").with_property("WaterWaveSize", 0.4f32));
+            d.insert(d.root_ref(), new("SoundService", "SoundService").with_property("RolloffScale", 2.5f32));
+            d.insert(d.root_ref(), new("Teams", "Teams").with_child(new("Team", "Reds")));
+            write(d, "ReplicatedStorage.A", "return 1\n");
+        }, &["changed small/src/shared/A.luau"], &[], &["SoundService: new RolloffScale 2.5", "Teams.Reds: new Team",
+            "Workspace.HandMade: new Model, 1 items inside", "Workspace.Terrain: new WaterWaveSize 0.4"]),
+        ("what Studio adds by itself", |d| {
+            let camera = d.insert(find(d, "Workspace"), new("Camera", "Camera"));
+            set(d, "Workspace", "CurrentCamera", camera);
+            set(d, "ReplicatedStorage.A", "ScriptGuid", "{2}".to_owned());
+            set(d, "Workspace.Maps.Map", "NeedsPivotMigration", false);
+            set(d, "Workspace.Lamp", "Reflectance", 0.0f32);
+            set(d, "ReplicatedStorage", "NewerToo", false);
+            set(d, "Workspace.Lamp", "Attributes", Attributes::new().with("RBX_Note", 1.0));
+            d.insert(find(d, "Workspace"), new("Terrain", "Terrain"));
+            let scripts = new("StarterPlayerScripts", "StarterPlayerScripts");
+            d.insert(d.root_ref(), new("StarterPlayer", "StarterPlayer").with_child(scripts));
+            let stamp = new("StringValue", "InsertionHash");
+            d.insert(d.root_ref(), new("InsertService", "InsertService").with_child(stamp));
+        }, &[], &[], &[]),
+    ];
+    thread::scope(|s| {
+        for (name, hand, files, folders, left) in table {
+            s.spawn(move || check(name, hand, files, folders, left));
+        }
+    });
+}
+
+/// `writes` holds exactly `files`, the pull itself touches nothing, everything else stays byte for byte, what has no home is
+/// in `left`, and a second pull writes nothing and names the same.
+fn check(name: &str, hand: Hand, files: Names, folders: Names, left: Names) {
     let project = Project::new(name);
     let before = project.files();
     let place = project.edited(hand);
-    let dry = project.pull("pull-dry", &place).unwrap();
-    assert_eq!(project.files(), before, "a dry pull wrote something");
-    let done = project.pull("pull", &place).unwrap();
-    assert_eq!(dry, done);
-    assert_eq!(texts(&done["files"]), files, "{done:#}");
+    let done = project.pull(&place).unwrap();
+    assert!(project.files() == before, "{name}: a pull wrote");
+    assert_eq!(project.save(&done), files, "{name}: {done:#}");
     let named = texts(&done["left"]);
-    assert_eq!(named.len(), left.len(), "{done:#}");
-    named
+    let same = named
         .iter()
         .zip(left)
-        .for_each(|(named, left)| assert!(named.starts_with(left), "{named}"));
+        .all(|(named, left)| named.starts_with(left));
+    assert!(same && named.len() == left.len(), "{name}: {done:#}");
+    let notes = texts(&done["notes"]).join(" ");
+    has(&notes, &["Workspace.Lamp: Rojo loses `Position`"]);
+    let unsure = notes.contains("ReplicatedStorage.NewerToo");
+    assert_eq!(unsure, name.contains("Studio"), "{notes}");
     let after = project.files();
     for path in before.keys().chain(after.keys()) {
-        let told = files.iter().any(|f| f.ends_with(&format!(" {path}")))
-            || folders.contains(&path.as_str());
-        assert_eq!(before.get(path) != after.get(path), told, "{path}");
+        let mut told = files.iter().chain(folders);
+        let told = told.any(|f| f.split(' ').next_back() == Some(path));
+        assert_eq!(before.get(path) != after.get(path), told, "{name}: {path}");
     }
-    let again = project.pull("pull", &place).unwrap();
-    assert_eq!(texts(&again["files"]), [""; 0]);
-    assert_eq!(again["left"], done["left"]);
-    assert_eq!(project.files(), after);
-    project
+    let copies = project.0.join("job/pull/clean/small/src/shared");
+    let copied = ["keep.spec.luau", "big", "Tools/a.spec.luau", "big/deep"];
+    let copied = copied.map(|file| copies.join(file).exists());
+    assert_eq!(copied, [true, true, false, false], "{name}");
+    let again = project.pull(&place).unwrap();
+    assert!(project.save(&again).is_empty(), "{name}: {again:#}");
+    assert_eq!(again["left"], done["left"], "{name}");
+}
+
+/// Somebody worked in the project after the place was made: that stays, and is named.
+#[test]
+fn newer_work_is_never_put_back() {
+    let project = Project::new("newer");
+    let place = project.edited(|d| {
+        write(d, "ReplicatedStorage.A", "return 'studio'\n");
+        write(d, "ServerScriptService.Main", "print('studio')\n");
+        d.destroy(find(d, "ReplicatedStorage.Windows"));
+    });
+    thread::sleep(Duration::from_millis(20)); // a file's time is that coarse
+    // Nobody touched the saw in Studio, the place only holds its older text.
+    let files = ["A.luau", "Tools/Saw.luau", "Windows.luau"].map(|f| format!("src/shared/{f}"));
+    for file in &files {
+        project.write(file, "return 'somebody'\n");
+    }
+    let done = project.pull(&place).unwrap();
+    assert_eq!(project.save(&done), ["changed outside/Main.server.luau"]);
+    let left = texts(&done["left"]);
+    for (file, sentence) in files.iter().zip(&left) {
+        let why = "not written: changed 0 s ago, the place was made 0 s ago. Studio's version";
+        has(sentence, &[&format!("small/{file}: {why}")]);
+        let mine = fs::read_to_string(project.path(file)).unwrap();
+        assert_eq!(mine, "return 'somebody'\n");
+    }
+    let studio = left[0].split("lies in ").nth(1).unwrap();
+    assert_eq!(fs::read_to_string(studio).unwrap(), "return 'studio'\n");
+    assert!(left[2].ends_with("has no such file"), "{}", left[2]);
 }
 
 #[test]
-fn nothing_edited() {
-    check("nothing", |_| {}, &[], &[], &[]);
-}
-
-#[test]
-fn script_text() {
-    let hand = |dom: &mut WeakDom| {
-        set(
-            dom,
-            "ReplicatedStorage.A",
-            "Source",
-            "local a = 1\nlocal b = 3\nreturn a + b\n".to_owned(),
-        );
-        set(
-            dom,
-            "ReplicatedStorage.Windows",
-            "Source",
-            "local a = 5\nreturn a\n".to_owned(),
-        );
-        set(
-            dom,
-            "ServerScriptService.Main",
-            "Source",
-            "print('new')\n".to_owned(),
-        );
-        set(
-            dom,
-            "ReplicatedStorage.Kit.K",
-            "Source",
-            "return 'new'\n".to_owned(),
-        );
-    };
-    let files = [
-        "changed outside/Main.server.luau",
-        "changed small/src/shared/A.luau",
-        "changed small/src/shared/Kit/code/K.luau",
-        "changed small/src/shared/Windows.luau",
-    ];
-    let project = check("text", hand, &files, &[], &[]);
-    assert_eq!(
-        project.text("small/src/shared/Windows.luau"),
-        "local a = 5\r\nreturn a\r\n"
-    );
-}
-
-#[test]
-fn deleted_new_renamed_and_moved_scripts() {
-    let hand = |dom: &mut WeakDom| {
-        dom.destroy(find(dom, "ReplicatedStorage.A"));
-        dom.insert(find(dom, "ReplicatedStorage.Tools"), module("NewByHand"));
-        let saw = find(dom, "ReplicatedStorage.Tools.Saw");
-        dom.get_by_ref_mut(saw).unwrap().name = "Drill".into();
-        dom.transfer_within(
-            find(dom, "ReplicatedStorage.Tools.Axe"),
-            find(dom, "ServerScriptService"),
-        );
-    };
-    let files = [
-        "gone small/src/shared/A.luau",
-        "gone small/src/shared/Tools/Axe.luau",
-        "gone small/src/shared/Tools/Saw.luau",
-        "new outside/Axe.luau",
-        "new small/src/shared/Tools/Drill.luau",
-        "new small/src/shared/Tools/NewByHand.luau",
-    ];
-    let project = check("moves", hand, &files, &[], &[]);
-    assert_eq!(project.text("outside/Axe.luau"), "return 'axe'\n");
-    assert_eq!(
-        project.text("job2/old/small/src/shared/A.luau"),
-        "local a = 1\nlocal b = 2\nreturn a + b\n"
-    );
-}
-
-#[test]
-fn a_folder_goes_and_a_script_file_cannot_hold_a_child() {
-    let hand = |dom: &mut WeakDom| {
-        dom.insert(find(dom, "ReplicatedStorage.A"), module("Child"));
-        dom.insert(find(dom, "ReplicatedStorage.Box"), module("New"));
-        dom.destroy(find(dom, "ReplicatedStorage.Tools"));
-        dom.destroy(find(dom, "ReplicatedStorage.Empty"));
-    };
-    let files = [
-        "gone small/src/shared/Tools/Axe.luau",
-        "gone small/src/shared/Tools/Saw.luau",
-        "new small/src/shared/Box/New.luau",
-    ];
-    // Rojo keeps a script that is one file as one file and drops the child without a word.
-    let left = ["ReplicatedStorage.A.Child: new ModuleScript"];
-    check(
-        "folders",
-        hand,
-        &files,
-        &left,
-        &["small/src/shared/Empty/", "small/src/shared/Tools/"],
-    );
-}
-
-#[test]
-fn values_in_the_project_file() {
-    let hand = |dom: &mut WeakDom| {
-        set(dom, "Workspace.Lamp", "Transparency", 0.6f32);
-        set(dom, "Workspace.Lamp", "Reflectance", 0.3f32);
-        set(
-            dom,
-            "Workspace",
-            "Attributes",
-            Attributes::new().with("HandNote", "hi".to_owned()),
-        );
-    };
-    let project = check(
-        "values",
-        hand,
-        &["changed small/default.project.json"],
-        &[],
-        &[],
-    );
-    let wanted = PROJECT.replace("\"Transparency\": 0.45", "\"Transparency\": 0.6");
-    let wanted = wanted.replace(
-        "\"Anchored\": false",
-        "\"Anchored\": false, \"Reflectance\": 0.3",
-    );
-    let text = project.text("small/default.project.json");
-    let (note, rest) = text
-        .split_once("\"HandNote\"")
-        .expect("the attribute is there");
-    assert!(
-        rest.starts_with(": {\"String\":\"hi\"}") || rest.starts_with(":\"hi\""),
-        "{text}"
-    );
-    let cut = note.rfind(',').unwrap();
-    let rest = &rest[rest
-        .find("}\n    },")
-        .map_or_else(|| rest.find('}').unwrap() + 1, |n| n + 1)..];
-    let text = format!("{}{}", &text[..cut], rest);
-    let squeeze = |t: &str| t.replace([',', ' ', '\n'], "");
-    assert_eq!(squeeze(&text), squeeze(&wanted), "{text}");
-}
-
-#[test]
-fn values_in_meta_and_model_files() {
-    let hand = |dom: &mut WeakDom| {
-        let tags = Tags::from(vec!["x".to_owned(), "Hot".to_owned()]);
-        set(dom, "ReplicatedStorage.Tagged", "Tags", tags);
-        set(dom, "ReplicatedStorage.Bang", "Volume", 0.9f32);
-    };
-    let files = [
-        "changed small/src/shared/Bang.model.json",
-        "changed small/src/shared/Tagged.meta.json",
-    ];
-    let project = check("meta", hand, &files, &[], &[]);
-    let model = "{\"ClassName\": \"Sound\", \"Properties\": {\"Volume\": 0.9, \"Looped\": true}}";
-    assert_eq!(project.text("small/src/shared/Bang.model.json"), model);
-}
-
-#[test]
-fn one_of_two_namesakes_in_a_model_file() {
-    let hand = |dom: &mut WeakDom| {
-        let map = dom.get_by_ref(find(dom, "Workspace.Maps.Map")).unwrap();
-        let second = map.children()[1];
-        let at = CFrame::new(Vector3::new(0.0, 5.0, 0.0), Matrix3::identity());
-        dom.get_by_ref_mut(second)
-            .unwrap()
-            .properties
-            .insert(ustr("CFrame"), at.into());
-    };
-    let project = check("model", hand, &["changed small/maps/Map.rbxm"], &[], &[]);
-    let map = load(&project.top.join("small/maps/Map.rbxm"));
-    let steps = map
-        .descendants()
-        .filter(|i| i.name == "Step")
-        .map(|i| &i.properties[&ustr("CFrame")]);
-    let heights: Vec<f32> = steps
-        .map(|v| {
-            if let Variant::CFrame(c) = v {
-                c.position.y
-            } else {
-                0.0
-            }
-        })
-        .collect();
-    assert_eq!(heights, [1.0, 5.0]);
-}
-
-/// The guard of this whole file: without the naming of what is left this one turns red.
-#[test]
-fn what_has_no_home_is_named() {
-    let hand = |dom: &mut WeakDom| {
-        let made = InstanceBuilder::new("Model")
-            .with_name("HandMade")
-            .with_child(part("Step", 1.0));
-        dom.insert(find(dom, "Workspace"), made);
-        let water = InstanceBuilder::new("Terrain").with_name("Terrain");
-        dom.insert(
-            find(dom, "Workspace"),
-            water.with_property("WaterWaveSize", 0.4f32),
-        );
-        let light = InstanceBuilder::new("Lighting").with_property("ClockTime", 3.25f32);
-        dom.insert(dom.root_ref(), light);
-        let reds = InstanceBuilder::new("Team").with_name("Reds");
-        dom.insert(
-            dom.root_ref(),
-            InstanceBuilder::new("Teams").with_child(reds),
-        );
-        set(
-            dom,
-            "ReplicatedStorage.A",
-            "Source",
-            "return 1\n".to_owned(),
-        );
-    };
-    let left = [
-        "Lighting: new ClockTime 3.25",
-        "Teams.Reds: new Team",
-        "Workspace.HandMade: new Model, 1 items inside",
-        "Workspace.Terrain: new WaterWaveSize 0.4",
-    ];
-    check(
-        "homeless",
-        hand,
-        &["changed small/src/shared/A.luau"],
-        &left,
-        &[],
-    );
-}
-
-#[test]
-fn a_data_file_cannot_go_back_and_is_named() {
-    let hand = |dom: &mut WeakDom| {
-        set(
-            dom,
-            "ReplicatedStorage.data",
-            "Source",
-            "return {a = 2}".to_owned(),
-        );
-    };
-    check(
-        "data",
-        hand,
-        &[],
-        &["ReplicatedStorage.data: Source 3 lines changed"],
-        &[],
-    );
-}
-
-#[test]
-fn what_studio_adds_by_itself_is_no_edit() {
-    let hand = |dom: &mut WeakDom| {
-        let camera = dom.insert(find(dom, "Workspace"), InstanceBuilder::new("Camera"));
-        set(dom, "Workspace", "CurrentCamera", camera);
-        set(dom, "Workspace.Lamp", "ScriptGuid", "{1}".to_owned());
-        set(dom, "ReplicatedStorage.A", "ScriptGuid", "{2}".to_owned());
-        set(dom, "Workspace.Maps.Map", "NeedsPivotMigration", false);
-        set(dom, "Workspace.Lamp", "Reflectance", 0.0f32);
-        set(dom, "StarterGui", "NewerThanOurList", false);
-        set(
-            dom,
-            "Workspace.Lamp",
-            "Attributes",
-            Attributes::new().with("RBX_Note", 1.0),
-        );
-        dom.insert(find(dom, "Workspace"), InstanceBuilder::new("Terrain"));
-        dom.insert(dom.root_ref(), InstanceBuilder::new("Teams"));
-        let player = InstanceBuilder::new("StarterPlayer");
-        let player = player.with_child(InstanceBuilder::new("StarterPlayerScripts"));
-        dom.insert(dom.root_ref(), player);
-        let stamp = InstanceBuilder::new("StringValue").with_name("InsertionHash");
-        dom.insert(
-            dom.root_ref(),
-            InstanceBuilder::new("InsertService").with_child(stamp),
-        );
-    };
-    check("noise", hand, &[], &[], &[]);
-}
-
-/// `false` for a property our class list lacks is what Studio writes by itself, but not if the
-/// project says `true`: then somebody switched it off.
-#[test]
-fn an_unknown_property_switched_off() {
-    let project = Project::new("off");
-    let on = r#""StarterGui": {"$properties": {"NewerThanOurList": {"Bool": true}}},
-        "Lighting": {"$properties": {"Brightness": 3}}"#;
-    let text = PROJECT.replace(r#""StarterGui": {}"#, on);
-    project.write("small/default.project.json", &text);
-    let hand = |dom: &mut WeakDom| {
-        set(dom, "StarterGui", "NewerThanOurList", false);
-        set(dom, "ReplicatedStorage", "NewerToo", false);
-        set(dom, "Lighting", "Brightness", 1.0f32); // what Studio writes if nobody says anything
-    };
-    let place = project.edited(hand);
-    let done = project.pull("pull", &place).unwrap();
-    assert_eq!(
-        texts(&done["files"]),
-        ["changed small/default.project.json"]
-    );
-    let after = project.text("small/default.project.json");
-    assert!(
-        after.contains("NewerThanOurList") && !after.contains("true"),
-        "{after}"
-    );
-    assert!(after.contains("\"Brightness\": 1"), "{after}");
-    let notes = texts(&done["notes"]).join("; ");
-    assert!(notes.contains("ReplicatedStorage.NewerToo"), "{notes}");
-}
-
-#[test]
-fn what_rojo_cannot_do_touches_nothing() {
+fn what_rojo_cannot_do_is_said() {
     let project = Project::new("refused");
-    let before = project.files();
-    let place = project.edited(|dom| dom.destroy(find(dom, "Workspace.Lamp")));
-    let error = project.pull("pull", &place).unwrap_err();
-    assert!(
-        error.contains("no file was touched") && error.contains("Lamp"),
-        "{error}"
+    let pull = |hand: Hand| project.pull(&project.edited(hand)).unwrap_err();
+    has(
+        &pull(|d| d.destroy(find(d, "Workspace.Lamp"))),
+        &["no way back", "Lamp"],
     );
     // Rojo itself would put all of `Tools` into one Tools.rbxm and delete its scripts.
-    let place =
-        project.edited(|dom| _ = dom.insert(find(dom, "ReplicatedStorage.Tools"), module("Saw")));
-    let error = project.pull("pull", &place).unwrap_err();
-    assert!(error.contains("share a name"), "{error}");
-    assert_eq!(project.files(), before);
+    let twin: Hand = |d| _ = d.insert(find(d, "ReplicatedStorage.Tools"), module("Saw", ""));
+    has(&pull(twin), &["share a name"]);
+    let out = project.0.join("out.rbxl");
+    let lost = PROJECT.replace("../outside", "nowhere");
+    project.write("default.project.json", &lost);
+    let notes = answer(&mut project.build(&out)).unwrap().to_string();
+    has(&notes, &["ServerScriptService: there is no"]);
+    project.write("src/shared/Bang.model.json", "{");
+    let error = answer(&mut project.build(&out)).unwrap_err();
+    has(&error, &["Rojo: ", "Bang.model.json"]);
 }
 
+/// The same project is built once, and no change is overlooked, also one that keeps size and time (F156).
 #[test]
-fn a_build_tells_what_is_wrong() {
-    let project = Project::new("build");
-    let place = project.top.join("place.rbxl");
-    let lamp = PROJECT.replace("\"Transparency\": 0.45", "\"Position\": [1, 2, 3]");
-    project.write("small/default.project.json", &lamp);
-    let notes = kit(&["build".as_ref(), &project.folder(), &place]).unwrap();
-    assert!(
-        texts(&notes)[0].contains("tree.Workspace.Lamp: Rojo loses `Position`"),
-        "{notes}"
-    );
-    project.write(
-        "small/default.project.json",
-        &PROJECT.replace("src/shared", "src/nowhere"),
-    );
-    let notes = kit(&["build".as_ref(), &project.folder(), &place]).unwrap();
-    assert!(
-        texts(&notes)[0].contains("there is no") && texts(&notes)[0].ends_with("nowhere"),
-        "{notes}"
-    );
-    project.write(
-        "small/default.project.json",
-        &PROJECT.replace("DataModel", "Nonsense"),
-    );
-    project.write("small/src/shared/Bang.model.json", "{");
-    let error = kit(&["build".as_ref(), &project.folder(), &place]).unwrap_err();
-    assert!(
-        error.starts_with("Rojo: ") && error.contains("Bang.model.json"),
-        "{error}"
-    );
-}
-
-#[test]
-fn ignored_files_are_not_copied() {
-    let project = Project::new("globs");
-    let globs = r#""globIgnorePaths": ["**/*.spec.luau", "!**/keep.spec.luau", "src/shared/big/**"], "tree""#;
-    project.write(
-        "small/default.project.json",
-        &PROJECT.replacen("\"tree\"", globs, 1),
-    );
-    for file in [
-        "Tools/a.spec.luau",
-        "Tools/keep.spec.luau",
-        "big/deep/film.luau",
-    ] {
-        project.write(&format!("small/src/shared/{file}"), "return 1\n");
-    }
-    let place = project.edited(|dom| dom.destroy(find(dom, "ReplicatedStorage.Tools.Axe")));
-    let done = project.pull("pull", &place).unwrap();
-    assert_eq!(
-        texts(&done["files"]),
-        ["gone small/src/shared/Tools/Axe.luau"]
-    );
-    assert_eq!(texts(&done["left"]), [""; 0]);
-    let copied = |file: &str| {
-        project
-            .top
-            .join("job1/clean/small/src/shared")
-            .join(file)
-            .exists()
+#[cfg(unix)] // the stand-in for Rojo is a shell script
+fn a_build_is_not_done_twice() {
+    use std::os::unix::fs::PermissionsExt;
+    let project = Project::new("twice");
+    let real = ".rokit/tool-storage/rojo-rbx/rojo/7.7.1/rojo";
+    let real = env::home_dir().unwrap().join(real);
+    let real = env::var_os("KIT_ROJO").map_or(real, PathBuf::from);
+    let [rojo, ran, late, out] = ["rojo", "ran", "late", "out.rbxl"].map(|n| project.0.join(n));
+    let file = project.path("src/shared/A.luau");
+    // While `late` is there, somebody saves it over A right after Rojo has read A.
+    let [r, n, l, f] = [&real, &ran, &late, &file].map(|p| p.display());
+    let script = format!("#!/bin/sh\n{r} \"$@\"\necho >{n}\n[ ! -e {l} ] || mv {l} {f}\n");
+    fs::write(&rojo, script).unwrap();
+    fs::set_permissions(&rojo, fs::Permissions::from_mode(0o755)).unwrap();
+    // Does Rojo run, and is this text in the place?
+    let build = |text: &str| {
+        thread::sleep(Duration::from_millis(80));
+        let _ = fs::remove_file(&ran);
+        answer(project.build(&out).env("KIT_ROJO", &rojo)).unwrap();
+        let dom = load(&out);
+        let a = dom.get_by_ref(find(&dom, "ReplicatedStorage.A")).unwrap();
+        let source = Variant::String(text.to_owned());
+        assert_eq!(a.properties[&ustr("Source")], source);
+        ran.exists()
     };
-    assert!(copied("Tools/keep.spec.luau") && !copied("Tools/a.spec.luau"));
-    assert!(copied("big") && !copied("big/deep"));
-}
+    let old = "local a = 1\nreturn a\n";
+    assert!(build(old) && !build(old));
 
-/// The first two bytes of a size are enough to make the reader ask for 4 GB (F118).
-#[test]
-fn a_place_that_kills_the_reader() {
-    let project = Project::new("huge");
-    let before = project.files();
-    let place = project.edited(|_| {});
-    let mut bytes = fs::read(&place).unwrap();
-    bytes[40..44].copy_from_slice(&0xF000_0000u32.to_le_bytes());
-    fs::write(&place, bytes).unwrap();
-    let error = project.pull("pull", &place).unwrap_err();
-    assert!(
-        error.contains("place.rbxl") && error.contains("takes more than 1.5 GB"),
-        "{error}"
-    );
-    assert_eq!(project.files(), before);
-}
+    let new = old.replace('1', "7");
+    let time = fs::metadata(&file).unwrap().modified().unwrap();
+    fs::write(&late, &new).unwrap();
+    let open = fs::File::options().write(true).open(&late).unwrap();
+    open.set_modified(time).unwrap();
+    fs::rename(&late, &file).unwrap();
+    assert!(build(&new) && !build(&new));
 
-/// Killed between two moves: each file is whole, old or new, and the next pull ends the work.
-#[test]
-fn killed_between_two_moves() {
-    let project = Project::new("killed");
-    let count = 400;
-    let file = |n: usize| format!("small/src/shared/Many/M{n}.luau");
-    (0..count).for_each(|n| project.write(&file(n), "return 'old'\n"));
-    let place = project.edited(|dom| {
-        for n in 0..count {
-            set(
-                dom,
-                &format!("ReplicatedStorage.Many.M{n}"),
-                "Source",
-                "return 'new'\n".to_owned(),
-            );
-        }
-    });
-    let mut halves = 0;
-    for _ in 0..20 {
-        (0..count).for_each(|n| project.write(&file(n), "return 'old'\n"));
-        let mut run = Command::new(env!("CARGO_BIN_EXE_kit"));
-        let run = run
-            .args(["_file", "pull"])
-            .args([&project.folder(), &place, &project.job()]);
-        let mut run = run.stdout(std::process::Stdio::null()).spawn().unwrap();
-        // Files move sorted by name: M0 is the first one.
-        while project.text(&file(0)) == "return 'old'\n" && run.try_wait().unwrap().is_none() {}
-        run.kill().unwrap();
-        run.wait().unwrap();
-        let new = (0..count)
-            .filter(|n| project.text(&file(*n)) == "return 'new'\n")
-            .count();
-        let old = (0..count)
-            .filter(|n| project.text(&file(*n)) == "return 'old'\n")
-            .count();
-        assert_eq!(new + old, count, "a file is neither old nor new");
-        halves += (new < count) as usize;
-        if halves > 0 {
-            break;
-        }
-    }
-    assert!(halves > 0, "never hit the middle");
-    let done = project.pull("pull", &place).unwrap();
-    assert!(!texts(&done["files"]).is_empty() && texts(&done["left"]).is_empty());
-    assert!((0..count).all(|n| project.text(&file(n)) == "return 'new'\n"));
-    assert!(!project.folder().join(".kit-new").exists());
-}
+    fs::create_dir(project.path("src/shared/Empty2")).unwrap();
+    assert!(build(&new) && !build(&new));
 
-/// Somebody saves a file while the pull works: their text stays and nothing else is touched.
-#[test]
-fn a_file_changed_during_the_pull() {
-    let project = Project::new("race");
-    let place = project.edited(|dom| {
-        set(
-            dom,
-            "ReplicatedStorage.A",
-            "Source",
-            "return 'studio'\n".to_owned(),
-        );
-        set(
-            dom,
-            "ServerScriptService.Main",
-            "Source",
-            "print('studio')\n".to_owned(),
-        );
-    });
-    let job = project.job();
-    let mut run = Command::new(env!("CARGO_BIN_EXE_kit"));
-    let run = run
-        .args(["_file", "pull"])
-        .args([&project.folder(), &place, &job]);
-    let run = run.stdout(std::process::Stdio::piped()).spawn().unwrap();
-    while !job.join("base.rbxl").exists() {}
-    project.write("small/src/shared/A.luau", "return 'somebody'\n");
-    let before = project.files();
-    // A second pull has to wait for the first one's end.
-    let second = project.pull("pull", &place).unwrap_err();
-    assert!(second.contains("another pull"), "{second}");
-    let answer = String::from_utf8(run.wait_with_output().unwrap().stdout).unwrap();
-    assert!(
-        answer.contains("somebody just changed small/src/shared/A.luau"),
-        "{answer}"
-    );
-    assert_eq!(project.files(), before);
+    project.write("src/shared/A.luau", "early");
+    fs::write(&late, "later").unwrap();
+    assert!(build("early") && build("later") && !build("later"));
+    let kept = fs::read_dir(project.0.join("home/built")).unwrap().count();
+    assert_eq!(kept, 1);
 }
 
 // ---- diff, facts, damaged files
 
-fn sides(name: &str, a: InstanceBuilder, b: InstanceBuilder) -> Vec<String> {
+fn diff(name: &str, old: Vec<InstanceBuilder>, new: Vec<InstanceBuilder>) -> Vec<String> {
     let project = Project::new(name);
-    let [x, y] = ["a.rbxl", "b.rbxl"].map(|n| project.top.join(n));
-    let place =
-        |space: InstanceBuilder| WeakDom::new(InstanceBuilder::new("DataModel").with_child(space));
-    store(&place(a), &x);
-    store(&place(b), &y);
-    let answer = kit(&["diff".as_ref(), &x, &y]).unwrap();
-    texts(&answer).into_iter().map(str::to_owned).collect()
+    let [x, y] = ["a.rbxl", "b.rbxl"].map(|n| project.0.join(n));
+    let space = |all| place(vec![InstanceBuilder::new("Workspace").with_children(all)]);
+    store(&space(old), &x);
+    store(&space(new), &y);
+    let lines = answer(&mut project.kit("diff", &[&x, &y])).unwrap();
+    texts(&lines).into_iter().map(str::to_owned).collect()
 }
 
+/// Names that repeat (F121), hold dots or change, items in another order, links, NaN (F127) and scripts.
 #[test]
-fn diff_on_names_that_repeat_and_hold_dots() {
-    let space =
-        |parts: Vec<InstanceBuilder>| InstanceBuilder::new("Workspace").with_children(parts);
-    let old = space(vec![
-        part("P", 1.0),
-        part("P", 2.0),
-        part("P", 3.0),
-        part("a.b", 4.0),
-        part("Name", 7.0),
-    ]);
-    let glass = part("P", 3.0).with_property("Transparency", 0.5f32);
-    let stone =
-        part("a.b", 4.0).with_property("Material", rbx_dom_weak::types::Enum::from_u32(288));
+fn diff_says_who_is_who() {
+    let p = |y: f32| part("P", y);
+    let old = vec![p(1.0), p(2.0), p(3.0), part("a.b", 4.0), part("Name", 7.0)];
+    let glass = p(3.0).with_property("Transparency", 0.5f32);
+    let neon = part("a.b", 4.0).with_property("Material", Enum::from_u32(288));
     // The first P is gone, the third is glass, all stand in another order.
-    let new = space(vec![part("Other", 7.0), stone, glass, part("P", 2.0)]);
     let wanted = [
         "Workspace.Other: renamed, was \"Name\"",
         "Workspace.P[1]: Transparency 0.0 -> 0.5",
         "Workspace.P[1]: gone Part, 0 items inside",
         "Workspace[\"a.b\"]: Material Plastic -> Neon",
     ];
-    assert_eq!(sides("names", old, new), wanted);
-}
+    let new_ones = vec![part("Other", 7.0), neon, glass, p(2.0)];
+    assert_eq!(diff("names", old, new_ones), wanted);
 
-#[test]
-fn diff_sees_links_nan_and_scripts() {
-    let space = |to: usize, source: &str| {
-        let parts = [part("X", 1.0), part("Y", 2.0)];
-        let link = parts[to].referent();
-        let weld = InstanceBuilder::new("WeldConstraint")
-            .with_name("W")
-            .with_property("Part0Internal", link);
-        let script = module("S").with_property("Source", source.to_owned());
-        let nan = InstanceBuilder::new("NumberValue")
-            .with_name("N")
-            .with_property("Value", f64::NAN);
-        InstanceBuilder::new("Workspace")
-            .with_children(parts)
-            .with_children([weld, script, nan])
+    let world = |to: usize, source: &str| {
+        let [x, y] = [part("X", 1.0), part("Y", 2.0)];
+        let link = [x.referent(), y.referent()][to];
+        let weld = new("WeldConstraint", "W").with_property("Part0Internal", link);
+        let nan = new("NumberValue", "N").with_property("Value", f64::NAN);
+        vec![x, y, weld, module("S", source), nan]
     };
-    let lines = sides("links", space(0, "a\nb\nc\nd"), space(1, "a\nB\nc\nD"));
-    assert_eq!(lines.len(), 2, "{lines:?}");
-    assert_eq!(
-        lines[0],
-        "Workspace.S: Source 2 lines changed, first line 2: B"
-    );
+    let lines = diff("links", world(0, "a\nb\nc\nd"), world(1, "a\nB\nc\nD"));
+    let wanted = [
+        "S: Source 2 lines changed, first line 2: B",
+        "X -> Workspace.Y",
+    ];
     assert!(
-        lines[1].starts_with("Workspace.W: Part0")
-            && lines[1].ends_with("Workspace.X -> Workspace.Y")
+        lines.len() == 2 && lines[0].ends_with(wanted[0]),
+        "{lines:?}"
     );
+    assert!(lines[1].ends_with(wanted[1]), "{lines:?}");
 }
 
 #[test]
-fn bad_files_end_in_one_sentence() {
+fn a_bad_file_ends_in_one_sentence() {
     let project = Project::new("bad");
     let good = fs::read(project.edited(|_| {})).unwrap();
-    let ask = |name: &str, bytes: &[u8]| {
-        let path = project.top.join(name);
+    let mut huge = good.clone();
+    huge[40..44].copy_from_slice(&0xF000_0000u32.to_le_bytes()); // the reader asks for 4 GB (F118)
+    let xml = b"\xEF\xBB\xBF <roblox version=\"4\"></roblox>";
+    let table: [(&str, &[u8], &str); 9] = [
+        ("good.rbxl", &good, ""),
+        ("good.rbxlx", xml, ""),
+        ("x.rbxlx", &good, "is binary: its name must end in .rbxl"),
+        ("x.rbxl", xml, "holds XML"),
+        ("x.rbxl", b"", "is empty"),
+        ("x.rbxl", b"PK\x03\x04", ".rbx archive"),
+        ("x.rbxl", b"<html>", "no Roblox file"),
+        ("x.rbxl", &good[..good.len() / 2], "is damaged"),
+        ("x.rbxl", &huge, "takes more than 1.5 GB"),
+    ];
+    for (name, bytes, wanted) in table {
+        let path = project.0.join(name);
         fs::write(&path, bytes).unwrap();
-        kit(&["facts".as_ref(), &path])
-    };
-    assert_eq!(ask("good.rbxl", &good).unwrap()["HttpEnabled"], false);
-    assert!(
-        ask("x.rbxlx", &good)
-            .unwrap_err()
-            .contains("is binary: its name must end in .rbxl")
-    );
-    assert!(
-        ask("x.rbxl", b"\xEF\xBB\xBF <roblox version=\"4\"></roblox>")
-            .unwrap_err()
-            .contains("holds XML")
-    );
-    assert!(ask("ok.rbxlx", b"\xEF\xBB\xBF <roblox version=\"4\"></roblox>").is_ok());
-    assert!(ask("x.rbxl", b"").unwrap_err().contains("is empty"));
-    assert!(
-        ask("x.rbxl", b"PK\x03\x04")
-            .unwrap_err()
-            .contains(".rbx archive")
-    );
-    assert!(
-        ask("x.rbxl", b"<html>")
-            .unwrap_err()
-            .contains("no Roblox file")
-    );
-    assert!(
-        ask("x.rbxl", &good[..good.len() / 2])
-            .unwrap_err()
-            .contains("is damaged")
-    );
+        // `facts` is such a child itself. A pull asks one, and some of these kill it.
+        let error = match name {
+            "x.rbxl" => project.pull(&path).err(),
+            _ => answer(&mut project.kit("facts", &[&path])).err(),
+        };
+        let error = error.unwrap_or_default();
+        assert_eq!(error.is_empty(), wanted.is_empty(), "{name}: {error}");
+        has(&error, &[wanted]);
+    }
 }
 
-/// The times that stand in the first lines of the two files.
 #[test]
-#[ignore]
+#[ignore = "prints times"]
 fn times() {
     let project = Project::new("times");
-    let [x, y] = ["a.rbxl", "b.rbxl"].map(|n| project.top.join(n));
+    let [x, y, out, job] = ["a.rbxl", "b.rbxl", "c.rbxl", "job"].map(|n| project.0.join(n));
     let town = |moved: usize| {
-        let street = |s: usize| {
-            let house = move |n: usize| {
-                part(
-                    &format!("P{}", n % 50),
-                    (s * 200 + n + usize::from(n < moved)) as f32,
-                )
-            };
-            InstanceBuilder::new("Model")
-                .with_name("Street")
-                .with_children((0..199).map(house))
-        };
-        let space = InstanceBuilder::new("Workspace").with_children((0..100).map(street));
-        WeakDom::new(InstanceBuilder::new("DataModel").with_child(space))
+        let house = |n: usize| part(&format!("P{}", n % 50), (n + usize::from(n < moved)) as f32);
+        let houses = |s: usize| (0..199).map(move |n| house(s * 200 + n));
+        let streets = (0..100).map(|s| new("Model", "Street").with_children(houses(s)));
+        place(vec![new("Workspace", "Workspace").with_children(streets)])
     };
     store(&town(0), &x);
     store(&town(1), &y);
-    for n in 0..200 {
-        project.write(
-            &format!("small/src/shared/Many/M{n}.luau"),
-            &"local x = 1\n".repeat(100),
+    let text = "local x = 1\n".repeat(100);
+    (0..200).for_each(|n| project.write(&format!("src/shared/Many/M{n}.luau"), &text));
+    let edited = project.edited(|d| {
+        write(d, "ReplicatedStorage.Many.M7", "return 'new'\n");
+        write(d, "ReplicatedStorage.Many.M8", "return 'new'\n");
+    });
+    let time = |what: &str, mut run: Command| {
+        let start = Instant::now();
+        answer(&mut run).unwrap();
+        println!("{what}: {:?}", start.elapsed());
+    };
+    for n in 0..3 {
+        time("read 20,000 items", project.kit("facts", &[&x]));
+        time("diff of 20,000 and 20,000", project.kit("diff", &[&x, &y]));
+        project.write("src/shared/A.luau", &format!("return {n}\n"));
+        thread::sleep(Duration::from_millis(100));
+        time("build 200 files", project.build(&out));
+        time("the same again", project.build(&out));
+        time(
+            "pull 2 of 200 files",
+            project.kit("pull", &[&project.path(""), &edited, &job]),
         );
     }
-    let place = project.edited(|dom| {
-        set(
-            dom,
-            "ReplicatedStorage.Many.M7",
-            "Source",
-            "return 'new'\n".to_owned(),
-        );
-        set(dom, "Workspace.Lamp", "Transparency", 0.6f32);
-    });
-    let time = |what: &str, args: &[&Path]| {
-        let mut all: Vec<_> = (0..7)
-            .map(|_| {
-                let start = std::time::Instant::now();
-                kit(args).unwrap();
-                start.elapsed()
-            })
-            .collect();
-        all.sort();
-        println!("{what}: {:?}, slowest {:?}", all[3], all[6]);
-    };
-    time("read 20,000 items", &["facts".as_ref(), &x]);
-    time("diff of 20,000 and 20,000", &["diff".as_ref(), &x, &y]);
-    time(
-        "build 200 files",
-        &[
-            "build".as_ref(),
-            &project.folder(),
-            &project.top.join("c.rbxl"),
-        ],
-    );
-    let start = std::time::Instant::now();
-    let done = project.pull("pull", &place).unwrap();
-    println!(
-        "pull 200 files, 2 changed: {:?} {}",
-        start.elapsed(),
-        done["files"]
-    );
 }

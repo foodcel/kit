@@ -20,10 +20,14 @@ When it refuses, it is right, and nothing has been opened:
 
 **Memory: ask `turn.py` first, always.** `with turn(gb=2, minutes=5, who="name"):` around everything that starts a Studio. All programs of this build share that desk, so together they leave 6 GB free. `alone=True` for a run that measures time.
 
+**Our copy of Studio with our switches:** `sys.path.insert(0,'lab/fit'); import flags; J.x=flags.exe('fps60')`, before `Link(J.x)`: all worlds at 60 frames, as on Roblox's servers (else the owner's own setting counts, 240). **Do not open a map with SurfaceAppearances yet:** Studio then makes texture packs on the owner's account by itself (252 last night), and no switch is proven to stop it (`nopack` does not). `J.window` still takes the plain copy.
+
 **With a window** (`Job.window`): on the same hidden desktop, from our own copy of Studio's folder (made once, 1.6 GB). Its sound is off before you get it; the owner's Studio keeps its own. It takes one place in its life, so the next job needs a new one.
 - `two/win_link.py window`: a whole job there, with true light, a phone's screen, play, click, key, picture. 25 s, 4 GB. `less` does the same without a window.
 - `two/two_link.py`: two players, each with a click, a key and pictures. 35 s; it ends with `ALL RIGHT` or says what was wrong. It refuses while anybody has a Studio open: all such tests on a PC go through one file (F260).
 - `two/win_many.py`, `two/two_less.py`, `pic.py`: three things that do not work, each asked in under a minute.
+
+**Whose modules does an agent's code see?** `whose.py`, 20 s, 1.7 GB: through the link a fresh copy (wrong answers!), in a script made while the game runs the game's own (F270).
 
 **Without Studio, on any PC:**
 - `crash.py`: plays the rules of `DESIGN.md` part 3 (save, publish, die, send twice, go on) with a crash at every step. 25 s; it must find nothing. `crash.py teeth` leaves out one rule after the other and must find something each time (10 s).

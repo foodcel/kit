@@ -1,182 +1,227 @@
-//! A project folder and Studio: `build` makes a place of it, `pull` takes what somebody edited in that
-//! place back into the project's files. The jobs of `PAGE.md` call both.
-//! The idea (`lab/pull/README.md`): Rojo can write a place back into files, but changes more than was
-//! edited. So the untouched and the edited place go back into a copy each, and only what differs
-//! between the two copies is the edit. Then we build again and name what still differs: it has no home.
-//! One more thing the lab did not see: Rojo skips what did not change, so in a file that holds many
-//! values (JSON) its other changes are in the edited copy alone. There the untouched place goes over
-//! the edited copy, and Rojo writes the very same files once more, with the old values.
-//! Measured (4 cores, Linux, 200 files, 2 of them edited): `build` 0.03 s, `pull` 0.22 s.
+//! A project folder and Studio: `build` makes a place of it, `pull` says which files take back what somebody edited in that
+//! place. The jobs of `PAGE.md` call both. Neither writes into the project: `save.rs` does that with the list `pull` returns.
+//!
+//! The one idea (`lab/pull/README.md`): Rojo can write a place back into files, but changes more than was edited. So the
+//! untouched and the edited place go back into a copy each, and what differs between the two copies is the edit. Then we build
+//! once more, with these files, and name what still differs from the edited place: that has no home, an agent must see to it.
+//! JSON files that are there already are never written: Rojo sorts them anew and makes 0.44999998807907104 of 0.45.
+//! Times: not measured again since this form (`times` in `tests/files.rs` prints them).
 
-use crate::place;
+use crate::folder::Home;
+use crate::{place, win};
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Component, Path, PathBuf};
-use std::{env, fs, io, thread, time::Duration};
+use std::time::{Duration, SystemTime};
+use std::{env, fs, io, thread};
+
+/// One file of the project to change.
+pub struct Write {
+    pub to: PathBuf,
+    /// The copy of what must still lie there. `None`: nothing may be there.
+    pub old: Option<PathBuf>,
+    /// The file with the new bytes. `None`: it goes away.
+    pub new: Option<PathBuf>,
+}
 
 pub struct Pulled {
-    /// `changed src/A.luau`, `new ...`, `gone ...`.
-    pub files: Vec<String>,
-    /// Edits with no home in the project. Is there one, the pull is no success.
+    pub writes: Vec<Write>,
+    /// Folders whose items are gone, the inner ones first. Take away what is empty after the writes: Rojo makes items of them.
+    pub emptied: Vec<PathBuf>,
+    /// Edits that `writes` does not bring home, a sentence each. Is there one, the pull is no success.
     pub left: Vec<String>,
     /// What else the reader must know.
     pub notes: Vec<String>,
 }
 
-/// Builds the project folder into the place `out`, which must lie in the job's folder: a Rojo that
-/// outlives us still writes there (F183). Answers what the reader must know about it.
-pub fn build(project: &Path, out: &Path) -> Result<Vec<String>, String> {
+/// Builds the project into the new file `out` in the job's folder. A Rojo that outlives us writes only there (F183).
+/// Nobody may ever write into `out`: it can be one file with the place kept for the next build. Answers notes for the reader.
+pub fn build(home: &Home, project: &Path, out: &Path) -> Result<Vec<String>, String> {
+    let project = &full(project)?;
+    let _ = fs::remove_file(out); // Rojo would write into the kept place through it
+    let program = &find_rojo(project)?;
     let used = Used::by(project)?;
-    rojo(project, &["build".as_ref(), project, "-o".as_ref(), out])?;
+    let (key, newest) = used.key(program)?;
+    let kept = home.dir.join("built");
+    let name = format!("{:x}.{key:x}.rbxl", place::hash(project));
+    if fs::hard_link(kept.join(&name), out).is_err() {
+        rojo(program, "build", project, "-o", out)?;
+        // Two saves within 60 ms may bear one time (F156), and somebody may have saved while Rojo was reading.
+        let age = newest.elapsed().unwrap_or_default();
+        let settled = age > Duration::from_millis(60);
+        if settled && Used::by(project)?.key(program)?.0 == key {
+            keep(&kept, &name, out);
+        }
+    }
     Ok(used.notes)
 }
 
-/// Takes the edits in `place` back into `project`. `job` is a folder of this job alone, for the copies
-/// and for the old text of every file that is replaced or deleted (`job/old`).
-pub fn pull(project: &Path, place: &Path, job: &Path, dry: bool) -> Result<Pulled, String> {
-    let project = &full(project)?;
-    let _until_the_end = lock(project)?;
-    let used = Used::by(project)?;
-    let inside = project
-        .strip_prefix(&used.root)
-        .expect("the root is above the project");
-    let [clean, a, b, old] = ["clean", "a", "b", "old"].map(|name| job.join(name));
-    copy(&used.paths, &used.root, &clean)?;
-    copy(&used.paths, &clean, &a)?;
-    copy(&used.paths, &clean, &b)?;
-    let run = |copy: &Path, args: &[&Path]| {
-        let real = |e: String| e.replace(&*copy.to_string_lossy(), &used.root.to_string_lossy());
-        rojo(project, args).map_err(real)
-    };
-    let build = |name: &str| {
-        let out = job.join(name);
-        run(
-            &clean,
-            &["build".as_ref(), &clean.join(inside), "-o".as_ref(), &out],
-        )?;
-        Ok::<_, String>(out)
-    };
-    let base = build("base.rbxl")?;
-    let way_back = |place: &Path, tidy: &str, copy: &Path| {
-        let tidy = job.join(tidy);
+/// Keeps the last place of each of the last five projects. If that fails, the next build only takes longer.
+fn keep(kept: &Path, name: &str, out: &Path) {
+    let _ = fs::create_dir_all(kept);
+    let _ = fs::hard_link(out, kept.join(name)); // one move: another call sees the whole place or none
+    let mut all = entries(kept).unwrap_or_default();
+    all.sort_by_key(|p| std::cmp::Reverse(fs::metadata(p).and_then(|m| m.modified()).ok()));
+    let mut projects = HashSet::new();
+    for old in all {
+        let project = name_of(&old).split('.').next().map(str::to_owned);
+        if !projects.insert(project) || projects.len() > 5 {
+            let _ = fs::remove_file(old);
+        }
+    }
+}
+
+/// What takes the edits in `place` back into `project`. All copies lie in `job/pull`; `Write` points into it.
+pub fn pull(home: &Home, project: &Path, place: &Path, job: &Path) -> Result<Pulled, String> {
+    let (project, dir) = (&full(project)?, full(job)?.join("pull"));
+    let _ = fs::remove_dir_all(&dir); // from a try that died
+    let [clean, a, b, after] = ["clean", "a", "b", "after"].map(|name| dir.join(name));
+    fs::create_dir_all(&dir).map_err(failed("make", &dir))?;
+    let base = dir.join("base.rbxl");
+    let mut notes = build(home, project, &base)?;
+    let program = &find_rojo(project)?;
+    let Used { root, paths, .. } = &Used::by(project)?;
+    let inside = project.strip_prefix(root).expect("the root is above");
+    copy(paths, root, &clean, bytes)?;
+
+    let way_back = |place: &Path, copy_to: &Path| {
+        copy(paths, &clean, copy_to, bytes)?;
+        let tidy = copy_to.with_extension("rbxl");
         let unsure = place::list("tidy", &[place, &base, &tidy])?;
-        let args = [
-            "syncback".as_ref(),
-            "-y".as_ref(),
-            "-i".as_ref(),
-            &*tidy,
-            &copy.join(inside),
-        ];
-        run(copy, &args).map_err(|e| format!("no file was touched, this has no way back: {e}"))?;
+        let done = rojo(program, "syncback", &copy_to.join(inside), "-yi", &tidy);
+        done.map_err(|e| format!("this place has no way back: {e}"))?;
         Ok::<_, String>((tidy, unsure))
     };
     let (edited, unsure) = thread::scope(|s| {
-        let untouched = s.spawn(|| way_back(&base, "base-tidy.rbxl", &a));
-        let edited = way_back(place, "edited.rbxl", &b);
+        let untouched = s.spawn(|| way_back(&base, &a));
+        let edited = way_back(place, &b);
         untouched.join().expect("nothing in it panics").and(edited)
     })?;
-    for dir in &used.paths {
-        let [model, was] = [&b, &clean].map(|c| c.join(dir.with_added_extension("rbxm")).exists());
-        if model && !was && clean.join(dir).is_dir() && !b.join(dir).exists() {
-            let dir = dir.display();
-            return Err(format!(
-                "no file was touched: two items in {dir} share a name in the place, and Rojo would \
-                 melt that whole folder into one model file. Rename one of them in the place"
-            ));
+    if !unsure.is_empty() {
+        let what = "newer than kit, `false` in the place, taken for nobody's edit";
+        notes.push(format!("{what}: {}", unsure.join(", ")));
+    }
+
+    let (writes, [json, mut left]) = sort(&clean, &a, &b, root, place)?;
+    // Links are enough: Rojo only reads here.
+    copy(paths, &clean, &after, link)?;
+    for w in &writes {
+        let file = after.join(w.to.strip_prefix(root).expect("it was made of the root"));
+        let _ = fs::remove_file(&file); // the link, before something else takes its name
+        if let Some(new) = &w.new {
+            put(new, &file, link)?;
         }
     }
-    let mut before = a.clone();
-    let mut files = list(&b)?;
-    let differs = |f: &PathBuf| is_json(f) && fs::read(a.join(f)).ok() != fs::read(b.join(f)).ok();
-    if files.iter().any(differs) {
-        before = job.join("before");
-        copy(&files, &b, &before)?;
-        way_back(&base, "base-again.rbxl", &before)?;
+    let is_gone = |dir: &&PathBuf| a.join(dir).is_dir() && !b.join(dir).exists();
+    let gone = paths.iter().rev().filter(is_gone);
+    let gone = gone.filter(|dir| fs::remove_dir(after.join(dir)).is_ok());
+    let emptied: Vec<_> = gone.map(|dir| root.join(dir)).collect();
+    let mut built = base;
+    if !(writes.is_empty() && emptied.is_empty()) {
+        built = dir.join("after.rbxl");
+        rojo(program, "build", &after.join(inside), "-o", &built)?;
     }
-    files.extend(list(&a)?);
-    let changes = edits(files, &clean, &a, &b, &before)?;
-    let mut names: Vec<_> = changes.iter().map(|c| c.name(&used.root, place)).collect();
-    // A folder without its items goes too, the inner ones first. One that still holds a file stays.
-    let into = |root: &Path| {
-        install(&changes, root, &root.join(inside), &old)?;
-        let gone = |dir: &&PathBuf| a.join(dir).is_dir() && !b.join(dir).exists();
-        used.paths
-            .iter()
-            .rev()
-            .filter(gone)
-            .for_each(|dir| _ = fs::remove_dir(root.join(dir)));
-        Ok::<_, String>(())
-    };
-    into(&clean)?;
-    let after = build("after.rbxl")?;
-    let left = place::list("diff", &[&after, &edited])?;
-    // Rojo makes up new ids for links each time. If nothing else is new, nobody edited anything.
-    if !names.is_empty() && place::list("diff", &[&base, &after])?.is_empty() {
-        names.clear();
-    } else if !dry {
-        into(&used.root)?;
-    }
-    let mut notes = used.notes;
-    if !unsure.is_empty() {
-        let unsure = unsure.join(", ");
-        notes.push(format!(
-            "newer than kit, `false` in the place, taken for nobody's edit: {unsure}"
-        ));
+    left.extend(place::list("diff", &[&built, &edited])?);
+    if !left.is_empty() && !json.is_empty() {
+        let what = "pull writes no JSON. A value that is left may stand in";
+        notes.push(format!("{what} {}", json.join(", ")));
     }
     Ok(Pulled {
-        files: names,
+        writes,
+        emptied,
         left,
         notes,
     })
 }
 
-/// Two pulls into one project at once would each undo half of the other. A dead one lets go.
-fn lock(project: &Path) -> Result<fs::File, String> {
-    let real = fs::canonicalize(project).map_err(failed("open", project))?;
-    let path = env::temp_dir().join(format!("kit-pull-{:x}.lock", place::hash(real)));
-    let file = fs::File::create(&path).map_err(failed("make", &path))?;
-    let taken = |_| format!("another pull into {} is still going", project.display());
-    file.try_lock().map_err(taken).map(|()| file)
+/// Each file that differs between the two ways back, `a` untouched and `b` edited, goes one of three ways: it is written; it
+/// is a JSON file with an edit in it, or only sorted anew by Rojo; or it holds newer work, and gets a sentence.
+fn sort(
+    clean: &Path,
+    a: &Path,
+    b: &Path,
+    root: &Path,
+    place: &Path,
+) -> Result<(Vec<Write>, [Vec<String>; 2]), String> {
+    let (mut writes, mut json, mut left) = (vec![], vec![], vec![]);
+    let meta = fs::metadata(place).map_err(failed("read", place))?;
+    // Saving again moves the first, copying the second. Some drives know no time of creation.
+    let times = [meta.modified(), meta.created()];
+    let made = times.into_iter().flatten().min();
+    let made = made.ok_or("this drive does not say when the place was made")?;
+    for file in list(a)?.union(&list(b)?) {
+        let read = |copy: &Path| fs::read(copy.join(file)).ok();
+        let (old, mut new) = (read(clean), read(b));
+        if read(a) == new || old == new {
+            continue;
+        }
+        let (name, to, copy) = (file.display().to_string(), root.join(file), b.join(file));
+        let folder = file.with_extension("");
+        let was_folder = clean.join(&folder).is_dir() && !b.join(&folder).exists();
+        if name.ends_with(".rbxm") && old.is_none() && was_folder {
+            return Err(format!(
+                "two items in {} share a name in the place, so Rojo would make one model file of \
+                 that whole folder. Rename one of them in the place",
+                folder.display()
+            ));
+        }
+        // Of a nested project Rojo would delete the project file alone and leave its folders as they are.
+        let is_json = name.ends_with(".json") || name.ends_with(".jsonc");
+        if is_json && old.is_some() && (new.is_some() || name.contains(".project.json")) {
+            json.push(name);
+            continue;
+        }
+        if let (Some(old), Some(new)) = (&old, &mut new) {
+            as_on_windows(old, new);
+            if old == new {
+                continue;
+            }
+            fs::write(&copy, new).map_err(failed("write", &copy))?;
+        }
+        let changed = win::changed(&to).unwrap_or(made);
+        if changed > made {
+            let [changed, made] =
+                [changed, made].map(|t| t.elapsed().unwrap_or_default().as_secs());
+            let studio = new.map(|_| format!("lies in {}", copy.display()));
+            let studio = studio.unwrap_or("has no such file".into());
+            left.push(format!(
+                "{name}: not written: changed {changed} s ago, the place was made {made} s ago. \
+                 Studio's version {studio}"
+            ));
+            continue;
+        }
+        let (old, new) = (old.map(|_| clean.join(file)), new.map(|_| copy));
+        writes.push(Write { to, old, new });
+    }
+    Ok((writes, [json, left]))
 }
 
-fn failed(what: &str, path: &Path) -> impl FnOnce(io::Error) -> String {
-    move |e| format!("kit cannot {what} {}: {e}", path.display())
+/// Rojo writes `\n` only (F179). A text that had `\r\n` gets it back.
+fn as_on_windows(old: &[u8], new: &mut Vec<u8>) {
+    let had_it = old.windows(2).any(|two| two == b"\r\n");
+    if had_it && let Ok(text) = str::from_utf8(new) {
+        *new = text.replace("\r\n", "\n").replace('\n', "\r\n").into();
+    }
 }
 
 // ---- what belongs to the project
 
-/// The files and folders Rojo reads for a project, relative to the lowest folder that holds them all.
+/// The files and folders Rojo reads for a project.
 #[derive(Default)]
 struct Used {
+    /// The lowest folder that holds them all.
     root: PathBuf,
+    /// Relative to `root`.
     paths: BTreeSet<PathBuf>,
     notes: Vec<String>,
     /// The `globIgnorePaths` with the folder each counts from.
     ignore: Vec<(PathBuf, String)>,
 }
 
-/// `*` crosses folders, `**/` may be nothing (F180). Any other sign matches only itself: a glob we do
-/// not understand ignores too little, and a file too many in a copy does no harm.
-fn matches(glob: &str, path: &str) -> bool {
-    let mut ends = path.char_indices().map(|(n, c)| n + c.len_utf8());
-    if let Some(rest) = glob.strip_prefix("**/") {
-        let mut folders = path.match_indices('/').map(|(n, _)| n + 1);
-        return matches(rest, path) || folders.any(|n| matches(rest, &path[n..]));
-    }
-    if let Some(rest) = glob.strip_prefix('*') {
-        return matches(rest, path) || ends.any(|n| matches(rest, &path[n..]));
-    }
-    match (glob.chars().next(), path.chars().next()) {
-        (Some(g), Some(p)) if g == p => matches(&glob[g.len_utf8()..], &path[g.len_utf8()..]),
-        (g, p) => g.is_none() && p.is_none(),
-    }
-}
-
 impl Used {
     fn by(project: &Path) -> Result<Used, String> {
-        let project = full(project)?;
         let mut used = Used {
-            root: project.clone(),
+            root: project.to_owned(),
             ..Used::default()
         };
         used.add(&project.join("default.project.json"))?;
@@ -189,33 +234,55 @@ impl Used {
         let relative = |p: &PathBuf| {
             p.strip_prefix(&used.root)
                 .expect("the root is above")
-                .into()
+                .to_owned()
         };
         used.paths = used.paths.iter().map(relative).collect();
         Ok(used)
     }
 
+    /// A number for all that a build depends on, and when the youngest file changed.
+    fn key(&self, program: &Path) -> Result<(u64, SystemTime), String> {
+        let (mut all, mut newest) = (Vec::new(), SystemTime::UNIX_EPOCH);
+        for path in self
+            .paths
+            .iter()
+            .map(|p| self.root.join(p))
+            .chain([program.to_owned()])
+        {
+            let meta = fs::metadata(&path).map_err(failed("read", &path))?;
+            let mut stamp = None;
+            if meta.is_file() {
+                let changed = win::changed(&path).map_err(failed("read", &path))?;
+                newest = newest.max(changed);
+                stamp = Some((meta.len(), meta.modified().ok(), changed));
+            }
+            all.push((path, stamp));
+        }
+        Ok((place::hash(all), newest))
+    }
+
     /// A file, or a folder with all in it. A project file also brings what it points to.
     fn add(&mut self, path: &Path) -> Result<(), String> {
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
-        if name == STAGE || self.ignores(path) || !self.paths.insert(path.to_owned()) {
+        if self.ignores(path) || !self.paths.insert(path.to_owned()) {
             return Ok(());
         }
         if path.is_dir() {
             // Rojo makes an item of a `.git` folder too, so the folder counts, but not its files.
             let git = path.iter().any(|part| part == ".git");
-            let all = entries(path)?.into_iter().filter(|p| !git || p.is_dir());
-            return { all }.try_for_each(|p| self.add(&p));
+            let mut all = entries(path)?.into_iter().filter(|p| !git || p.is_dir());
+            return all.try_for_each(|p| self.add(&p));
         }
+        let name = name_of(path);
         if name.ends_with(".project.json") || name.ends_with(".project.jsonc") {
             let text = fs::read_to_string(path).map_err(failed("read", path))?;
-            let json = parse(&tokens(&text)).map_err(|e| format!("{}: {e}", path.display()))?;
+            let json = serde_json::from_str::<Value>(&plain_json(&text));
+            let json = json.map_err(|e| format!("{}: {e}", path.display()))?;
             for glob in json["globIgnorePaths"].as_array().into_iter().flatten() {
                 let base = path.parent().expect("a file is in a folder").to_owned();
                 self.ignore
                     .push((base, glob.as_str().unwrap_or_default().to_owned()));
             }
-            return self.add_node(path, &json["tree"], "tree");
+            return self.add_node(path, &json["tree"], "");
         }
         Ok(())
     }
@@ -244,13 +311,12 @@ impl Used {
             }
             let path = full(&file.with_file_name(path))?;
             // `Foo.meta.json` beside `Foo.server.luau` belongs to it.
-            let stem = |p: &Path| Some(p.file_name()?.to_str()?.split('.').next()?.to_owned());
+            let stem = |p: &Path| name_of(p).split('.').next().map(str::to_owned);
             if path.is_file() {
-                for near in entries(path.parent().expect("a file is in a folder"))? {
-                    if near.is_file() && stem(&near) == stem(&path) {
-                        self.add(&near)?;
-                    }
-                }
+                let near = entries(path.parent().expect("a file is in a folder"))?;
+                near.iter()
+                    .filter(|p| p.is_file() && stem(p) == stem(&path))
+                    .try_for_each(|p| self.add(p))?;
             } else if path.exists() {
                 self.add(&path)?;
             } else if node["$path"].is_string() {
@@ -258,35 +324,72 @@ impl Used {
                     .push(format!("{name}, {at}: there is no {}", path.display()));
             }
         }
-        for (name, child) in node.as_object().into_iter().flatten() {
-            if !name.starts_with('$') {
-                self.add_node(file, child, &format!("{at}.{name}"))?;
-            }
+        for (name, child) in node
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(name, _)| !name.starts_with('$'))
+        {
+            self.add_node(file, child, format!("{at}.{name}").trim_start_matches('.'))?;
         }
         Ok(())
     }
 }
 
-fn copy(paths: &BTreeSet<PathBuf>, from: &Path, to: &Path) -> Result<(), String> {
-    fs::create_dir(to).map_err(failed("make a new folder", to))?;
-    for path in paths {
-        let (from, to) = (from.join(path), to.join(path));
-        let dir = if from.is_dir() {
-            &*to
-        } else {
-            to.parent().expect("it is in `to`")
-        };
-        fs::create_dir_all(dir).map_err(failed("make", dir))?;
-        if dir != to {
-            fs::copy(&from, &to).map_err(failed("copy", &from))?;
-        }
+/// `*` crosses folders, `**/` may be nothing (F180). Any other sign matches only itself: a glob we do not understand
+/// ignores too little, and a file too many in a copy does no harm.
+fn matches(glob: &str, path: &str) -> bool {
+    if let Some(rest) = glob.strip_prefix("**/") {
+        let mut folders = path.match_indices('/').map(|(n, _)| n + 1);
+        return matches(rest, path) || folders.any(|n| matches(rest, &path[n..]));
     }
-    Ok(())
+    if let Some(rest) = glob.strip_prefix('*') {
+        let mut ends = path.char_indices().map(|(n, c)| n + c.len_utf8());
+        return matches(rest, path) || ends.any(|n| matches(rest, &path[n..]));
+    }
+    match (glob.chars().next(), path.chars().next()) {
+        (Some(g), Some(p)) if g == p => matches(&glob[g.len_utf8()..], &path[g.len_utf8()..]),
+        (g, p) => g.is_none() && p.is_none(),
+    }
 }
 
-fn entries(dir: &Path) -> Result<Vec<PathBuf>, String> {
-    let list = fs::read_dir(dir).and_then(|all| all.map(|e| Ok(e?.path())).collect());
-    list.map_err(failed("list", dir))
+/// Rojo allows comments and a comma before a closing bracket, `serde_json` does not.
+fn plain_json(text: &str) -> String {
+    let (mut rest, mut out) = (text.trim_start_matches('\u{feff}'), String::new());
+    while let Some(c) = rest.chars().next() {
+        let mut escaped = false;
+        let mut closes = |c: char| {
+            let end = c == '"' && !escaped;
+            escaped = c == '\\' && !escaped;
+            end
+        };
+        let len = match c {
+            '"' => rest[1..].find(&mut closes).map(|n| n + 2),
+            '/' if rest.starts_with("//") => rest.find('\n'),
+            '/' if rest.starts_with("/*") => rest.find("*/").map(|n| n + 2),
+            _ => Some(c.len_utf8()),
+        };
+        let (token, next) = rest.split_at(len.unwrap_or(rest.len()));
+        if c == '}' || c == ']' {
+            out.truncate(out.trim_end().trim_end_matches(',').len());
+        }
+        out.push_str(if c == '/' { "" } else { token });
+        rest = next;
+    }
+    out
+}
+
+// ---- files
+
+fn failed(what: &str, path: &Path) -> impl FnOnce(io::Error) -> String {
+    move |e| format!("kit cannot {what} {}: {e}", path.display())
+}
+
+fn name_of(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// Absolute and without `..`. Links stay links: where they stand in the project counts.
@@ -305,6 +408,58 @@ fn full(path: &Path) -> Result<PathBuf, String> {
     Ok(out)
 }
 
+fn entries(dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let list = fs::read_dir(dir).and_then(|all| all.map(|e| Ok(e?.path())).collect());
+    list.map_err(failed("list", dir))
+}
+
+/// All files in it, relative to it.
+fn list(root: &Path) -> Result<BTreeSet<PathBuf>, String> {
+    let (mut all, mut open) = (BTreeSet::new(), vec![root.to_owned()]);
+    while let Some(dir) = open.pop() {
+        for path in entries(&dir)? {
+            if path.is_dir() {
+                open.push(path);
+            } else {
+                all.insert(
+                    path.strip_prefix(root)
+                        .expect("it was found in there")
+                        .to_owned(),
+                );
+            }
+        }
+    }
+    Ok(all)
+}
+
+type How = fn(&Path, &Path) -> io::Result<()>;
+
+fn bytes(from: &Path, to: &Path) -> io::Result<()> {
+    fs::copy(from, to).map(drop)
+}
+
+fn link(from: &Path, to: &Path) -> io::Result<()> {
+    fs::hard_link(from, to)
+}
+
+fn copy(paths: &BTreeSet<PathBuf>, from: &Path, to: &Path, how: How) -> Result<(), String> {
+    for path in paths {
+        let (from, to) = (from.join(path), to.join(path));
+        if from.is_dir() {
+            fs::create_dir_all(&to).map_err(failed("make", &to))?;
+        } else {
+            put(&from, &to, how)?;
+        }
+    }
+    Ok(())
+}
+
+fn put(from: &Path, to: &Path, how: How) -> Result<(), String> {
+    let folder = to.parent().expect("a file is in a folder");
+    fs::create_dir_all(folder).map_err(failed("make", folder))?;
+    how(from, to).map_err(failed("copy", from))
+}
+
 // ---- Rojo
 
 /// The program itself: the stub that Rokit puts in front of it is slow.
@@ -312,11 +467,10 @@ fn find_rojo(project: &Path) -> Result<PathBuf, String> {
     if let Some(path) = env::var_os("KIT_ROJO") {
         return Ok(path.into());
     }
-    let project = full(project)?;
-    let pins = project
+    let mut pins = project
         .ancestors()
         .filter_map(|d| fs::read_to_string(d.join("rokit.toml")).ok());
-    let pinned = { pins }.find_map(|text| {
+    let pinned = pins.find_map(|text| {
         let mut lines = text.lines().filter(|l| !l.trim_start().starts_with('#'));
         let (_, version) = lines.find_map(|l| l.split_once("rojo-rbx/rojo@"))?;
         Some(version.split(['"', '\'']).next()?.to_owned())
@@ -328,370 +482,39 @@ fn find_rojo(project: &Path) -> Result<PathBuf, String> {
     let path = dir
         .join(&version)
         .join(format!("rojo{}", env::consts::EXE_SUFFIX));
-    let missing = || {
-        format!(
-            "Rojo {version} is not at {}: run `rokit install`",
-            path.display()
-        )
-    };
-    path.is_file().then_some(&path).cloned().ok_or_else(missing)
+    let missing = format!(
+        "Rojo {version} is not at {}: run `rokit install`",
+        path.display()
+    );
+    if path.is_file() {
+        Ok(path)
+    } else {
+        Err(missing)
+    }
 }
 
-fn rojo(project: &Path, args: &[&Path]) -> Result<(), String> {
-    let program = find_rojo(project)?;
-    let mut command = std::process::Command::new(&program);
-    let run = command
-        .args(args)
-        .env("NO_COLOR", "1")
-        .output()
-        .map_err(failed("start", &program))?;
-    let text = String::from_utf8_lossy(&run.stderr);
+/// `rojo build project -o file` or `rojo syncback project -yi file`. Its error names files as they lie in the project.
+fn rojo(program: &Path, verb: &str, project: &Path, flag: &str, file: &Path) -> Result<(), String> {
+    let mut command = std::process::Command::new(program);
+    command
+        .arg(verb)
+        .arg(project)
+        .arg(flag)
+        .arg(file)
+        .env("NO_COLOR", "1"); // F182
+    let run = win::no_window(&mut command).output();
+    let run = run.map_err(failed("start", program))?;
+    if run.status.success() {
+        return Ok(());
+    }
+    let text =
+        String::from_utf8_lossy(&run.stderr).replace(&*project.join("").to_string_lossy(), "");
     let error = text
         .split_once("[ERROR rojo] ")
         .map_or(&*text, |(_, error)| error);
     let words: Vec<&str> = error.split_whitespace().collect();
-    let short = || {
-        format!(
-            "Rojo: {}",
-            words.join(" ").chars().take(700).collect::<String>()
-        )
-    };
-    run.status.success().then_some(()).ok_or_else(short)
-}
-
-// ---- the edit, as files
-
-struct Change {
-    file: PathBuf,
-    old: Option<Vec<u8>>,
-    new: Option<Vec<u8>>,
-}
-
-impl Change {
-    fn name(&self, root: &Path, place: &Path) -> String {
-        let word = match (&self.old, &self.new) {
-            (None, _) => "new",
-            (_, None) => "gone",
-            _ => "changed",
-        };
-        let time = |path: &Path| fs::metadata(path).and_then(|m| m.modified()).ok();
-        // Somebody may have worked on it since: their text is in `job/old` then, and this says so.
-        let newer = time(&root.join(&self.file)) > time(place);
-        let newer = if newer {
-            " (the file was newer than the place)"
-        } else {
-            ""
-        };
-        format!(
-            "{word} {}{newer}",
-            self.file.to_string_lossy().replace('\\', "/")
-        )
-    }
-}
-
-/// What to do to the files of `clean` so that they say what `b` says and `a` does not.
-fn edits(
-    files: BTreeSet<PathBuf>,
-    clean: &Path,
-    a: &Path,
-    b: &Path,
-    before: &Path,
-) -> Result<Vec<Change>, String> {
-    let mut changes = Vec::new();
-    for file in files {
-        let [old, untouched, after] = [clean, a, b].map(|copy| fs::read(copy.join(&file)).ok());
-        if untouched == after || file.iter().any(|part| part == ".git") {
-            continue;
-        }
-        let new = match (&old, after) {
-            (Some(old), Some(after)) => {
-                Some(keep_the_rest(&file, old, &before.join(&file), after)?)
-            }
-            (_, after) => after,
-        };
-        if new != old {
-            changes.push(Change { file, old, new });
-        }
-    }
-    // Gone files first (`Foo.luau` may become `foo.luau`), then `init` files, which say what their
-    // folder is: so a pull that was cut off anywhere can be done again.
-    let init = |c: &Change| {
-        c.file
-            .file_stem()
-            .is_some_and(|n| n.as_encoded_bytes().starts_with(b"init"))
-    };
-    changes.sort_by_key(|c| (c.new.is_some(), !init(c)));
-    Ok(changes)
-}
-
-/// All files and folders in it, relative to it.
-fn list(root: &Path) -> Result<BTreeSet<PathBuf>, String> {
-    let (mut all, mut open) = (BTreeSet::new(), vec![root.to_owned()]);
-    while let Some(dir) = open.pop() {
-        for path in entries(&dir)? {
-            all.insert(
-                path.strip_prefix(root)
-                    .expect("it was found in there")
-                    .to_owned(),
-            );
-            open.extend(path.is_dir().then_some(path));
-        }
-    }
-    Ok(all)
-}
-
-fn is_json(file: &Path) -> bool {
-    file.extension()
-        .is_some_and(|kind| kind == "json" || kind == "jsonc")
-}
-
-/// The new text of a file, with everything nobody edited as it was.
-fn keep_the_rest(
-    file: &Path,
-    old: &[u8],
-    before: &Path,
-    after: Vec<u8>,
-) -> Result<Vec<u8>, String> {
-    let (Ok(old), Ok(new)) = (str::from_utf8(old), str::from_utf8(&after)) else {
-        return Ok(after);
-    };
-    if is_json(file) {
-        let read =
-            |text: &str| parse(&tokens(text)).map_err(|e| format!("{}: {e}", file.display()));
-        let before = fs::read_to_string(before)
-            .ok()
-            .and_then(|text| read(&text).ok());
-        read(old)?;
-        let (text, mut out) = (tokens(old), String::new());
-        merge(&text, &mut 0, before.as_ref(), &read(new)?, &mut out);
-        out.push_str(text.last().expect("there is always an empty last one").0);
-        return Ok(out.into());
-    }
-    // Rojo writes `\n` only (F179).
-    let windows = old.contains("\r\n") && file.extension() != Some("rbxmx".as_ref());
-    Ok(if windows {
-        new.replace("\r\n", "\n").replace('\n', "\r\n").into()
-    } else {
-        after
-    })
-}
-
-// ---- JSON as text, so that comments, order and spaces stay
-
-/// The spaces and comments before it; then one of `{}[]:,`, a string or another value. The last is empty.
-type Token<'a> = (&'a str, &'a str);
-
-fn tokens(mut text: &str) -> Vec<Token<'_>> {
-    let mut all = Vec::new();
-    while all
-        .last()
-        .is_none_or(|(_, token): &Token| !token.is_empty())
-    {
-        let start = text;
-        loop {
-            text = text.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
-            let end = match text.get(..2) {
-                Some("//") => text.find('\n'),
-                Some("/*") => text.find("*/").map(|n| n + 2),
-                _ => break,
-            };
-            text = &text[end.unwrap_or(text.len())..];
-        }
-        let gap = &start[..start.len() - text.len()];
-        let mut open = false;
-        let mut escaped = false;
-        let end = text.char_indices().find(|&(n, c)| {
-            if c == '"' && !escaped {
-                open = !open;
-            }
-            escaped = open && c == '\\' && !escaped;
-            !open && (n > 0 && c == '"' || c.is_whitespace() || "{}[]:,/".contains(c))
-        });
-        // A bracket or a closing quote belongs to its token, the end of a number does not.
-        let end = end.map_or(
-            text.len(),
-            |(n, c)| if n == 0 || c == '"' { n + 1 } else { n },
-        );
-        let (token, rest) = text.split_at(end);
-        all.push((gap, token));
-        text = rest;
-    }
-    all
-}
-
-fn parse(all: &[Token]) -> Result<Value, String> {
-    let closes = |n: usize| {
-        all.get(n + 1)
-            .is_some_and(|(_, next)| ["}", "]"].contains(next))
-    };
-    let plain = all
-        .iter()
-        .enumerate()
-        .filter(|(n, (_, t))| *t != "," || !closes(*n));
-    let plain: Vec<&str> = plain.map(|(_, (_, token))| *token).collect();
-    serde_json::from_str(&plain.join(" ")).map_err(|e| format!("no valid JSON: {e}"))
-}
-
-/// Copies the value at `n` to `out`, with what `after` says and `before` does not. `n` ends behind it.
-fn merge(text: &[Token], n: &mut usize, before: Option<&Value>, after: &Value, out: &mut String) {
-    let (start, open) = (*n, text[*n].1);
-    let mut skip = || {
-        let mut depth = 0;
-        while *n == start || depth > 0 {
-            depth += ["{", "["].contains(&text[*n].1) as i32;
-            depth -= ["}", "]"].contains(&text[*n].1) as i32;
-            *n += 1;
-        }
-    };
-    let nothing = Default::default();
-    let (x, y) = match (open, before, after) {
-        _ if before == Some(after) => {
-            skip();
-            return out.extend(
-                text[start..*n]
-                    .iter()
-                    .flat_map(|(gap, token)| [*gap, *token]),
-            );
-        }
-        ("{", None, Value::Object(y)) => (&nothing, y),
-        ("{", Some(Value::Object(x)), Value::Object(y)) => (x, y),
-        _ => {
-            skip();
-            return out.push_str(&format!("{}{}", text[start].0, short_numbers(after)));
-        }
-    };
-    out.extend([text[start].0, open]);
-    *n += 1;
-    let (mut known, mut gap, mut comma) = (BTreeSet::new(), "", "");
-    while text[*n].1 != "}" {
-        let mut key: String = serde_json::from_str(text[*n].1).unwrap_or_default();
-        // Old model files say `Properties`, Rojo writes `properties`.
-        let small = key.to_lowercase();
-        if !x.contains_key(&key) && !y.contains_key(&key) && y.contains_key(&small) {
-            key = small;
-        }
-        gap = text[*n].0;
-        let mut entry = [comma, gap, text[*n].1, text[*n + 1].0, ":"].concat();
-        *n += 2;
-        let (before, after) = match (x.get(&key), y.get(&key)) {
-            // Somebody wrote a default down, or Rojo's way back leaves this out.
-            (None, None) => (Some(&Value::Null), &Value::Null),
-            (before, after) => (before, after.unwrap_or(&Value::Null)),
-        };
-        merge(text, n, before, after, &mut entry);
-        if y.contains_key(&key) || !x.contains_key(&key) {
-            out.push_str(&entry);
-            comma = ",";
-        }
-        known.insert(key);
-        *n += (text[*n].1 == ",") as usize;
-    }
-    for (key, value) in y
-        .iter()
-        .filter(|(k, v)| !known.contains(*k) && x.get(*k) != Some(v))
-    {
-        let space = &gap[gap.trim_end().len()..];
-        out.push_str(&format!(
-            "{comma}{space}{}: {}",
-            Value::from(key.as_str()),
-            short_numbers(value)
-        ));
-        comma = ",";
-    }
-    out.extend([text[*n].0, "}"]);
-    *n += 1;
-}
-
-/// Rojo writes the `0.45` of a part as `0.44999998807907104`.
-fn short_numbers(value: &Value) -> Value {
-    match value {
-        Value::Array(list) => list.iter().map(short_numbers).collect(),
-        Value::Object(map) => map
-            .iter()
-            .map(|(k, v)| (k.clone(), short_numbers(v)))
-            .collect(),
-        Value::Number(n) if n.is_f64() => {
-            let exact = n.as_f64().unwrap_or_default();
-            let short = (exact as f32).to_string().parse().unwrap_or(exact);
-            Value::from(if f64::from(exact as f32) == exact {
-                short
-            } else {
-                exact
-            })
-        }
-        other => other.clone(),
-    }
-}
-
-// ---- into the project
-
-/// The folder in the project where the new files lie ready. A pull that died leaves it to the next one.
-const STAGE: &str = ".kit-new";
-
-/// All or nothing, as far as files allow: the new files lie ready, the old ones are kept in `old`, no
-/// target has changed since we read it. Only then the first one moves.
-fn install(changes: &[Change], root: &Path, project: &Path, old: &Path) -> Result<(), String> {
-    let stage = project.join(STAGE);
-    _ = fs::remove_dir_all(&stage);
-    let ready = put_ready(changes, root, &stage, old);
-    let done = ready.and_then(|()| {
-        let mut moves = changes.iter().enumerate();
-        moves.try_for_each(|(n, c)| {
-            move_in(c, root, &stage.join(n.to_string())).map_err(|e| {
-                let (old, all) = (old.display(), changes.len());
-                format!("{e}. {n} of {all} files are done: pull again. All old texts are in {old}")
-            })
-        })
-    });
-    _ = fs::remove_dir_all(&stage);
-    done
-}
-
-fn put_ready(changes: &[Change], root: &Path, stage: &Path, old: &Path) -> Result<(), String> {
-    let write = |path: &Path, text: &Option<Vec<u8>>| {
-        let Some(text) = text else { return Ok(()) };
-        fs::create_dir_all(path.parent().expect("a file is in a folder"))?;
-        let mut file = fs::File::create(path)?;
-        io::Write::write_all(&mut file, text)?;
-        file.sync_all() // or a crash leaves empty ones (F158)
-    };
-    for (n, c) in changes.iter().enumerate() {
-        let (new, keep) = (stage.join(n.to_string()), old.join(&c.file));
-        write(&new, &c.new).map_err(failed("write", &new))?;
-        write(&keep, &c.old).map_err(failed("write", &keep))?;
-    }
-    // Its bytes, not its time or number: those lie now and then (F156).
-    match changes
-        .iter()
-        .find(|c| fs::read(root.join(&c.file)).ok() != c.old)
-    {
-        Some(c) => Err(format!(
-            "no file was touched: somebody just changed {}",
-            c.file.display()
-        )),
-        None => Ok(()),
-    }
-}
-
-fn move_in(c: &Change, root: &Path, new: &Path) -> Result<(), String> {
-    let target = root.join(&c.file);
-    let target = fs::canonicalize(&target).unwrap_or(target); // through a link to the file itself
-    let step = || {
-        if c.new.is_none() {
-            return fs::remove_file(&target);
-        }
-        fs::create_dir_all(target.parent().expect("a file is in a folder"))?;
-        fs::rename(new, &target)
-    };
-    // Another program that reads the file stops us for a moment (F157).
-    let again = |result: io::Result<()>, wait| {
-        result.or_else(|_| {
-            thread::sleep(Duration::from_millis(wait));
-            step()
-        })
-    };
-    [25, 50, 75]
-        .into_iter()
-        .fold(step(), again)
-        .map_err(failed("write", &target))
+    Err(format!(
+        "Rojo: {}",
+        words.join(" ").chars().take(700).collect::<String>()
+    ))
 }

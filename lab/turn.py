@@ -4,7 +4,7 @@
 #   with turn(gb=3, minutes=2, who='short', alone=True): ...        for a run that measures time: nobody else of this build has a Studio meanwhile
 # One without a window: 1 GB idle, 1.6 in a game, 2.1 with a picture. With a window 4. Two players 6.
 # `python -I turn.py` shows who holds what.
-import contextlib, ctypes, json, os, sys, time
+import contextlib, ctypes, json, os, shutil, sys, time
 from ctypes import wintypes as w
 K = ctypes.WinDLL('kernel32', use_last_error=True); PS = ctypes.WinDLL('psapi')
 FILE = 'C:/tmp/kit-new/turns.json'; FLOOR = 6.0          # GB that stay free for everybody else: the owner's rule
@@ -14,8 +14,15 @@ class PMC(ctypes.Structure): _fields_ = [('cb', w.DWORD), ('pf', w.DWORD)] + [(n
 class MS(ctypes.Structure): _fields_ = [('l', w.DWORD), ('load', w.DWORD)] + [(n, ctypes.c_ulonglong) for n in ('tp', 'ap', 'tpf', 'apf', 'tv', 'av', 'x')]
 MUTEX = K.CreateMutexW(None, False, 'Local\\kit-new-turn')
 
+def page_file_max():
+    "GB the page files may still grow to: Windows makes them bigger by itself when promised memory runs short (seen on 22 Dec: 95 GB promised in all)"
+    import winreg
+    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r'SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management') as k: rows = winreg.QueryValueEx(k, 'PagingFiles')[0]
+    return sum(int(r.split()[-1]) for r in rows if len(r.split()) == 3) / 1024
 def free():
-    m = MS(); m.l = ctypes.sizeof(m); K.GlobalMemoryStatusEx(ctypes.byref(m)); return m.ap / 2**30, m.apf / 2**30
+    "GB of memory free, and GB that Windows can still promise once its page file has grown (20 GB of the disk stay free)"
+    m = MS(); m.l = ctypes.sizeof(m); K.GlobalMemoryStatusEx(ctypes.byref(m)); left = m.apf / 2**30
+    grow = max(0, page_file_max() - (m.tpf - m.tp) / 2**30); return m.ap / 2**30, left + min(grow, max(0, shutil.disk_usage('C:/').free / 2**30 - 20))
 def born(pid):
     "the moment a program started, 0 if it has ended: a number alone is no identity, Windows gives it away again"
     h = K.OpenProcess(0x101000, False, pid)

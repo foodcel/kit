@@ -4,6 +4,7 @@
 //! child of this same exe with a cap on its memory, and only the child dies.
 //! Measured (4 cores, Linux, 20,000 items, with the child's start): `facts` 0.09 s, `diff` of two 0.21 s.
 
+use crate::win;
 use rbx_dom_weak::types::{Ref, Variant};
 use rbx_dom_weak::{Instance, Ustr, WeakDom, ustr};
 use serde_json::{Value, json};
@@ -45,14 +46,12 @@ unsafe impl GlobalAlloc for Capped {
     }
 }
 
-/// Asks a child: `facts file`, `diff old new` (a list of sentences) or `tidy file base out` (what it
-/// took for nobody's edit without being sure).
+/// Asks a child: `facts file`, `diff old new` (a sentence for each item) or `tidy file base out` (what it took for nobody's
+/// edit without being sure).
 pub fn ask(op: &str, paths: &[&Path]) -> Result<Value, String> {
     let exe = std::env::current_exe().map_err(|e| format!("kit cannot find its own exe: {e}"))?;
-    let run = std::process::Command::new(exe)
-        .args(["_file", op])
-        .args(paths)
-        .output();
+    let mut command = std::process::Command::new(exe);
+    let run = win::no_window(command.args(["_file", op]).args(paths)).output();
     let run = run.map_err(|e| format!("kit cannot start its file reader: {e}"))?;
     if let Ok(mut answer) = serde_json::from_slice::<Value>(&run.stdout) {
         let error = answer["error"].as_str().map(str::to_owned);
@@ -64,10 +63,14 @@ pub fn ask(op: &str, paths: &[&Path]) -> Result<Value, String> {
     } else {
         "makes the reader crash"
     };
-    let names: Vec<_> = paths.iter().map(|p| p.display().to_string()).collect();
+    let names: Vec<_> = paths
+        .iter()
+        .filter(|p| p.exists())
+        .map(|p| p.display().to_string())
+        .collect();
+    let names = names.join(" or ");
     Err(format!(
-        "{} is damaged or far too large: reading it {why}",
-        names.join(" or ")
+        "{names} is damaged or far too large: reading it {why}"
     ))
 }
 
@@ -75,9 +78,7 @@ pub fn ask(op: &str, paths: &[&Path]) -> Result<Value, String> {
 pub fn list(op: &str, paths: &[&Path]) -> Result<Vec<String>, String> {
     let list = ask(op, paths)?;
     let list = list.as_array().into_iter().flatten();
-    Ok(list
-        .map(|v| v.as_str().unwrap_or_default().to_owned())
-        .collect())
+    Ok(list.filter_map(|v| Some(v.as_str()?.to_owned())).collect())
 }
 
 /// The child's side of `ask`.
@@ -87,10 +88,7 @@ pub fn answer(op: &str, paths: &[&Path]) -> Result<Value, String> {
         ("facts", [path]) => facts(path),
         ("diff", [old, new]) => compare(old, new).map(|sentences| json!(sentences)),
         ("tidy", [path, base, out]) => write_tidy(path, base, out).map(|unsure| json!(unsure)),
-        _ => Err(format!(
-            "_file does not know `{op}` with {} paths",
-            paths.len()
-        )),
+        _ => Err(format!("_file does not know `{op}` like that")),
     }
 }
 
@@ -99,10 +97,8 @@ fn read(path: &Path) -> Result<WeakDom, String> {
     let bytes = bytes.map_err(|e| format!("{} cannot be read: {e}", path.display()))?;
     let bad = |why: &str| Err(format!("{} {why}", path.display()));
     // XML may begin with a mark and spaces (F128).
-    let text = bytes
-        .strip_prefix(b"\xEF\xBB\xBF")
-        .unwrap_or(&bytes)
-        .trim_ascii_start();
+    let text = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+    let text = text.trim_ascii_start();
     let binary = bytes.starts_with(b"<roblox!");
     if bytes.is_empty() {
         return bad("is empty");
@@ -111,12 +107,8 @@ fn read(path: &Path) -> Result<WeakDom, String> {
     } else if !binary && !text.starts_with(b"<roblox") && !text.starts_with(b"<?xml") {
         return bad("is no Roblox file: it does not begin like one");
     }
-    match path
-        .extension()
-        .unwrap_or_default()
-        .to_ascii_lowercase()
-        .to_str()
-    {
+    let ending = path.extension().unwrap_or_default().to_ascii_lowercase();
+    match ending.to_str() {
         Some("rbxl") if !binary => return bad("holds XML: its name must end in .rbxlx"),
         Some("rbxlx") if binary => return bad("is binary: its name must end in .rbxl"),
         Some("rbxl" | "rbxlx") => {}
@@ -135,11 +127,8 @@ fn read(path: &Path) -> Result<WeakDom, String> {
 fn facts(path: &Path) -> Result<Value, String> {
     let dom = read(path)?;
     let of = |class, name| {
-        Some(short(
-            class,
-            name,
-            service(&dom, class)?.properties.get(&ustr(name))?,
-        ))
+        let value = service(&dom, class)?.properties.get(&ustr(name))?;
+        Some(short(class, name, value))
     };
     Ok(json!({
         "items": dom.descendants().count() - 1,
@@ -155,11 +144,8 @@ fn item(dom: &WeakDom, r: Ref) -> &Instance {
 }
 
 fn service<'a>(dom: &'a WeakDom, class: &str) -> Option<&'a Instance> {
-    dom.root()
-        .children()
-        .iter()
-        .map(|r| item(dom, *r))
-        .find(|i| i.class == class)
+    let mut all = dom.root().children().iter().map(|r| item(dom, *r));
+    all.find(|i| i.class == class)
 }
 
 fn has_tag(class: &str, tag: &str) -> bool {
@@ -202,13 +188,11 @@ fn tidy(dom: &mut WeakDom, other: &HashSet<(Ustr, Ustr)>) -> BTreeSet<String> {
         "NeedsPivotMigration",
         "CurrentCamera",
     ];
-    let hashes = service(dom, "InsertService")
-        .map_or(&[][..], |s| s.children())
+    let stamps = service(dom, "InsertService").map_or(&[][..], |s| s.children());
+    let stamps = stamps
         .iter()
-        .copied();
-    let mut drop: Vec<Ref> = hashes
-        .filter(|r| item(dom, *r).name == "InsertionHash")
-        .collect();
+        .filter(|r| item(dom, **r).name == "InsertionHash");
+    let mut drop: Vec<Ref> = stamps.copied().collect();
     let camera = service(dom, "Workspace").map(|w| w.properties.get(&ustr("CurrentCamera")));
     // Where the editor's camera stands is no edit. What somebody keeps inside it is.
     if let Some(Some(&Variant::Ref(r))) = camera
@@ -224,10 +208,8 @@ fn tidy(dom: &mut WeakDom, other: &HashSet<(Ustr, Ustr)>) -> BTreeSet<String> {
         let class = i.class;
         i.properties.retain(|name, value| {
             if let Variant::Attributes(list) = value {
-                let own = std::mem::take(list)
-                    .into_iter()
-                    .filter(|(k, _)| !k.starts_with("RBX"));
-                *list = own.collect();
+                let all = std::mem::take(list).into_iter();
+                *list = all.filter(|(k, _)| !k.starts_with("RBX")).collect();
             }
             // A property newer than our class list (F122): Studio stores its default, mostly `false`.
             // If the other place stores it too, somebody may have switched it off.
@@ -286,10 +268,8 @@ fn says(i: &Instance) -> BTreeMap<Cow<'_, str>, &Variant> {
                 all.extend(own.map(|(k, v)| (format!("attribute {k}").into(), v)));
             }
             Variant::Tags(t) => {
-                all.extend(
-                    t.iter()
-                        .map(|t| (format!("tag {t}").into(), &Variant::Bool(true))),
-                );
+                let all_tags = t.iter().map(|t| format!("tag {t}").into());
+                all.extend(all_tags.map(|t| (t, &Variant::Bool(true))));
             }
             _ if is_nothing(value) || default_of(&i.class, name) == Some(value) => {}
             _ => _ = all.insert(name.as_str().into(), value),
@@ -353,11 +333,7 @@ impl<'a> Side<'a> {
             } else {
                 format!("[{:?}]", i.name)
             };
-            let nth = self
-                .nth
-                .get(&r)
-                .map(|n| format!("[{n}]"))
-                .unwrap_or_default();
+            let nth = self.nth.get(&r).map_or(String::new(), |n| format!("[{n}]"));
             path = name + &nth + &path;
             r = i.parent();
         }
@@ -376,10 +352,8 @@ impl<'a> Side<'a> {
             return out.push(format!("{path}: {word} {}, {inside} items inside", i.class));
         }
         // Roblox makes these itself, a file may leave them out: only what they say and hold counts.
-        let says = self.says[&r]
-            .iter()
-            .map(|(name, v)| format!("{name} {}", self.show(i, name, v)));
-        let says: Vec<String> = says.collect();
+        let say = |(name, v): (&Cow<str>, &&Variant)| format!("{name} {}", self.show(i, name, v));
+        let says: Vec<String> = self.says[&r].iter().map(say).collect();
         if !says.is_empty() {
             out.push(format!("{path}: {word} {}", says.join(", ")));
         }
@@ -426,11 +400,8 @@ fn pair(a: &Side, b: &Side, old: Ref, new: Ref, pairs: &mut Vec<(Ref, Ref)>) -> 
     let key = |side: &Side, r: Ref, step: u8| {
         let i = item(side.dom, r);
         // There is one of each service, whatever its name (F124).
-        let name = if i.parent() == side.dom.root_ref() {
-            ""
-        } else {
-            &i.name
-        };
+        let is_service = i.parent() == side.dom.root_ref();
+        let name = if is_service { "" } else { &i.name };
         let place = || i.properties.get(&ustr("CFrame")).map(hash_value);
         match step {
             0 => hash((i.class.as_str(), name, side.whole[&r])),
@@ -491,37 +462,36 @@ fn changes(a: &Side, b: &Side, old: Ref, new: Ref, same: &HashMap<Ref, Ref>) -> 
     out
 }
 
-/// `0.45`, `Neon`, `Vector3 { x: 1.0, ...`: at most 80 letters.
+/// `0.45`, `Neon`, `Vector3 { x: 1.0, ...`: at most 400 letters, enough for a `CFrame`, for an agent may have to type it in.
 fn short(class: &str, name: &str, value: &Variant) -> String {
+    let bytes = |b: &[u8]| match str::from_utf8(b) {
+        Ok(text) => format!("{text:?}"), // an attribute is text or not, the file does not say (F127)
+        Err(_) => format!("{} bytes", b.len()),
+    };
     let text = match value {
-        Variant::BinaryString(b) => format!("{} bytes", AsRef::<[u8]>::as_ref(b).len()),
-        Variant::SharedString(s) => format!("{} bytes", s.data().len()),
+        Variant::BinaryString(b) => bytes(b.as_ref()),
+        Variant::SharedString(s) => bytes(s.data()),
         Variant::Enum(n) if let Some(text) = enum_name(class, name, n.to_u32()) => text.to_owned(),
         _ => format!("{value:?}"), // `Float32(0.45)`: the type goes
     };
-    let text = text
+    let inner = text
         .split_once('(')
+        .filter(|(kind, _)| kind.chars().all(char::is_alphanumeric));
+    let text = inner
         .and_then(|(_, t)| t.strip_suffix(')'))
         .unwrap_or(&text);
-    text.char_indices()
-        .nth(80)
-        .map_or(text.to_owned(), |(cut, _)| format!("{}...", &text[..cut]))
+    let cut = text.char_indices().nth(400);
+    cut.map_or(text.to_owned(), |(cut, _)| format!("{}...", &text[..cut]))
 }
 
 fn enum_name(class: &str, name: &str, number: u32) -> Option<&'static str> {
     let db = rbx_reflection_database::get_bundled();
     let mut classes = db.superclasses_iter(db.classes.get(class)?);
-    let kind = format!(
-        "{:?}",
-        classes.find_map(|c| c.properties.get(name))?.data_type
-    );
-    let kind = db
-        .enums
-        .get(kind.strip_prefix("Enum(\"")?.strip_suffix("\")")?)?;
-    kind.items
-        .iter()
-        .find(|(_, n)| **n == number)
-        .map(|(text, _)| *text)
+    let property = classes.find_map(|c| c.properties.get(name))?;
+    let kind = format!("{:?}", property.data_type);
+    let kind = kind.strip_prefix("Enum(\"")?.strip_suffix("\")")?;
+    let mut items = db.enums.get(kind)?.items.iter();
+    items.find(|(_, n)| **n == number).map(|(text, _)| *text)
 }
 
 /// How many lines of a script changed, and the first of them.
@@ -532,16 +502,10 @@ fn script(old: &str, new: &str) -> Option<String> {
         let other: HashSet<&str> = other.iter().copied().collect();
         from.iter().filter(|line| !other.contains(*line)).count()
     };
-    let lines = missing(&x, &y)
-        .max(missing(&y, &x))
-        .max(x.len().abs_diff(y.len()))
-        .max(1);
+    let lines = missing(&x, &y).max(missing(&y, &x));
+    let lines = lines.max(x.len().abs_diff(y.len())).max(1);
     let first = x.iter().zip(&y).take_while(|(x, y)| x == y).count();
     let text: String = y.get(first).unwrap_or(&"").chars().take(80).collect();
-    (old != new).then(|| {
-        format!(
-            "Source {lines} lines changed, first line {}: {text}",
-            first + 1
-        )
-    })
+    let first = first + 1;
+    (old != new).then(|| format!("Source {lines} lines changed, first line {first}: {text}"))
 }
