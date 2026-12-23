@@ -42,8 +42,7 @@ pub enum Line {
 impl Log {
     /// From its start.
     pub fn follow(path: &Path) -> Result<Log, String> {
-        let no = |e| format!("Studio's log can not be read: {e}");
-        let file = File::open(path).map_err(no)?;
+        let file = File::open(path).map_err(|e| format!("Studio's log can not be read: {e}"))?;
         Ok(Log { file, rest: vec![], said: false })
     }
 
@@ -80,9 +79,6 @@ fn is_head(l: &str) -> bool {
 
 fn line(l: &str) -> Option<Line> {
     let (kind, text) = l.split_once('[')?.1.split_once("] ")?;
-    if kind.starts_with("FLog::Creator") {
-        return Some(said(kind, text));
-    }
     match kind {
         "FLog::LoginController" => text.contains(SIGNED_IN).then_some(Line::SignedIn),
         "FLog::AssetsUploadApiFlow" => Some(Line::Upload),
@@ -97,14 +93,16 @@ fn line(l: &str) -> Option<Line> {
             let (file, id) = text.strip_prefix("Opened ")?.split_once(" in headless session ")?;
             Some(Line::Opened { file: file.into(), id: id.trim().into() })
         }
+        "FLog::CreatorOutput" | "FLog::CreatorWarning" | "FLog::CreatorError" => {
+            Some(said(kind, text))
+        }
         _ => None,
     }
 }
 
 /// `text` begins with a word for its kind, except what `print` says.
 fn said(kind: &str, text: &str) -> Line {
-    let bare = |word: &str| text.strip_prefix(word).unwrap_or(text).to_string();
-    let of_studio = [
+    const OF_STUDIO: [&str; 6] = [
         "Info: Stack ",
         "Info: Script '",
         "Error: [Roblox][",
@@ -112,16 +110,14 @@ fn said(kind: &str, text: &str) -> Line {
         "Disconnect from 127.0.0.1|",
         "Loading Lua Ribbon",
     ];
-    if text.contains("Failed to upload TexturePack") && kind != "FLog::CreatorOutput" {
-        Line::Upload
-    } else if of_studio.iter().any(|s| text.starts_with(s)) {
-        Line::Noise
-    } else {
-        match kind {
-            "FLog::CreatorError" => Line::Error(bare("Error: ")),
-            "FLog::CreatorWarning" => Line::Warning(bare("Warning: ")),
-            _ => Line::Print(text.into()),
-        }
+    let bare = |word: &str| text.strip_prefix(word).unwrap_or(text).to_string();
+    let print = kind == "FLog::CreatorOutput";
+    match kind {
+        _ if !print && text.contains("Failed to upload TexturePack") => Line::Upload,
+        _ if OF_STUDIO.iter().any(|s| text.starts_with(s)) => Line::Noise,
+        _ if print => Line::Print(text.into()),
+        "FLog::CreatorError" => Line::Error(bare("Error: ")),
+        _ => Line::Warning(bare("Warning: ")),
     }
 }
 

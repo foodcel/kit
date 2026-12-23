@@ -37,11 +37,10 @@ impl Trip {
     /// Has it been answered?
     pub fn is_there(&mut self) -> Result<bool, String> {
         if self.answer.is_none() {
-            match self.way.try_recv() {
-                Ok(v) => self.answer = Some(v),
-                Err(TryRecvError::Empty) => {}
+            self.answer = match self.way.try_recv() {
                 Err(TryRecvError::Disconnected) => return Err(ENDED.into()),
-            }
+                said => said.ok(),
+            };
         }
         Ok(self.answer.is_some())
     }
@@ -71,14 +70,11 @@ pub fn text(answer: &Value) -> String {
 pub fn shared(studio: &Path) -> Result<Arc<Link>, String> {
     static ONE: Mutex<Option<Arc<Link>>> = Mutex::new(None);
     let mut one = ONE.lock().unwrap();
-    if let Some(link) =
-        one.as_ref().filter(|l| matches!(l.helper.lock().unwrap().try_wait(), Ok(None)))
-    {
-        return Ok(link.clone());
+    let lives = |l: &&Arc<Link>| matches!(l.helper.lock().unwrap().try_wait(), Ok(None));
+    if one.as_ref().filter(lives).is_none() {
+        *one = Some(Arc::new(Link::start(studio)?));
     }
-    let link = Arc::new(Link::start(studio)?);
-    *one = Some(link.clone());
-    Ok(link)
+    Ok(one.clone().expect("it was there, or has just been made"))
 }
 
 impl Link {
@@ -96,31 +92,26 @@ impl Link {
         let list = waiting.clone();
         std::thread::spawn(move || {
             for line in out.lines().map_while(Result::ok) {
-                let Ok(mut v) = serde_json::from_str::<Value>(&line) else {
-                    continue;
-                };
+                let mut v: Value = serde_json::from_str(&line).unwrap_or_default();
                 let who = v["id"].as_u64().and_then(|n| list.lock().unwrap().remove(&n));
-                let answer = match v["error"]["message"].as_str() {
-                    Some(e) => {
-                        json!({"isError": true, "content": [{"text": format!("the link refuses: {e}")}]})
-                    }
-                    None => v["result"].take(),
-                };
+                let no = v["error"]["message"].as_str().map(|e| format!("the link refuses: {e}"));
+                let no = no.map(|no| json!({"isError": true, "content": [{"text": no}]}));
+                let answer = no.unwrap_or_else(|| v["result"].take());
                 who.map(|who| who.send(answer));
             }
             list.lock().unwrap().clear(); // whoever still waits hears of the end at once
         });
-        let link = Link {
-            input: Mutex::new(writer),
-            waiting,
-            next: AtomicU64::new(1),
-            helper: Mutex::new(helper),
-        };
+        let link = Link::on(writer, waiting, helper);
         let us = json!({"name": "kit", "version": env!("CARGO_PKG_VERSION")});
         let hello = json!({"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": us});
         link.ask("initialize", hello)?.wait(Duration::from_secs(20))?;
         link.write(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))?;
         Ok(link)
+    }
+
+    fn on(input: PipeWriter, waiting: Waiting, helper: Child) -> Link {
+        let (input, helper) = (Mutex::new(input), Mutex::new(helper));
+        Link { input, waiting, next: AtomicU64::new(1), helper }
     }
 
     /// One of the link's tools.
@@ -163,7 +154,6 @@ impl Link {
             .arg("--list")
             .stdout(Stdio::null())
             .spawn();
-        let (next, helper) = (AtomicU64::new(1), Mutex::new(nobody.unwrap()));
-        Link { input: Mutex::new(writer), waiting, next, helper }
+        Link::on(writer, waiting, nobody.unwrap())
     }
 }
