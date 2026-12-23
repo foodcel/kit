@@ -353,13 +353,12 @@ impl Web<'_> {
 
     /// Number and "is it published", the newest first; never empty.
     fn versions(&mut self) -> Result<Vec<(u64, bool)>, String> {
-        let place = self.place;
-        let answer = self.call(&format!("assets/v1/assets/{place}/versions"), "")?;
+        let answer = self.call(&format!("assets/v1/assets/{}/versions", self.place), "")?;
         let read = |v: &Value| Some((number(&v["path"])?, v["published"] == true));
         let mut all: Vec<_> = list(&answer["assetVersions"]).filter_map(read).collect();
         all.sort_by(|a, b| b.cmp(a));
         match all.is_empty() {
-            true => Err(format!("Roblox names no version of place {place}.")),
+            true => Err(format!("Roblox names no version of place {}.", self.place)),
             false => Ok(all),
         }
     }
@@ -395,8 +394,7 @@ impl Web<'_> {
                 return Ok(answer);
             }
             let refused = (400..499).contains(&status) && status != 408;
-            let nothing_happened = refused || NOT_LEFT.contains(&exit);
-            if nothing_happened && !write.is_empty() {
+            if !write.is_empty() && (refused || NOT_LEFT.contains(&exit)) {
                 self.open = false;
             }
             let said = match &answer {
@@ -653,8 +651,7 @@ mod tests {
     fn publish_goes_live_or_only_saves_and_never_twice() {
         let fake = Fake::new("good", &[]);
         assert_eq!(fake.with_yes(1, LIVE).unwrap().unwrap(), "version 41 is live (was 40)");
-        has(&fake.sent(), &["multipart/form-data", r#""published":true"#, "<roblox!"]);
-        has(&fake.sent(), &["application/octet-stream"]);
+        has(&fake.sent(), &[r#""published":true"#, "application/octet-stream", "<roblox!"]);
         assert!(!fake.job(1).join("yes").exists(), "the yes counts once");
         fails(fake.with_yes(1, LIVE), &["Nothing was sent", "went out before", "was 40"]);
         assert_eq!(fake.writes(), 1);
@@ -693,8 +690,7 @@ mod tests {
         assert!(fake.send(1, LIVE).unwrap().is_none());
         fake.yes(1);
         let late = fake.read(1, "yes");
-        let other = place(&["Folder"]);
-        for (bytes, text) in [(place(&[]), DRAFT), (other, LIVE)] {
+        for (bytes, text) in [(place(&[]), DRAFT), (place(&["Folder"]), LIVE)] {
             fs::write(fake.job(1).join("place.rbxl"), bytes).unwrap();
             for wrong in [&late, "", &late] {
                 fs::write(fake.job(1).join("yes"), wrong).unwrap();

@@ -32,7 +32,7 @@ use std::fs::{self, File};
 use std::io::{IsTerminal, Read, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Agents' shells give up after 60 s (F198): before that the call says WAIT.
 const PATIENCE: Duration = Duration::from_secs(50);
@@ -184,8 +184,7 @@ fn caller() -> Result<Call, String> {
     let chat = chats.iter().find_map(|k| std::env::var(k).ok());
     let cwd = std::env::current_dir().map_err(|e| format!("the folder this was called in: {e}"))?;
     // The moment the agent asked, not the one when we have read the text and the place.
-    let born =
-        win::born(std::process::id()).and_then(|at| at.duration_since(SystemTime::UNIX_EPOCH).ok());
+    let born = win::born(std::process::id()).and_then(|at| at.duration_since(UNIX_EPOCH).ok());
     let sent = born.map_or(now_ms(), |at| at.as_millis() as u64);
     Ok(Call { chat: chat.unwrap_or_default(), cwd, sent, ..Call::default() })
 }
@@ -215,9 +214,9 @@ fn split(args: &[String]) -> Result<(Vec<String>, String), String> {
     }
     let text = match texts[..] {
         [] if std::io::stdin().is_terminal() => {
-            let why =
-                "the job's text is missing: as a file, in the call, or through standard input";
-            return Err(why.into());
+            return Err(
+                "the job's text is missing: a file, the call itself or standard input".into()
+            );
         }
         [] => {
             // Some shells leave it open and never write: a call must not hang there for ever.
@@ -371,7 +370,7 @@ fn chain(home: &Home, job: &Folder) -> Vec<(Folder, Call)> {
 /// Is the file or the project another one now than the jobs of this chain saw or left behind? They go on with the old one.
 fn has_changed(chain: &[(Folder, Call)], copy: &Path, own: Option<&(PathBuf, PathBuf)>) -> bool {
     let Some((_, first)) = chain.last() else { return false };
-    let since = |at: SystemTime| at > SystemTime::UNIX_EPOCH + Duration::from_millis(first.sent);
+    let since = |at: SystemTime| at > UNIX_EPOCH + Duration::from_millis(first.sent);
     if let Some((place, left)) = own {
         let like = |f: &Path| alike(place, f).unwrap_or(true);
         return win::changed(place).is_ok_and(since) && !like(left) && !like(copy);
@@ -460,9 +459,7 @@ fn where_is(now: &Value, job: &Folder) -> String {
     if finish::asks(&job.dir) {
         return "it waits for the owner's yes on his board".into();
     }
-    let of = |list: &str| {
-        now[list].as_array().into_iter().flatten().find(|x| x["job"] == job.n).cloned()
-    };
+    let of = |list: &str| now[list].as_array()?.iter().find(|x| x["job"] == job.n);
     let trouble = now["trouble"][0]["say"].as_str().map(|t| format!("; {t}")).unwrap_or_default();
     match (of("studios"), of("waiting")) {
         (Some(s), _) => {
@@ -487,8 +484,8 @@ fn wake(home: &Home, source: Option<&Path>) -> Result<(), String> {
     let source = source.unwrap_or(&me);
     // It runs from a copy, so that installing a new kit never meets a file in use.
     let m = fs::metadata(source).map_err(|e| format!("{}: {e}", source.display()))?;
-    let at = m.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-    let at = at.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
+    let at = m.modified().unwrap_or(UNIX_EPOCH);
+    let at = at.duration_since(UNIX_EPOCH).unwrap_or_default();
     let exe = home.dir.join(format!("kit-{}-{}.exe", at.as_millis(), m.len()));
     if !exe.exists() {
         let new = exe.with_extension("new");
@@ -550,15 +547,15 @@ mod tests {
             fs::create_dir_all(dir.join("work/src")).unwrap();
             Try(Home::at(dir.join("home")).unwrap(), dir.join("work"))
         }
-        fn next(&self, what: &str, text: &str) -> Plan {
+        fn next(&self, what: &str, text: &str) -> Result<Plan, String> {
             let (cwd, after) = (self.1.clone(), number(what));
             let job = &job::read(text).unwrap()[0];
             let (what, text) = (what.into(), text.into());
             let call = Call { what, cwd, text, sent: now_ms(), after, ..Call::default() };
-            plan(&self.0, call, job).unwrap()
+            plan(&self.0, call, job)
         }
         fn did(&self, what: &str, text: &str) {
-            let (p, job) = (self.next(what, text), self.0.new_folder().unwrap());
+            let (p, job) = (self.next(what, text).unwrap(), self.0.new_folder().unwrap());
             for (from, name) in &p.copies {
                 // A folder can not be read: it is built
                 fs::write(job.path(name), fs::read(from).unwrap_or("built".into())).unwrap();
@@ -581,18 +578,20 @@ mod tests {
         let t = Try::new("goes-on");
         t.write("Town.rbxl", "old");
         t.did("Town.rbxl", EDIT);
-        assert_eq!(t.next("j1", EDIT).note, None);
+        assert_eq!(t.next("j1", EDIT).unwrap().note, None);
         t.write("Town.rbxl", "new");
-        let note = t.next("j1", EDIT).note.unwrap();
+        let note = t.next("j1", EDIT).unwrap().note.unwrap();
         assert!(note.starts_with("Town.rbxl has changed since j1: "), "{note}");
         t.write("Town.rbxl", "old");
-        assert_eq!(t.next("j1", EDIT).note, None, "written, but the same");
+        assert_eq!(t.next("j1", EDIT).unwrap().note, None, "written, but the same");
         // What the jobs before have saved is no change, also when it was not the last of them. So the third can save, too.
         t.did("j1", "--@ edit\nreturn 2\n--@ save");
         t.did("j2", EDIT);
-        assert_eq!(t.next("j3", EDIT).note, None);
+        assert_eq!(t.next("j3", EDIT).unwrap().note, None);
         t.did("j3", "--@ edit\nreturn 3\n--@ save");
-        assert!(t.next("j3", EDIT).note.is_some(), "j4 has saved since");
+        assert!(t.next("j3", EDIT).unwrap().note.is_some(), "j4 has saved since");
+        let inside = format!("--@ edit\n--@ save {}", t.0.dir.join("a.rbxl").display());
+        assert!(t.next("j1", &inside).err().unwrap().ends_with("lies in kit's own folder"));
         // Its save is not played again, and no game has begun by it: more edits may follow.
         let before = hub::levels(&t.0, &Call { after: Some(4), ..Call::default() }).unwrap();
         job::read_on(&before.concat(), EDIT).unwrap();
@@ -605,8 +604,8 @@ mod tests {
         t.write("src/a.luau", "return 1");
         t.write("other", ""); // a moment later
         t.did(t.1.to_str().unwrap(), EDIT);
-        assert_eq!(t.next("j1", EDIT).note, None);
+        assert_eq!(t.next("j1", EDIT).unwrap().note, None);
         t.write("src/a.luau", "return 2");
-        assert!(t.next("j1", EDIT).note.is_some());
+        assert!(t.next("j1", EDIT).unwrap().note.is_some());
     }
 }

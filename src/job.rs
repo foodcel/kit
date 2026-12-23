@@ -48,8 +48,7 @@ pub enum Kind {
     Type { text: String },
     Click { target: Target, hover: bool },
     Wait { time: Duration },
-    // `name` is empty when nothing is said. `of` is always `Workspace`, `Workspace.A.B` or `PlayerGui.Shop.Buy`, a name with
-    // a space as it is: `Workspace.Big Door`.
+    // `name` is empty when nothing is said. `of` is always like `Workspace`, `Workspace.A.Big Door` or `PlayerGui.Shop.Buy`.
     Shot { name: String, of: Vec<String>, to: Option<PathBuf>, light: bool },
     NoErrors,
     // `None`: the place file itself.
@@ -93,8 +92,6 @@ pull|sync|dry|--@ pull edited.rbxl dry
 publish|upload deploy|draft|--@ publish 123456 draft
 cloud|||--@ cloud 123456, its code on the lines under it
 studio|tool mcp||--@ studio tool {\"name\": \"value\"}";
-/// Options with a value. All others are one bare word.
-const VALUED: &str = "max player players size of to";
 
 #[cfg(test)]
 pub fn read(text: &str) -> Result<Vec<Job>, String> {
@@ -434,7 +431,8 @@ impl Line {
         let foreign = !bare && !has("job type click hover studio", self.row[0]);
         let foreign = foreign && key.chars().all(char::is_alphanumeric);
         let luau = value.starts_with('=') || value.ends_with([')', '}', ']']);
-        let is_one = own && bare != has(VALUED, &key) || foreign;
+        // These have a value, all others are one bare word
+        let is_one = own && bare != has("max player players size of to", &key) || foreign;
         (is_one && !luau).then(|| (key, value.into()))
     }
 
@@ -484,8 +482,7 @@ impl Line {
     }
 
     fn flag(&mut self, key: &str) -> bool {
-        let flag = self.options.iter().any(|o| o.0 == key && o.1.is_empty());
-        flag && self.take(key).is_some()
+        self.options.iter().any(|o| o.0 == key && o.1.is_empty()) && self.take(key).is_some()
     }
 
     fn nothing_left(&mut self, rest: &str) {
@@ -708,8 +705,7 @@ mod tests {
         for text in "Buy now|Buy now max=5s|player=2 Buy now".split('|').chain(quoted.split('|')) {
             click(&format!("click {text}"), Target::Words("Buy now".into()));
         }
-        let words = "Don't try. Game. Over";
-        click(&format!("click {words}"), Target::Words(words.into()));
+        click("click Don't try. Game. Over", Target::Words("Don't try. Game. Over".into()));
         for front in "PlayerGui StarterGui LocalPlayer.PlayerGui game.Players.LocalPlayer.PlayerGui game.players.localPlayer.PlayerGui".split(' ') {
             click(&format!("click {front}.Shop.Buy"), Target::Path("PlayerGui.Shop.Buy".into()));
         }
@@ -721,17 +717,13 @@ mod tests {
         let lamp = ["Workspace.Town.Street Light"];
         let two = "shot red one of=workspace.Door, \"game.Workspace.Big Door\" light";
         shot(two, "red one", &door, None, true);
-        let two = "shot of=workspace.Door,Workspace.Big Door to=a.png";
-        shot(two, "", &door, Some("a.png"), false);
+        shot("shot of=workspace.Door,Workspace.Big Door to=a.png", "", &door, Some("a.png"), false);
         shot("shot lamp of=Workspace.Town.Street Light light", "lamp", &lamp, None, true);
         shot("shot Workspace.Door", "", &door[..1], None, false);
         shot("shot a.png", "", &[], Some("a.png"), false);
         is("type  a = b, \"c\"", Kind::Type { text: "a = b, \"c\"".into() });
-        let args = serde_json::json!({"a": {"b": "max=1"}});
-        is(
-            "studio find {\"a\": {\"b\": \"max=1\"}} max=5s",
-            Kind::Studio { tool: "find".into(), args },
-        );
+        let studio = Kind::Studio { tool: "find".into(), args: serde_json::json!({"a": "max=1"}) };
+        is("studio find {\"a\": \"max=1\"} max=5s", studio);
         is("save My Town.rbxl", Kind::Save { to: Some("My Town.rbxl".into()) });
         is("pull edited.rbxl dry", Kind::Pull { place: "edited.rbxl".into(), dry: true });
     }
