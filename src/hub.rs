@@ -6,7 +6,7 @@
 
 use crate::answer::{Answer, Verdict};
 use crate::finish::{asks, finish, note, so_far, takes_time};
-use crate::folder::{Call, Folder, Home, alike, now_ms};
+use crate::folder::{Call, Folder, Home, Write, alike, append, at, list, now_ms, patient};
 use crate::job::{self, Kind, Part, starts};
 use crate::line::{self, Desk, Sizes, Wait};
 use crate::place;
@@ -17,8 +17,7 @@ use crate::win::{self, Program};
 use crate::window;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
-use std::fs::{self, OpenOptions};
-use std::io::Write as _;
+use std::fs;
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -69,25 +68,21 @@ struct State {
     full: String,
     /// How often a Studio has tried to send something to the owner's account by itself. It never should (F271).
     uploads: u32,
-    /// The last start of a Studio failed, and when.
+    /// Why the last start of a Studio failed, and since when.
     trouble: Option<(String, u64)>,
-    /// A thread asks whether Roblox answers.
-    asks: bool,
 }
 
 /// Place, world, players, with a picture: what the line learns sizes by.
 type MemoryKey = (String, &'static str, u64, bool);
 
 impl State {
-    fn away(&self) -> bool {
-        self.trouble.as_ref().is_some_and(|(say, _)| say == AWAY)
+    fn taken(&self, w: &Wait) -> bool {
+        self.seats.values().any(|s| s.job.as_ref().is_some_and(|j| j.n == w.n))
     }
     /// The jobs that no Studio plays yet, without those that go on in a game that is held: its own Studio takes them.
     fn open(&self) -> Vec<Wait> {
-        let taken =
-            |w: &Wait| self.seats.values().any(|s| s.job.as_ref().is_some_and(|j| j.n == w.n));
         let its = |w: &Wait| w.after.is_some() && self.seats.values().any(|s| s.held == w.after);
-        self.waiting.iter().filter(|w| !taken(w) && !its(w)).cloned().collect()
+        self.waiting.iter().filter(|w| !self.taken(w) && !its(w)).cloned().collect()
     }
     /// It needs a Studio with a window: one of its own, that comes and goes with it.
     fn has_window(&self, w: &Wait) -> bool {
@@ -98,14 +93,12 @@ impl State {
             self.sizes.need(place, world, *players, *picture)
         })
     }
-    /// The job for this Studio, or for a new one: that is for those who find no empty one, and for a window. A job that finds no room is passed by those that do; but one that would fit beside nobody
-    /// and has waited long enough is passed no more.
+    /// The job for this Studio, or for a new one: that is for those who find no empty one, and for a window. A job that finds no room is
+    /// passed by those that do; but one that would fit beside nobody and has waited long enough is passed no more.
     fn pick(&mut self, id: Option<usize>, (free, promise): (f64, f64)) -> Option<Wait> {
-        let taken =
-            |w: &Wait| self.seats.values().any(|s| s.job.as_ref().is_some_and(|j| j.n == w.n));
         let empty = self.seats.values().filter(|s| s.job.is_none() && s.held.is_none()).count();
         let more = self.open().iter().filter(|w| !self.has_window(w)).count() > empty;
-        let ours = |w: &&Wait| !taken(w) && (id.is_some() || more || self.has_window(w));
+        let ours = |w: &&Wait| !self.taken(w) && (id.is_some() || more || self.has_window(w));
         let mut open: Vec<Wait> = self.waiting.iter().filter(ours).cloned().collect();
         if open.is_empty() {
             return None; // `full` still says why the others wait
@@ -121,10 +114,11 @@ impl State {
         let desks: Vec<Desk> = others().map(desk).collect();
         let works = |s: &&Seat| s.job.is_some() || s.state == "starts";
         let at_work: Vec<_> = others().filter(works).map(|s| (s.gb, s.needs)).collect();
-        let ours: f64 = at_work.iter().map(|(holds, _)| holds).sum();
+        let theirs: f64 = at_work.iter().map(|(holds, _)| holds).sum();
+        let served = |chat: &str| self.served.get(chat).copied().unwrap_or(0);
         let (mut full, mut found) = (String::new(), None);
-        while let Some(i) =
-            line::next(&open, &desk_of_me, &desks, |c| self.served.get(c).copied().unwrap_or(0))
+        while found.is_none()
+            && let Some(i) = line::next(&open, &desk_of_me, &desks, served)
         {
             let w = open.remove(i);
             let needs = self.needs(&w);
@@ -132,20 +126,17 @@ impl State {
             let holds = if not_here { 0.0 } else { holds };
             match line::room(free, promise, &at_work, holds, needs) {
                 Err(why) if desk_of_me.held.is_none() => {
-                    let alone = line::room(free + ours, promise + ours, &[], holds, needs).is_ok();
-                    let long = now_ms().saturating_sub(w.sent) > PASSED;
-                    if full.is_empty() || alone && long {
+                    let alone = line::room(free + theirs, promise + theirs, &[], holds, needs);
+                    let last = alone.is_ok() && now_ms().saturating_sub(w.sent) > PASSED;
+                    if full.is_empty() || last {
                         full = why;
                     }
-                    if alone && long {
+                    if last {
                         break;
                     }
                 }
-                _ if not_here => {} // the first thread starts one for it
-                _ => {
-                    found = Some(w); // a held game has its memory already
-                    break;
-                }
+                _ if not_here => {}   // the first thread starts one for it
+                _ => found = Some(w), // a held game has its memory already
             }
         }
         self.full = full;
@@ -176,21 +167,18 @@ struct Seat {
 /// a new one never meets a file in use. Is it another one some day, this hub ends its jobs and goes, and the next call starts the new.
 pub fn run(home: Home, source: &Path) -> Result<(), String> {
     let lock = win::lock_file(&home.dir.join("hub.lock")).map_err(|e| format!("hub.lock: {e}"))?;
-    let end = Instant::now() + Duration::from_secs(2); // a call that looks whether we live holds it for a moment
-    while lock.try_lock().is_err() {
-        if Instant::now() > end {
-            return Ok(()); // another hub works
-        }
-        sleep(Duration::from_millis(10));
+    // A call that looks whether we live holds it for a moment.
+    if patient(2, |_| true, || Ok(lock.try_lock()?)).is_err() {
+        return Ok(()); // another hub works
     }
     // Nobody sees what we say. A thread of ours that falls leaves its last words here, and its job gets another try.
     let words = home.dir.join("hub.log");
     std::panic::set_hook(Box::new(move |fall| {
-        let file = OpenOptions::new().append(true).create(true).open(&words);
-        let _ = file.and_then(|mut f| writeln!(f, "{} {fall}", win::today()));
+        let _ = append(&words, &format!("{} {fall}\n", win::today()));
     }));
     studio::clean(&home);
-    fs::create_dir_all(home.dir.join("open")).map_err(|e| format!("open: {e}"))?;
+    let open = home.dir.join("open");
+    fs::create_dir_all(&open).map_err(at(&open))?;
     let hub = Hub { home, state: Mutex::default(), bell: Condvar::new(), quiets: Mutex::default() };
     let new_kit = std::thread::scope(|threads| hub.lead(threads, source));
     drop(lock);
@@ -208,26 +196,15 @@ impl Hub {
         self.home.sweep(&held, MOST_GB << 30, || win::disk(dir) < MOST_GB as f64);
         studio::old_versions(&self.home);
         let mine = std::env::current_exe().unwrap_or_default();
-        let files = |d: &Path| {
-            fs::read_dir(d)
-                .into_iter()
-                .flatten()
-                .flatten()
-                .map(|f| (f.path(), f.file_name().to_string_lossy().into_owned()))
-                .collect::<Vec<_>>()
-        };
-        for (path, name) in files(dir) {
-            if name.starts_with("kit-")
-                && name != mine.file_name().unwrap_or_default().to_string_lossy()
-            {
-                let _ = fs::remove_file(path); // one that still runs can not go
-            }
+        let kit = |f: &Path| f.file_name().is_some_and(|n| n.to_string_lossy().starts_with("kit-"));
+        for copy in list(dir).iter().filter(|f| kit(f) && f.file_name() != mine.file_name()) {
+            let _ = fs::remove_file(copy); // one that still runs can not go
         }
         // Left behind by a Studio that died: each takes its own away. Older than any job; a copy keeps the change time of its source.
         let old = |f: &Path| f.metadata().ok()?.created().ok()?.elapsed().ok();
-        for (path, _) in files(&dir.join("open")) {
-            if old(&path).is_some_and(|age| age > Duration::from_secs(3 * 3600)) {
-                let _ = fs::remove_file(path);
+        for file in list(&dir.join("open")) {
+            if old(&file).is_some_and(|age| age > Duration::from_secs(3 * 3600)) {
+                let _ = fs::remove_file(file);
             }
         }
     }
@@ -238,10 +215,7 @@ impl Hub {
 
     /// What the jobs of the last three days have asked of the PC. Until this is read, `Sizes` guesses.
     fn learn(&self) {
-        let days = fs::read_dir(self.home.dir.join("days")).into_iter().flatten().flatten();
-        let mut days: Vec<_> = days.map(|d| d.path()).collect();
-        days.sort();
-        for day in days.iter().rev().take(3).rev() {
+        for day in list(&self.home.dir.join("days")).iter().rev().take(3).rev() {
             let text = fs::read_to_string(day).unwrap_or_default();
             let lines: Vec<Value> =
                 text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
@@ -255,20 +229,17 @@ impl Hub {
     fn quiet(&self, place: &Path) -> Result<PathBuf, String> {
         let known = || self.quiets.lock().unwrap_or_else(|e| e.into_inner());
         let all = known().clone();
-        let same = |(old, quiet): &&(PathBuf, PathBuf)| {
-            quiet.exists() && alike(old, place).unwrap_or(false)
-        };
-
+        let same = |k: &&(PathBuf, PathBuf)| k.1.exists() && alike(&k.0, place).unwrap_or(false);
         let old = all.iter().rev().find(same);
         let quiet = match old {
             Some((old, quiet)) if old == quiet => place.into(),
             Some((_, quiet)) => quiet.clone(),
             None => {
                 let out = place.with_extension("quiet.rbxl");
-                let hide =
-                    || place::ask("quiet", &[place, &out, &self.home.dir.join("packs.json")]);
-                let count = if surfaces::any(place) { hide()? } else { 0.into() };
-                if count == 0 { place.into() } else { out }
+                let packs = self.home.dir.join("packs.json");
+                let hidden = surfaces::any(place)
+                    && place::ask("quiet", &[place, &out, &packs]).map(|count| count != 0)?;
+                if hidden { out } else { place.into() }
             }
         };
         // One line for each content, with the newest copy: the next job most likely has that very file under another name.
@@ -286,14 +257,14 @@ impl Hub {
 
     /// The first thread: reads the line, starts Studios, writes `now.json`. `true` at its end: a new kit shall take over.
     fn lead<'s>(&'s self, threads: &'s Scope<'s, '_>, source: &Path) -> bool {
-        let (mine, mut next) = (stamp(source), 0);
-        let mut told: Option<Instant> = None;
-        let (mut busy, mut calm) = (Instant::now(), Instant::now());
+        let made = || fs::metadata(source).and_then(|m| m.modified()).ok();
+        let (mine, mut next, mut told) = (made(), 0, None::<Instant>);
+        let (mut busy, mut started) = (Instant::now(), None::<Instant>);
         threads.spawn(|| self.learn());
         // Behind the first jobs, unless there is no room for them.
         let mut sweep = Instant::now() + Duration::from_secs(if self.full() { 0 } else { 30 });
-        let (mut line, all): (Vec<u32>, f64) =
-            (vec![], std::thread::available_parallelism().map_or(4, |n| n.get()) as f64);
+        let all = std::thread::available_parallelism().map_or(4, |n| n.get()) as f64;
+        let mut line: Vec<u32> = vec![];
         loop {
             let now = self.home.line();
             let new: Vec<_> =
@@ -314,26 +285,23 @@ impl Hub {
                 }
                 self.bell.notify_all();
             }
-            for (n, _) in st.apart.iter_mut().filter(|(_, has)| !**has) {
+            for (n, has) in st.apart.iter_mut().filter(|(_, has)| !**has) {
                 let n = *n;
+                *has = true;
                 threads.spawn(move || self.alone(n));
             }
-            st.apart.values_mut().for_each(|has| *has = true);
 
             let second = told.map(|t| t.elapsed().as_secs_f64());
             if second.is_none_or(|s| s >= 1.0) {
                 told = Some(Instant::now());
-                let old = |(_, at): &(String, u64)| now_ms() - at > 60_000;
-                if st.trouble.as_ref().is_some_and(old) && !st.away() {
-                    st.trouble = None; // it did not come again
+                if st.waiting.is_empty() {
+                    st.trouble = None; // nobody needs what does not go
                 }
-                st.closed = if stamp(source) != mine {
-                    Some(NEW_KIT)
-                } else if self.full() {
-                    Some(DISK)
-                } else {
-                    self.home.dir.join("pause").exists().then_some("the owner has paused kit")
-                };
+                let paused = || self.home.dir.join("pause").exists();
+                st.closed = (made() != mine)
+                    .then_some(NEW_KIT)
+                    .or_else(|| self.full().then_some(DISK))
+                    .or_else(|| paused().then_some("the owner has paused kit"));
                 for s in st.seats.values_mut() {
                     let Some(p) = &s.studio else { continue };
                     let cpu = p.cpu();
@@ -341,11 +309,6 @@ impl Hub {
                     s.most = s.most.max(s.gb);
                 }
                 self.tell(&st);
-                let slow = |s: &Seat| s.state == "starts" && now_ms() - s.since > 20_000;
-                if !st.asks && (st.away() || st.seats.values().any(slow)) {
-                    st.asks = true;
-                    threads.spawn(|| self.ask_roblox());
-                }
             }
             if Instant::now() > sweep && st.closed != Some(NEW_KIT) {
                 sweep = Instant::now() + EMPTY;
@@ -358,15 +321,13 @@ impl Hub {
             let starts = st.seats.values().any(|s| s.state == "starts");
             if st.closed.is_none()
                 && !starts
-                && Instant::now() > calm
-                && !st.away()
-                && st.trouble.as_ref().is_none_or(|(_, at)| now_ms() - at > 5000)
+                && (st.trouble.is_none() || started.is_none_or(|t| t.elapsed().as_secs() >= 5))
                 && let Some(w) = st.pick(None, win::memory())
             {
                 let (needs, burnt) = (st.needs(&w), st.seats.values().map(|s| s.burns).sum());
                 match line::pays(all, burnt, st.seats.len()) {
                     Ok(()) => {
-                        next += 1;
+                        (next, started) = (next + 1, Some(Instant::now()));
                         let mut seat =
                             Seat { state: "starts", since: now_ms(), needs, ..Seat::default() };
                         if st.has_window(&w) {
@@ -378,13 +339,11 @@ impl Hub {
                     }
                     Err(why) => st.full = why,
                 }
-                calm = Instant::now() + Duration::from_millis(50);
             }
-            let over =
-                st.seats.is_empty() && (st.closed == Some(NEW_KIT) || busy.elapsed() > EMPTY);
-            if over {
+            let new_kit = st.closed == Some(NEW_KIT);
+            if st.seats.is_empty() && (new_kit || busy.elapsed() > EMPTY) {
                 self.tell(&st);
-                return st.closed == Some(NEW_KIT);
+                return new_kit;
             }
             drop(st);
             sleep(Duration::from_millis(5));
@@ -394,10 +353,7 @@ impl Hub {
     /// A new job in the line, and what it asks of the PC; `None` there: it needs no Studio (any more).
     /// One whose folder can not be read goes to a Studio, too: there it gets its answer.
     fn look(&self, n: u32) -> Option<(Wait, Option<MemoryKey>)> {
-        let Some(job) = self.home.job(n).filter(|j| !j.has("answer.json")) else {
-            self.home.off_the_line(n); // the hub before us was ended between the answer and this
-            return None;
-        };
+        let job = self.home.waits(n)?;
         let c = job.call().unwrap_or_default();
         let (before, own) = self.parts(&c);
         let file = !own.is_empty() && world(&own) == "file";
@@ -417,21 +373,7 @@ impl Hub {
         (before, own)
     }
 
-    /// Every ten seconds while a start takes long, or while Roblox was away the last time.
-    fn ask_roblox(&self) {
-        let there = roblox_answers();
-        let mut st = self.state();
-        match (there, st.away()) {
-            (true, true) => st.trouble = None,
-            (false, false) => st.trouble = Some((AWAY.into(), now_ms())),
-            _ => {}
-        }
-        drop(st);
-        sleep(Duration::from_secs(10));
-        self.state().asks = false;
-    }
-
-    /// The thread of one Studio, from its start to its end.
+    /// The thread of one Studio, from its start to its end. One with a window comes with the place of its job open, and goes with the job (F265).
     fn seat(&self, id: usize) {
         let seat = Chair { hub: self, id }; // whatever happens below, its job is free again and the seat is gone
         // Started without Roblox it hangs for a minute, and signs in at some moment after that. So we look first.
@@ -439,103 +381,120 @@ impl Hub {
             return self.no_start(AWAY.into());
         }
         let its = self.state().seats.get(&id).and_then(|s| s.job.as_ref().map(|j| j.n));
-        if let Some(job) = its {
-            return seat.window(job);
-        }
-        match Studio::start(&self.home) {
-            Ok(mut studio) => {
-                self.state().trouble = None;
-                let _ = seat.work(&mut studio); // why it is of no more use stands in the job it was playing
-                studio.end();
+        let its = its.map(|n| self.home.waits(n));
+        let started = match &its {
+            None => Studio::start(&self.home),
+            Some(None) => return,
+            Some(Some(job)) => job.call().and_then(|c| {
+                let (before, own) = self.parts(&c);
+                let quiet = self.quiet(&job.path(&c.copy))?;
+                window::start(&self.home, &quiet, &[before, own].concat())
+            }),
+        };
+        let its = its.flatten();
+        let mut studio = match started {
+            Ok(studio) => studio,
+            Err(why) => {
+                // A reason other than the sign-in may be the job's own fault, like a screen of a size that does not exist: that costs it a try.
+                if let Some(job) = its.filter(|_| !why.starts_with("login:"))
+                    && matches!(seat.begin(&job), Ok(Some(_)))
+                {
+                    died(&job, why.clone());
+                }
+                return self.no_start(why);
             }
-            Err(e) => self.no_start(e),
-        }
+        };
+        self.state().trouble = None;
+        seat.set(|s| s.studio = Some(studio.program.clone()));
+        let _ = match its {
+            Some(job) => seat.one(&mut studio, &job).map(drop),
+            None => seat.work(&mut studio),
+        }; // why it is of no more use stands in the job it was playing
+        seat.is("ends");
+        studio.end();
     }
 
     fn no_start(&self, why: String) {
         let away = why.starts_with("login:") && !roblox_answers();
-        self.state().trouble = Some((if away { AWAY.into() } else { why }, now_ms()));
+        self.trouble(if away { AWAY.into() } else { why });
+    }
+    fn trouble(&self, why: String) {
+        let mut st = self.state();
+        let known = st.trouble.as_ref().filter(|(old, _)| *old == why).map(|(_, since)| *since);
+        st.trouble = Some((why, known.unwrap_or_else(now_ms)));
     }
 
     /// The thread of a job that needs no Studio (any more). It may wait for the owner's yes for days.
     fn alone(&self, n: u32) {
-        while let Some(job) = self.home.job(n).filter(|j| !j.has("answer.json")) {
+        while let Some(job) = self.home.waits(n) {
             let closed = self.state().closed;
             if closed == Some(NEW_KIT) {
                 return; // the next hub goes on with it
             }
             if closed.is_none() && !asks(&job.dir) {
                 let began = now_ms();
-                let done = job.call().and_then(|c| {
-                    let before = levels(&self.home, &c)?.concat();
-                    let own = own_parts(&c, &before)?;
-                    let edits = before.iter().chain(&own).any(|p| p.kind == Kind::Edit);
-                    let so_far = match so_far(&job)? {
-                        Some(answer) => answer,
-                        None if world(&own) == "file" => Answer::short(Verdict::Ok, ""),
-                        None => {
-                            return Err("what this job has played is gone from its folder".into());
-                        }
-                    };
-                    finish(&self.home, &job, &c, &own, so_far, edits)
-                });
-                match done {
-                    Ok(false) => {}
-                    Ok(true) => self.log(&job, began, None),
-                    Err(why) => {
-                        if job.end(&Answer::short(Verdict::Fail, why)).is_err() {
-                            sleep(Duration::from_secs(5)); // the disk may be full: it stays in the line until its answer lies there
-                        }
-                        self.log(&job, began, None);
+                let over = self.last_parts(&job).unwrap_or_else(|why| {
+                    if job.end(&Answer::short(Verdict::Fail, why)).is_err() {
+                        sleep(Duration::from_secs(5)); // the disk may be full: it stays in the line until its answer lies there
                     }
+                    true
+                });
+                if over {
+                    self.log(&job, began, None);
                 }
             }
             sleep(Duration::from_millis(200));
         }
-        self.home.off_the_line(n);
         self.state().apart.remove(&n);
     }
 
+    /// `false`: it waits for the owner's yes.
+    fn last_parts(&self, job: &Folder) -> Result<bool, String> {
+        let c = job.call()?;
+        let before = levels(&self.home, &c)?.concat();
+        let own = own_parts(&c, &before)?;
+        let edits = before.iter().chain(&own).any(|p| p.kind == Kind::Edit);
+        let nothing = (world(&own) == "file").then(|| Answer::short(Verdict::Ok, ""));
+        let so_far = so_far(job)?.or(nothing);
+        let so_far = so_far.ok_or("what this job has played is gone from its folder")?;
+        finish(&self.home, job, &c, &own, so_far, edits)
+    }
+
     fn tell(&self, st: &State) {
+        let now = now_ms();
         let studio = |s: &Seat| {
-            json!({"pid": s.studio.as_ref().map(|p| p.pid), "state": s.state, "job": s.job.as_ref().map(|j| j.n).or(s.held),
-                                       "since": s.since, "gb": s.gb, "cpu": s.burns, "needs": s.needs,
-                                       "part": (s.state == "plays").then(|| s.studio.as_ref().map(|p| p.part.lock().map_or(String::new(), |t| t.clone()))),
-                                       "window": s.job.as_ref().is_some_and(|j| st.has_window(j))})
+            let part = s.studio.as_ref().filter(|_| s.state == "plays");
+            let part = part.and_then(|p| Some(p.part.lock().ok()?.clone()));
+            json!({"pid": s.studio.as_ref().map(|p| p.pid), "state": s.state, "job": s.job.as_ref().map(|j| j.n).or(s.held), "since": s.since,
+                   "gb": s.gb, "cpu": s.burns, "needs": s.needs, "part": part, "window": s.job.as_ref().is_some_and(|j| st.has_window(j))})
         };
         let starts = st.seats.values().filter(|s| s.state == "starts");
-        let since = starts.map(|s| now_ms().saturating_sub(s.since) / 1000).max().unwrap_or(0);
+        let since = starts.map(|s| now.saturating_sub(s.since) / 1000).max().unwrap_or(0);
         let slow = format!("its Studio starts since {since} s: Roblox is slow to answer it");
         let why = st.closed.unwrap_or(match () {
-            () if st.away() => "no Studio can start",
+            () if st.trouble.as_ref().is_some_and(|t| t.0 == AWAY) => "no Studio can start",
             () if since > 20 => &slow,
             () if st.full.is_empty() => "its Studio starts",
             () => &st.full,
         });
-        let waiting: Vec<Value> =
-            st.open().iter().map(|w| json!({"job": w.n, "why": why})).collect();
+        let waiting = st.open().into_iter().map(|w| json!({"job": w.n, "why": why}));
         let what = |say: &str| match () {
             () if say == AWAY => "roblox",
             () if say.starts_with("login:") => "login",
             () => "studio",
         };
-        let trouble: Vec<Value> = st
-            .trouble
-            .iter()
-            .map(|(say, at)| json!({"what": what(say), "say": say, "since": at}))
-            .collect();
-        let disk = st
-            .closed
-            .filter(|c| *c == DISK)
-            .map(|say| json!({"what": "disk", "say": say, "since": now_ms()}));
-        let say =
-            format!("Studio has tried {} times to upload textures of a map by itself", st.uploads);
         let uploads =
-            (st.uploads > 0).then(|| json!({"what": "uploads", "say": say, "since": now_ms()}));
-        let trouble: Vec<Value> = trouble.into_iter().chain(disk).chain(uploads).collect();
-        let exe = std::env::current_exe().unwrap_or_default();
-        let now = json!({"at": now_ms(), "pid": std::process::id(), "exe": exe, "studios": st.seats.values().map(studio).collect::<Vec<_>>(),
-                         "waiting": waiting, "trouble": trouble});
+            format!("Studio has tried {} times to upload textures of a map by itself", st.uploads);
+        let trouble = [
+            st.trouble.as_ref().map(|(say, at)| (what(say), say.as_str(), *at)),
+            (st.closed == Some(DISK)).then_some(("disk", DISK, now)),
+            (st.uploads > 0).then_some(("uploads", &uploads, now)),
+        ];
+        let trouble = trouble.into_iter().flatten();
+        let trouble = trouble.map(|(what, say, at)| json!({"what": what, "say": say, "since": at}));
+        let now = json!({"at": now, "pid": std::process::id(), "exe": std::env::current_exe().unwrap_or_default(),
+                         "studios": st.seats.values().map(studio).collect::<Vec<_>>(),
+                         "waiting": waiting.collect::<Vec<_>>(), "trouble": trouble.collect::<Vec<_>>()});
         let (new, file) = (self.home.dir.join("now.new"), self.home.dir.join("now.json"));
         let _ = fs::write(&new, now.to_string()).and_then(|()| fs::rename(&new, &file)); // somebody reads it just now: in a second again
     }
@@ -554,13 +513,8 @@ impl Hub {
             let went = a.parts.iter().find(|p| p.n == n && p.error.is_none())?;
             Some((place, draft, went.value.as_deref().and_then(version)))
         });
-        let picture = a
-            .parts
-            .iter()
-            .flat_map(|p| &p.files)
-            .next()
-            .map(|f| f.display().to_string())
-            .or(picture.then(String::new));
+        let made = a.parts.iter().flat_map(|p| &p.files).next().map(|f| f.display().to_string());
+        let picture = made.or(picture.then(String::new));
         let mut st = self.state();
         let most = seat.and_then(|id| st.seats.get_mut(&id)).map(|s| {
             s.gb = s.studio.as_ref().map_or(s.gb, |p| p.gb()); // the next choice of a job goes by it
@@ -574,12 +528,7 @@ impl Hub {
         st.sizes.learn(&line);
         drop(st);
         let day = self.home.dir.join("days").join(win::today() + ".jsonl");
-        // One write of a whole line, so two threads do not mix.
-        let _ = OpenOptions::new()
-            .append(true)
-            .create(true)
-            .open(day)
-            .and_then(|mut f| f.write_all(format!("{line}\n").as_bytes()));
+        let _ = append(&day, &format!("{line}\n"));
     }
 }
 
@@ -615,112 +564,81 @@ impl Chair<'_> {
         });
     }
 
-    /// One job in a Studio with a window, which comes with the place open and goes with the job (F265). A start that fails for another reason
-    /// than the sign-in costs the job a try: it may be its own fault, like a screen of a size that does not exist.
-    fn window(&self, n: u32) {
-        let hub = self.hub;
-        let Some(job) = hub.home.job(n).filter(|j| !j.has("answer.json")) else { return };
-        let began = now_ms();
-        let studio = job.call().and_then(|c| {
-            let (before, own) = hub.parts(&c);
-            let quiet = hub.quiet(&job.path(&c.copy))?;
-            window::start(&hub.home, &quiet, &[before, own].concat())
-        });
-        let mut studio = match studio {
-            Ok(studio) => studio,
+    /// Begins a job and plays it. `Some`: how it was called, and whether its game is held now. An error: this Studio is of no more use.
+    fn one(&self, studio: &mut Studio, job: &Folder) -> Result<Option<(Call, bool)>, String> {
+        let call = match self.begin(job) {
+            Ok(Some(call)) => call,
+            Ok(None) => return Ok(None),
             Err(why) => {
-                if !why.starts_with("login:") && matches!(self.begin(&job), Ok(Some(_))) {
-                    died(&job, why.clone());
-                }
-                return hub.no_start(why);
+                // Its folder takes no writes. Another Studio would not help it, so this one goes on, and it comes again.
+                self.hub.trouble(why);
+                sleep(Duration::from_secs(5));
+                return Ok(None);
             }
         };
-        hub.state().trouble = None;
-        self.set(|s| s.studio = Some(studio.program.clone()));
-        if let Ok(Some(call)) = self.begin(&job)
-            && let Err(why) = self.play(&mut studio, &job, &call, false, began)
-        {
-            died(&job, why);
-        }
-        self.is("ends");
-        hub.state().uploads += studio.uploads;
-        studio.end();
+        let held = self.play(studio, job, &call);
+        self.hub.state().uploads += std::mem::take(&mut studio.uploads);
+        Ok(Some((call, held.map_err(|why| died(job, why))?)))
     }
 
     /// Job after job until this Studio is of no more use (an error) or not needed any more.
     fn work(&self, studio: &mut Studio) -> Result<(), String> {
         let mut last: Option<(PathBuf, String)> = None; // the place as the job before has left it: it shall lie ready
         let (mut held, mut free, mut took) = (None, Instant::now(), HELD);
-        self.set(|s| s.studio = Some(studio.program.clone()));
         self.is("empty");
         loop {
             self.set(|s| s.held = held);
-            let Some(job) = self.take() else {
-                let mut st = self.hub.state();
-                let (closed, need) = (st.closed.is_some(), !st.open().is_empty());
-                // An empty Studio is a guess at the next call. The PC gets short of memory: all of them go but one, then the last.
-                let empty = |s: &&Seat| {
-                    s.job.is_none() && s.held.is_none() && !["starts", "ends"].contains(&s.state)
-                };
-                let spare = held.is_none() && st.seats.values().filter(empty).count() > 1;
-                let floor = if spare { line::FLOOR } else { line::FLOOR_OF_ONE };
-                let goes = closed || win::memory().0 < floor || free.elapsed() > EMPTY;
-                if held.is_some() {
-                    if goes
-                        || free.elapsed() > if need { took.clamp(HELD_IN_NEED, HELD) } else { HELD }
-                    {
-                        held = None;
-                    }
-                } else if goes {
-                    st.seats.entry(self.id).and_modify(|s| s.state = "ends");
-                    return Ok(());
-                } else if let Some((file, place)) = last.take() {
-                    drop(st);
-                    if need {
-                        // Somebody waits, and there is no room for his job: this Studio gives back what it can.
-                        self.is("closes");
-                        studio.close()?;
-                        self.set(|s| s.place.clear());
-                        self.is("empty");
-                    } else if let Ok(quiet) = self.hub.quiet(&file) {
-                        // Nobody waits: the next call is mostly about the same place, so it is opened ahead.
-                        self.is("opens");
-                        studio.open(&quiet)?;
-                        self.set(|s| s.place = place);
-                        self.is("ready");
-                    }
-                    continue;
+            if let Some(job) = self.take() {
+                free = Instant::now();
+                if let Some((call, on)) = self.one(studio, &job)? {
+                    held = on.then_some(job.n);
+                    let saved = job.path(&call.saved());
+                    let its = |w: &Write| Some(&w.to) == call.place.as_ref();
+                    let is = job.has("answer.json") && call.saves.iter().any(its) && saved.exists();
+                    let file = if is { saved } else { job.path(&call.copy) };
+                    last = Some((file.clone(), lies(&call, &file)));
+                    (took, free) = (free.elapsed(), Instant::now());
                 }
-                drop(
-                    self.hub
-                        .bell
-                        .wait_timeout(st, Duration::from_millis(if need { 10 } else { 200 })),
-                );
+                self.set(|s| s.job = None);
+                self.is(if held.is_some() { "held" } else { "empty" });
                 continue;
-            };
-            free = Instant::now();
-            let began = now_ms();
-            let begun = self.begin(&job);
-            if let Err(why) = &begun {
-                // Its folder takes no writes. Another Studio would not help it, so this one goes on, and it comes again.
-                self.hub.state().trouble = Some((why.clone(), began));
-                sleep(Duration::from_secs(5));
-            } else if let Ok(Some(call)) = begun {
-                let on = self
-                    .play(studio, &job, &call, held.is_some(), began)
-                    .map_err(|why| died(&job, why))?;
-                held = on.then_some(job.n);
-                let saved_as = call.saved();
-                let saved = job.has("answer.json")
-                    && call.saves.iter().any(|w| Some(&w.to) == call.place.as_ref())
-                    && job.has(&saved_as);
-                let file = job.path(if saved { &saved_as } else { &call.copy });
-                last = Some((file.clone(), lies(&call, &file)));
-                self.hub.state().uploads += std::mem::take(&mut studio.uploads);
-                (took, free) = (free.elapsed(), Instant::now());
             }
-            self.set(|s| s.job = None);
-            self.is(if held.is_some() { "held" } else { "empty" });
+            let mut st = self.hub.state();
+            let need = !st.open().is_empty();
+            // An empty Studio is a guess at the next call. The PC gets short of memory: all of them go but one, then the last.
+            let empty = |s: &&Seat| {
+                s.job.is_none() && s.held.is_none() && !["starts", "ends"].contains(&s.state)
+            };
+            let spare = held.is_none() && st.seats.values().filter(empty).count() > 1;
+            let floor = if spare { line::FLOOR } else { line::FLOOR_OF_ONE };
+            let goes = st.closed.is_some() || win::memory().0 < floor || free.elapsed() > EMPTY;
+            if held.is_some() {
+                let patience = if need { took.clamp(HELD_IN_NEED, HELD) } else { HELD };
+                if goes || free.elapsed() > patience {
+                    held = None;
+                }
+            } else if goes {
+                st.seats.entry(self.id).and_modify(|s| s.state = "ends"); // at once, so that the next one counts one less
+                return Ok(());
+            } else if let Some((file, place)) = last.take() {
+                drop(st);
+                if need {
+                    // Somebody waits, and there is no room for his job: this Studio gives back what it can.
+                    self.is("closes");
+                    studio.close()?;
+                    self.set(|s| s.place.clear());
+                    self.is("empty");
+                } else if let Ok(quiet) = self.hub.quiet(&file) {
+                    // Nobody waits: the next call is mostly about the same place, so it is opened ahead.
+                    self.is("opens");
+                    studio.open(&quiet)?;
+                    self.set(|s| s.place = place);
+                    self.is("ready");
+                }
+                continue;
+            }
+            let pause = Duration::from_millis(if need { 10 } else { 200 });
+            drop(self.hub.bell.wait_timeout(st, pause));
         }
     }
 
@@ -732,9 +650,8 @@ impl Chair<'_> {
         }
         let w = st.pick(Some(self.id), win::memory())?;
         // The list is some milliseconds old: it may have got its answer since.
-        let Some(job) = self.hub.home.job(w.n).filter(|j| !j.has("answer.json")) else {
+        let Some(job) = self.hub.home.waits(w.n) else {
             st.waiting.retain(|x| x.n != w.n);
-            self.hub.home.off_the_line(w.n);
             return None;
         };
         st.served.insert(w.chat.clone(), now_ms());
@@ -754,29 +671,20 @@ impl Chair<'_> {
             ),
             _ if job.tries() >= 3 => {
                 let died = fs::read_to_string(job.path("died"));
-                let died =
-                    died.unwrap_or("it is kit's own fault, see hub.log in kit's folder".into());
+                let died = died.unwrap_or("kit's own fault, see hub.log in kit's folder".into());
                 format!("Studio failed three times: {}. {files}", died.trim().replace('\n', "; "))
             }
             _ => {
-                job.begin().map_err(|e| format!("{}: {e}", job.dir.display()))?;
+                job.begin().map_err(at(&job.dir))?;
                 return Ok(call.ok());
             }
         };
-        self.end(job, &Answer::short(Verdict::Broken, why), 0)?;
-        Ok(None)
+        self.end(job, &Answer::short(Verdict::Broken, why)).map(|_| None)
     }
 
     /// Plays one job in a fresh copy, or in the game that is held. `true`: its game is held now. An error: this Studio is of no more use,
     /// and the job, still without an answer, goes to another one.
-    fn play(
-        &self,
-        studio: &mut Studio,
-        job: &Folder,
-        call: &Call,
-        held: bool,
-        began: u64,
-    ) -> Result<bool, String> {
+    fn play(&self, studio: &mut Studio, job: &Folder, call: &Call) -> Result<bool, String> {
         let before = levels(&self.hub.home, call)?;
         let own = own_parts(call, &before.concat())?;
         let is = |of: fn(&Kind) -> bool| move |p: &Part| of(&p.kind);
@@ -787,8 +695,7 @@ impl Chair<'_> {
             .any(is(|k| matches!(k, Kind::Save { .. } | Kind::Publish { .. } | Kind::Diff { .. })));
         let mut file = None;
         let place = job.path(&call.copy);
-        let fail =
-            |why: String| self.end(job, &Answer::short(Verdict::Fail, why), began).map(|()| false);
+        let fail = |why: String| self.end(job, &Answer::short(Verdict::Fail, why));
         let quiet = match self.hub.quiet(&place) {
             Ok(quiet) => quiet,
             Err(e) => return fail(format!("{} is not shown to Studio: {e}", call.what)),
@@ -799,6 +706,7 @@ impl Chair<'_> {
                 call.what
             ));
         }
+        let held = self.hub.state().seats.get(&self.id).is_some_and(|s| s.held.is_some());
         if !held || saves {
             self.is("opens");
             self.set(|s| s.place.clear());
@@ -827,13 +735,10 @@ impl Chair<'_> {
                 match studio.play(job, &parts) {
                     End::Dead(why) => return Err(why),
                     End::Done { answer, .. } if answer.verdict != Verdict::Ok => {
-                        let why = format!(
-                            "to go on, kit played j{from} once more, and this time: {}",
-                            answer.why
-                        );
-                        return self
-                            .end(job, &Answer::short(answer.verdict, why), began)
-                            .map(|()| false);
+                        let why = answer.why;
+                        let why =
+                            format!("to go on, kit played j{from} once more, and this time: {why}");
+                        return self.end(job, &Answer::short(answer.verdict, why));
                     }
                     End::Done { saved, .. } => file = saved.or(file),
                 }
@@ -842,12 +747,10 @@ impl Chair<'_> {
         self.is("plays");
         if let Some(p) = own.iter().find(|p| web(p)) {
             let say = format!("line {}: the game may have changed something on the web", p.line);
-            job.mark("once", &say).map_err(|e| format!("{}: {e}", job.dir.display()))?;
+            job.mark("once", &say).map_err(at(&job.dir))?;
             if job.has("stop") {
                 // `kit stop` marks first and looks for `once` then, we the other way round: so one of us sees the other.
-                return self
-                    .end(job, &Answer::short(Verdict::Fail, STOPPED), began)
-                    .map(|()| false);
+                return fail(STOPPED.into());
             }
         }
         let (mut answer, saved, held) = match studio.play(job, &own) {
@@ -861,7 +764,7 @@ impl Chair<'_> {
         // What Studio opened may have had another ending than the place.
         let own_name = job.path(&call.saved());
         if let Some(file) = saved.as_ref().filter(|f| **f != own_name) {
-            fs::rename(file, &own_name).map_err(|e| format!("{}: {e}", own_name.display()))?;
+            fs::rename(file, &own_name).map_err(at(&own_name))?;
         }
         let saved = saved.map(|_| own_name);
         // The same place: no surface is hidden, but an edit may have left an old pack beside a new map.
@@ -871,7 +774,7 @@ impl Chair<'_> {
             (answer.verdict, answer.why) = (Verdict::Fail, format!("not saved: {e}"));
         }
         if answer.verdict != Verdict::Ok {
-            self.end(job, &answer, began)?;
+            self.end(job, &answer)?;
         } else if saves && edits && saved.is_none() {
             return Err("all parts passed, but Studio gave no file to save".into());
         } else if own.iter().any(is(takes_time)) {
@@ -882,15 +785,20 @@ impl Chair<'_> {
             st.waiting.retain(|w| w.n != job.n);
         } else {
             finish(&self.hub.home, job, call, &own, answer, edits)?;
-            self.hub.log(job, began, Some(self.id));
+            self.log(job);
         }
         Ok(held)
     }
 
-    fn end(&self, job: &Folder, answer: &Answer, began: u64) -> Result<(), String> {
-        job.end(answer).map_err(|e| format!("{}: {e}", job.dir.display()))?;
+    /// It has its answer, and no game of it is held: `false`.
+    fn end(&self, job: &Folder, answer: &Answer) -> Result<bool, String> {
+        job.end(answer).map_err(at(&job.dir))?;
+        self.log(job);
+        Ok(false)
+    }
+    fn log(&self, job: &Folder) {
+        let began = self.hub.state().seats.get(&self.id).map_or(0, |s| s.since);
         self.hub.log(job, began, Some(self.id));
-        Ok(())
     }
 }
 
@@ -911,8 +819,7 @@ fn died(job: &Folder, why: String) -> String {
     if !roblox_answers() {
         let _ = fs::write(job.path("tries"), "x".repeat(job.tries().saturating_sub(1)));
     }
-    let file = OpenOptions::new().append(true).create(true).open(job.path("died"));
-    let _ = file.and_then(|mut f| writeln!(f, "{why}"));
+    let _ = append(&job.path("died"), &format!("{why}\n"));
     why
 }
 
@@ -978,12 +885,6 @@ fn world(parts: &[Part]) -> &'static str {
     }
 }
 
-/// Another file at the same path has another stamp.
-fn stamp(file: &Path) -> Option<(u64, std::time::SystemTime)> {
-    let m = fs::metadata(file).ok()?;
-    Some((m.len(), m.modified().ok()?))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -995,42 +896,36 @@ mod tests {
         assert_eq!(version("yes"), None);
     }
 
+    /// A line of jobs, and what each of them needs.
+    fn waiting(worlds: &[&'static str]) -> State {
+        let mut st = State::default();
+        for (n, world) in (1..).zip(worlds) {
+            st.waiting.push(Wait { n, sent: now_ms(), ..Wait::default() });
+            st.sorts.insert(n, (String::new(), world, 1, false));
+        }
+        st
+    }
+
     #[test]
     fn a_job_too_big_is_passed_but_not_for_ever() {
-        let mut st = State::default();
-        let sort = |world| (String::new(), world, 1, false);
-        for (n, world) in [(1, "edit"), (2, "window"), (3, "edit")] {
-            st.waiting.push(Wait { n, sent: now_ms(), ..Wait::default() });
-            st.sorts.insert(n, sort(world));
-        }
+        let mut st = waiting(&["edit", "window", "edit"]);
         let one = Seat { job: Some(st.waiting[0].clone()), needs: 0.8, gb: 0.8, ..Seat::default() };
         st.seats.insert(1, one);
         let memory = (8.0, 40.0);
-        assert_eq!(
-            st.pick(None, memory).map(|w| w.n),
-            Some(3),
-            "the window needs 4 GB, 2 are to give"
-        );
+        let new = |st: &mut State, memory| st.pick(None, memory).map(|w| w.n);
+        assert_eq!(new(&mut st, memory), Some(3), "the window needs 4 GB, 2 are to give");
         st.waiting[1].sent -= PASSED + 1;
-        assert_eq!(st.pick(None, memory), None, "beside nobody it fits, so now it waits for that");
+        assert_eq!(new(&mut st, memory), None, "beside nobody it fits, so now it waits for that");
         assert!(st.full.starts_with("needs 4.0 GB"), "{}", st.full);
         st.seats.clear();
         st.waiting.remove(0);
-        assert_eq!(st.pick(None, memory).map(|w| w.n), Some(2));
-        assert_eq!(
-            st.pick(None, (4.5, 40.0)).map(|w| w.n),
-            Some(3),
-            "it fits not even alone: it stops nobody"
-        );
+        assert_eq!(new(&mut st, memory), Some(2));
+        assert_eq!(new(&mut st, (4.5, 40.0)), Some(3), "it fits not even alone: it stops nobody");
     }
 
     #[test]
     fn a_job_with_a_window_gets_a_studio_of_its_own() {
-        let mut st = State::default();
-        for (n, world) in [(1, "window"), (2, "edit")] {
-            st.waiting.push(Wait { n, sent: now_ms(), ..Wait::default() });
-            st.sorts.insert(n, (String::new(), world, 1, false));
-        }
+        let mut st = waiting(&["window", "edit"]);
         st.seats.insert(1, Seat { state: "ready", gb: 0.8, ..Seat::default() });
         let memory = (20.0, 40.0);
         let warm = |st: &mut State, memory| st.pick(Some(1), memory).map(|w| w.n);
