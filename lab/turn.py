@@ -69,9 +69,9 @@ def turn(gb, minutes, who, alone=False, wait_minutes=60, quiet=False, core=False
         ahead = [r for r in rows if not r['in'] and r['since'] < mine['since']]
         kids = tree(); promised = sum(max(0, r['gb'] - used(r['pid'], kids)) for r in rows if r['in'])
         ram, commit = free(); room = min(ram, commit - 4) - FLOOR - promised
-        # first come, first served; a small one may pass as long as the first has waited under 3 minutes
+        # first come, first served; a small one may pass as long as the first has waited under 3 minutes (a core run stands in the line as if it had come 2 hours before)
         inside = [r for r in rows if r['in']]; clash = alone and inside or any(r['alone'] for r in inside)
-        if not clash and gb <= room and (not ahead or gb <= 2.6 and not alone and time.time() - min(r['since'] for r in ahead) < 180):
+        if not clash and gb <= room and (not ahead or gb <= 2.6 and not alone and time.time() - min(r['since'] + 7200 * (time.time() - r['since'] > 7000) for r in ahead) < 180):
             mine.update(**{'in': True, 'until': time.time() + minutes * 60}); return True, room, ahead
         return False, room, ahead
     while True:
