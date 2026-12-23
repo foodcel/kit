@@ -17,7 +17,7 @@ use std::path::Path;
 
 /// Asks a child: `read file` (can it be read?), `diff old new` (a sentence for each item), `left old new` (the same for `pull`:
 /// what Studio writes by itself is no line), `tidy base place out out` (what it took for Studio's own without being sure), and
-/// `tree file folder letters` of `tree.rs`, `quiet file out packs`, `put_back file shown out` of `surfaces.rs`.
+/// `tree file folder letters` of `tree.rs`, `only_studio file` of `cloud.rs`, `quiet file out packs`, `put_back file shown out` of `surfaces.rs`.
 pub fn ask(op: &str, paths: &[&Path]) -> Result<Value, String> {
     let exe = std::env::current_exe().map_err(|e| format!("kit cannot find its own exe: {e}"))?;
     let mut command = std::process::Command::new(exe);
@@ -53,6 +53,7 @@ pub fn answer(op: &str, paths: &[&Path]) -> Result<Value, String> {
             let room = room.to_str().and_then(|r| r.parse().ok()).ok_or("no number of letters")?;
             tree::tree(path, dir, room).map(|text| json!(text))
         }
+        ("only_studio", [path]) => read(path).map(|dom| json!(crate::cloud::only_studio(&dom))),
         ("quiet", [path, out, packs]) => surfaces::write_quiet(path, out, packs).map(|n| json!(n)),
         ("put_back", [path, shown, out]) => {
             let mut bytes = bytes_of(path)?;

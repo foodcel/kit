@@ -29,14 +29,14 @@ mod win;
 mod window;
 
 use answer::{Answer, Shown, Verdict};
-use folder::{Call, Folder, Home, Made, Write, alike, now_ms};
+use folder::{Call, Folder, Home, Made, Write, alike, at, now_ms};
 use job::{Job, Kind};
 use serde_json::{Value, json};
 use std::fs::{self, File};
 use std::io::{IsTerminal, Read, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Agents' shells give up after 60 s (F198): before that the call says WAIT.
 const PATIENCE: Duration = Duration::from_secs(50);
@@ -50,14 +50,12 @@ fn main() -> ExitCode {
         ["stop", ..] => numbers(&args[1..]).and_then(|(home, jobs)| stop(&home, jobs)),
         ["list"] => Home::open().map(|home| (Verdict::Ok, list(&home), vec![])),
         ["_file", op, ref paths @ ..] => {
-            println!("{}", child(op, &paths.iter().map(Path::new).collect::<Vec<_>>()));
-            return ExitCode::SUCCESS;
+            let paths: Vec<_> = paths.iter().map(Path::new).collect();
+            Ok((Verdict::Ok, child(op, &paths).to_string(), vec![]))
         }
-        ["hub", source] => {
-            return Home::open()
-                .and_then(|h| hub::run(h, Path::new(source)))
-                .map_or(ExitCode::FAILURE, |()| ExitCode::SUCCESS);
-        }
+        ["hub", source] => Home::open()
+            .and_then(|home| hub::run(home, Path::new(source)))
+            .map(|()| (Verdict::Ok, String::new(), vec![])),
         [] | ["help" | "--help" | "-h"] => {
             Ok((Verdict::Ok, include_str!("../PAGE.md").into(), vec![]))
         }
@@ -113,12 +111,11 @@ fn ask(args: &[String]) -> Done {
     let mut plans = Vec::new();
     for (nth_place, what) in whats.iter().enumerate() {
         // `kit do j812`: its text is read as the rest of j812's.
-        let after = Call { after: number(what), ..Call::default() };
-        let before = hub::levels(&home, &after)?.concat();
-        for (nth_job, job) in job::read_on(&before, &text)?.iter().enumerate() {
-            let call =
-                Call { what: what.clone(), nth_place, nth_job, text: text.clone(), ..caller()? };
-            let mut plan = plan(&home, call, job)?;
+        let (after, text) = (number(what), text.clone());
+        let call = Call { what: what.clone(), text, nth_place, after, ..caller()? };
+        let before = hub::levels(&home, &call)?.concat();
+        for (nth_job, job) in job::read_on(&before, &call.text)?.iter().enumerate() {
+            let mut plan = plan(&home, Call { nth_job, ..call.clone() }, job)?;
             if whats.len() > 1 {
                 // Which place does this block of the answer speak of?
                 plan.call.title = format!("{what}: {}", plan.call.title);
@@ -126,6 +123,7 @@ fn ask(args: &[String]) -> Done {
             plans.push(plan);
         }
     }
+    // Nobody ever writes into a copy, so jobs share the one of their place: a project of 346 MB is not copied eight times.
     // First every copy, then every promise: a place that can not be read is BAD, and nothing of the call is in the line.
     let jobs = plans.len();
     let (mut ready, mut laid, mut made, mut notes) = (vec![], vec![], vec![], vec![]);
@@ -135,7 +133,11 @@ fn ask(args: &[String]) -> Done {
             let job = home.new_folder()?;
             ready.push((Call { jobs, ..p.call }, job.clone()));
             for (from, name) in p.copies {
-                lay(&home, &from, &job.path(&name), &mut laid, &mut notes)?;
+                let to = job.path(&name);
+                if !laid.iter().any(|(f, copy)| *f == from && fs::hard_link(copy, &to).is_ok()) {
+                    notes.extend(lay(&home, &from, &to)?);
+                    laid.push((from, to));
+                }
             }
         }
         Ok(())
@@ -151,15 +153,13 @@ fn ask(args: &[String]) -> Done {
             Ok(Made::New(job)) => made.push(job),
             Ok(Made::Same { job, older }) => {
                 let ago = now_ms().saturating_sub(job.call().map_or(0, |c| c.sent)) / 1000;
-                let more = if older {
-                    ". The place has changed since: send it once more to run it on the new one"
-                } else {
-                    ""
-                };
-                notes.push(format!(
-                    "j{} is your same call from {ago} s ago, nobody had read its answer when this one began{more}",
-                    job.n
-                ));
+                let mut say = format!("j{} is your same call from {ago} s ago", job.n);
+                say += ", nobody had read its answer when this one began";
+                if older {
+                    say +=
+                        ". The place has changed since: send it once more to run it on the new one";
+                }
+                notes.push(say);
                 made.push(job);
             }
             Err(why) => {
@@ -171,38 +171,24 @@ fn ask(args: &[String]) -> Done {
     wait(&home, made, lost, &notes.join("\n"))
 }
 
-/// One copy into a job's folder. Nobody ever writes into it, so jobs of one call share the copy of their place: a project of 346 MB is not
-/// copied eight times.
-fn lay(
-    home: &Home,
-    from: &Path,
-    to: &Path,
-    laid: &mut Vec<(PathBuf, PathBuf)>,
-    notes: &mut Vec<String>,
-) -> Result<(), String> {
-    if laid.iter().any(|(f, copy)| f == from && fs::hard_link(copy, to).is_ok()) {
-        return Ok(());
-    }
-    laid.push((from.into(), to.into()));
+/// One copy into a job's folder, and what is to be said about it.
+fn lay(home: &Home, from: &Path, to: &Path) -> Result<Vec<String>, String> {
     if from == "blank" {
-        return fs::write(to, include_bytes!("blank.rbxl"))
-            .map_err(|e| format!("{}: {e}", to.display()));
+        let done = fs::write(to, include_bytes!("blank.rbxl"));
+        return done.map(|()| vec![]).map_err(at(to));
     }
     if from.is_dir() {
-        notes.extend(pull::build(home, from, to)?);
-        return Ok(());
+        return pull::build(home, from, to);
     }
-    home.copy(from, to)
+    home.copy(from, to).map(|()| vec![])
 }
 
 fn caller() -> Result<Call, String> {
-    let chat = ["ROOM_THREAD_ID", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"]
-        .iter()
-        .find_map(|k| std::env::var(k).ok());
+    let chats = ["ROOM_THREAD_ID", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"];
+    let chat = chats.iter().find_map(|k| std::env::var(k).ok());
     let cwd = std::env::current_dir().map_err(|e| format!("the folder this was called in: {e}"))?;
     // The moment the agent asked, not the one when we have read the text and the place.
-    let born =
-        win::born(std::process::id()).and_then(|at| at.duration_since(SystemTime::UNIX_EPOCH).ok());
+    let born = win::born(std::process::id()).and_then(|at| at.duration_since(UNIX_EPOCH).ok());
     let sent = born.map_or(now_ms(), |at| at.as_millis() as u64);
     Ok(Call { chat: chat.unwrap_or_default(), cwd, sent, ..Call::default() })
 }
@@ -210,12 +196,9 @@ fn caller() -> Result<Call, String> {
 /// The places and the text. What is no place is the text: a file, or the text itself; none of it: standard input.
 fn split(args: &[String]) -> Result<(Vec<String>, String), String> {
     let is_place = |a: &str| {
-        let end = Path::new(a).extension().unwrap_or_default().to_ascii_lowercase();
-        a == "blank"
-            || number(a).is_some()
-            || !a.contains('\n')
-                && !a.trim_start().starts_with("--") // `--@ save out.rbxl` ends like a place, too
-                && (["rbxl", "rbxlx", "rbx"].iter().any(|e| end == *e) || Path::new(a).is_dir())
+        let text = a.contains('\n') || a.trim_start().starts_with("--"); // `--@ save out.rbxl` ends like a place, too
+        let ends = ["rbxl", "rbxlx", "rbx"].contains(&&*ending(a.as_ref()));
+        a == "blank" || number(a).is_some() || !text && (ends || Path::new(a).is_dir())
     };
     let (mut places, mut texts) = (Vec::new(), Vec::new());
     for a in args {
@@ -224,11 +207,11 @@ fn split(args: &[String]) -> Result<(Vec<String>, String), String> {
         } else if let Some((dir, mask)) =
             a.contains('*').then(|| a.rsplit_once(['/', '\\']).unwrap_or((".", a)))
         {
-            let before = places.len();
-            places.extend(matching(dir, mask));
-            if places.len() == before {
+            let fit = matching(dir, mask);
+            if fit.is_empty() {
                 return Err(format!("no file fits {a}"));
             }
+            places.extend(fit);
         } else {
             places.push(a.clone());
         }
@@ -236,8 +219,7 @@ fn split(args: &[String]) -> Result<(Vec<String>, String), String> {
     let text = match texts[..] {
         [] if std::io::stdin().is_terminal() => {
             return Err(
-                "the job's text is missing: as a file, in the call, or through standard input"
-                    .into(),
+                "the job's text is missing: a file, the call itself or standard input".into()
             );
         }
         [] => {
@@ -256,13 +238,10 @@ fn split(args: &[String]) -> Result<(Vec<String>, String), String> {
             words(fs::read(one).map_err(|e| format!("{one}: {e}"))?)?
         }
         [one] if one.contains("--@") || one.contains(char::is_whitespace) => one.clone(),
-        [one] => {
-            return Err(format!("{one} is no place, no project folder and no file here"));
-        }
+        [one] => return Err(format!("{one} is no place, no project folder and no file here")),
         [a, b, ..] => {
-            return Err(format!(
-                "two texts: {a:?} and {b:?}. Put the text into quotes or into a file"
-            ));
+            let right = "Put the text into quotes or into a file";
+            return Err(format!("two texts: {a:?} and {b:?}. {right}"));
         }
     };
     if places.is_empty() {
@@ -271,34 +250,26 @@ fn split(args: &[String]) -> Result<(Vec<String>, String), String> {
     Ok((places, text))
 }
 
+/// Case does not count in names on Windows.
 fn matching(dir: &str, mask: &str) -> Vec<String> {
-    let (first, last) = mask.split_once('*').unwrap_or((mask, ""));
-    let names = fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|f| f.file_name().into_string().ok());
-    let mut all: Vec<String> = names
-        // Case does not count in names on Windows.
-        .filter(|n| {
-            let (n, first, last) = (n.to_lowercase(), first.to_lowercase(), last.to_lowercase());
-            n.len() >= first.len() + last.len() && n.starts_with(&first) && n.ends_with(&last)
-        })
-        .map(|n| format!("{dir}/{n}"))
-        .collect();
+    let mask = mask.to_lowercase();
+    let (first, last) = mask.split_once('*').unwrap_or((&mask, ""));
+    let names = fs::read_dir(dir).into_iter().flatten().flatten();
+    let names = names.filter_map(|f| f.file_name().into_string().ok());
+    let fits =
+        |n: &String| n.to_lowercase().strip_prefix(first).is_some_and(|rest| rest.ends_with(last));
+    let mut all: Vec<_> = names.filter(fits).map(|n| format!("{dir}/{n}")).collect();
     all.sort();
     all
 }
 
 /// PowerShell writes UTF-16 and a mark in front (F200).
 fn words(bytes: Vec<u8>) -> Result<String, String> {
-    if let Some(rest) = bytes.strip_prefix(&[0xff, 0xfe]) {
-        let wide: Vec<u16> =
-            rest.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
-        return String::from_utf16(&wide)
-            .map_err(|_| "the text is neither UTF-8 nor UTF-16".into());
-    }
-    let text = String::from_utf8(bytes).map_err(|_| "the text is neither UTF-8 nor UTF-16")?;
+    let text = match bytes.strip_prefix(&[0xff, 0xfe]) {
+        Some(wide) => String::from_utf16le(wide).ok(),
+        None => String::from_utf8(bytes).ok(),
+    };
+    let text = text.ok_or("the text is neither UTF-8 nor UTF-16")?;
     Ok(text.trim_start_matches('\u{feff}').into())
 }
 
@@ -307,98 +278,85 @@ fn number(word: &str) -> Option<u32> {
     word.strip_prefix('j')?.parse().ok()
 }
 
+fn job_of(home: &Home, n: u32) -> Result<Folder, String> {
+    home.job(n).ok_or(format!("there is no j{n}: jobs stay three days"))
+}
+
+fn ending(file: &Path) -> String {
+    file.extension().unwrap_or_default().to_string_lossy().to_ascii_lowercase()
+}
+
 /// Everything about one job that can be wrong before Studio is asked.
 fn plan(home: &Home, call: Call, job: &Job) -> Result<Plan, String> {
     let mut call = Call { title: job.title.clone(), ..call };
-    let mut copies: Vec<(PathBuf, String)> = Vec::new();
+    let (mut copies, mut note) = (vec![], None);
     // What a `save` without a name goes to, and the copy of what must still lie there.
-    let own: Option<(PathBuf, Option<PathBuf>)>;
-    let mut note = None;
-    if let Some(n) = number(&call.what) {
-        let old = home.job(n).ok_or(format!("there is no j{n}: jobs stay three days"))?;
-        old.answer().ok_or(format!("j{n} has not ended yet: kit wait j{n}"))?;
+    let mut own: Option<(PathBuf, PathBuf)> = None;
+    if let Some(n) = call.after {
+        let old = job_of(home, n)?; // it has ended: `levels` has looked
         let was = old.call()?;
         let copy = old.path(&was.copy);
-        copies.push((copy.clone(), was.copy.clone()));
         // The file has to be as that job left it, or the last one before it that saved there.
         let chain = chain(home, &old);
-        let left = was.place.as_ref().map(|p| {
+        own = was.place.clone().map(|place| {
             let saved = |(job, c): &(Folder, Call)| {
-                let new = c.saves.iter().find(|w| w.to == *p)?.new.as_ref()?;
+                let new = c.saves.iter().find(|w| w.to == place)?.new.as_ref()?;
                 let ok = job.answer().is_some_and(|a| a.verdict == Verdict::Ok);
                 Some(job.path(new.to_str()?)).filter(|f| ok && f.exists())
             };
-            chain.iter().find_map(saved).unwrap_or(copy.clone())
+            let left = chain.iter().find_map(saved).unwrap_or(copy.clone());
+            (place, left)
         });
-        if has_changed(&chain, &was, &copy, left.as_deref()) {
+        if has_changed(&chain, &copy, own.as_ref()) {
             let first = chain.last().map_or(&was.what, |(_, c)| &c.what);
             note = Some(format!(
                 "{first} has changed since j{n}: this went on with j{n}'s copy. For the new one send a new job"
             ));
         }
-        own = was.place.clone().zip(Some(left));
-        (call.after, call.copy, call.place) = (Some(n), was.copy, was.place);
-    } else if call.what == "blank" || Path::new(&call.what).is_dir() {
-        call.copy = "place.rbxl".into();
-        copies.push((
-            if call.what == "blank" { "blank".into() } else { call.cwd.join(&call.what) },
-            call.copy.clone(),
-        ));
-        own = None;
+        copies.push((copy, was.copy.clone()));
+        (call.copy, call.place) = (was.copy, was.place);
     } else {
-        let place = call.cwd.join(&call.what);
-        let end = place.extension().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
-        File::open(&place).map_err(|e| format!("{}: {e}", place.display()))?;
-        call.copy = format!("place.{end}");
-        copies.push((place.clone(), call.copy.clone()));
-        own = Some((place.clone(), Some(call.copy.clone().into())));
-        call.place = Some(place);
+        let blank = call.what == "blank";
+        let place = if blank { "blank".into() } else { call.cwd.join(&call.what) };
+        call.copy = "place.rbxl".into();
+        if !blank && !place.is_dir() {
+            File::open(&place).map_err(at(&place))?;
+            call.copy = format!("place.{}", ending(&place));
+            own = Some((place.clone(), call.copy.clone().into()));
+            call.place = Some(place.clone());
+        }
+        copies.push((place, call.copy.clone()));
     }
     for part in &job.parts {
-        let Kind::Save { to } = &part.kind else {
-            continue;
-        };
-        let (to, old) = match (to, &own) {
-            (None, Some(own)) => own.clone(),
-            (None, None) => {
-                return Err(format!(
-                    "line {}: {} has no place file of its own. Right: --@ save out.rbxl",
-                    part.line, call.what
-                ));
+        let Kind::Save { to } = &part.kind else { continue };
+        let wrong = |why: String| Err(format!("line {}: {why}", part.line));
+        let to = to.as_ref().map(|to| call.cwd.join(to));
+        let own = own.as_ref().filter(|own| to.as_ref().is_none_or(|to| same_file(&own.0, to)));
+        let (to, old) = match (own, to) {
+            (Some((place, copy)), _) => (place.clone(), Some(copy.clone())),
+            (_, None) => {
+                return wrong(format!("{} is no place file. Right: --@ save out.rbxl", call.what));
             }
-            (Some(to), _) => {
-                let to = call.cwd.join(to);
-                match &own {
-                    Some(own) if same_file(&own.0, &to) => own.clone(),
-                    _ if to.exists() => {
-                        let copy = format!("over{}", copies.len());
-                        copies.push((to.clone(), copy.clone()));
-                        (to, Some(copy.into()))
-                    }
-                    _ => (to, None),
-                }
+            (_, Some(to)) if to.exists() => {
+                let copy = format!("over{}", copies.len());
+                copies.push((to.clone(), copy.clone()));
+                (to, Some(copy.into()))
             }
+            (_, Some(to)) => (to, None),
         };
-        let ends = |p: &Path| p.extension().unwrap_or_default().to_ascii_lowercase();
-        if ends(&to) != ends(Path::new(&call.copy)) {
-            return Err(format!(
-                "line {}: this place is saved as {}, not as {}",
-                part.line,
-                ends(Path::new(&call.copy)).display(),
-                to.display()
-            ));
+        let (file, end) = (to.display(), ending(call.copy.as_ref()));
+        if ending(&to) != end {
+            return wrong(format!("this place is saved as {end}, not as {file}"));
         }
-        let no = match () {
-            () if save::read_only(&to) => "is read-only",
-            // One file there can be the untouched copy of many jobs, and of the next build of a project.
-            () if to.ancestors().any(|d| same_file(d, &home.dir)) => "lies in kit's own folder",
-            () if !win::has_transactions(&to) => {
-                "lies on a drive without NTFS, where a save is not safe"
-            }
-            () => "",
-        };
-        if !no.is_empty() {
-            return Err(format!("line {}: {} {no}", part.line, to.display()));
+        if save::read_only(&to) {
+            return wrong(format!("{file} is read-only"));
+        }
+        // One file there can be the untouched copy of many jobs, and of the next build of a project.
+        if to.ancestors().any(|d| same_file(d, &home.dir)) {
+            return wrong(format!("{file} lies in kit's own folder"));
+        }
+        if !win::has_transactions(&to) {
+            return wrong(format!("{file} lies on a drive without NTFS, where a save is not safe"));
         }
         if !call.saves.iter().any(|w| same_file(&w.to, &to)) {
             call.saves.push(Write { to, old, new: Some(call.saved().into()) });
@@ -414,10 +372,10 @@ fn chain(home: &Home, job: &Folder) -> Vec<(Folder, Call)> {
 }
 
 /// Is the file or the project another one now than the jobs of this chain saw or left behind? They go on with the old one.
-fn has_changed(chain: &[(Folder, Call)], was: &Call, copy: &Path, left: Option<&Path>) -> bool {
+fn has_changed(chain: &[(Folder, Call)], copy: &Path, own: Option<&(PathBuf, PathBuf)>) -> bool {
     let Some((_, first)) = chain.last() else { return false };
-    let since = |at: SystemTime| at > SystemTime::UNIX_EPOCH + Duration::from_millis(first.sent);
-    if let (Some(place), Some(left)) = (&was.place, left) {
+    let since = |at: SystemTime| at > UNIX_EPOCH + Duration::from_millis(first.sent);
+    if let Some((place, left)) = own {
         let like = |f: &Path| alike(place, f).unwrap_or(true);
         return win::changed(place).is_ok_and(since) && !like(left) && !like(copy);
     }
@@ -425,21 +383,16 @@ fn has_changed(chain: &[(Folder, Call)], was: &Call, copy: &Path, left: Option<&
     // What the chain itself has pulled into the project lies there since the answer of that job.
     let pulled = |(job, _): &(Folder, Call)| win::changed(&job.path("answer.json")).ok();
     let ours = chain.iter().filter(|(_, c)| c.text.contains("--@ pull")).find_map(pulled);
-    project.is_dir()
-        && pull::newest(&project)
-            .is_ok_and(|at| since(at) && ours.is_none_or(|ours| at > ours + Duration::from_secs(1)))
+    let since = |at| since(at) && ours.is_none_or(|ours| at > ours + Duration::from_secs(1));
+    project.is_dir() && pull::newest(&project).is_ok_and(since)
 }
 
 /// `Town.rbxl`, `town.rbxl` and a way through another folder are one file (F159).
 fn same_file(a: &Path, b: &Path) -> bool {
-    let whole = |p: &Path| match (
-        p.canonicalize(),
-        p.parent().and_then(|d| d.canonicalize().ok()),
-        p.file_name(),
-    ) {
-        (Ok(p), ..) => p,
-        (_, Some(dir), Some(name)) => dir.join(name.to_ascii_lowercase()),
-        _ => p.into(),
+    let whole = |p: &Path| {
+        let in_dir =
+            || Some(p.parent()?.canonicalize().ok()?.join(p.file_name()?.to_ascii_lowercase()));
+        p.canonicalize().ok().or_else(in_dir).unwrap_or(p.into())
     };
     whole(a) == whole(b)
 }
@@ -448,16 +401,12 @@ fn same_file(a: &Path, b: &Path) -> bool {
 
 fn numbers(args: &[String]) -> Result<(Home, Vec<Folder>), String> {
     let home = Home::open()?;
-    let find = |a: &String| {
-        let n = number(a).ok_or(format!("{a:?} is no job: like j812"))?;
-        home.job(n).ok_or(format!("there is no j{n}: jobs stay three days"))
-    };
+    let find = |a: &String| job_of(&home, number(a).ok_or(format!("{a:?} is no job: like j812"))?);
     let jobs: Vec<Folder> = args.iter().map(find).collect::<Result<_, _>>()?;
     if jobs.is_empty() {
-        Err("which job? Like j812; `kit list` names them".into())
-    } else {
-        Ok((home, jobs))
+        return Err("which job? Like j812; `kit list` names them".into());
     }
+    Ok((home, jobs))
 }
 
 fn wait(home: &Home, jobs: Vec<Folder>, mut shown: Vec<Shown>, note: &str) -> Done {
@@ -484,10 +433,7 @@ fn wait(home: &Home, jobs: Vec<Folder>, mut shown: Vec<Shown>, note: &str) -> Do
         };
         std::thread::sleep(Duration::from_millis(pause));
     }
-    let now = fs::read(home.dir.join("now.json"))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or(Value::Null);
+    let now = now(home);
     let mut read = vec![];
     for j in jobs {
         // Read is only what is printed here: an answer that comes a moment later is still nobody's.
@@ -502,25 +448,28 @@ fn wait(home: &Home, jobs: Vec<Folder>, mut shown: Vec<Shown>, note: &str) -> Do
         let title = j.call().map_or(String::new(), |c| c.title);
         shown.push(Shown { n: j.n, title, answer, file: j.path("answer.json") });
     }
-    let worst =
-        shown.iter().map(|s| s.answer.verdict).find(|v| *v != Verdict::Ok).unwrap_or(Verdict::Ok);
-    Ok((worst, answer::text(&shown, note), read))
+    let worst = shown.iter().map(|s| s.answer.verdict).find(|v| *v != Verdict::Ok);
+    Ok((worst.unwrap_or_default(), answer::text(&shown, note), read))
 }
 
-/// What the hub says about a job without an answer.
+/// What the hub says about itself.
+fn now(home: &Home) -> Value {
+    let bytes = fs::read(home.dir.join("now.json")).unwrap_or_default();
+    serde_json::from_slice(&bytes).unwrap_or_default()
+}
+
+/// What it says about a job without an answer.
 fn where_is(now: &Value, job: &Folder) -> String {
     if finish::asks(&job.dir) {
         return "it waits for the owner's yes on his board".into();
     }
-    let of = |list: &str| {
-        now[list].as_array().into_iter().flatten().find(|x| x["job"] == job.n).cloned()
-    };
+    let of = |list: &str| now[list].as_array()?.iter().find(|x| x["job"] == job.n);
     let trouble = now["trouble"][0]["say"].as_str().map(|t| format!("; {t}")).unwrap_or_default();
     match (of("studios"), of("waiting")) {
-        (Some(s), _) => format!(
-            "it plays since {} s",
-            now_ms().saturating_sub(s["since"].as_u64().unwrap_or(0)) / 1000
-        ),
+        (Some(s), _) => {
+            let since = now_ms().saturating_sub(s["since"].as_u64().unwrap_or(0));
+            format!("it plays since {} s", since / 1000)
+        }
         (_, Some(w)) => format!("it waits: {}{trouble}", w["why"].as_str().unwrap_or("")),
         _ => "it waits for the hub".into(),
     }
@@ -538,17 +487,14 @@ fn wake(home: &Home, source: Option<&Path>) -> Result<(), String> {
     let me = std::env::current_exe().map_err(|e| format!("kit does not find itself: {e}"))?;
     let source = source.unwrap_or(&me);
     // It runs from a copy, so that installing a new kit never meets a file in use.
-    let m = fs::metadata(source).map_err(|e| format!("{}: {e}", source.display()))?;
-    let at = m
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .unwrap_or_default();
-    let exe = home.dir.join(format!("kit-{}-{}.exe", at.as_millis(), m.len()));
+    let m = fs::metadata(source).map_err(at(source))?;
+    let made = m.modified().unwrap_or(UNIX_EPOCH);
+    let made = made.duration_since(UNIX_EPOCH).unwrap_or_default();
+    let exe = home.dir.join(format!("kit-{}-{}.exe", made.as_millis(), m.len()));
     if !exe.exists() {
         let new = exe.with_extension("new");
         let copied = fs::copy(source, &new).and_then(|_| fs::rename(&new, &exe));
-        copied.map_err(|e| format!("{}: {e}", exe.display()))?;
+        copied.map_err(at(&exe))?;
     }
     unsafe { std::env::set_var("KIT_HOME", &home.dir) }; // Windows allows it at any time; the hub gets it from us
     win::start_alone(&exe, &["hub", &source.display().to_string()], &home.dir)
@@ -567,12 +513,12 @@ fn stop(home: &Home, jobs: Vec<Folder>) -> Done {
         // The mark first, then the look at what may have gone out: a job that is about to send looks for the mark after it has made its own.
         // The first answer stands: a job that saves in this very moment is not stopped, and says so.
         if !j.has("answer.json") {
-            j.mark("stop", "").map_err(|e| format!("{}: {e}", j.dir.display()))?;
+            j.mark("stop", "").map_err(at(&j.dir))?;
             let why =
                 j.once().map_or(hub::STOPPED.into(), |once| format!("{}. {once}", hub::STOPPED));
             match j.end(&Answer::short(Verdict::Fail, why)) {
                 Err(e) if win::is_held(&e) => continue, // it saves, and that takes long: its own answer comes
-                other => other.map_err(|e| format!("{}: {e}", j.dir.display()))?,
+                other => other.map_err(at(&j.dir))?,
             };
         }
         home.off_the_line(j.n);
@@ -581,11 +527,7 @@ fn stop(home: &Home, jobs: Vec<Folder>) -> Done {
 }
 
 fn list(home: &Home) -> String {
-    let now: Value = fs::read(home.dir.join("now.json"))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or(Value::Null);
-    let jobs = home.waiting();
+    let (now, jobs) = (now(home), home.waiting());
     let mut out = format!("{} jobs without an answer\n", jobs.len());
     for j in jobs {
         let c = j.call().unwrap_or_default();
@@ -598,6 +540,8 @@ fn list(home: &Home) -> String {
 mod tests {
     use super::*;
 
+    const EDIT: &str = "--@ edit\nreturn 1";
+
     /// A home and a folder for places; each `did` is a job that has ended OK, each `next` the plan of a new one.
     struct Try(Home, PathBuf);
     impl Try {
@@ -607,34 +551,24 @@ mod tests {
             fs::create_dir_all(dir.join("work/src")).unwrap();
             Try(Home::at(dir.join("home")).unwrap(), dir.join("work"))
         }
-        fn next(&self, what: &str, text: &str) -> Plan {
-            let call = Call {
-                what: what.into(),
-                cwd: self.1.clone(),
-                text: text.into(),
-                sent: now_ms(),
-                ..Call::default()
-            };
-            plan(&self.0, call, &job::read(text).unwrap()[0]).unwrap()
+        fn next(&self, what: &str, text: &str) -> Result<Plan, String> {
+            let (cwd, after) = (self.1.clone(), number(what));
+            let job = &job::read(text).unwrap()[0];
+            let (what, text) = (what.into(), text.into());
+            let call = Call { what, cwd, text, sent: now_ms(), after, ..Call::default() };
+            plan(&self.0, call, job)
         }
         fn did(&self, what: &str, text: &str) {
-            let (p, job) = (self.next(what, text), self.0.new_folder().unwrap());
+            let (p, job) = (self.next(what, text).unwrap(), self.0.new_folder().unwrap());
             for (from, name) in &p.copies {
-                if from.is_dir() {
-                    fs::write(job.path(name), "built").unwrap();
-                } else {
-                    fs::copy(from, job.path(name)).unwrap();
-                }
+                // A folder can not be read: it is built
+                fs::write(job.path(name), fs::read(from).unwrap_or("built".into())).unwrap();
             }
             self.0.make(&p.call, &job).unwrap();
             self.0.read(&job);
             let ok = Answer::short(Verdict::Ok, "");
-            if p.call.saves.is_empty() {
-                job.end(&ok).unwrap();
-            } else {
-                fs::write(job.path(&p.call.saved()), format!("saved by j{}", job.n)).unwrap();
-                save::commit(&self.0, &job, &p.call.saves, &ok).unwrap();
-            }
+            fs::write(job.path(&p.call.saved()), format!("saved by j{}", job.n)).unwrap();
+            save::commit(&self.0, &job, &p.call.saves, &ok).unwrap();
             assert!(job.answer().unwrap().verdict == Verdict::Ok, "{}", job.answer().unwrap().why);
         }
         fn write(&self, name: &str, text: &str) {
@@ -645,22 +579,23 @@ mod tests {
 
     #[test]
     fn going_on_says_when_the_place_is_another_one_now() {
-        const EDIT: &str = "--@ edit\nreturn 1";
         let t = Try::new("goes-on");
         t.write("Town.rbxl", "old");
         t.did("Town.rbxl", EDIT);
-        assert_eq!(t.next("j1", EDIT).note, None);
+        assert_eq!(t.next("j1", EDIT).unwrap().note, None);
         t.write("Town.rbxl", "new");
-        let note = t.next("j1", EDIT).note.unwrap();
+        let note = t.next("j1", EDIT).unwrap().note.unwrap();
         assert!(note.starts_with("Town.rbxl has changed since j1: "), "{note}");
         t.write("Town.rbxl", "old");
-        assert_eq!(t.next("j1", EDIT).note, None, "written, but the same");
+        assert_eq!(t.next("j1", EDIT).unwrap().note, None, "written, but the same");
         // What the jobs before have saved is no change, also when it was not the last of them. So the third can save, too.
         t.did("j1", "--@ edit\nreturn 2\n--@ save");
         t.did("j2", EDIT);
-        assert_eq!(t.next("j3", EDIT).note, None);
+        assert_eq!(t.next("j3", EDIT).unwrap().note, None);
         t.did("j3", "--@ edit\nreturn 3\n--@ save");
-        assert!(t.next("j3", EDIT).note.is_some(), "j4 has saved since");
+        assert!(t.next("j3", EDIT).unwrap().note.is_some(), "j4 has saved since");
+        let inside = format!("--@ edit\n--@ save {}", t.0.dir.join("a.rbxl").display());
+        assert!(t.next("j1", &inside).err().unwrap().ends_with("lies in kit's own folder"));
         // Its save is not played again, and no game has begun by it: more edits may follow.
         let before = hub::levels(&t.0, &Call { after: Some(4), ..Call::default() }).unwrap();
         job::read_on(&before.concat(), EDIT).unwrap();
@@ -668,14 +603,13 @@ mod tests {
 
     #[test]
     fn going_on_says_when_the_project_is_another_one_now() {
-        const EDIT: &str = "--@ edit\nreturn 1";
         let t = Try::new("project");
         t.write("default.project.json", r#"{"name":"P","tree":{"$path":"src"}}"#);
         t.write("src/a.luau", "return 1");
-        std::thread::sleep(Duration::from_millis(5));
+        t.write("other", ""); // a moment later
         t.did(t.1.to_str().unwrap(), EDIT);
-        assert_eq!(t.next("j1", EDIT).note, None);
+        assert_eq!(t.next("j1", EDIT).unwrap().note, None);
         t.write("src/a.luau", "return 2");
-        assert!(t.next("j1", EDIT).note.is_some());
+        assert!(t.next("j1", EDIT).unwrap().note.is_some());
     }
 }
