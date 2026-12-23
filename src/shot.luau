@@ -177,7 +177,7 @@ local function ways(frame, front)
 end
 local asleep = {} -- what rays do not meet, hats and whole maps: awake until this trip ends, and no frame passes meanwhile
 local function aim(list)
-	local things, all, frame = {}, {}, CFrame.identity
+	local things, all, frame, body = {}, {}, CFrame.identity, nil
 	for i, path in list do
 		local root, own = parts(thing(path), path)
 		local it = { path = path, only = RaycastParams.new() }
@@ -188,6 +188,8 @@ local function aim(list)
 			local face = (d:IsA("Decal") or d:IsA("SurfaceGui")) and root.CFrame:VectorToWorldSpace(Vector3.fromNormalId(d.Face))
 			if face and math.abs(face.Y) < 0.9 then it.front = face end
 		end
+		body = #list == 1 and root:IsA("BasePart") and root.Parent:FindFirstChildOfClass("Humanoid") -- a head: the face, and from outside the hat
+		if body then it.front = root.CFrame.LookVector end
 		table.move(own, 1, #own, #all + 1, all)
 		things[i] = it
 	end
@@ -199,7 +201,7 @@ local function aim(list)
 	end
 	local middle, corners = around(all, frame)
 	local best = { worth = -math.huge }
-	for _, fill in { 0.67, 1, 1.7 } do -- nearer only where walls leave no room
+	for _, fill in body and { 0.3 } or { 0.67, 1, 1.7 } do -- nearer only where walls leave no room
 		for n, way in ways(frame, #list == 1 and things[1].front) do
 			local eye = stand(corners, middle, way, fill)
 			local least, shares, worth = 1, {}, -0.005 * n
@@ -207,9 +209,6 @@ local function aim(list)
 				local s = seen(it, eye)
 				shares[i], least = s or -1, math.min(least, s or 1)
 				if it.front and it.front:Dot(eye.Position - it.middle) < 0 then worth -= 0.5 / #things end
-			end
-			for _, p in workspace:GetPartBoundsInRadius(eye.Position, 0.2) do -- no ray meets what the camera itself stands in: a hat, a wall
-				if p.Transparency < 1 then worth -= 0.3 break end
 			end
 			worth += least
 			if worth > best.worth then best = { worth = worth, eye = eye, least = least, shares = shares } end

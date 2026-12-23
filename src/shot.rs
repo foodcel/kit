@@ -42,15 +42,15 @@ fn shoot(ask: Ask, game: bool, of: &[String], raw: &Path, to: &Path) -> Result<S
         // The first one of a place or a game takes 1.0 to 2.8 s, the renderer starts (F230), and can be black or half drawn; later ones are
         // right at once. So the first is taken anew until two files are nearly as long, because a clock or a menu that moves may differ:
         // for 1 s once there is something to see, 3 while there is nothing. The same when a menu moved while Studio took it.
-        let again = began.is_some() || plan["first"] == true || !still;
-        let since = began.get_or_insert_with(Instant::now).elapsed();
+        let (first, since) = *began.get_or_insert_with(|| (plan["first"] == true, Instant::now()));
         std::fs::write(raw, &sent).map_err(|e| format!("{}: {e}", raw.display()))?;
         let made = win::picture(raw, serde_json::from_value(plan["piece"].clone()).ok(), WIDE, to);
         let _ = std::fs::remove_file(raw);
         let (wide, high, bright) = made?;
         let dark = bright < DARK;
-        let alike = still && !dark && sent.len().abs_diff(long) < long / 50;
-        if !again || alike || since > Duration::from_secs(if dark { 3 } else { 1 }) {
+        let drawn = !first || !dark && sent.len().abs_diff(long) < long / 50;
+        let most = Duration::from_secs(if first && dark { 3 } else { 1 });
+        if still && drawn || since.elapsed() > most {
             let mut said = format!("{wide} x {high}{}", plan["say"].as_str().unwrap_or_default());
             if dark {
                 said += &format!("; nearly black (brightness {bright} of 255)");
@@ -77,17 +77,17 @@ fn look(ask: Ask, game: bool, of: &[String]) -> Result<(Value, Vec<u8>, bool), S
     }
     let answer =
         ask("screen_capture", json!({ "datamodel_type": world, "capture_id": "kit" }), true);
-    let mut still = true;
-    if plan["piece"].is_null() {
-        ask("execute_luau", json!({ "datamodel_type": world, "code": BACK }), false)?;
-    } else {
-        still = aim(ask, world, of)?["piece"] == plan["piece"];
-    }
-    let answer = answer?;
+    let whole = plan["piece"].is_null();
+    let back = json!({ "datamodel_type": world, "code": BACK });
+    let back = if whole { ask("execute_luau", back, false) } else { Ok(Value::Null) };
+    let answer = answer?; // the first thing that went wrong is the one to tell
+    back?;
     let parts = answer["content"].as_array().into_iter().flatten();
     let sent = parts.filter_map(|c| c["data"].as_str()).next();
     let sent = sent.ok_or_else(|| format!("Studio sent no picture: {answer}"))?;
-    Ok((plan, bytes(sent)?, still))
+    let sent = bytes(sent)?;
+    let still = whole || aim(ask, world, of)?["piece"] == plan["piece"];
+    Ok((plan, sent, still))
 }
 
 fn aim(ask: Ask, world: &str, of: &[String]) -> Result<Value, String> {
@@ -128,6 +128,7 @@ fn bytes(text: &str) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
 
     #[test]
     fn base64_of_every_kind() {
@@ -137,38 +138,65 @@ mod tests {
         assert!(bytes("Error: no view").is_err());
     }
 
-    /// Studio's picture is 8 x 2, black on the left and white on the right; the menu fills it, and shrinks to the right half
-    /// while the second one is taken. Red when the first or the second is kept, when a file is cut by an older rectangle, when a piece is shrunk or the whole is not, when a name in .png does not
-    /// give a PNG, or when a file of the agent beside the picture is lost.
+    /// 8 x 2 dots: white and black, under it black and white.
+    const SENT: &str = "Qk1mAAAAAAAAADYAAAAoAAAACAAAAAIAAAABABgAAAAAADAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA////////////////////////////////AAAAAAAAAAAAAAAA";
+
+    /// A Studio with a piece of the screen that fills the picture and stands in its right half after `moves` pictures. Counts looks and pictures.
+    fn studio<'a>(
+        count: &'a Cell<(usize, usize)>,
+        first: bool,
+        moves: usize,
+        sent: impl Fn(usize) -> Result<String, String> + 'a,
+    ) -> impl Fn(&str, Value, bool) -> Result<Value, String> + 'a {
+        move |tool, _, _| {
+            let (looks, shots) = count.get();
+            if tool == "screen_capture" {
+                count.set((looks, shots + 1));
+                return Ok(json!({ "content": [{ "data": sent(shots)? }] }));
+            }
+            count.set((looks + 1, shots));
+            let left = if shots < moves { 0.0 } else { 0.5 };
+            let plan = json!({ "first": first && shots == 0, "piece": [left, 0.0, 1.0 - left, 1.0], "say": "; so" });
+            Ok(json!({ "content": [{ "text": plan.to_string() }] }))
+        }
+    }
+
+    /// Red when a piece is cut from the wrong place in width or height, or shrunk; when the whole is not; when the name does not choose the
+    /// kind of file; when a file of the agent beside the picture is lost.
     #[test]
-    fn a_menu_that_moves_the_whole_and_a_file_of_the_agent() {
-        const SENT: &str = "Qk1mAAAAAAAAADYAAAAoAAAACAAAAAIAAAABABgAAAAAADAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA////////////////AAAAAAAAAAAAAAAA////////////////";
+    fn cut_shrunk_and_beside_a_file_of_the_agent() {
         let dir = std::env::temp_dir().join(format!("kit-shot-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let [mine, sent, png, jpg] =
             ["Town.raw", "sent", "Town.png", "Town.jpg"].map(|f| dir.join(f));
         std::fs::write(&mine, "mine").unwrap();
-        let tries = std::cell::Cell::new(0);
-        let ask = |tool: &str, _: Value, wait: bool| {
-            let left = if tries.get() < 2 { 0.0 } else { 0.5 };
-            let plan = json!({ "first": tries.get() == 0, "piece": [left, 0.0, 1.0 - left, 1.0], "say": "; so" });
-            Ok(match tool {
-                "screen_capture" => {
-                    tries.set(tries.get() + 1);
-                    json!({ "content": [{ "data": SENT }] })
-                }
-                _ if wait => json!({ "content": [{ "text": plan.to_string() }] }),
-                _ => Value::Null,
-            })
-        };
-        assert_eq!(shoot(&ask, true, &[], &sent, &png).as_deref(), Ok("4 x 2; so"));
-        assert_eq!(std::fs::read(&mine).unwrap(), b"mine");
+        let count = Cell::new((0, 0));
+        // The first one is taken twice; the piece moves during the second, so there is a third.
+        let first = studio(&count, true, 2, |_| Ok(SENT.into()));
+        assert_eq!(shoot(&first, true, &[], &sent, &png).as_deref(), Ok("4 x 2; so"));
+        assert_eq!((count.get().1, std::fs::read(&mine).unwrap()), (3, b"mine".to_vec()));
         assert!(std::fs::read(&png).unwrap().starts_with(b"\x89PNG"));
 
+        // Later ones: one that stands still goes out at once, however long its file is.
+        count.set((0, 0));
+        let later = studio(&count, false, 1, |n| Ok(SENT.to_string() + &"AAAA".repeat(9 * n)));
+        assert_eq!(shoot(&later, true, &[], &sent, &png).as_deref(), Ok("4 x 2; so"));
+        assert_eq!(count.get().1, 2);
+
         std::fs::write(&sent, bytes(SENT).unwrap()).unwrap();
-        assert_eq!(win::picture(&sent, Some([0.5, 0.0, 0.5, 1.0]), 2.0, &png), Ok((4, 2, 255)));
+        assert_eq!(win::picture(&sent, Some([0.5, 0.5, 0.5, 0.5]), 2.0, &png), Ok((4, 1, 255)));
+        assert_eq!(win::picture(&sent, Some([0.5, 0.0, 0.5, 0.5]), 2.0, &png), Ok((4, 1, 0)));
         assert_eq!(win::picture(&sent, None, 4.0, &jpg).map(|p| (p.0, p.1)), Ok((4, 1)));
         assert!(std::fs::read(&jpg).unwrap().starts_with(&[0xff, 0xd8]));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Red when a Studio that is gone is asked once more, which costs a second wait and hides the true error.
+    #[test]
+    fn a_picture_that_failed_is_the_answer() {
+        let count = Cell::new((0, 0));
+        let gone = studio(&count, false, 9, |_| Err("Studio is gone".into()));
+        let said = shoot(&gone, true, &[], Path::new("no"), Path::new("no"));
+        assert_eq!((said, count.get()), (Err("Studio is gone".into()), (1, 1)));
     }
 }
