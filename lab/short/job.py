@@ -201,7 +201,11 @@ class Studio:
     def __init__(s, name, cap=3500, minutes=6, switches='fps60'):
         "switches: Roblox's own, in our copy of Studio's folder (lab/fit/flags.py)"
         s.name = name; s.switches = switches; s.cap = cap; s.minutes = minutes; s.n = 0; s.id = None; s.behind = None; s.ready = None; s.why = []
-    def __enter__(s): s.start(); return s
+    def __enter__(s):
+        for k in range(3):      # refused when somebody else's Studio came onto the list in the same moment
+            try: s.start(); return s
+            except OSError:
+                if k == 2: raise
     def __exit__(s, *a):
         if s.behind: s.behind.join(60)
         s.end()

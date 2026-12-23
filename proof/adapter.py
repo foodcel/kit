@@ -1,6 +1,6 @@
 """Pluggable `kit do` call table (PAGE.md CLI + answer.rs parser), real `.rbxl` Lune helpers, Luau/Python seals, and OS-verified PID controls."""
 from __future__ import annotations
-import ctypes, dataclasses, glob, importlib, json, os, re, secrets, subprocess, sys, time
+import ctypes, dataclasses, glob, importlib, json, os, re, secrets, shutil, subprocess, sys, time
 from typing import Callable
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -361,22 +361,37 @@ class KitCliAdapter:
     def __init__(self, name: str, cmd_prefix: list[str], is_real_studio: bool = True) -> None:
         self.name, self.cmd_prefix, self.is_real_studio = name, cmd_prefix, is_real_studio
         self._run_start_ts = time.time(); self._min_ct = now_filetime(); self._seen_hub_pids: set[int] = set()
+        self._src_exe: str | None = None
+
+    def _cmd(self) -> list[str]:
+        return [self._src_exe] if (self.is_real_studio and self._src_exe and os.path.exists(self._src_exe)) else self.cmd_prefix
 
     def _run(self, home: str, args: list[str], stdin_text: str = "", timeout_s: float = 65.0):
         return subprocess.run(
-            [*self.cmd_prefix, *args], input=stdin_text, capture_output=True, text=True, encoding="utf-8",
+            [*self._cmd(), *args], input=stdin_text, capture_output=True, text=True, encoding="utf-8",
             timeout=timeout_s, env={**os.environ, "KIT_HOME": home}, creationflags=_CF,
         )
 
     def start(self, home: str) -> None:
         self._run_start_ts = time.time(); self._min_ct = now_filetime(); self._seen_hub_pids.clear()
         os.makedirs(home, exist_ok=True)
+        for name in ("pause", "leave"):
+            try: os.remove(os.path.join(home, name))
+            except OSError: pass
+        if self.is_real_studio and os.path.isfile(self.cmd_prefix[0]):
+            src = os.path.join(os.path.dirname(os.path.abspath(home)), "kit-src.exe")
+            shutil.copy2(self.cmd_prefix[0], src)
+            self._src_exe = src
         self._run(home, ["list"], timeout_s=15.0)
 
     def stop(self, home: str) -> None:
-        try:
-            with open(os.path.join(home, "leave"), "w", encoding="utf-8") as f: f.write("1")
-        except OSError: pass
+        for name in ("leave", "pause"):
+            try:
+                with open(os.path.join(home, name), "w", encoding="utf-8") as f: f.write("1")
+            except OSError: pass
+        if self._src_exe:
+            try: os.remove(self._src_exe)
+            except OSError: pass
         if not self.is_real_studio:
             try: self._run(home, ["stop", "all"], timeout_s=5.0)
             except Exception: pass
@@ -402,7 +417,7 @@ class KitCliAdapter:
 
     def pids(self, home: str) -> list[tuple[int, int, str]]:
         if self.is_real_studio:
-            return discover_home_procs(home, self.cmd_prefix[0], min_ct=self._min_ct, seen_hub_pids=self._seen_hub_pids)
+            return discover_home_procs(home, self._src_exe or self.cmd_prefix[0], min_ct=self._min_ct, seen_hub_pids=self._seen_hub_pids)
         out: dict[tuple[int, int], str] = {}
         p = os.path.join(home, "procs.jsonl")
         if os.path.exists(p):
