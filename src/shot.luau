@@ -55,19 +55,15 @@ local function nearest(root, word)
 	return #names > 0 and "Near it: " .. table.concat(names, ", ") or "Nothing there has a name like it"
 end
 local function thing(path)
-	local p = string.gsub(path, "%[%s*[\"'](.-)[\"']%s*%]", ".%1")
-	p = string.gsub(string.gsub(p, "^game%.", ""), "^workspace", "Workspace")
-	local root, rest = game, p
-	local mine, behind = string.match(string.gsub(p, "^Players%.LocalPlayer%.", ""), "^(%a+)%.?(.*)")
-	if mine == "PlayerGui" then root, rest = gui, behind elseif mine == "Character" and me then root, rest = me.Character, behind end
+	local top, rest = string.match(string.gsub(path, "%[%s*[\"'](.-)[\"']%s*%]", ".%1"), "^(%a+)%.?(.*)")
+	local root = top == "PlayerGui" and gui or workspace -- job.rs lets nothing else through
 	local deep = { at = root, rest = rest .. " " }
-	local got = root and find(root, rest, deep)
+	local got = find(root, rest, deep)
 	if got then
 		local layer = got:IsA("LayerCollector") and got or got:FindFirstAncestorWhichIsA("LayerCollector")
 		return layer and not layer:IsA("ScreenGui") and layer.Adornee or got -- words that hang on a thing in the world
 	end
-	local at = root and (deep.at == game and workspace or deep.at) or game
-	no("There is no %s: %s has no %s. %s.", path, called(at), deep.rest, nearest(at, string.match(deep.rest, "^[^.%[]+") or deep.rest))
+	no("There is no %s: %s has no %s. %s.", path, called(deep.at), deep.rest, nearest(deep.at, string.match(deep.rest, "^[^.%[]+") or deep.rest))
 end
 
 local function draws(o)
@@ -220,7 +216,9 @@ local function blind()
 	for x = -0.8, 0.8, 0.2 do for y = -0.8, 0.8, 0.4 do
 		if workspace:Raycast(camera.CFrame.Position, camera.CFrame:VectorToWorldSpace(Vector3.new(x * FLAT, y * TALL, -1)) * 5000) then return false end
 	end end
-	return workspace:FindFirstChildWhichIsA("BasePart", true) ~= nil
+	for _, p in workspace:GetDescendants() do if p:IsA("BasePart") and p ~= workspace.Terrain then return true end end
+	say("nothing stands in the place yet: does the game build its world at the start? Then put a client part before this")
+	return false
 end
 
 -- Studio's own picture can aim, too, but a game that moves its camera in every frame wins against it (measured). So we hold the camera, and
