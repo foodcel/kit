@@ -134,7 +134,7 @@ The board is a Cloudroom plugin (`board/`). It never talks to the hub: it reads 
 - `now.json`, once a second while the hub works, older than 10 s = nobody works:
   `{"at":ms, "pid":1, "exe":"...", "studios":[{"pid":2, "state":"starts|empty|ready|plays|held|closes", "job":812, "part":"3 of 5: click Buy", "since":ms, "gb":1.2, "cpu":0.4, "window":false}], "waiting":[{"job":813, "why":"needs 1.3 GB, 0.4 to give"}], "trouble":[{"what":"login|link|studio|uploads|disk|roblox", "say":"one sentence", "since":ms}]}`
 - `days/2026-12-23.jsonl`, one line for each finished job:
-  `{"job":812, "chat":"thr_...", "cwd":"C:/Repos/X", "title":"...", "place":"Town.rbxl", "verdict":"OK|FAIL|BROKEN|STOPPED", "why":"...", "sent":ms, "began":ms, "ended":ms, "tries":1, "gb":1.3, "cpu_s":4.1, "world":"file|edit|game|window", "players":1, "saved":"path", "published":123456, "draft":true, "picture":"door.jpg"}`
+  `{"job":812, "chat":"thr_...", "cwd":"C:/Repos/X", "title":"...", "place":"Town.rbxl", "verdict":"OK|FAIL|BROKEN|STOPPED", "why":"...", "sent":ms, "began":ms, "ended":ms, "tries":1, "gb":1.3, "cpu_s":4.1, "world":"file|edit|game|window", "players":1, "saved":"path", "published":123456, "draft":true, "version":41, "picture":"door.jpg"}`
 - `jobs/812/call.json` for the title and chat of a job that runs or waits; `jobs/812/asks`: `{"what":"publish|draft|cloud", "place":123456, "say":"...", "file":"fingerprint"}`.
 - `draft` is there only when `published` was saved at that place and is not live.
 - It writes `jobs/812/yes` or `jobs/812/no` (the owner's answer, counts once; in it stands the fingerprint out of `asks`, so it is for exactly that file) and `pause`, empty (no new job starts, running ones end, empty Studios go).
