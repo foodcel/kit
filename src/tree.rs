@@ -89,7 +89,7 @@ pub fn tree(file: &Path, dir: &Path, room: usize) -> Result<String, String> {
     })?;
 
     let end = format!(
-        "\nevery thing with its whole path, parts with position and size: {0}/tree.txt ({1} lines)\n{2} scripts, {3} lines: {0}/code",
+        "\nevery thing with its whole path and value, parts with position and size to 0.01: {0}/tree.txt ({1} lines)\n{2} scripts, {3} lines: {0}/code",
         dir.display().to_string().replace('\\', "/"),
         lines.len(),
         code.len(),

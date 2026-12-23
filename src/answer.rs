@@ -209,7 +209,7 @@ fn block(j: &Shown, room: usize) -> String {
     out
 }
 
-/// Not more than so many letters; further lines of a text stand further in.
+/// Not more than so many letters.
 fn cut(text: &str, most: usize) -> String {
     let text = text.trim_end();
     let short: String = text.chars().take(most).collect();

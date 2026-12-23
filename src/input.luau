@@ -268,7 +268,7 @@ function INPUT.key(name, seconds)
 	send("SendKey", false, key)
 	wait_for(1, function() return came end)
 	hook:Disconnect()
-	return if came then "" else fail(`the game has not seen {name}`)
+	if not came then fail(`the game has not seen {name}`) end
 end
 
 function INPUT.type(text)
@@ -282,5 +282,5 @@ function INPUT.type(text)
 	local was = box.Text
 	send("SendTextInput", text)
 	if not wait_for(1, function() return box.Text ~= was end) then fail(`{named(box)} takes no text{if box.TextEditable then "" else ": its TextEditable is false"}`) end
-	return if string.find(box.Text, text, 1, true) then "" else `{named(box)} now says "{box.Text}"`
+	if not string.find(box.Text, text, 1, true) then return `{named(box)} now says "{box.Text}"` end
 end

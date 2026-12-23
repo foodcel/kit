@@ -115,7 +115,8 @@ fn has_tag(class: &str, tag: &str) -> bool {
 
 pub fn default_of(class: &str, name: &str) -> Option<&'static Variant> {
     let db = rbx_reflection_database::get_bundled();
-    db.find_default_property(db.classes.get(class)?, name)
+    // A class newer than our list has at least what every item has.
+    db.find_default_property(db.classes.get(class).or(db.classes.get("Folder"))?, name)
 }
 
 /// Is it what Roblox puts there itself? An empty text is an edit where the default is `Label`.
@@ -479,6 +480,24 @@ impl<'a> Side<'a> {
         path.trim_start_matches('.').to_owned()
     }
 
+    /// The items of one parent that only this place has: 250 new parts are one thing to know, not 250 lines.
+    fn lone_ones(&self, word: &str, all: &[Ref], out: &mut Vec<String>) {
+        let mut kinds: BTreeMap<&str, Vec<Ref>> = BTreeMap::new();
+        for &r in all {
+            kinds.entry(&item(self.dom, r).class).or_default().push(r);
+        }
+        for (class, these) in kinds {
+            if these.len() <= 20 {
+                these.iter().for_each(|r| self.lone(word, *r, out));
+                continue;
+            }
+            let name = |n: usize| &item(self.dom, these[n]).name;
+            let parent = self.path(item(self.dom, these[0]).parent());
+            let names = format!("{}, {} ... {}", name(0), name(1), name(these.len() - 1));
+            out.push(format!("{parent}: {} {word} {class}: {names}", these.len()));
+        }
+    }
+
     /// How to name an item that only this place has.
     fn lone(&self, word: &str, r: Ref, out: &mut Vec<String>) {
         let (i, path) = (item(self.dom, r), self.path(r));
@@ -526,8 +545,8 @@ fn compare(old_file: &Path, new_file: &Path, all: bool) -> Result<Vec<String>, S
     let (mut pairs, mut next) = (vec![(old.root_ref(), new.root_ref())], 0);
     while let Some(&(old, new)) = pairs.get(next) {
         let [gone, new] = pair(&a, &b, old, new, &mut pairs);
-        gone.iter().for_each(|r| a.lone("gone", *r, &mut out));
-        new.iter().for_each(|r| b.lone("new", *r, &mut out));
+        a.lone_ones("gone", &gone, &mut out);
+        b.lone_ones("new", &new, &mut out);
         next += 1;
     }
     let same: HashMap<Ref, Ref> = pairs.iter().copied().collect();

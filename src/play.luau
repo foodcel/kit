@@ -171,7 +171,8 @@ local function run(p)
 		over = true
 	end)
 	while not over and os.clock() - began < p.max do task.wait() end
-	if over then return good, if frames and good then `{text}\n{frames()}` else text end
+	if over and good and frames then text ..= (if text == "" then "" else "\n") .. frames() end
+	if over then return good, text end
 	pcall(task.cancel, thread)
 	return false, prints() .. "\0" .. (if met then `not over after {p.max} s` else `not true within {p.max} s`) .. "\0"
 end
