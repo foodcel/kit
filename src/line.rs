@@ -76,14 +76,15 @@ impl Sizes {
         }
     }
 
-    /// GB to have ready for a job: the most of the last five of its sort. Never seen: what a 19 MB map needs (F62), and with a window
-    /// what one player needs and each one more (F101, F256, F262).
+    /// GB to have ready for a job: the most of the last five of its sort. Never seen: what a 19 MB map needs (F62). A game with several
+    /// players is one Studio for each, one for the server and the one that asked: 1.8 at most on a small map (F256), a big one is a guess.
     pub fn need(&self, place: &str, world: &str, players: u64, picture: bool) -> f64 {
         let sort = (place.to_string(), world.to_string(), players, picture);
         match self.0.get(&sort) {
             Some(last) => last.iter().copied().fold(0.0, f64::max),
-            None if world == "window" => 4.0 + 1.7 * players.saturating_sub(1) as f64,
-            None if picture => 1.8, // the big map with the better light (F307)
+            None if players > 1 => 2.1 * (players + 2) as f64,
+            None if world == "window" => 4.0, // F262
+            None if picture => 1.8,           // the big map with the better light (F307)
             None if world == "game" && players > 0 => 1.3,
             None => 0.8,
         }
@@ -215,7 +216,7 @@ mod tests {
         assert_eq!(need(&sizes, "game", 1, false), 1.2, "9 GB is long ago");
         assert_eq!(need(&sizes, "game", 1, true), 1.8, "a picture is another sort");
         assert_eq!(need(&sizes, "window", 1, false), 3.6);
-        assert!(need(&sizes, "window", 8, false) > 15.0, "one player says nothing about eight");
+        assert_eq!(need(&sizes, "window", 2, true), 8.4, "one player says nothing about two");
     }
 
     #[test]

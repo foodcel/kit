@@ -299,6 +299,8 @@ if SIDE == "Client" then
 	function KIT.go()
 		local ask = HOME:WaitForChild(N .. "ask")
 		if not game:IsLoaded() then game.Loaded:Wait() end
+		-- A window is 1 x 1 until Studio has drawn it (F257), and a menu game has no character to wait for
+		wait_for(10, function() return workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize.X > 1 end)
 		ask.OnClientInvoke = function(p, values)
 			for k, v in values do KIT.R[tonumber(k)] = unpacked(v) end
 			local good, text = run(p)

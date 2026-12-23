@@ -5,6 +5,7 @@
 use crate::folder::Home;
 use crate::input;
 use crate::job::{Kind, Part};
+use crate::link::SILENT;
 use crate::log::{Line, Log};
 use crate::studio::{self, Heard, MOST_GB, Studio};
 use crate::win;
@@ -54,7 +55,7 @@ fn silent(studio: &mut Studio) -> Result<(), String> {
     Err("the Studio with a window can not be switched silent".into())
 }
 
-/// Only for this Studio, and gone with it. Studio draws a phone in its real inches on this PC's screen and rounds, 844 x 390 became 843 x 388.
+/// Gone with this Studio. Studio draws a phone in its real inches on this PC's screen and rounds, 844 x 390 became 843 x 388.
 /// Only at the density of the screen itself a point stays a point, in the game and in the picture (F263).
 fn phone(studio: &Studio, w: u32, h: u32) -> Result<(), String> {
     // Without a device the game sees no touch
@@ -70,7 +71,9 @@ s:SetResolutionAsync(math.max(W, H), math.min(W, H)) -- as it lies on its side, 
 local began, v = os.clock(), nil
 while os.clock() - began < 10 do task.wait() v = workspace.CurrentCamera.ViewportSize if v == Vector2.new(W, H) then return 42 end end
 return `the screen is {v}`"#;
-    edit(studio, &format!("local W, H = {w}, {h}{SET}"))
+    // How it is held Studio writes down at once, for all Studios of this user, and reads only at its start (F314)
+    let (key, held) = (r"Software\Roblox\RobloxStudio", "rbxEmulationDeviceOrientationMode");
+    win::keeps(key, held, || edit(studio, &format!("local W, H = {w}, {h}{SET}")))
         .map_err(|e| format!("Studio's device simulator does not give a screen of {w}x{h}: {e}"))
 }
 
@@ -138,19 +141,26 @@ impl Players {
         Ok(Players { pids: pids?, since, part: since })
     }
 
-    /// The picture that a player has just taken, as a file of ours; gives the line for the answer.
-    pub fn picture(&self, player: u8, to: &Path) -> Result<String, String> {
+    /// The picture that a player has just taken, as a file of ours; gives the line for the answer. `raw`: where it is safe until then, as any
+    /// game that starts on this PC empties Studio's folder for them (F313). A lost one is Studio's fault: the hub plays the job again.
+    pub fn picture(&self, player: u8, raw: &Path, to: &Path) -> Result<String, String> {
         let pid = self.pids.get(&format!("Player{player}")).ok_or("nobody has this name")?;
         let whole = |f: &PathBuf| fs::read(f).is_ok_and(|b| b.ends_with(b"IEND\xAE\x42\x60\x82"));
-        for _ in 0..200 {
-            if let Some(file) = pictures(*pid, self.part).into_iter().find(whole) {
-                let made = win::picture(&file, None, 1280.0, to); // as wide as those of shot.rs (F108)
-                let _ = fs::remove_file(file);
+        for _ in 0..1000 {
+            let file = pictures(*pid, self.part).into_iter().find(whole);
+            // A copy when kit's folder is on another drive; `drop` takes the first one away
+            if file.is_some_and(|f| {
+                fs::rename(&f, raw).or_else(|_| fs::copy(&f, raw).map(drop)).is_ok()
+            }) {
+                let made = win::picture(raw, None, 1280.0, to); // as wide as those of shot.rs (F108)
+                let _ = fs::remove_file(raw);
                 return made.map(|(wide, high, _)| format!("{wide} x {high}"));
             }
-            std::thread::sleep(Duration::from_millis(50));
+            std::thread::sleep(Duration::from_millis(10));
         }
-        Err(format!("the picture of player {player} did not come onto the disk within 10 s"))
+        Err(format!(
+            "{SILENT}: the picture of player {player} did not come onto the disk within 10 s"
+        ))
     }
 }
 
