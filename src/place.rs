@@ -4,7 +4,8 @@
 //! that may take 3 GB, and only the child dies. What the readers drop without a word is found in the raw chunks.
 //! Measured on the owner's PC, others at work, two places of 346 MB: `tidy` 3.1 s, `left` 2.5 s, 1.8 GB of memory at most.
 
-use crate::{surfaces, win};
+use crate::surfaces::{self, is_pack};
+use crate::win;
 use rbx_dom_weak::types::{Ref, Variant};
 use rbx_dom_weak::{Instance, Ustr, WeakDom, ustr};
 use serde_json::{Value, json};
@@ -16,7 +17,7 @@ use std::path::Path;
 
 /// Asks a child: `read file` (can it be read?), `diff old new` (a sentence for each item), `left old new` (the same for `pull`:
 /// what Studio writes by itself is no line), `tidy base place out out` (what it took for Studio's own without being sure), and
-/// `quiet file out packs`, `put_back file out` of `surfaces.rs`.
+/// `quiet file out packs`, `put_back file shown out` of `surfaces.rs`.
 pub fn ask(op: &str, paths: &[&Path]) -> Result<Value, String> {
     let exe = std::env::current_exe().map_err(|e| format!("kit cannot find its own exe: {e}"))?;
     let mut command = std::process::Command::new(exe);
@@ -49,8 +50,12 @@ pub fn answer(op: &str, paths: &[&Path]) -> Result<Value, String> {
         ("left", [old, new]) => compare(old, new, false).map(|sentences| json!(sentences)),
         ("tidy", [base, place, a, b]) => write_tidy(base, place, a, b).map(|unsure| json!(unsure)),
         ("quiet", [path, out, packs]) => surfaces::write_quiet(path, out, packs).map(|n| json!(n)),
-        ("put_back", [path, out]) => {
-            let bytes = surfaces::put_back(&bytes_of(path)?)?;
+        ("put_back", [path, shown, out]) => {
+            let mut bytes = bytes_of(path)?;
+            // XML with surfaces is never saved: `hub.rs` says no before.
+            if bytes.starts_with(b"<roblox!") {
+                bytes = surfaces::put_back(&bytes, &bytes_of(shown)?)?;
+            }
             write_file(out, &bytes).map(|()| Value::Null)
         }
         _ => Err(format!("_file does not know `{op}` like that")),
@@ -180,7 +185,7 @@ fn tidy(dom: &mut WeakDom, other: &HashSet<(Ustr, Ustr)>) -> BTreeSet<String> {
             if lone && !silent && (off || light && other.contains(&(class, ustr("")))) {
                 unsure.insert(format!("{class}.{name} {}", short(&class, name, value)));
             }
-            let pack = name.starts_with("TexturePack"); // Studio makes it of the maps
+            let pack = is_pack(name); // Studio makes it of the maps
             // Studio writes every property out. Rojo's class list is older and takes the defaults it
             // does not know for edits: a file of its own for each script.
             !(NOISE.contains(&name.as_str())
@@ -201,7 +206,11 @@ fn write_tidy(base: &Path, place: &Path, a: &Path, b: &Path) -> Result<BTreeSet<
     let mut dom = read(place)?;
     let unsure = tidy(&mut dom, &base_says);
     keep_case(&mut dom, &names);
-    write_file(b, &binary_of(&dom, place)?).map(|()| unsure)
+    let mut bytes = binary_of(&dom, place)?;
+    if stored(&dom).iter().any(|(_, name)| is_pack(name)) {
+        bytes = surfaces::put_back(&bytes, &bytes_of(a)?)?; // no old pack beside a new map
+    }
+    write_file(b, &bytes).map(|()| unsure)
 }
 
 /// All names of a place, under the path to them in small letters.
@@ -486,8 +495,14 @@ impl<'a> Side<'a> {
 
 fn compare(old_file: &Path, new_file: &Path, all: bool) -> Result<Vec<String>, String> {
     let (mut old, mut new) = (read(old_file)?, read(new_file)?); // two threads were slower
-    let (in_old, in_new) = (stored(&old), stored(&new));
+    let (mut in_old, mut in_new) = (stored(&old), stored(&new));
     let (x, y) = (unread(old_file, &in_old)?, unread(new_file, &in_new)?);
+    if !all {
+        // So `tidy` takes all packs out: `pull` leaves an old one behind on purpose.
+        for set in [&mut in_old, &mut in_new] {
+            set.retain(|(_, name)| !is_pack(name));
+        }
+    }
     let names = x.keys().chain(y.keys()).filter(|name| x.get(*name) != y.get(*name));
     let cannot = |name| format!("{name}: differs, but kit cannot read it: look at it in Studio");
     let mut out: Vec<String> = names.collect::<BTreeSet<_>>().into_iter().map(cannot).collect();

@@ -805,8 +805,9 @@ impl Chair<'_> {
             fs::rename(file, &own_name).map_err(|e| format!("{}: {e}", own_name.display()))?;
         }
         let saved = saved.map(|_| own_name);
-        if let Some(file) = saved.as_ref().filter(|_| quiet != place)
-            && let Err(e) = place::ask("put_back", &[file, file])
+        // The same place: no surface is hidden, but an edit may have left an old pack beside a new map.
+        if let Some(file) = saved.as_ref().filter(|f| quiet != place || surfaces::any(f))
+            && let Err(e) = place::ask("put_back", &[file, &quiet, file])
         {
             (answer.verdict, answer.why) = (Verdict::Fail, format!("not saved: {e}"));
         }
