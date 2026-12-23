@@ -78,7 +78,8 @@ for _, d in s:GetDeviceListAsync() do pick = pick or string.find(string.lower(d)
 s:SetDeviceAsync(pick or error("it knows no iPhone", 0))
 s:SetOrientationAsync(if W < H then Enum.ScreenOrientation.Portrait else Enum.ScreenOrientation.LandscapeRight)
 s:SetResolutionAsync(math.max(W, H), math.min(W, H)) -- as it lies on its side, also when it stands upright
-local v for _ = 1, 600 do task.wait() v = workspace.CurrentCamera.ViewportSize if (v - Vector2.new(W, H)).Magnitude < 4 then return 42 end end
+local began, v = os.clock(), nil
+while os.clock() - began < 10 do task.wait() v = workspace.CurrentCamera.ViewportSize if (v - Vector2.new(W, H)).Magnitude < 4 then return 42 end end
 return `the screen is {v}`"#; // 844 x 390 becomes 843 x 388
     edit(studio, &format!("local W, H = {w}, {h}{SET}"))
         .map_err(|e| format!("Studio's device simulator does not give a screen of {w}x{h}: {e}"))
@@ -125,24 +126,26 @@ impl Players {
         while age().is_some_and(|age| age < Duration::from_secs(20)) {
             std::thread::sleep(Duration::from_millis(200));
         }
-        // The owner's own file, from his last test, goes aside, with the second in its name
+        let no = |e| format!("Windows does not keep the players alive: {e}");
+        studio.program.outlives_us().map_err(no)?;
+        // The owner's own file, from his last test, goes aside: from here on nothing returns before it is back, with the second in its name
         let (since, had) = (SystemTime::now(), file.exists());
         let second = since.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         if had {
             fs::rename(&file, file.with_extension(format!("rbxl.kit-{second}")))
                 .map_err(|e| format!("{} can not be put aside: {e}", file.display()))?;
         }
-        let no = |e| format!("Windows does not keep the players alive: {e}");
-        studio.program.outlives_us().map_err(no)?;
         let pids = come(studio, name, count, since);
         if pids.is_err() {
             let _ = studio::all_signed_in(Duration::from_secs(90)); // the caller ends them now
         }
-        studio.program.ends_with_us().map_err(no)?;
-        give_back(&file);
-        if !had && pids.is_ok() {
+        let ends = studio.program.ends_with_us().map_err(no);
+        if had {
+            give_back(&file);
+        } else if pids.is_ok() {
             let _ = fs::remove_file(&file); // he had none: this one is ours
         }
+        ends?;
         Ok(Players { pids: pids?, since, part: since })
     }
 
@@ -175,8 +178,8 @@ impl Drop for Players {
 /// began, he has tested since: it stays, and the old one, which his Studio would have written over, goes.
 fn give_back(file: &Path) {
     for old in file.parent().and_then(|d| fs::read_dir(d).ok()).into_iter().flatten().flatten() {
-        let old = old.path();
-        let second = old.extension().and_then(|e| e.to_str()?.strip_prefix("kit-")?.parse().ok());
+        let (name, old) = (old.file_name(), old.path());
+        let second = name.to_str().and_then(|n| n.strip_prefix("server.rbxl.kit-")?.parse().ok());
         let Some(second) = second.map(Duration::from_secs) else { continue };
         let ours_ends = SystemTime::UNIX_EPOCH + second + Duration::from_secs(120);
         let newer = file.metadata().and_then(|m| m.modified()).is_ok_and(|t| t > ours_ends);
@@ -195,13 +198,16 @@ end) return 42"#
     );
     edit(studio, &code)?;
     let end = Instant::now() + Duration::from_secs(90); // 22 to 32 s is usual (F101)
-    let (mut logs, mut lines, mut here) = (vec![], vec![], HashMap::new());
+    let (mut seen, mut logs, mut lines, mut here) = (vec![], vec![], vec![], HashMap::new());
     while here.len() <= count.into() {
-        for pid in studio.program.pids() {
-            let new = !logs.iter().any(|(p, _)| *p == pid);
-            let log = || studio::logs_since(since).find(|l| studio::is_of(&studio::head(l), pid));
-            if let Some(log) = new.then(log).flatten() {
-                logs.push((pid, Log::follow(&log)?));
+        for path in studio::logs_since(since).filter(|l| !seen.contains(l)).collect::<Vec<_>>() {
+            let head = studio::head(&path); // up to 2 MB: read again only until it names its program, a second after its birth
+            if let Some(pid) = studio.program.pids().into_iter().find(|p| studio::is_of(&head, *p))
+            {
+                logs.push((pid, Log::follow(&path)?));
+            }
+            if head.contains("for process '") {
+                seen.push(path);
             }
         }
         for (pid, log) in &mut logs {
@@ -257,8 +263,8 @@ fn pictures(pid: u32, since: SystemTime) -> Vec<PathBuf> {
 
 /// `wob-<process><6 digits>` (F258): 1234 is not the beginning of 12345.
 fn is_of(file: &str, pid: u32) -> bool {
-    let ours = format!("wob-{pid}");
-    file.starts_with(&ours) && file.len() == ours.len() + 6
+    let rest = file.strip_prefix(&format!("wob-{pid}"));
+    rest.is_some_and(|r| r.len() == 6 && r.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// With a real Studio, at night: `python -I -X utf8 lab/two/window.py`.
@@ -295,7 +301,11 @@ mod tests {
         assert_eq!(greets(&Line::Print("KITcd|hello|Player2".into())), Some(("KITcd", "Player2")));
         assert_eq!(greets(&Line::Print("a game says |hello|".into())), None);
         assert!(is_of("wob-1234567890", 1234));
-        assert!(!is_of("wob-12345678901", 1234) && !is_of("wob-1234567890", 123));
+        for (file, pid) in
+            [("wob-12345678901", 1234), ("wob-1234567890", 123), ("wob-1234abcdef", 1234)]
+        {
+            assert!(!is_of(file, pid), "{file} of {pid}");
+        }
     }
 
     /// Red when the owner loses a `server.rbxl`: his old one after a killed run of ours, or the newer one of a test he made since.
@@ -305,12 +315,19 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let file = dir.join("server.rbxl");
         let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs();
-        for (ago, there, left) in [(10, "ours", "his"), (600, "his new one", "his new one")] {
-            fs::write(&file, there).unwrap();
+        let other = dir.join("notes.txt.kit-5"); // a file of another program is not ours to move
+        fs::write(&other, "no place").unwrap();
+        let new = "his new one";
+        for (ago, there, left) in
+            [(10, None, "his"), (10, Some("ours"), "his"), (600, Some(new), new)]
+        {
+            let _ = fs::remove_file(&file);
+            there.into_iter().for_each(|text| fs::write(&file, text).unwrap());
             fs::write(dir.join(format!("server.rbxl.kit-{}", now - ago)), "his").unwrap();
             give_back(&file);
             assert_eq!(fs::read_to_string(&file).unwrap(), left);
-            assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "nothing stays aside");
+            assert_eq!(fs::read_to_string(&other).unwrap(), "no place");
+            assert_eq!(fs::read_dir(&dir).unwrap().count(), 2, "nothing stays aside");
         }
         fs::remove_dir_all(dir).unwrap();
     }
