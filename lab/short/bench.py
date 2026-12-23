@@ -1,4 +1,5 @@
-# Old against new, in turns, in one warm Studio. Old = the documented way: every call waits for the link's word, code goes through the link.
+# Old against new, in turns, each in a warm Studio of its own. Old = the documented way: every call waits for the link's word, code goes through
+# the link, Studio as it is installed (a copy of its folder without a switch). New = job.py, with our switches.
 # usage: bench.py <kind: a c d e e2 f> [small|big] [runs of each] [alone]
 import sys, os; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from job import *
@@ -25,10 +26,10 @@ def old(S):
     return a, now() - t
 def mid(v): v = sorted(v); return f'{v[len(v) // 2]:6.2f} middle {v[-1]:6.2f} slowest {v[0]:6.2f} fastest'
 if __name__ == '__main__':
-    with turn(gb=2.1 if big or 'e' in kind else 1.1 if kind in 'af' else 1.7, minutes=5 if alone else 6, who='short', alone=alone), Studio('bench', minutes=7) as S:
+    with turn(gb=2 * (2.1 if big or 'e' in kind else 1.1 if kind in 'af' else 1.7), minutes=5 if alone else 6, who='short', alone=alone), Studio('old', minutes=7, switches='') as A, Studio('new', minutes=7, switches='fps60+norest') as S:
         r = {'old answer': [], 'old whole': [], 'new cold': [], 'new ready': [], 'new whole': [], 'new again': []}; cpu = {'old': [], 'new': []}; busy = []
         for k in range(runs):
-            c = S.J.cpu(); a, b = old(S); r['old answer'].append(a); r['old whole'].append(b); cpu['old'].append(S.J.cpu() - c)
+            c = A.J.cpu(); a, b = old(A); r['old answer'].append(a); r['old whole'].append(b); cpu['old'].append(A.J.cpu() - c)
             for word in ('new cold', 'new ready'):      # cold: opens the place itself; ready: it was opened behind the answer before
                 c = S.J.cpu(); t = now(); a = S.run(PLACE, TEXT, again=word == 'new cold'); d = now() - t; S.behind.join(); S.behind = None
                 if a['word'] != 'OK': tell(a); break

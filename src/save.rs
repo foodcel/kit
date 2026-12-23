@@ -38,7 +38,11 @@ pub fn commit(home: &Home, job: &Folder, files: &[Write], good: &Answer) -> io::
         _ => job.dir.clone(),
     };
     let why = format!("not saved: {why}. Your version lies in {}", ours.display());
-    let answer = Answer { verdict: Verdict::Fail, why, ..good.clone() };
+    let answer = Answer {
+        verdict: Verdict::Fail,
+        why,
+        ..good.clone()
+    };
     job.end(&answer).map(drop)
 }
 
@@ -73,7 +77,8 @@ fn once<'a>(
     }
     let answer = good.to_json().to_string();
     let made = all.file(&job.path("answer.json"), true);
-    made.and_then(|mut f| f.write_all(answer.as_bytes())).map_err(own)?;
+    made.and_then(|mut f| f.write_all(answer.as_bytes()))
+        .map_err(own)?;
     for (w, mut f) in open {
         let done = match &w.new {
             Some(new) => fs::read(job.dir.join(new)).and_then(|b| over(&mut f, &b)),
@@ -134,7 +139,9 @@ mod tests {
         let fill = |d: &Path| {
             fs::write(d.join("place.rbxl"), old.unwrap_or("")).map_err(|e| e.to_string())
         };
-        let Ok(Made::New(f)) = h.make(&call, fill) else { panic!() };
+        let Ok(Made::New(f)) = h.make(&call, fill) else {
+            panic!()
+        };
         fs::write(f.path("saved.rbxl"), text).unwrap();
         (f, saves)
     }
@@ -148,8 +155,10 @@ mod tests {
         let h = home("look");
         let t = h.dir.join("Town.rbxl");
         fs::write(&t, "old and long").unwrap();
-        let (a, b) =
-            (job(&h, "A's", &t, Some("old and long")), job(&h, "B's", &t, Some("old and long")));
+        let (a, b) = (
+            job(&h, "A's", &t, Some("old and long")),
+            job(&h, "B's", &t, Some("old and long")),
+        );
         assert_eq!(run(&h, &a).verdict, Verdict::Ok);
         assert_eq!(fs::read_to_string(&t).unwrap(), "A's");
         let no = run(&h, &b);
@@ -185,21 +194,53 @@ mod tests {
             fs::write(f, "old").unwrap();
         }
         let files = |j: &mut (Folder, Vec<Write>)| {
-            j.1.push(Write { to: b.clone(), new: None, ..j.1[0].clone() });
-            j.1.push(Write { to: new.clone(), old: None, ..j.1[0].clone() });
-            j.1.push(Write { to: new.with_file_name("new2"), old: None, ..j.1[0].clone() });
+            j.1.push(Write {
+                to: b.clone(),
+                new: None,
+                ..j.1[0].clone()
+            });
+            j.1.push(Write {
+                to: new.clone(),
+                old: None,
+                ..j.1[0].clone()
+            });
+            j.1.push(Write {
+                to: new.with_file_name("new2"),
+                old: None,
+                ..j.1[0].clone()
+            });
         };
         let mut j = job(&h, "ours", &a, Some("old"));
         files(&mut j);
-        fs::write(new.with_file_name("new2").parent().unwrap().parent().unwrap(), "").unwrap(); // `x` is a file: no folder can be made
+        fs::write(
+            new.with_file_name("new2")
+                .parent()
+                .unwrap()
+                .parent()
+                .unwrap(),
+            "",
+        )
+        .unwrap(); // `x` is a file: no folder can be made
         assert_eq!(run(&h, &j).verdict, Verdict::Fail);
-        assert_eq!((fs::read_to_string(&a).unwrap(), b.exists()), ("old".into(), true));
+        assert_eq!(
+            (fs::read_to_string(&a).unwrap(), b.exists()),
+            ("old".into(), true)
+        );
         fs::remove_file(h.dir.join("x")).unwrap();
         let mut j = job(&h, "ours 2", &a, Some("old"));
         files(&mut j);
-        assert_eq!(run(&h, &j).verdict, Verdict::Ok, "{}", j.0.answer().unwrap().why);
         assert_eq!(
-            (fs::read_to_string(&a).unwrap(), b.exists(), fs::read_to_string(&new).unwrap()),
+            run(&h, &j).verdict,
+            Verdict::Ok,
+            "{}",
+            j.0.answer().unwrap().why
+        );
+        assert_eq!(
+            (
+                fs::read_to_string(&a).unwrap(),
+                b.exists(),
+                fs::read_to_string(&new).unwrap()
+            ),
             ("ours 2".into(), false, "ours 2".into())
         );
         fs::remove_dir_all(h.dir).unwrap();
@@ -214,7 +255,10 @@ mod tests {
         assert!(j.0.end(&Answer::short(Verdict::Fail, "stopped")).unwrap());
         assert_eq!(run(&h, &j).why, "stopped");
         assert_eq!(fs::read_to_string(&t).unwrap(), "old");
-        assert!(!j.0.end(&Answer::short(Verdict::Ok, "")).unwrap(), "the first answer stands");
+        assert!(
+            !j.0.end(&Answer::short(Verdict::Ok, "")).unwrap(),
+            "the first answer stands"
+        );
         fs::remove_dir_all(h.dir).unwrap();
     }
 
@@ -233,7 +277,11 @@ mod tests {
                 && fs::rename(&his, &t).is_err()
                 && fs::remove_file(&t).is_err()
         );
-        assert_eq!(fs::read_to_string(&t).unwrap(), "old", "and readers are not disturbed");
+        assert_eq!(
+            fs::read_to_string(&t).unwrap(),
+            "old",
+            "and readers are not disturbed"
+        );
         drop((f, all));
         fs::rename(&his, &t).unwrap();
         fs::remove_dir_all(h.dir).unwrap();
@@ -249,7 +297,10 @@ mod tests {
             let h = Home::at(dir.into()).unwrap();
             for n in 1.. {
                 let mut j = job(&h, &body(n), &h.dir.join("one"), Some(&body(n - 1)));
-                j.1.push(Write { to: h.dir.join("two"), ..j.1[0].clone() });
+                j.1.push(Write {
+                    to: h.dir.join("two"),
+                    ..j.1[0].clone()
+                });
                 assert_eq!(run(&h, &j).verdict, Verdict::Ok);
             }
         }
@@ -259,7 +310,8 @@ mod tests {
                 fs::write(h.dir.join(t), body(0)).unwrap();
             }
             let mut c = std::process::Command::new(std::env::current_exe().unwrap());
-            c.args(["a_kill_leaves", "--nocapture"]).env("KIT_TEST_SAVER", &h.dir);
+            c.args(["a_kill_leaves", "--nocapture"])
+                .env("KIT_TEST_SAVER", &h.dir);
             let quiet = std::process::Stdio::null;
             let mut c = c.stdout(quiet()).stderr(quiet()).spawn().unwrap();
             let first = h.dir.join("jobs/1/answer.json");
@@ -274,7 +326,10 @@ mod tests {
             assert!(done > 0, "the child never came to a save");
             for t in ["one", "two"] {
                 let same = fs::read_to_string(h.dir.join(t)).unwrap() == body(done);
-                assert!(same, "kill {i}: {done} answers, but {t} says something else");
+                assert!(
+                    same,
+                    "kill {i}: {done} answers, but {t} says something else"
+                );
             }
             fs::remove_dir_all(h.dir).unwrap();
         };

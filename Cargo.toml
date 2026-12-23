@@ -28,6 +28,10 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Threading",
 ] }
 
+[[example]]
+name = "withpacks"
+path = "lab/fit/withpacks.rs"
+
 [profile.release]
 opt-level = 2
 lto = true

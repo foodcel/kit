@@ -234,7 +234,7 @@ impl Studio {
                 Heard::Log(_) => None,
             };
             match self
-                .wait(secs(60), Some(&mut trip), closed)?
+                .wait(secs(30), Some(&mut trip), closed)?
                 .ok_or("Studio does not say that the place is closed")?
             {
                 Ok(()) => break,
@@ -307,6 +307,7 @@ impl Studio {
 
     /// What was said until now belongs to nobody.
     pub fn forget(&mut self) {
+        self.lines.extend(self.log.more());
         let _ = self.wait(Duration::ZERO, None, |_| None::<()>);
     }
 

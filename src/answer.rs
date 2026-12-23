@@ -51,8 +51,13 @@ pub struct Ended {
 }
 
 impl Verdict {
-    const ALL: [Verdict; 5] =
-        [Verdict::Ok, Verdict::Fail, Verdict::Bad, Verdict::Wait, Verdict::Broken];
+    const ALL: [Verdict; 5] = [
+        Verdict::Ok,
+        Verdict::Fail,
+        Verdict::Bad,
+        Verdict::Wait,
+        Verdict::Broken,
+    ];
     pub fn word(self) -> &'static str {
         match self {
             Verdict::Ok => "OK",
@@ -105,7 +110,9 @@ impl Answer {
             });
         }
         Some(Answer {
-            verdict: Verdict::ALL.into_iter().find(|k| v["verdict"] == k.word())?,
+            verdict: Verdict::ALL
+                .into_iter()
+                .find(|k| v["verdict"] == k.word())?,
             why: word(&v["why"])?,
             ms: number(&v["ms"])?,
             parts,
@@ -173,7 +180,11 @@ fn block(j: &Shown, room: usize) -> String {
     for (k, p) in a.parts.iter().enumerate() {
         // The error that ended the job is its reason and stands in the head already.
         let told = k + 1 == a.parts.len() && p.error.as_ref().is_some_and(|e| a.why.contains(e));
-        let error = p.error.as_ref().filter(|_| !told).map(|e| format!("error: {e}"));
+        let error = p
+            .error
+            .as_ref()
+            .filter(|_| !told)
+            .map(|e| format!("error: {e}"));
         let files = p.files.iter().map(|f| f.display().to_string());
         let said: Vec<String> = error.or(p.value.clone()).into_iter().chain(files).collect();
         if !said.is_empty() {
@@ -182,7 +193,10 @@ fn block(j: &Shown, room: usize) -> String {
     }
     lines.extend(a.errors.iter().map(|e| format!("game error: {e}")));
     if a.warnings + a.noise > 0 {
-        lines.push(format!("{} warnings, {} lines of Studio itself", a.warnings, a.noise));
+        lines.push(format!(
+            "{} warnings, {} lines of Studio itself",
+            a.warnings, a.noise
+        ));
     }
     // The head keeps 600 letters whatever else there is: verdict and reason stand in it. The rest shares what is left.
     let short = cut(&head, 600);
@@ -230,7 +244,10 @@ mod tests {
             error: error.map(String::from),
             files: vec!["C:/a/door.jpg".into()],
         };
-        let parts = vec![part(1, Some("[1,2]"), None), part(2, None, Some("line 9: oh"))];
+        let parts = vec![
+            part(1, Some("[1,2]"), None),
+            part(2, None, Some("line 9: oh")),
+        ];
         Answer {
             parts,
             errors: vec!["Shop:4: nil".into()],
@@ -241,7 +258,12 @@ mod tests {
         }
     }
     fn shown(n: u32, answer: Answer) -> Shown {
-        Shown { n, title: "does it open?".into(), answer, file: "C:/kit/jobs/7/answer.json".into() }
+        Shown {
+            n,
+            title: "does it open?".into(),
+            answer,
+            file: "C:/kit/jobs/7/answer.json".into(),
+        }
     }
 
     #[test]
@@ -258,11 +280,24 @@ mod tests {
     fn no_verdict_is_lost_when_an_agent_cuts() {
         let mut long = answer(Verdict::Ok, "");
         long.parts[0].value = Some("é".repeat(20_000));
-        let t = text(&[shown(7, long), shown(8, answer(Verdict::Fail, "part 2, line 9: oh"))], "");
+        let t = text(
+            &[
+                shown(7, long),
+                shown(8, answer(Verdict::Fail, "part 2, line 9: oh")),
+            ],
+            "",
+        );
         assert!(t.starts_with("1 OK, 1 FAIL (j8 FAIL)\n"), "{t}");
         assert!(t.trim_end().ends_with("= 1 OK, 1 FAIL (j8 FAIL)"), "{t}");
-        assert!(t.contains("whole: C:/kit/jobs/7/answer.json") && t.len() < 9_000, "{}", t.len());
-        assert!(t.contains("j8 FAIL does it open?: part 2, line 9: oh (4.2 s)"), "{t}");
+        assert!(
+            t.contains("whole: C:/kit/jobs/7/answer.json") && t.len() < 9_000,
+            "{}",
+            t.len()
+        );
+        assert!(
+            t.contains("j8 FAIL does it open?: part 2, line 9: oh (4.2 s)"),
+            "{t}"
+        );
         assert!(t.contains("3 warnings, 70 lines of Studio itself"), "{t}");
     }
 
@@ -271,9 +306,14 @@ mod tests {
     fn many_errors_are_counted_and_none_is_hidden() {
         let mut a = answer(Verdict::Fail, "line 9: oh nil");
         a.parts[0].error = Some("nil".into());
-        a.errors = (0..40).map(|k| format!("Shop:{k}: {}", "x".repeat(300))).collect();
+        a.errors = (0..40)
+            .map(|k| format!("Shop:{k}: {}", "x".repeat(300)))
+            .collect();
         let t = text(&[shown(7, a)], "");
-        assert!(t.contains("R[1] server: error: nil") && !t.contains("error: line 9"), "{t}");
+        assert!(
+            t.contains("R[1] server: error: nil") && !t.contains("error: line 9"),
+            "{t}"
+        );
         assert!(
             t.contains("lines more") && t.contains("whole: ") && t.len() < 2_300,
             "{} {t}",
