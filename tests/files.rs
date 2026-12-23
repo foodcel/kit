@@ -208,7 +208,7 @@ impl Project {
         place
     }
 
-    /// A whole job through `kit do` and a hub. None here needs a Studio.
+    /// A whole job through `kit do` and a hub. None here needs a Studio, and where Roblox is not found the hub opens none ahead.
     fn job(&self, text: &str) -> String {
         self.job_of("small", text)
     }
@@ -219,6 +219,7 @@ impl Project {
         }
         let mut run = Command::new(exe);
         run.args(["do", what, text]).current_dir(&self.0).env("KIT_HOME", self.at("home"));
+        run.env("LOCALAPPDATA", &self.0);
         String::from_utf8(run.output().unwrap().stdout).unwrap()
     }
 
