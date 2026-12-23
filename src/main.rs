@@ -42,12 +42,8 @@ fn main() -> ExitCode {
         ["wait", ..] => numbers(&args[1..]).and_then(|(home, jobs)| wait(&home, jobs, "")),
         ["stop", ..] => numbers(&args[1..]).and_then(|(home, jobs)| stop(&home, jobs)),
         ["list"] => Home::open().map(|home| (Verdict::Ok, list(&home), vec![])),
-        // A child of our own that reads a place file: it may die of a broken one, we do not (place.rs).
         ["_file", op, ref paths @ ..] => {
-            let paths: Vec<&Path> = paths.iter().map(Path::new).collect();
-            let answer = place::answer(op, &paths)
-                .map_or_else(|e| json!({"error": e}), |ok| json!({"ok": ok}));
-            println!("{answer}");
+            println!("{}", child(op, &paths.iter().map(Path::new).collect::<Vec<_>>()));
             return ExitCode::SUCCESS;
         }
         ["hub", source] => {
@@ -70,6 +66,23 @@ fn main() -> ExitCode {
         read.iter().for_each(|(home, job): &(Home, Folder)| home.read(job));
     }
     if verdict == Verdict::Ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}
+
+/// A child of our own that reads a place file: it may die of a broken one, we do not (place.rs). `build` and `pull` are for `tests/files.rs`.
+fn child(op: &str, paths: &[&Path]) -> Value {
+    let done = match (op, paths) {
+        ("build", [project, out]) => {
+            Home::open().and_then(|h| pull::build(&h, project, out)).map(|notes| json!(notes))
+        }
+        ("pull", [project, place, job]) => {
+            Home::open().and_then(|h| pull::pull(&h, project, place, job)).map(|p| {
+                let writes: Vec<_> = p.writes.iter().map(|w| json!([w.to, w.old, w.new])).collect();
+                json!({"writes": writes, "emptied": p.emptied, "left": p.left, "notes": p.notes})
+            })
+        }
+        _ => place::answer(op, paths),
+    };
+    done.map_or_else(|e| json!({"error": e}), |ok| json!({"ok": ok}))
 }
 
 /// The verdict of the whole call, its text, and the jobs whose answers are in it.
