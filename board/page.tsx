@@ -20,10 +20,10 @@ function ChatLink({ id, title, strong }: { id: string; title?: string; strong?: 
   return <button type="button" title="Open the chat" onClick={() => nav.toThread(id)} className={cn("max-w-full cursor-pointer truncate rounded-sm text-left align-bottom hover:underline", strong ? "text-sm font-medium text-foreground" : "text-foreground/80 pointer-coarse:-my-2.5 pointer-coarse:py-2.5", FOCUS)}>{title ?? names[id] ?? "A chat"}</button>;
 }
 
-/** The first rows, the rest on demand. */
-function Some<T>({ items, n = 6, what, children }: { items: T[]; n?: number; what: string; children: (item: T) => ReactNode }) {
+/** The first rows, the rest on demand. `total`: how many there are when `items` itself was cut. */
+function Some<T>({ items, n = 6, total = items.length, what, children }: { items: T[]; n?: number; total?: number; what: string; children: (item: T) => ReactNode }) {
   const [all, setAll] = useState(false);
-  return <>{(all ? items : items.slice(0, n)).map(children)}{items.length > n && !all ? <MoreRow onClick={() => setAll(true)}>All {plural(items.length, what)}</MoreRow> : null}</>;
+  return <>{(all ? items : items.slice(0, n)).map(children)}{items.length > n && !all ? <MoreRow onClick={() => setAll(true)}>{total > items.length ? `The first ${items.length} of` : "All"} {plural(total, what)}</MoreRow> : null}</>;
 }
 
 /** A row that opens something under it. The chat in its second line stays a link of its own. */
@@ -208,22 +208,22 @@ function Bars({ hours, now }: { hours: number[]; now: number }) {
 /** The rows under a row: a step in and a shade darker, so that they read as its own. */
 const INNER_LIST = "divide-y divide-foreground/[0.07] bg-foreground/[0.02] pl-4";
 function Today({ b }: { b: Board }) {
-  const t = b.today, failed = t.errors.reduce((n, g) => n + g.n, 0), made = t.commits.reduce((n, [, c]) => n + c, 0);
-  const shipped = [...t.published.map((j) => ({ j, what: `published${j.why ? ` ${j.why}` : ""}` })), ...t.saved.map((j) => ({ j, what: j.times! > 1 ? `saved ${j.times} times` : "saved" }))];
-  const line = [t.published[0] ? `${t.published[0].place} ${t.published[0].why || "published"}, ${clock(t.published[0].at)}${t.published.length > 1 ? `, and ${t.published.length - 1} more` : ""}` : "", t.saved.length ? `${plural(t.saved.length, "place")} saved` : "", made ? `${plural(made, "commit")} in ${plural(t.commits.length, "project")}` : ""].filter(Boolean);
+  const t = b.today, n = t.count, made = t.commits.reduce((n, [, c]) => n + c, 0);
+  const shipped = [...t.published.map((j) => ({ j, what: `published${j.why ? ` ${j.why}` : ""}` })), ...t.drafts.map((j) => ({ j, what: `draft saved to ${j.to}, not live` })), ...t.saved.map((j) => ({ j, what: j.times! > 1 ? `saved ${j.times} times` : "saved" }))];
+  const line = [t.published[0] ? `${t.published[0].place} ${t.published[0].why || "published"}, ${clock(t.published[0].at)}${n.published > 1 ? `, and ${n.published - 1} more` : ""}` : "", n.drafts ? `${plural(n.drafts, "draft")} saved, not live` : "", n.saved ? `${plural(n.saved, "place")} saved` : "", made ? `${plural(made, "commit")} in ${plural(t.commits.length, "project")}` : ""].filter(Boolean);
   return (
     <Section title="Today" description={`${plural(t.done, "job")} done, ${dur(t.each)} each${t.before ? ` (yesterday ${dur(t.before)})` : ""}`} footnote={t.done ? <ReadHint /> : undefined}>
       <Group>
         {t.done ? <Bars hours={t.hours} now={b.now} /> : null}
-        {line.length ? <OpenRow label="what was shipped" dot={<Dot state="done" />} title="Shipped" hint={line.join(SEP)}>{() => (
+        {line.length ? <OpenRow label="what was shipped" dot={<Dot state="done" />} title={n.published + n.saved + made ? "Shipped" : "Not live yet"} hint={line.join(SEP)}>{() => (
           <div className={INNER_LIST}>
-            <Some items={shipped} what="saved and published place">{({ j, what }) => <JobRow key={`${what}${j.job}`} j={j} state="done" facts={what} />}</Some>
+            <Some items={shipped} total={n.published + n.drafts + n.saved} what="saved or published place">{({ j, what }) => <JobRow key={`${what}${j.job}`} j={j} state="done" facts={what} />}</Some>
             {t.commits.map(([p, n]) => <Row key={p} icon={<Dot state="done" />} title={p}><Num soft>{plural(n, "commit")}</Num></Row>)}
           </div>)}</OpenRow> : null}
-        {failed ? <OpenRow label="the failed jobs" dot={<Dot state="off" hollow />} title="Failed on the chats' own code" end={<Num>{num(failed)}</Num>} hint={t.errors.slice(0, 2).map((g) => `${g.n} × ${g.why}`).join(SEP)}>{() => (
-          <div className={INNER_LIST}><Some items={t.errors} what="kind of error">{(g) => <JobRow key={g.why} j={{ ...g.last, title: g.why || "No reason given" }} state={g.fixed ? "done" : "failed"} facts={g.fixed ? "the last one passed since" : clock(g.last.at)} end={<Num>{g.n} ×</Num>} />}</Some></div>)}</OpenRow> : null}
-        {t.lost.length ? <OpenRow label="the jobs lost to Studio" dot={<Dot state="failed" />} title={`${plural(t.lost.length, "job")} lost to Studio`} hint={`${t.again ? `${plural(t.again, "job")} needed a second try` : "No job needed a second try"}`} end={t.per ? <Num>1 in {num(t.per)}</Num> : null}>{() => (
-          <div className={INNER_LIST}><Some items={t.lost} what="lost job">{(j) => <JobRow key={j.job} j={j} state="failed" facts={j.why} />}</Some></div>)}</OpenRow>
+        {n.failed ? <OpenRow label="the failed jobs" dot={<Dot state="off" hollow />} title="Failed on the chats' own code" end={<Num>{num(n.failed)}</Num>} hint={t.errors.slice(0, 2).map((g) => `${g.n} × ${g.why}`).join(SEP)}>{() => (
+          <div className={INNER_LIST}><Some items={t.errors} total={n.errors} what="different error">{(g) => <JobRow key={g.why} j={{ ...g.last, title: g.why || "No reason given" }} state={g.fixed ? "done" : "failed"} facts={g.fixed ? "the last one passed since" : clock(g.last.at)} end={<Num>{g.n} ×</Num>} />}</Some></div>)}</OpenRow> : null}
+        {n.lost ? <OpenRow label="the jobs lost to Studio" dot={<Dot state="failed" />} title={`${plural(n.lost, "job")} lost to Studio`} hint={`${t.again ? `${plural(t.again, "job")} needed a second try` : "No job needed a second try"}`} end={t.per ? <Num>1 in {num(t.per)}</Num> : null}>{() => (
+          <div className={INNER_LIST}><Some items={t.lost} total={n.lost} what="lost job">{(j) => <JobRow key={j.job} j={j} state="failed" facts={j.why} />}</Some></div>)}</OpenRow>
           : t.again ? <Row icon={<Dot state="off" hollow />} title="No job lost to Studio" hint={`${plural(t.again, "job")} needed a second try`} /> : null}
         {t.unread ? <Row lines="any" icon={<Dot state="needs" />} title={`${plural(t.unread, "line")} of today's list could not be read`} hint="These jobs are missing in the numbers above." /> : null}
       </Group>
@@ -265,7 +265,7 @@ export function BoardPage() {
         <Load b={b} />
         {l.running.length + l.waiting.length ? <Now b={b} now={now} /> : null}
         {b.heads.length ? <Section title="Where it heads"><Group><Some items={b.heads} what="chat">{(c) => <HeadRow key={c.id} c={c} now={now} />}</Some></Group></Section> : null}
-        {b.today.done + b.today.lost.length + b.today.unread ? <Today b={b} /> : <Empty>{b.missing ? "No jobs yet. They show up here when a chat sends the first one with kit." : "No jobs today yet."}</Empty>}
+        {b.today.done + b.today.count.lost + b.today.unread ? <Today b={b} /> : <Empty>{b.missing ? "No jobs yet. They show up here when a chat sends the first one with kit." : "No jobs today yet."}</Empty>}
       </div>
     </Names.Provider>,
   );
