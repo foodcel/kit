@@ -4,7 +4,7 @@
 import ctypes, json, os, shutil, subprocess, sys, threading, time, winreg; from ctypes import wintypes as w
 LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); sys.path.insert(0, LAB)
 import turn; from link import sound
-HOME = 'C:\\tmp\\kit-new\\fit\\window\\home'; U = ctypes.WinDLL('user32'); on = True; clips = {}; places = set(); heard = {}; listed = []; top = 0
+HOME = 'C:\\tmp\\kit-new\\fit\\window\\home'; OPEN = 'kit-new/fit/window/home/open'; U = ctypes.WinDLL('user32'); on = True; clips = {}; places = set(); heard = {}; listed = []; top = 0
 def settings():  # what Studio keeps in the registry for this Windows user, the owner's Studio too
     out = {}
     def walk(k, way):
@@ -26,7 +26,7 @@ def watch():
         if n % 20 == 0:
             top = max(top, turn.used(os.getpid(), turn.tree()))
             for pid, off in sound(ours()).items(): heard.setdefault(pid, []).append(off)
-            listed.append(sum(b"window-" in str(v).encode() for v in settings().values()))
+            listed.append(sum(OPEN in str(v).replace('\\', '/').replace('//', '/').lower() for v in settings().values()))
         time.sleep(.05)
 out = subprocess.run(['cargo', 'test', '--no-run', '--message-format=json'], cwd=LAB + '/..', check=True, creationflags=0x4000, stdout=subprocess.PIPE, text=True).stdout
 exe = next(d['executable'] for d in map(json.loads, out.splitlines()) if d.get('executable') and d['profile']['test'] and 'bin' in d['target']['kind']); mine = f'C:/tmp/kit-new/fit/window/{os.getpid()}.exe'; os.makedirs(HOME, exist_ok=True); shutil.copy(exe, mine)

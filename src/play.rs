@@ -539,9 +539,6 @@ impl Play<'_> {
                 self.studio.changed();
                 self.studio.tool(tool, args.clone()).map(|v| (crate::link::text(&v), vec![]))
             }
-            Kind::Shot { light: true, .. } => {
-                Err("`light` needs a Studio with a window, and kit has none yet. Without `light` the picture comes at once".into())
-            }
             Kind::Shot { name, of, to, .. } => {
                 let to = to.as_ref().map(|to| self.job.call().unwrap_or_default().cwd.join(to));
                 self.picture(n, part.player, name, of, game, to)
