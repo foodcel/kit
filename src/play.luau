@@ -178,9 +178,9 @@ end
 
 if SIDE == "Edit" then
 	-- CHECK: { line, code } of every part. PLANT: { side, before, after }: between them comes a line with the values so far.
-	-- `_G` lives as long as the place: values for the next trip, and what `tidy` in studio.rs needs to use the place again.
-	local was = _G.KIT or { web = HttpService.HttpEnabled, ours = {} }
-	if not _G.KIT then
+	-- `shared` lives as long as the place, and jobs empty it less often than `_G`: values for the next trip, and what `tidy` in studio.rs needs to use the place again.
+	local was = shared.KIT or { web = HttpService.HttpEnabled, ours = {} }
+	if not shared.KIT then
 		function was.all() -- only what a place file holds: Studio's own services change by themselves
 			local all = {}
 			for _, s in string.split("Workspace Lighting MaterialService ReplicatedFirst ReplicatedStorage ServerScriptService ServerStorage SoundService StarterGui StarterPack StarterPlayer Teams TestService TextChatService", " ") do
@@ -191,7 +191,7 @@ if SIDE == "Edit" then
 			return all
 		end
 		was.before = #was.all()
-		_G.KIT = was
+		shared.KIT = was
 	end
 	-- With the server alone `IsClient` says yes, `loadstring` works and a script with RunContext Server stays still. What can be put right is
 	-- put right just before the start, so a saved file keeps the owner's; what would notice the rest is refused.

@@ -12,7 +12,7 @@ exe = next(d['executable'] for d in map(json.loads, out.splitlines()) if d.get('
 os.makedirs(os.path.dirname(mine), exist_ok=True); shutil.copy(exe, mine)
 it = None
 try:
-    with turn(gb=2.4 if 'big' in place else 1.8, minutes=5, who='hub' if 'core' in sys.argv else 'short', core='core' in sys.argv, alone='alone' in sys.argv):
+    with turn(gb=2.4 if 'big' in place else 1.8, minutes=6, who='hub' if 'core' in sys.argv else 'short', core='core' in sys.argv, alone='alone' in sys.argv):
         for door in ('www', 'auth', 'apis'): socket.create_connection((door + '.roblox.com', 443), 5).close()  # one of them silent = no start
         it = subprocess.Popen([mine, name, '--ignored', '--nocapture', '--test-threads=1'], cwd=ROOT, env=env); sys.exit(it.wait())
 finally:

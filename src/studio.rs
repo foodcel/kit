@@ -37,7 +37,7 @@ fn switches() -> String {
 const NO_REST: &str = "429:GET:apis.roblox.com:/studio-assistant/v1/skills/assets:none::";
 /// The other half of `was` in play.luau.
 const TIDY: &str = r#"
-local was = _G.KIT
+local was = shared.KIT
 if not was then return true end
 for _, s in was.ours do s:Destroy() end
 was.ours, was.n = {}, nil
@@ -298,9 +298,25 @@ impl Studio {
         Ok(())
     }
 
+    /// Waits for an answer. A game may compute for a minute and say nothing: that burns a core. A Studio that is silent for 20 s and burns
+    /// next to nothing (idle 0.12 of a core, F64) has hung: nobody waits longer for it.
+    fn patient(&self, mut trip: Trip, limit: Duration) -> Result<Value, String> {
+        let end = Instant::now() + limit;
+        loop {
+            let cpu = self.program.cpu();
+            match trip.wait(secs(20).min(end.saturating_duration_since(Instant::now()))) {
+                Err(e)
+                    if e.starts_with(link::SILENT)
+                        && Instant::now() < end
+                        && self.program.cpu() - cpu > 4.0 => {}
+                said => return said,
+            }
+        }
+    }
+
     /// Any tool of Studio's link, in the open place: the `result` of the call.
     pub fn tool(&self, name: &str, args: Value) -> Result<Value, String> {
-        self.send(name, args)?.wait(secs(60))
+        self.patient(self.send(name, args)?, secs(60))
     }
 
     pub fn send(&self, name: &str, mut args: Value) -> Result<Trip, String> {
@@ -313,7 +329,7 @@ impl Studio {
     /// also end what the code has started (F275).
     pub fn luau(&self, world: &str, code: &str, limit: Duration) -> Result<String, String> {
         let args = json!({"datamodel_type": world, "code": code, "timeout": 900});
-        Ok(link::text(&self.send("execute_luau", args)?.wait(limit)?))
+        Ok(link::text(&self.patient(self.send("execute_luau", args)?, limit)?))
     }
 
     /// Listens to the log, and to the trip if there is one, until `f` has what it waits for; what comes behind that stays for the next
@@ -406,7 +422,7 @@ fn whose(link: &Link, log: &mut Log, others: &[String]) -> Result<Option<String>
 /// The empty Studios on the link, all of the PC. A place that is open has a number of its own.
 fn numbers(link: &Link) -> Result<Vec<String>, String> {
     let ask = || {
-        let trip = link.send("list_roblox_studios", json!({}))?;
+        let mut trip = link.send("list_roblox_studios", json!({}))?;
         trip.wait(secs(20)).map(|v| link::text(&v))
     };
     let mut text = ask()?;

@@ -25,7 +25,7 @@ local function world(heard)
 		FindService = function() return nil end,
 	}
 	local env = {
-		game = game, workspace = { Name = "Workspace" }, script = {}, task = task, typeof = typeof, Enum = roblox.Enum, _G = {},
+		game = game, workspace = { Name = "Workspace" }, script = {}, task = task, typeof = typeof, Enum = roblox.Enum, _G = {}, shared = {},
 		Instance = { new = function(class)
 			local o = { ClassName = class, Attributes = 0 }
 			function o.SetAttribute(me) me.Attributes += 1 end
