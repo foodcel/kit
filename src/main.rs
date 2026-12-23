@@ -5,6 +5,8 @@
 mod answer;
 mod folder;
 mod job;
+mod paint;
+mod picture;
 mod win;
 
 fn main() {
