@@ -2,7 +2,9 @@
 //! as a hand in Studio would leave them. No Studio is needed. `cargo test --release --test files -- --ignored --nocapture`
 //! prints the times that stand in the two files.
 
-use rbx_dom_weak::types::{Attributes, CFrame, Enum, Matrix3, Ref, Variant, Vector3};
+use rbx_dom_weak::types::{
+    Attributes, BinaryString, CFrame, Content, Enum, Matrix3, Ref, Variant, Vector3,
+};
 use rbx_dom_weak::{InstanceBuilder, WeakDom, ustr};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -273,6 +275,9 @@ fn each_edit_comes_home_or_is_named() {
             let camera = d.insert(find(d, "Workspace"), new("Camera", "Camera"));
             set(d, "Workspace", "CurrentCamera", camera);
             set(d, "ReplicatedStorage.A", "ScriptGuid", "{2}".to_owned());
+            // Every property at its default. Rojo does not know this one and made a file for each script.
+            set(d, "ReplicatedStorage.A", "SerializedOverrides", BinaryString::new());
+            set(d, "Workspace", "UseNewLuauTypeSolver", Enum::from_u32(1));
             set(d, "Workspace.Maps.Map", "NeedsPivotMigration", false);
             set(d, "Workspace.Lamp", "Reflectance", 0.0f32);
             set(d, "ReplicatedStorage", "NewerToo", false);
@@ -448,6 +453,11 @@ fn diff_says_who_is_who() {
     let new_ones = vec![part("Other", 7.0), neon, glass, p(2.0)];
     assert_eq!(diff("names", old, new_ones), wanted);
 
+    // Empty is not the same as never set: that would be "Label".
+    let label = |text: &str| vec![new("TextLabel", "L").with_property("Text", text.to_owned())];
+    let wanted = ["Workspace.L: Text \"Label\" -> \"\""];
+    assert_eq!(diff("empty", label("Label"), label("")), wanted);
+
     let world = |to: usize, source: &str| {
         let [x, y] = [part("X", 1.0), part("Y", 2.0)];
         let link = [x.referent(), y.referent()][to];
@@ -459,6 +469,136 @@ fn diff_says_who_is_who() {
     let wanted = ["S: Source 2 lines changed, first line 2: B", "X -> Workspace.Y"];
     assert!(lines.len() == 2 && lines[0].ends_with(wanted[0]), "{lines:?}");
     assert!(lines[1].ends_with(wanted[1]), "{lines:?}");
+}
+
+/// Puts a property of a kind that no reader knows yet into a place, for its first class.
+fn add_newer_kind(file: &Path, value: &[u8], packed: bool) {
+    let bytes = fs::read(file).unwrap();
+    let mut data = 0u32.to_le_bytes().to_vec(); // the number of the class
+    data.extend(9u32.to_le_bytes());
+    data.extend(b"NewerKind\xF0");
+    data.extend(value);
+    let body = if packed { zstd::bulk::compress(&data, 0).unwrap() } else { data.clone() };
+    let mut chunk = b"PROP".to_vec();
+    let sizes = [if packed { body.len() } else { 0 }, data.len(), 0];
+    chunk.extend(sizes.iter().flat_map(|n| (*n as u32).to_le_bytes()));
+    chunk.extend(body);
+    let at = bytes.windows(4).position(|four| four == b"PRNT").unwrap();
+    fs::write(file, [&bytes[..at], &chunk, &bytes[at..]].concat()).unwrap();
+}
+
+/// The reader drops such a property without a word: without `unread` all of these are empty.
+#[test]
+fn what_the_reader_drops_is_named() {
+    let project = Project::new("newer-kind");
+    let [x, y] = ["a.rbxl", "b.rbxl"].map(|n| project.0.join(n));
+    let make = |file: &Path, value: Option<&[u8]>, packed| {
+        store(&place(vec![new("Workspace", "Workspace")]), file);
+        value.into_iter().for_each(|v| add_newer_kind(file, v, packed));
+    };
+    let diff = || texts(&answer(&mut project.kit("diff", &[&x, &y])).unwrap()).join(" ");
+    let named = "Workspace.NewerKind: differs, but kit cannot read it: look at it in Studio";
+    for packed in [false, true] {
+        make(&x, Some(b"one"), packed);
+        make(&y, Some(b"one"), !packed);
+        assert_eq!(diff(), "");
+        make(&y, Some(b"two"), packed);
+        assert_eq!(diff(), named);
+        make(&x, None, packed);
+        assert_eq!(diff(), named);
+    }
+    let edited = project.edited(|d| write(d, "ReplicatedStorage.A", "return 'new'\n"));
+    add_newer_kind(&edited, b"one", true);
+    let done = project.pull(&edited).unwrap();
+    assert_eq!(project.save(&done), ["changed small/src/shared/A.luau"]);
+    let left = texts(&done["left"]);
+    assert!(left.len() == 1 && left[0].contains(".NewerKind: differs, but kit cannot"), "{left:?}");
+}
+
+/// What Studio would make an asset of on the owner's account (F271): it must not see one map, and every map comes back,
+/// whatever an edit did meanwhile. Without the maps in the note, or with one forgotten, it is red.
+#[test]
+fn studio_sees_no_maps_and_all_come_back() {
+    let project = Project::new("surfaces");
+    let [mine, quiet, saved, back, packs] =
+        ["mine.rbxl", "quiet.rbxl", "saved.rbxl", "back.rbxl", "packs.json"]
+            .map(|n| project.0.join(n));
+    let uri = |n: u32| Content::from_uri(format!("rbxassetid://{n}"));
+    let hand = BinaryString::from(b"hand".to_vec()); // so a text comes back (F127)
+    let note = Attributes::new().with("Mine", hand);
+    let look = |name: &str| new("SurfaceAppearance", name);
+    let surfaces = [
+        look("Plain")
+            .with_property("ColorMapContent", uri(1))
+            .with_property("NormalMapContent", uri(2)),
+        look("Packed")
+            .with_property("ColorMapContent", uri(3))
+            .with_property("TexturePackContent", uri(4)),
+        look("Anew")
+            .with_property("ColorMapContent", uri(5))
+            .with_property("RoughnessMapContent", uri(6))
+            .with_property("TexturePackContent", uri(7))
+            .with_property("Attributes", note.clone()),
+        look("Bare"),
+        look("Goes").with_property("ColorMapContent", uri(8)),
+        new("MaterialVariant", "Mud").with_property("MetalnessMapContent", uri(9)),
+    ];
+    store(&place(vec![new("Workspace", "Workspace").with_children(surfaces)]), &mine);
+    let n = answer(&mut project.kit("quiet", &[&mine, &quiet, &packs])).unwrap();
+    assert_eq!(n, 5, "all but the bare one");
+    let known = fs::read_to_string(&packs).unwrap();
+    assert_eq!(
+        known,
+        r#"{"ColorMap=3":"rbxassetid://4","ColorMap=5,RoughnessMap=6":"rbxassetid://7"}"#
+    );
+    let maps = |file: &Path| {
+        let dom = load(file);
+        let line = |i: &rbx_dom_weak::Instance| {
+            let all = i.properties.iter().filter_map(|(name, value)| match value {
+                Variant::Content(c) => Some((name.as_str(), c.as_uri()?)),
+                _ => None,
+            });
+            let all: BTreeMap<_, _> = all.collect();
+            let all = all.iter().map(|(name, uri)| format!(" {}{}", &name[..1], &uri[13..]));
+            i.name.clone() + &all.collect::<String>()
+        };
+        let mut all: Vec<_> = dom.descendants().skip(2).map(line).collect();
+        all.sort();
+        all.join(", ")
+    };
+    assert_eq!(maps(&quiet), "Anew, Bare, Goes, Mud, Packed, Plain");
+
+    let mut dom = load(&quiet);
+    let twin = dom.clone_within(find(&dom, "Workspace.Plain"));
+    dom.get_by_ref_mut(twin).unwrap().name = "Twin".into();
+    dom.transfer_within(twin, find(&dom, "Workspace"));
+    dom.destroy(find(&dom, "Workspace.Goes"));
+    set(&mut dom, "Workspace.Anew", "ColorMapContent", uri(50));
+    store(&dom, &saved);
+    answer(&mut project.kit("put_back", &[&saved, &back])).unwrap();
+    assert_eq!(maps(&back), "Anew C50 R6, Bare, Mud M9, Packed C3 T4, Plain C1 N2, Twin C1 N2");
+    let dom = load(&back);
+    for i in dom.descendants() {
+        let left = i.properties.get(&ustr("Attributes")).cloned();
+        let left = left.filter(|a| *a != Variant::Attributes(Attributes::new()));
+        assert_eq!(left, (i.name == "Anew").then(|| note.clone().into()), "{}", i.name);
+    }
+
+    // Nothing edited: the same place. Somebody changed the note, or copied it to a part: nothing may be saved.
+    answer(&mut project.kit("put_back", &[&quiet, &back])).unwrap();
+    assert_eq!(answer(&mut project.kit("diff", &[&mine, &back])).unwrap().to_string(), "[]");
+    for (item, text, words) in [("Plain", "{", "was changed"), ("Block", "{}", "no surface")] {
+        let mut dom = load(&quiet);
+        dom.insert(find(&dom, "Workspace"), part("Block", 1.0));
+        let bad = Attributes::new().with("kit_maps", text.to_owned());
+        set(&mut dom, &format!("Workspace.{item}"), "Attributes", bad);
+        store(&dom, &saved);
+        has(&answer(&mut project.kit("put_back", &[&saved, &back])).unwrap_err(), &[words]);
+    }
+    store(&place(vec![new("Workspace", "Workspace")]), &mine);
+    let none = project.0.join("none.rbxl");
+    assert_eq!(answer(&mut project.kit("quiet", &[&mine, &none, &packs])).unwrap(), 0);
+    assert!(!none.exists());
 }
 
 #[test]
@@ -477,7 +617,7 @@ fn a_bad_file_ends_in_one_sentence() {
         ("x.rbxl", b"PK\x03\x04", ".rbx archive"),
         ("x.rbxl", b"<html>", "no Roblox file"),
         ("x.rbxl", &good[..good.len() / 2], "is damaged"),
-        ("x.rbxl", &huge, "takes more than 1.5 GB"),
+        ("x.rbxl", &huge, "takes more than 3 GB"),
     ];
     for (name, bytes, wanted) in table {
         let path = project.0.join(name);
