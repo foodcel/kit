@@ -1,6 +1,7 @@
 # The booking desk: every program of this build that starts a Studio asks here first, so that all of them together leave 6 GB free.
 #   from turn import turn
 #   with turn(gb=3, minutes=5, who='short'): ...        waits for its place, then holds the booking until the block or the process ends
+#   with turn(gb=2, minutes=5, who='hub', core=True): ...             the tool itself (src/) in a real Studio: ahead of everybody who measures
 #   with turn(gb=3, minutes=2, who='short', alone=True): ...        for a run that measures time: nobody else of this build has a Studio meanwhile
 # One without a window: 1 GB idle, 1.6 in a game, 2.1 with a picture. With a window 4. Two players 6.
 # `python -I turn.py` shows who holds what.
@@ -56,11 +57,11 @@ def desk(change):
     finally: K.ReleaseMutex(w.HANDLE(MUTEX))
 
 @contextlib.contextmanager
-def turn(gb, minutes, who, alone=False, wait_minutes=60, quiet=False):
-    "alone: no other program of this build has a Studio meanwhile, for a run that measures time; 5 minutes at most"
+def turn(gb, minutes, who, alone=False, wait_minutes=60, quiet=False, core=False):
+    "alone: no other program of this build has a Studio meanwhile, for a run that measures time; 5 minutes at most. core: the tool's own runs go ahead of all measuring"
     assert not alone or minutes <= 5, 'alone for 5 minutes at most'
     assert gb <= 2.6 or minutes <= 15, 'several Studios open for more than 15 minutes need the owner\'s word'
-    me = os.getpid(); row = {'pid': me, 'born': born(me), 'who': who, 'gb': gb, 'since': time.time(), 'until': 0, 'in': False, 'alone': alone}; t0 = said = time.time()
+    me = os.getpid(); row = {'pid': me, 'born': born(me), 'who': who, 'gb': gb, 'since': time.time() - 7200 * core, 'until': 0, 'in': False, 'alone': alone}; t0 = said = time.time()
     def ask(rows):
         mine = next((r for r in rows if r['pid'] == me and r['since'] == row['since']), None)
         if not mine: rows.append(row); mine = row
