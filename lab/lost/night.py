@@ -121,7 +121,7 @@ def guard():
     global halt, until
     sys.path.insert(0, str(HERE.parent.parent / 'proof')); from adapter import detect_signout
     def away():
-        try: socket.create_connection(('apis.roblox.com', 443), 5).close()
+        try: [socket.create_connection((f'{name}.roblox.com', 443), 5).close() for name in ('apis', 'www', 'auth')]
         except OSError: return True
     for k in range(10**6):
         why = away() and (time.sleep(10) or away()) and 'Roblox does not answer' or k % 4 == 0 and (f := detect_signout(T0)) and f'the PC may be SIGNED OUT, see {f}'
@@ -172,7 +172,10 @@ with turn(gb=BOOK, minutes=MINUTES + 5, who='hub', core=MINUTES < 10):
     (HOME / 'pause').write_text(''); last = time.time() + 60
     while time.time() < last and now().get('studios') and ours('RobloxStudioBeta.exe'): time.sleep(.3)
     hub = now().get('pid', 0); hub in [p.pid for p in psutil.process_iter(['exe']) if p.info['exe'] and Path(p.info['exe']).parent == HOME] and end(hub)
-    if not strangers() and not ours('RobloxStudioBeta.exe'): [end(p.pid) for p in ours('StudioMCP.exe')]
+    # Each hub ends the helpers of the dead ones before it. The one that listens may carry others' Studios.
+    helpers = ours('StudioMCP.exe'); listens = {c.pid for c in psutil.net_connections('tcp') if c.status == 'LISTEN'}
+    if len(helpers) > 1: bad.append(f'{len(helpers)} link helpers were left behind')
+    [end(p.pid) for p in helpers if p.pid not in listens or not strangers() and not ours('RobloxStudioBeta.exe')]
     if ours('RobloxStudioBeta.exe'): bad.append('a Studio of ours was left behind')
 judge(); times.sort()
 again = sum(len((j / 'tries').read_bytes()) > 1 for j in (HOME / 'jobs').iterdir() if (j / 'tries').exists())
