@@ -175,6 +175,7 @@ local function ways(frame, front)
 	end
 	return list
 end
+local asleep = {} -- what rays do not meet, hats and whole maps: awake until this trip ends, and no frame passes meanwhile
 local function aim(list)
 	local things, all, frame = {}, {}, CFrame.identity
 	for i, path in list do
@@ -190,6 +191,12 @@ local function aim(list)
 		table.move(own, 1, #own, #all + 1, all)
 		things[i] = it
 	end
+	for _, p in workspace:GetDescendants() do
+		if p:IsA("BasePart") and not p.CanQuery and p.Transparency < 1 then
+			p.CanQuery = true
+			table.insert(asleep, p)
+		end
+	end
 	local middle, corners = around(all, frame)
 	local best = { worth = -math.huge }
 	for _, fill in { 0.67, 1, 1.7 } do -- nearer only where walls leave no room
@@ -200,6 +207,9 @@ local function aim(list)
 				local s = seen(it, eye)
 				shares[i], least = s or -1, math.min(least, s or 1)
 				if it.front and it.front:Dot(eye.Position - it.middle) < 0 then worth -= 0.5 / #things end
+			end
+			for _, p in workspace:GetPartBoundsInRadius(eye.Position, 0.2) do -- no ray meets what the camera itself stands in: a hat, a wall
+				if p.Transparency < 1 then worth -= 0.3 break end
 			end
 			worth += least
 			if worth > best.worth then best = { worth = worth, eye = eye, least = least, shares = shares } end
@@ -253,5 +263,6 @@ local ok, wrong = pcall(function()
 		hold(aim({ "Workspace" }))
 	end
 end)
+for _, p in asleep do p.CanQuery = false end
 if not ok then out.error = type(wrong) == "table" and wrong[1] or tostring(wrong) end
 return game:GetService("HttpService"):JSONEncode(out)
