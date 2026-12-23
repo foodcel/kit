@@ -142,6 +142,7 @@ local function seen(it, eye)
 			meets += 1
 			local others, open = RaycastParams.new(), false
 			others.IgnoreWater = true
+			if it.worn then others:AddToFilter(it.worn) end
 			for _ = 1, 6 do -- through glass and invisible walls
 				local first = workspace:Raycast(eye.Position, way, others)
 				open = not first or first.Distance >= hit.Distance - 0.01
@@ -189,7 +190,7 @@ local function aim(list)
 			if face and math.abs(face.Y) < 0.9 then it.front = face end
 		end
 		body = #list == 1 and root:IsA("BasePart") and root.Parent:FindFirstChildOfClass("Humanoid") -- a head: the face, and from outside the hat
-		if body then it.front = root.CFrame.LookVector end
+		if body then it.front, it.worn = root.CFrame.LookVector, root.Parent end -- his own hair hides nothing
 		table.move(own, 1, #own, #all + 1, all)
 		things[i] = it
 	end
