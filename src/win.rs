@@ -171,6 +171,31 @@ pub fn has_transactions(_: &Path) -> bool {
     true
 }
 
+/// GB free on the drive of `dir`.
+#[cfg(windows)]
+pub fn disk(dir: &Path) -> f64 {
+    let mut free = 0;
+    unsafe { GetDiskFreeSpaceExW(wide(dir).as_ptr(), &mut free, null_mut(), null_mut()) };
+    free as f64 / GB
+}
+#[cfg(not(windows))]
+pub fn disk(_: &Path) -> f64 {
+    1000.0
+}
+
+/// Bytes that would be free without this name: a file with four names counts a quarter for each.
+#[cfg(windows)]
+pub fn size(file: &Path) -> u64 {
+    let Ok(f) = File::open(file) else { return 0 };
+    let mut m: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    unsafe { GetFileInformationByHandle(f.as_raw_handle(), &mut m) };
+    f.metadata().map_or(0, |d| d.len()) / u64::from(m.nNumberOfLinks.max(1))
+}
+#[cfg(not(windows))]
+pub fn size(file: &Path) -> u64 {
+    file.metadata().map_or(0, |d| d.len())
+}
+
 /// GB of memory nobody uses, and GB Windows can still promise to programs.
 #[cfg(windows)]
 pub fn memory() -> (f64, f64) {
