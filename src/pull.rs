@@ -445,7 +445,7 @@ fn copy(paths: &BTreeSet<PathBuf>, from: &Path, to: &Path) -> Result<(), String>
         };
         let all = files.chunks(files.len() / 8 + 1).map(|all| s.spawn(move || part(all)));
         let all: Vec<_> = all.collect();
-        all.into_iter().map(|t| t.join().expect("nothing in it panics")).collect()
+        all.into_iter().try_for_each(|t| t.join().expect("nothing in it panics"))
     })
 }
 
