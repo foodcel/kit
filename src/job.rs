@@ -5,6 +5,7 @@
 //! where nothing gets unclear; a wrong word gets the nearest right one back. Agents write what looks natural, and every
 //! refusal costs them a turn.
 
+use crate::window;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -194,8 +195,10 @@ fn misfits(at: usize, before: &[Part], parts: &[Part]) -> Vec<(usize, String)> {
     let any = |parts: &[Part], is: fn(&Kind) -> bool| parts.iter().any(|p| is(&p.kind));
     let both = |is| any(before, is) || any(parts, is);
     let game = |kind: &Kind| matches!(kind, Kind::Game { .. });
+    let more = window::game(&[before, parts].concat()).0 > 1;
     for (n, part) in parts.iter().enumerate() {
         let above = &parts[..n];
+        let of_more = more && (any(before, starts) || any(&parts[..=n], starts));
         let mut say = |text: &str| wrong.push((part.line, text.to_string()));
         if both(|k| matches!(k, Kind::Game { players: 0, .. })) && needs_a_player(part) {
             say("this needs a player, `players=0` has none. Right: --@ game without it");
@@ -203,6 +206,19 @@ fn misfits(at: usize, before: &[Part], parts: &[Part]) -> Vec<(usize, String)> {
         match &part.kind {
             Kind::Tree if parts.len() > 1 => say(
                 "`tree` reads the file as it lies there and stands alone in its job. Right: --@ job of its own; in a changed place or a game ask with Luau: --@ server",
+            ),
+            // What a game with more players can not do. Said here, before a Studio with a window has started for it (11 s)
+            Kind::Game { players: 2.., size: Some(_), .. } => {
+                say("`players=` and `size=` need a job each")
+            }
+            Kind::Keep if of_more => {
+                say("`keep` does not go with more players. Right: all parts in this job")
+            }
+            Kind::Studio { .. } if of_more => {
+                say("Studio's tools do not reach a game with more players")
+            }
+            Kind::Shot { of, .. } if of_more && !of.is_empty() => say(
+                "`of=` does not aim in a game with more players. Right: --@ client turns the camera, then --@ shot without it",
             ),
             Kind::Game { .. } if any(before, game) => {
                 say("the job you go on with has its game already. Right: a new call with the place")
@@ -634,7 +650,7 @@ mod tests {
     use super::*;
 
     fn one(text: &str) -> Part {
-        let before = (!text.contains("game")).then_some(game(8)); // its second game would be wrong
+        let before = text.contains("player=").then_some(game(8));
         let mut jobs = read_on(before.as_slice(), text).unwrap_or_else(|e| panic!("{text}\n{e}"));
         jobs.remove(0).parts.remove(0)
     }
@@ -710,9 +726,10 @@ mod tests {
         let is = |text: &str, kind: Kind| assert_eq!(one(&format!("--@ {text}")).kind, kind);
         is("wait 500ms", Kind::Wait { time: Duration::from_millis(500) });
         for size in ["844x390", "844 x 390", "844X390", "\"844x390\""] {
-            let kind = Kind::Game { players: 2, size: Some((844, 390)), web: true };
-            is(&format!("game web size={size} players=2"), kind);
+            let kind = Kind::Game { players: 1, size: Some((844, 390)), web: true };
+            is(&format!("game web size={size}"), kind);
         }
+        is("game players=2", Kind::Game { players: 2, size: None, web: false });
         for text in ["w W", "space Space", "Enter Return", "Enum.KeyCode.E E", "1 One"] {
             let (text, key) = text.split_once(' ').unwrap();
             is(&format!("key {text} 2 s"), Kind::Key { key: key.into(), hold: secs(2) });
@@ -803,6 +820,9 @@ mod tests {
             ("--@ key W\n--@ game players=0\n--@ shot", "line 1: this needs|line 3: this needs"),
             ("--@ game players=0 size=9x9\n--@ shot of=Workspace.A", "line 1: this needs a player"),
             ("--@ game players=9\n--@ shot player=2", "`9` is no number"),
+            ("--@ game players=2 size=9x9", "line 1: `players=` and `size=`"),
+            ("--@ game players=2\n--@ shot of=Workspace.A\n--@ keep", "line 2: `of=`|line 3: `keep`"),
+            ("--@ server\n--@ game players=2\n--@ studio inspect_instance", "line 3: Studio's"),
             ("--@ game size=844", "`844` is no width"),
             ("--@ click Buy try", "Put the words in quotes"),
             ("--@ click \"Buy\" \"Sell\"", "one pair of quotes"),

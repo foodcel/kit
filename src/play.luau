@@ -147,14 +147,14 @@ end
 
 -- Runs one part with its time limit: is it right, what it says. Its value is then R[n].
 local function run(p)
-	local began, over, good, text, met = os.clock(), false, false, "", not KIT.UNTIL[p.n]
+	local began, over, good, text, met, why = os.clock(), false, false, "", not KIT.UNTIL[p.n], nil
 	table.clear(said)
 	now, size = p.n, 0
 	local frames = p.measure and INPUT.frames()
 	local thread = task.spawn(function()
 		while not met do
-			local fine, v = pcall(KIT.UNTIL[p.n]) -- an error in it counts as not yet
-			met = fine and v
+			local fine, v, more = pcall(KIT.UNTIL[p.n]) -- an error in it counts as not yet, and `onscreen` says why not
+			met, why = fine and v, if fine then more else v
 			if not met then task.wait() end
 		end
 		local v
@@ -177,7 +177,8 @@ local function run(p)
 	if over and good and frames then text ..= (if text == "" then "" else "\n") .. frames() end
 	if over then return good, text end
 	pcall(task.cancel, thread)
-	return false, prints() .. "\0" .. (if met then `not over after {p.max} s` else `not true within {p.max} s`) .. "\0"
+	why = if why == nil then "" else ": " .. string.gsub(words(why), "^[^:]*:%d+: ", "")
+	return false, prints() .. "\0" .. (if met then `not over after {p.max} s` else `not true within {p.max} s{why}`) .. "\0"
 end
 
 if SIDE == "Edit" then

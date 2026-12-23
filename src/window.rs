@@ -4,7 +4,7 @@
 
 use crate::folder::Home;
 use crate::input;
-use crate::job::{Kind, Part, starts};
+use crate::job::{Kind, Part};
 use crate::log::{Line, Log};
 use crate::studio::{self, Heard, MOST_GB, Studio};
 use crate::win;
@@ -24,20 +24,6 @@ pub fn game(parts: &[Part]) -> (u8, Option<(u32, u32)>) {
 
 pub fn needed(parts: &[Part]) -> bool {
     matches!(game(parts), (2.., _) | (_, Some(_)))
-}
-
-/// What a game with more players can not do: the line, and why.
-pub fn misfit(parts: &[Part]) -> Option<(usize, &'static str)> {
-    let (players, size) = game(parts);
-    let why = |p: &Part| match &p.kind {
-        Kind::Game { .. } if size.is_some() => Some("`players=` and `size=` need a job each"),
-        Kind::Keep => Some("`keep` with more players. Right: all parts in this job"),
-        Kind::Studio { .. } => Some("Studio's tools do not reach a game with more players"),
-        Kind::Shot { of, .. } if !of.is_empty() => Some("more players: aim in a client part"),
-        _ => None,
-    };
-    let mut game = parts.iter().skip_while(|p| players < 2 || !starts(&p.kind));
-    game.find_map(|p| Some((p.line, why(p)?)))
 }
 
 /// Silent, a copy of `from` open, the phone's screen set: ready for `play`.
@@ -279,22 +265,13 @@ mod real;
 mod tests {
     use super::*;
 
-    /// Red when a job that needs a window gets none, or when a part that can not work starts four Studios first.
+    /// Red when a job that needs a window gets none.
     #[test]
-    fn which_jobs_need_a_window_and_which_can_not_work() {
-        let parts = |text: &str| crate::job::read(text).unwrap().remove(0).parts;
-        let need = |text: &str| needed(&parts(text));
+    fn which_jobs_need_a_window() {
+        let need = |text: &str| needed(&crate::job::read(text).unwrap().remove(0).parts);
         assert!(!need("--@ game web") && !need("--@ game players=0"));
-        assert!(need("--@ game size=9x9") && need("--@ game players=2"));
-        let bad = |text: &str| misfit(&parts(text)).map(|(line, _)| line);
-        for part in ["shot of=Workspace.A", "keep", "studio inspect_instance"] {
-            assert_eq!(bad(&format!("--@ game players=2\n--@ {part}")), Some(2), "{part}");
-            assert_eq!(bad(&format!("--@ server\n--@ {part}")), None, "{part}");
-        }
-        assert_eq!(bad("--@ game players=2 size=9x9"), Some(1));
-        let fine =
-            "--@ shot of=Workspace.A\n--@ game players=2\n--@ key W 1s player=2\n--@ shot player=2";
-        assert_eq!(bad(fine), None);
+        assert!(need("--@ game size=9x9"));
+        assert!(need("--@ shot of=Workspace.A\n--@ game players=2\n--@ key W 1s player=2\n--@ shot"));
     }
 
     /// Red when another test's server could pass for ours (F260), or a stranger's picture for our player's.
