@@ -22,6 +22,7 @@ mod save;
 mod shot;
 mod studio;
 mod win;
+mod window;
 
 use answer::{Answer, Shown, Verdict};
 use folder::{Call, Folder, Home, Made, Write, now_ms};
