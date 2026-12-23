@@ -41,11 +41,12 @@ if __name__ == '__main__':
                         S.linked('return 42', 'Server'); print('  LINK, server:', S.L.lua(S.id, link, 'Server').wait()[:900]); S.linked('return 42', 'Client'); print('  LINK, client:', S.L.lua(S.id, link, 'Client').wait()[:900])
                     except Broken as e: print('  LINK', e)
                     S.close = real; real()
-                S.behind and S.behind.join(); S.close = close if S.ready else S.close
+                S.behind and S.behind.join(); S.ready or S.open(raw.HERE + 'saved.rbxl'); S.close = close
             a = S.run(raw.HERE + 'saved.rbxl', text)
             whole = {'long': "0123456789|é%" * 30000, 'megabyte': "0123456789|é%" * 72000}.get(name)
             if whole: print('  letters', [len(p['value'][0]) for p in a['parts']], 'right', [p['value'][0] == whole for p in a['parts']], a['line'][-4:])
             elif name == 'flood': print(' ', a['word'], a.get('why', ''), len(a['parts']), 'answers, all right:', [p['value'] for p in a['parts'][1:]] == [x for k in range(20) for x in ([k, 'z' * 5000], [k, 'w' * 5000])], '| noise', len(a['log']), a['line'][-1], '| noise lines cut:', sum(not re.fullmatch(r'flood Noise\d\d+ \d+y{200}', x) for _, x in a['log'] if x.startswith('flood')))
+            elif name == 'rights': [print('  ', p['kind'], json.dumps(p['value'], ensure_ascii=False)) for p in a['parts']]
             else: tell(a)
             S.behind.join() if S.behind else None
             if S.why: print('  close refused', len(S.why), 'times:', S.why[0]); S.why = []

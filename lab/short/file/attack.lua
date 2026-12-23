@@ -100,3 +100,5 @@ return workspace.House.Wall == "Wall", workspace.House.Wall.Material == "Wood", 
 return Enum.Material.Wodo
 --# hidden default of a missing value
 local s = workspace.SpawnLocation return s.Locked, s.Shape, s.Reflectance, s.Material, s.Color, s.CollisionGroup, s.Size, s.CFrame.Position
+--# child named like a callback, by dot
+workspace.NoPrimary:GetChildren()[1].Name = "OnInvoke" return typeof(workspace.NoPrimary.OnInvoke)

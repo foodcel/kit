@@ -35,6 +35,23 @@ return function(R, dom, names)
 	local function item(e)
 		local s = tostring(e) if not enums[s] then enums[s] = struct("EnumItem", {Name = e.Name, Value = e.Value}, function() return s end) end return enums[s]
 	end
+	-- shared by all objects: one function each, not one per object
+	local none = {}
+	local function index(self, k)
+		local i = raw[self] local name = i.ClassName local read = READ[name] or none
+		if type(k) ~= "string" then refuse(k) end
+		if k == "ClassName" then return name elseif k == "Name" then return i.Name elseif k == "Parent" then return wrap(i.Parent) end
+		if methods[k] and k ~= "same" then return methods[k] end
+		if k == "Position" and read.CFrame then return wrap(i.CFrame.Position) end
+		if read[k] then return wrap(i[k]) end
+		if known[k] then refuse(name .. "." .. k) end
+		return wrap(i:FindFirstChild(k) or refuse(k))
+	end
+	local function label(self) return raw[self].Name end
+	local function write(self, k, v)
+		local i = raw[self] local name = i.ClassName
+		if not (k == "Name" and i.Parent ~= dom or READ[name] and READ[name][k]) or not WRITE[k] or not WRITE[k](v) then refuse("set " .. name .. "." .. tostring(k)) end i[k] = v
+	end
 	local function object(i)
 		local id = i:GetDebugId() if seen[id] then return seen[id] end
 		local name, top = i.ClassName, i.Parent == dom
@@ -48,19 +65,7 @@ return function(R, dom, names)
 		end
 		if top and not ROOTS[name] then refuse(name) end class(name)
 		for _, c in top and NEEDS[name] or {} do if not i:FindFirstChildOfClass(c) then refuse(name .. " without " .. c) end end
-		local read = READ[name] or {}
-		seen[id] = box("Instance", i, function(_, k)
-			if type(k) ~= "string" then refuse(k) end
-			if k == "ClassName" or k == "Name" then return i[k] elseif k == "Parent" then return wrap(i.Parent) end
-			if methods[k] and k ~= "same" then return methods[k] end
-			if k == "Position" and read.CFrame then return wrap(i.CFrame.Position) end
-			if read[k] then return wrap(i[k]) end
-			if known[k] then refuse(name .. "." .. k) end
-			return wrap(i:FindFirstChild(k) or refuse(k))
-		end, function() return i.Name end, function(_, k, v)
-			if not (k == "Name" and not top or read[k]) or not WRITE[k] or not WRITE[k](v) then refuse("set " .. name .. "." .. tostring(k)) end i[k] = v
-		end)
-		return seen[id]
+		seen[id] = box("Instance", i, index, label, write) return seen[id]
 	end
 	function wrap(v)
 		local t = typeof(v)

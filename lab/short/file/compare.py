@@ -5,6 +5,7 @@
 import sys, os, json, re, shutil, subprocess, time
 HERE = os.path.dirname(os.path.abspath(__file__)).replace('\\', '/') + '/'; TMP = 'C:/tmp/kit-new/short-file/'; MAPS = ('rich', 'bare')      # never the real map: Studio uploads texture packs of its surfaces by itself
 LUNE = os.path.expanduser('~/.rokit/tool-storage/lune-org/lune/0.11.0/lune.exe')      # the program itself: the `lune` on the PATH is rokit's starter, which costs time
+CALLBACKS = 'OnInvoke OnServerInvoke OnClientInvoke ProcessReceipt OnIncomingMessage OnBubbleAdded OnChatWindowAdded ShouldDeliverCallback'.split()      # Studio's own list of members leaves these out
 BIG = 'plain' if os.path.exists(TMP + 'plain.rbxl') else 'bare'      # 19 MB, generated, no surfaces
 read = lambda p: open(p, encoding='utf8', newline='').read()
 def pieces(f): return [(n.strip(), c) for n, c in re.findall(r'^--# (.*?)\r?\n(.*?)(?=^--# |\Z)', read(HERE + f + '.lua').replace('\r\n', '\n'), re.S | re.M)]
@@ -72,7 +73,7 @@ def main():
     if 'save' in sys.argv: return save()
     if 'times' in sys.argv: return times(sys.argv[-1])
     if 'api' in sys.argv:      # the names Studio knows: again after each new Studio
-        with open(HERE + 'names.txt', 'w', encoding='utf8', newline='\n') as f: f.write('\n'.join(studio([(TMP + 'rich.rbxl', [], False, True)])[0]['names']) + '\n')
+        with open(HERE + 'names.txt', 'w', encoding='utf8', newline='\n') as f: f.write('\n'.join(studio([(TMP + 'rich.rbxl', [], False, True)])[0]['names'] + CALLBACKS) + '\n')
         return 0
     return pieces_or_attack('attack' if 'attack' in sys.argv else 'pieces')
 if __name__ == '__main__': sys.exit(1 if main() else 0)

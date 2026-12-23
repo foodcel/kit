@@ -15,7 +15,7 @@ if WANT.print then out.print, out.detail = PRINT(props, SHOW, true) end
 if WANT.api then
 	local names, enums, isa = {}, {}, {}
 	for _, c in R:GetClasses() do
-		for _, f in {"GetPropertiesOfClass", "GetMethodsOfClass", "GetEventsOfClass", "GetCallbacksOfClass"} do local ok, l = pcall(R[f], R, c.Name) if ok then for _, m in l do names[m.Name] = true end end end
+		for _, f in {"GetPropertiesOfClass", "GetMethodsOfClass", "GetEventsOfClass"} do local ok, l = pcall(R[f], R, c.Name) if ok then for _, m in l do names[m.Name] = true end end end
 	end
 	for _, e in Enum:GetEnums() do for _, i in e:GetEnumItems() do enums[tostring(i)] = i.Value end end
 	for _, d in game:GetDescendants() do if not isa[d.ClassName] then local t = {} for _, c in R:GetClasses() do if d:IsA(c.Name) then table.insert(t, c.Name) end end table.sort(t) isa[d.ClassName] = table.concat(t, " ") end end
