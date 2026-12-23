@@ -89,11 +89,11 @@ kit do Town.rbxl job.luau
 | Step | Lowest time (measured on real Studios) | How kit gets there |
 |---|---|---|
 | start a Studio | 2.0 to 3.3 s, 4 core-s | rarely: one takes a hundred places |
-| open a small place | about 1.0 s | behind the last answer: the place used last lies ready as a fresh copy, if its stamp still fits; never while a job waits |
+| open a small place | 0.6 to 1.1 s; 6.5 s while Roblox refuses the assistant service (F278) | behind the last answer: the place used last lies ready as a fresh copy, if its stamp still fits; never while a job waits |
 | open a 19 MB map | 1.1 to 2.7 s | the same |
 | edit and read | 0.02 to 0.05 s | one trip for all parts |
 | start a game, first value | 2.2 s through the log (3.0 through the link, 3.9 when Studio says "started") | parts lie in the place before the game starts |
-| wait for a character | 0.3 to 1 s, for ever on a map that spawns nobody | only when a part needs one (its text names `Character`, or it is a key, a click), 10 s at most |
+| wait for a character | 0.3 to 1 s, for ever on a map that spawns nobody | only when a part needs one (its text names `Character`, or it is a key) and the place spawns them by itself, 5 s at most |
 | close | 0.5 to 1.2 s; a big map 0.5 s when it was saved first, else 5 to 13 | after the answer |
 | an open place, an idle game | 9 % of a core at 60 frames a second, 18 % at 240 | our own copy of Studio's folder with Roblox's own switch file |
 
@@ -107,7 +107,7 @@ kit do Town.rbxl job.luau
 | Somebody's save is overwritten, or a save is half done | `save.rs`: one Windows transaction holds the target, compares it with the job's own copy, writes the new bytes over it and makes `answer.json`: all or nothing. 480 kills beside a second program that saved all the time: nothing gone. Look, then rename lost 11 of his 563 saves; no lock helps, Studio and Rojo do not take ours |
 | kit's own parts end up in a saved file | the file is saved before the parts are planted |
 | An edit is lost behind a polite "saved" (F114, F115) | a folder is made and destroyed before each save, and the file must have changed when the edits changed something |
-| Studio uploads assets to the owner's account by itself (seen: 252 in one night) | being measured. Whatever stops it, `log.rs` ends a Studio at the first line that shows a try, and the board says so |
+| Studio uploads assets to the owner's account by itself (at least 252 in one night, F271, F283) | the copy that Studio opens holds no surface without a known texture pack: a known pack is written in, any other surface becomes a placeholder and is put back before a save (`place.rs`). Studio's log shows only the refused tries, never the ones that succeed, so a line there is an alarm, not the guard |
 | A copy reaches the web or live data | the web switch is off in the copy (F240), saved data is out of reach (F241) |
 | An answer about the wrong place or an old try | every line of ours in the log carries the job's number and try; the place holds as many things as the file says (F2, F128) |
 | The account's name gets into a job's folder | only what games print is copied from Studio's log, never the log itself (F27) |
@@ -125,7 +125,7 @@ The board is a Cloudroom plugin (`board/`). It never talks to the hub: it reads 
 
 ## Open, being measured now
 
-- Where does it stop: how many Studios, and is it memory, processor or the one link? What stops the uploads? (`lab/fit`)
-- The shortest road for each kind of job, and the limits of the log as a way back. (`lab/short`)
+- Where does it stop: how many Studios, and is it memory, processor or the one link? (`lab/fit`)
+- Does Studio stay quiet when a surface names its known pack? One open of a real map, only after the owner's yes. (`lab/fit/withpacks.py`)
+- What sets off Roblox's refusals of the assistant service, and can a place be used before that call has ended? (`lab/short`)
 - The save and the link helper under random kills. (`lab/lost`)
-- Do planted parts see the game's own modules, what does code through the link see, and can the link plant a script while the game runs? (`lab/whose.py`)
