@@ -21,9 +21,8 @@ pub fn of_the_hub(k: &Kind) -> bool {
     use Kind::*;
     matches!(k, Save { .. } | Diff { .. } | Pull { .. } | Publish { .. } | Cloud { .. } | Keep | Game { .. })
 }
-pub fn clean(home: &Home) -> Result<(), String> {
+pub fn clean(home: &Home) {
     let _ = fs::remove_dir_all(home.dir.join("open"));
-    Ok(())
 }
 pub fn old_versions(_: &Home) {}
 fn sleep(ms: u64) {
@@ -31,6 +30,9 @@ fn sleep(ms: u64) {
 }
 impl Studio {
     pub fn start(home: &Home) -> Result<Studio, String> {
+        if std::env::var("KIT_ROBLOX").is_ok_and(|to| std::net::TcpStream::connect(to).is_err()) {
+            return Err("login: fake".into());
+        }
         let ping = Path::new("C:/Windows/System32/PING.EXE");
         let program = Program::start(ping, &["-n", "900", "127.0.0.1"], &home.dir, 1.0).map_err(|e| e.to_string())?;
         sleep(80);

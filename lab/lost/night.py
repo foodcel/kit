@@ -15,7 +15,7 @@ EXE, MINUTES, AGENTS, GAP = Path(sys.argv[1]).resolve(), float(sys.argv[2]), int
 BOOK = float(sys.argv[5]) if len(sys.argv) > 5 else 2.6; SEED = int(sys.argv[6]) if len(sys.argv) > 6 else int(time.time())
 HOME = Path(f'C:/tmp/kit-new/lost/n{SEED}'); WORK = Path(f'{HOME}-work'); HOME.mkdir(); WORK.mkdir()
 NICE = 0x08004000; lock = threading.Lock(); did, said, hits = collections.Counter(), collections.Counter(), collections.Counter()
-jobs, theirs, live, bad, times = [], [], {}, [], []; T0 = until = 0
+jobs, theirs, live, bad, times, stops = [], [], {}, [], [], set(); halt = ''; T0 = until = 0
 def tick(what):
     with lock: did[what] += 1
 def say(*a): print(f'{time.time() - T0:6.1f}s', *a, flush=True)
@@ -88,7 +88,7 @@ def agent(me):
 def stop(me, J):
     for j in (HOME / 'line').glob('*'):
         try:
-            if json.loads((HOME / 'jobs' / j.name / 'call.json').read_bytes())['chat'] == f'agent{me}': call(me, ['stop', f'j{j.name}']); J['stopped'] = True
+            if json.loads((HOME / 'jobs' / j.name / 'call.json').read_bytes())['chat'] == f'agent{me}': stops.add('j' + j.name); call(me, ['stop', f'j{j.name}'])         # it may be the agent's next job already
         except (OSError, ValueError): pass
 
 def ours(name): return [p for p in psutil.process_iter(['name', 'exe']) if p.info['name'] == name and p.info['exe'] and HOME in Path(p.info['exe']).parents]
@@ -116,6 +116,18 @@ def attacker():
         except psutil.Error: continue
         if pid and end(pid): tick('killed ' + what)
 
+def guard():
+    "the PC is signed out, or Roblox does not answer twice in a row: nobody starts anything more"
+    global halt, until
+    sys.path.insert(0, str(HERE.parent.parent / 'proof')); from adapter import detect_signout
+    def away():
+        try: socket.create_connection(('apis.roblox.com', 443), 5).close()
+        except OSError: return True
+    for k in range(10**6):
+        why = away() and (time.sleep(10) or away()) and 'Roblox does not answer' or k % 4 == 0 and (f := detect_signout(T0)) and f'the PC may be SIGNED OUT, see {f}'
+        if why: halt = why; until = time.time(); (HOME / 'pause').write_text(''); say('HALT:', why); return
+        time.sleep(15)
+
 def judge():
     has = json.loads(lune('list', *sorted({J['place'] for J in jobs}))); runs, packs = collections.Counter(), 0
     for f in glob.glob(raw.LOGS + r'\*Studio*.log'):
@@ -128,32 +140,35 @@ def judge():
     for J in jobs:
         uid, kind, v, out = J['uid'], J['kind'], J['verdict'], J['out']; there = has[str(J['place'])].count(('a_' if kind == 'attr' else 'm_') + uid); times.append(J['sec'])
         why = ' stopped' if ' stopped' in out else ' changed' if 'since this job copied it' in out else ''; said[f'{kind} {v}{why}'] += 1
+        if v == 'NONE' and halt: continue
         if v == 'NONE': bad.append(f'{uid} {kind}: LOST, no answer: {out[:200]!r}'); continue
         if there != (v == 'OK'): bad.append(f'{uid} {kind}: {v} but {there} times in the file: {out[:300]!r}')
         good = 'FAIL' if kind in ('error', 'endless') else 'OK'
         if v not in (good, 'BROKEN') and not why: bad.append(f'{uid} {kind}: says {v}: {out[:300]!r}')
-        if why == ' stopped' and not J.get('stop') or why == ' changed' and not J.get('his'): bad.append(f'{uid} {kind}:{why}, but nobody did: {out[:300]!r}')
+        if why == ' stopped' and not stops & set(re.findall(r'\bj\d+\b', out)) or why == ' changed' and not J.get('his'): bad.append(f'{uid} {kind}:{why}, but nobody did: {out[:300]!r}')
         if kind == 'error' and v == 'FAIL' and not why and not re.search(r'line \d+: .*oh', out): bad.append(f'{uid}: wrong error: {out[:200]!r}')
         if v == 'OK':
             values = J.get('first', '') + out; right = {'game': values.count('true') == 2, 'long': 'slept' in values, 'web': 'yes' in values, 'on': 'true' in values}.get(kind, True)
             if not right or kind != 'attr' and uid not in values: bad.append(f'{uid} {kind}: wrong values {values[:200]!r}')
             if not any(u == uid for u, _, _ in runs): bad.append(f'{uid} {kind}: OK, but no log says that it ran')
         if kind == 'web' and (hits[uid] > 1 or v == 'OK' and hits[uid] != 1): bad.append(f'{uid}: the web was asked {hits[uid]} times, answer {v}')
+    # Three deaths for each BROKEN, and nobody dies but by our hand; a job that had reached the web needs only one
+    if (c := sum(J['verdict'] == 'BROKEN' and J['kind'] != 'web' for J in jobs)) * 3 > did['killed Studio'] + did['killed hub']: bad.append(f'{c} BROKEN, but only {did["killed Studio"]} Studios and {did["killed hub"]} hubs were killed')
     for place, name in theirs:
         if (c := has[str(place)].count(name)) != 1: bad.append(f"somebody's save {name}: {c} times in the file")
     for place, marks in has.items():
         for x in marks:
-            if x[:2] != 'H_' and not any(J['uid'] == x[2:] for J in jobs): bad.append(f'a mark of nobody: {x}')
-    if left := [j.name for j in (HOME / 'line').iterdir()]: bad.append(f'still in the line: {left}')
+            if x[:2] != 'H_' and not halt and not any(J['uid'] == x[2:] for J in jobs): bad.append(f'a mark of nobody: {x}')
+    if (left := [j.name for j in (HOME / 'line').iterdir()]) and not halt: bad.append(f'still in the line: {left}')
     if (log := HOME / 'hub.log').exists(): bad.append(f"kit's own fault: {log.read_text('utf8')[:400]}")
 
 with turn(gb=BOOK, minutes=MINUTES + 5, who='hub', core=MINUTES < 10):
     T0 = time.time(); until = T0 + MINUTES * 60; crew = [threading.Thread(target=agent, args=(k,), daemon=True) for k in range(AGENTS)]
-    [t.start() for t in crew]; threading.Thread(target=attacker, daemon=True).start(); most = 0
-    while any(t.is_alive() for t in crew) and time.time() < until + 240:
+    [t.start() for t in crew]; [threading.Thread(target=f, daemon=True).start() for f in (attacker, guard)]; most = 0
+    while any(t.is_alive() for t in crew) and time.time() < until + (60 if halt else 240):
         time.sleep(1); most = max(most, len(now().get('studios', [])))
         if int(time.time() - T0) % 60 == 0: say(len(jobs), 'jobs', dict(did))
-    if any(t.is_alive() for t in crew): bad.append('an agent still waits for an answer')
+    if any(t.is_alive() for t in crew) and not halt: bad.append('an agent still waits for an answer')
     (HOME / 'pause').write_text(''); last = time.time() + 60
     while time.time() < last and now().get('studios') and ours('RobloxStudioBeta.exe'): time.sleep(.3)
     hub = now().get('pid', 0); hub in [p.pid for p in psutil.process_iter(['exe']) if p.info['exe'] and Path(p.info['exe']).parent == HOME] and end(hub)
@@ -161,6 +176,6 @@ with turn(gb=BOOK, minutes=MINUTES + 5, who='hub', core=MINUTES < 10):
     if ours('RobloxStudioBeta.exe'): bad.append('a Studio of ours was left behind')
 judge(); times.sort()
 again = sum(len((j / 'tries').read_bytes()) > 1 for j in (HOME / 'jobs').iterdir() if (j / 'tries').exists())
-line = f'{time.strftime("%H:%M")} night.py seed {SEED}: {len(jobs)} jobs in {MINUTES:.0f} min, {AGENTS} agents, up to {most} Studios, {sum(v for k, v in did.items() if k[:6] == "killed")} kills, {again} jobs begun more than once, {sum(v for k, v in said.items() if "BROKEN" in k)} BROKEN, middle {times[len(times) // 2] if times else 0:.1f} s, slowest {times[-1] if times else 0:.1f} s. WRONG: {len(bad)}'
+line = f'{time.strftime("%H:%M")} night.py seed {SEED}: {halt and "HALT, " + halt + ". "}{len(jobs)} jobs in {MINUTES:.0f} min, {AGENTS} agents, up to {most} Studios, {sum(v for k, v in did.items() if k[:6] == "killed")} kills, {again} jobs begun more than once, {sum(v for k, v in said.items() if "BROKEN" in k)} BROKEN, middle {times[len(times) // 2] if times else 0:.1f} s, slowest {times[-1] if times else 0:.1f} s. WRONG: {len(bad)}'
 print('  ', dict(did)); print('  ', dict(sorted(said.items()))); [print('   WRONG', b) for b in bad[:30]]; print(line)
 open('C:/tmp/kit-new/lost/ledger.txt', 'a').write(line + ' | ' + json.dumps(did) + ' | ' + json.dumps(said) + ''.join('\n      ' + b for b in bad[:30]) + '\n'); sys.exit(bool(bad))
