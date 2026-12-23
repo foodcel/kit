@@ -136,7 +136,7 @@ impl Play<'_> {
             return Err(Stop::Over(Verdict::Bad, format!("line {line}: {why}")));
         }
         if window::needed(parts) && !self.studio.has_window() {
-            let why = "`light`, `size=` and more players need a Studio with a window, and this one has none";
+            let why = "`size=` and more players need a Studio with a window, and this one has none";
             return Err(Stop::Dead(why.into()));
         }
         let all: Vec<(usize, &Part)> = (1..).zip(parts).collect();
@@ -538,6 +538,10 @@ impl Play<'_> {
             Kind::Studio { tool, args } => {
                 self.studio.changed();
                 self.studio.tool(tool, args.clone()).map(|v| (crate::link::text(&v), vec![]))
+            }
+            // Seen on 23 Dec: with a window, too, a lamp with a strong bloom is a flat disc and lights nothing
+            Kind::Shot { light: true, .. } => {
+                Err("kit has no true light yet: glow and lamps are missing in its pictures. Without `light` you get the shapes".into())
             }
             Kind::Shot { name, of, to, .. } => {
                 let to = to.as_ref().map(|to| self.job.call().unwrap_or_default().cwd.join(to));

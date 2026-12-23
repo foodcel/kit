@@ -1,4 +1,4 @@
-//! The few jobs that need a Studio with a window, on a desktop nobody sees: true light in a picture, a phone's screen, more players.
+//! The few jobs that need a Studio with a window, on a desktop nobody sees: a phone's screen, more players.
 //! The hub asks `needed`, then `start` (in place of `Studio::start` and `open`), plays the job as in any other Studio, and ends it.
 //!
 //! Such a Studio takes one place in its life (F265), so it starts with the place and goes with the job. A test with more players runs in
@@ -28,8 +28,7 @@ pub fn game(parts: &[Part]) -> (u8, Option<(u32, u32)>) {
 
 pub fn needed(parts: &[Part]) -> bool {
     let (players, size) = game(parts);
-    let light = |p: &Part| matches!(p.kind, Kind::Shot { light: true, .. });
-    players > 1 || size.is_some() || parts.iter().any(light)
+    players > 1 || size.is_some() // not `light`: a window draws no glow either, see play.rs
 }
 
 /// What a game with more players can not do: the line, and why.
@@ -314,7 +313,7 @@ mod tests {
     fn which_jobs_need_a_window_and_which_can_not_work() {
         let need = |text: &str| needed(&parts(text));
         assert!(!need("--@ shot") && !need("--@ game web") && !need("--@ game players=0"));
-        assert!(need("--@ shot light") && need("--@ game size=9x9") && need("--@ game players=2"));
+        assert!(need("--@ game size=9x9") && need("--@ game players=2"));
         let two = |more: &str| misfit(&parts(&format!("--@ game players=2\n--@ {more}")));
         for fine in ["key W 1s player=2", "click Buy", "shot player=2", "wait 1s", "type a"] {
             assert_eq!(two(fine), None, "{fine}");

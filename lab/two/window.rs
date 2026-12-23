@@ -60,8 +60,8 @@ fn play(name: &str, job: &str) -> (Answer, Folder) {
 
 #[test]
 #[ignore = "starts a real Studio with a window"]
-fn a_phone_with_true_light() {
-    let job = r#"--@ shot light of=Workspace.Lamp
+fn a_phone() {
+    let job = r#"--@ shot of=Workspace.Lamp
 --@ game size=844x390
 --@ client
 local v = workspace.CurrentCamera.ViewportSize

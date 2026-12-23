@@ -32,7 +32,7 @@ local n = Instance.new("Part") n.Name = "Lamp" n.Shape = Enum.PartType.Ball n.An
 local p = Instance.new("PointLight") p.Range = 40 p.Brightness = 4 p.Color = n.Color p.Parent = n
 '''
     CALLS = [
-        ('a phone: true light, its screen, a click', ['a.rbxl', SHOP + '''--@ shot light of=Workspace.Lamp to=lamp.png
+        ('a phone: its screen, a click', ['a.rbxl', SHOP + '''--@ shot of=Workspace.Lamp to=lamp.png
 --@ game size=390x844
 --@ client
 local v = workspace.CurrentCamera.ViewportSize
@@ -40,7 +40,7 @@ return v.X, v.Y, game:GetService("UserInputService").TouchEnabled
 --@ click Buy
 --@ client until game.Players.LocalPlayer.PlayerGui.Shop.Buy.Text == "Bought 1"
 --@ shot to=phone.png''']),
-        ('a window, then save', ['a.rbxl', '--@ edit\nInstance.new("Folder", workspace).Name = "Mine"\n--@ shot light\n--@ save']),
+        ('a window, then save', ['a.rbxl', '--@ edit\nInstance.new("Folder", workspace).Name = "Mine"\n--@ save\n--@ game size=844x390\n--@ client\nreturn 1']),
         ('is it in the file? without a window', ['a.rbxl', '--@ edit\nreturn workspace:FindFirstChild("Mine") ~= nil']),
     ]
 (WORK / 'bad.rbxl').write_bytes((WORK / 'a.rbxl').read_bytes()[:20000])

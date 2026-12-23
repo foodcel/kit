@@ -1,6 +1,6 @@
-# The try of src/window.rs with real Studios, for the night: a phone with true light (4 GB), then two players (10.5 GB). It waits at the desk until so much is free above the floor of 6.
+# The try of src/window.rs with real Studios, for the night: a phone (4 GB), then two players (10.5 GB). It waits at the desk until so much is free above the floor of 6.
 # It says what the tests can not see: was the owner's mouse held or moved, was a Studio of ours ever heard, how much memory it took, and which settings his Studio shares it has changed (names only: a value can hold the account).
-# usage: python -I -X utf8 lab/two/window.py [a_phone_with_true_light|two_players]      about 3 minutes; pictures in C:/tmp/kit-new/fit/window/home/jobs
+# usage: python -I -X utf8 lab/two/window.py [a_phone|two_players]      about 3 minutes; pictures in C:/tmp/kit-new/fit/window/home/jobs
 import ctypes, json, os, shutil, subprocess, sys, threading, time, winreg; from ctypes import wintypes as w
 LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); sys.path.insert(0, LAB)
 import turn; from link import sound
@@ -32,7 +32,7 @@ out = subprocess.run(['cargo', 'test', '--no-run', '--message-format=json'], cwd
 exe = next(d['executable'] for d in map(json.loads, out.splitlines()) if d.get('executable') and d['profile']['test'] and 'bin' in d['target']['kind']); mine = f'C:/tmp/kit-new/fit/window/{os.getpid()}.exe'; os.makedirs(HOME, exist_ok=True); shutil.copy(exe, mine)
 env = {**os.environ, 'KIT_HOME': HOME, 'KIT_PLACE': LAB + '/saved.rbxl'}; bad = 0
 try:
-    for name, gb in (('a_phone_with_true_light', 4), ('two_players', 10.5)):
+    for name, gb in (('a_phone', 4), ('two_players', 10.5)):
         if sys.argv[1:] and name not in sys.argv[1:]: continue
         with turn.turn(gb=gb, minutes=6, who='window'):
             before = settings(); on, clips, places, heard, top = True, {}, set(), {}, 0; t = threading.Thread(target=watch); t.start()
