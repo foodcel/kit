@@ -84,9 +84,6 @@ pub enum Kind {
     Diff {
         other: PathBuf,
     },
-    Test {
-        name: Option<String>,
-    },
     Pull {
         place: PathBuf,
         dry: bool,
@@ -117,19 +114,18 @@ const WORDS: &str = "\
 job|title name|in|--@ job title in=Town2.rbxl
 edit|change build||--@ edit, its code on the lines under it
 server|run play lua luau code script exec eval assert check expect print return until waituntil waitfor||--@ server until <Luau> max=20s, its code on the lines under it
-client|local localscript|player|--@ client player=2, its code on the lines under it
+client|local localscript||--@ client player=2, its code on the lines under it
 game|start launch players size web phone tablet device|players size web|--@ game players=2 size=844x390 web
-key|press hold keypress keydown move walk|player|--@ key W 2s
-type|input text write|player|--@ type hello world
-click|tap button press|player|--@ click \"Buy\"
-hover|mouse|player|--@ hover \"Buy\"
+key|press hold keypress keydown move walk||--@ key W 2s
+type|input text write||--@ type hello world
+click|tap button press||--@ click \"Buy\"
+hover|mouse||--@ hover \"Buy\"
 wait|sleep delay pause||--@ wait 3s
-shot|screenshot screen picture image photo capture snapshot look|player of to light|--@ shot name of=Workspace.Door to=door.png light
+shot|screenshot screen picture image photo capture snapshot look|of to light|--@ shot name of=Workspace.Door to=door.png light
 noerrors|errors error log logs console output||--@ noerrors
 save|store write|to|--@ save out.rbxl
 keep|stay hold||--@ keep
 diff|compare||--@ diff other.rbxl
-test|tests spec specs||--@ test name
 pull|sync|dry|--@ pull edited.rbxl dry
 publish|upload deploy|draft|--@ publish 123456 draft
 cloud|||--@ cloud 123456, its code on the lines under it
@@ -231,11 +227,23 @@ fn misfits(at: usize, before: &[Part], parts: &[Part]) -> Vec<(usize, String)> {
     }
     let mut wrong = vec![];
     let all = || before.iter().chain(parts);
-    let (mut players, mut saved) = (1, vec![]);
+    let (mut players, mut saved, mut game) = (1, vec![], None);
     for (n, part) in all().enumerate() {
         let mut say = |text: String| wrong.push((part.line, text));
         match &part.kind {
-            Kind::Game { players: p, .. } => players = *p,
+            Kind::Game { players: p, .. } => {
+                // A wrong `players=` is 0 here, and no `player=2` shall be called wrong too
+                players = if *p == 0 { 8 } else { players.max(*p) };
+                match game.replace(n) {
+                    Some(first) if first < before.len() && n >= before.len() => {
+                        say("the job you go on with has its game already. Right: a new call with the place".into())
+                    }
+                    Some(_) if n >= before.len() => {
+                        say("a second game in one job. Right: put it into a job of its own: --@ job phone".into())
+                    }
+                    _ => {}
+                }
+            }
             _ if n < before.len() => continue,
             Kind::Save { to } if saved.contains(&to) => {
                 say("a second `save` to the same file. Right: one, it is done at the end".into())
@@ -247,7 +255,7 @@ fn misfits(at: usize, before: &[Part], parts: &[Part]) -> Vec<(usize, String)> {
             Kind::Save { to } => saved.push(to),
             _ => {}
         }
-        if part.player > players && players > 0 {
+        if part.player > players {
             let p = part.player;
             say(format!(
                 "`player={p}`, but players={players}. Right: --@ game players={p} above it"
@@ -294,7 +302,6 @@ impl Line {
         }
         let text = self.options(luau.map_or(rest, |l| l.0));
         let bare = unquote(&text);
-        let some = Some(bare.clone()).filter(|t| !t.is_empty());
         let [web, dry, draft, light] = ["web", "dry", "draft", "light"].map(|o| self.flag(o));
         let [go_on, measure] = ["try", "measure"].map(|o| self.flag(o));
         let mut own = Duration::ZERO;
@@ -354,11 +361,11 @@ impl Line {
                 }
             }
             "save" => {
-                let to = some.or_else(|| self.take("to"));
+                let to = Some(bare).filter(|t| !t.is_empty());
+                let to = to.or_else(|| self.take("to"));
                 let to = to.map(|to| self.file(&to, "rbxl rbxlx rbx"));
                 Kind::Save { to }
             }
-            "test" => Kind::Test { name: some },
             "diff" => {
                 let other = self.words(bare).into();
                 Kind::Diff { other }
@@ -445,7 +452,8 @@ impl Line {
         let (key, value) = token.split_once('=').unwrap_or((token, ""));
         let (key, value) = (key.trim().to_lowercase(), value.trim());
         let bare = !token.contains('=');
-        let own = has(self.row[2], &key) || self.row[0] != "job" && has("max try measure", &key);
+        let own =
+            has(self.row[2], &key) || self.row[0] != "job" && has("max try measure player", &key);
         let foreign = !bare && !has("job type click hover studio", self.row[0]);
         let foreign = foreign && key.chars().all(char::is_alphanumeric);
         let luau = value.starts_with('=') || value.ends_with([')', '}', ']']);
@@ -617,6 +625,10 @@ fn right_word(word: &str) -> String {
         .min_by_key(|r| far(r[0]));
     let names: Vec<_> = rows().map(|r| r[0]).collect();
     match rows().find(|r| has(r[1], word)).or(near) {
+        _ if has("test tests spec specs", word) => {
+            let right = "write it as code: --@ server, then a loop over the spec modules";
+            format!("there is no part `{word}`. Right: {right}")
+        }
         Some(row) => format!("there is no part `{word}`. Right: {}", row[3]),
         None => format!("there is no part `{word}`. There are: {}", names.join(", ")),
     }
@@ -665,10 +677,11 @@ fn real(code: &str) -> &str {
 fn dead(at: usize, code: &str) -> Option<(usize, String)> {
     let first = real(code).lines().next()?.trim_end();
     let at = at + 1 + code[..code.len() - real(code).len()].matches('\n').count();
-    let right = "Right: --@ server above it (in the game) or --@ edit (before it)";
     Some((
         at,
-        format!("`{first}` stands under no part that runs code. {right}"),
+        format!(
+            "`{first}` stands under no part that runs code. Right: put --@ server above line {at}"
+        ),
     ))
 }
 
@@ -685,7 +698,8 @@ mod tests {
     use super::*;
 
     fn one(text: &str) -> Part {
-        let mut jobs = read_on(&[game(8)], text).unwrap_or_else(|e| panic!("{text}\n{e}"));
+        let before = Some(game(8)).filter(|_| !text.contains("game")); // its second game would be wrong
+        let mut jobs = read_on(before.as_slice(), text).unwrap_or_else(|e| panic!("{text}\n{e}"));
         jobs.remove(0).parts.remove(0)
     }
 
@@ -701,11 +715,23 @@ mod tests {
         Duration::from_secs(n)
     }
 
-    /// Every heredoc and one-line call of the nine agents. Wrong are only two, which put code under `noerrors`.
+    /// The example of PAGE.md, and every heredoc and one-line call of nine agents who read its second form.
+    /// Wrong are 9 times `test`, 4 times two games in one job, and 2 times code under `noerrors`.
     #[test]
     fn what_agents_wrote() {
         let (mut good, mut bad) = (0, vec![]);
-        for name in ["w1", "w2", "w3", "w4", "w5", "x1", "x2", "x3", "x4"] {
+        for name in [
+            "../../PAGE",
+            "w1",
+            "w2",
+            "w3",
+            "w4",
+            "w5",
+            "x1",
+            "x2",
+            "x3",
+            "x4",
+        ] {
             let page = std::fs::read_to_string(format!("tests/texts/{name}.md"))
                 .unwrap()
                 .replace("\r\n", "\n");
@@ -746,11 +772,9 @@ mod tests {
         println!("{good} right, wrong:\n{}", bad.join("\n"));
         let calls = 9 * 16 + 11; // some wishes took two calls
         assert!(good + bad.len() >= calls - 5, "{good}");
-        assert_eq!(bad.len(), 2);
-        assert!(
-            bad[0].starts_with("x1 line 5: `assert(") && bad[1].starts_with("x3 line 5: `assert("),
-            "{bad:?}"
-        );
+        let count = |what: &str| bad.iter().filter(|b| b.contains(what)).count();
+        let found = ["no part `test`", "a second game", "`assert("].map(count);
+        assert_eq!((found, bad.len()), ([9, 4, 2], 15));
     }
 
     #[test]
@@ -947,6 +971,13 @@ mod tests {
             plan(&read("--@ click \"Next\" --@ hover X --@ shot --@ noerrors").unwrap()[0]),
             "click, hover, shot, noerrors"
         );
+        assert!(
+            read_on(&[game(1)], "--@ game")
+                .unwrap_err()
+                .contains("a new call with the place")
+        );
+        let start = &read("--@ server\n--@ client\n--@ wait 5s player=1").unwrap()[0];
+        assert_eq!(start.parts[0].kind, Kind::Server { until: None });
         // Going on from j812: its edits can be saved, its second player is there
         let before = read("--@ edit\nx()\n--@ game players=2")
             .unwrap()
@@ -970,6 +1001,14 @@ mod tests {
                 "--@ srever\n--@ save",
                 &["line 1: there is no part `srever`. Right: --@ server"],
             ),
+            (
+                "--@ test Shop",
+                &["`test`. Right: write it as code: --@ server"],
+            ),
+            (
+                "--@ game size=9x9\n--@ job a\n--@ game players=2\n--@ shot player=2",
+                &["line 3: a second game in one job"],
+            ),
             ("--@ banana", &["There are: job, edit"]),
             (
                 "return 1\n--@ shot",
@@ -985,7 +1024,9 @@ mod tests {
             ),
             (
                 "--@ game\n--@ noerrors\nassert(x)",
-                &["line 3: `assert(x)` stands under no part"],
+                &[
+                    "line 3: `assert(x)` stands under no part that runs code. Right: put --@ server above line 3",
+                ],
             ),
             ("--@ key ü", &["`ü` is no key"]),
             ("--@ wait", &["missing: a time"]),
@@ -1016,7 +1057,7 @@ mod tests {
                 &["line 2: `player=3`, but players=2"],
             ),
             (
-                "--@ game players=9 size=844",
+                "--@ game players=9 size=844\n--@ client player=2",
                 &["`844` is no width", "`9` is no number"],
             ),
             ("--@ click Buy try", &["Put the words in quotes"]),
