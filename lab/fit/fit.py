@@ -189,6 +189,11 @@ def phases(done,look=False):
                     for n,c in (p[3] or {}).items(): a[n]=a.get(n,0)+c/len(v)
                 line+='  '+', '.join(f'{n} {c:.2f}' for n,c in sorted(a.items(),key=lambda x:-x[1])[:7] if c>=.01)
             print(line)
+def versus(d,cfgs):
+    "the odd Studios have the new way: one line for each half, and its jobs"
+    for c in (0,1):
+        q=[x for x in d if x['cfg']==c]
+        if q: print('OLD' if c==0 else 'NEW',cfgs[c],f"{rate(q,1):.0f} jobs an hour per Studio, {per(q,lambda x:x['cpu']):.2f} core-s a job, {len(q)} jobs",flush=True); yield q
 def logs(files):
     "counts only: Studio's log holds the account name, so no line is ever shown"
     b=b''.join(open(f,'rb').read() for f in files if os.path.exists(f)); print('   in the logs:',', '.join(f'{n} {len(re.findall(p,b))}' for n,p in (('429',rb'\b429\b'),('texture pack',rb'(?i)texture ?pack'),('10 s after teardown',rb'left 10 s'),('HttpError',rb'HttpError'))))
@@ -209,7 +214,7 @@ def main():
                     r=F.run(sec,int(o.get('seed',1))+k,o['kinds'].split(',') if 'kinds' in o else None,look=look); out.append(r); show(r)
             d=[x for r in out for x in r['done']]
             if new:
-                for c in (0,1): q=[x for x in d if x['cfg']==c]; print('OLD' if c==0 else 'NEW',cfgs[c],f"{rate(q,1):.0f} jobs an hour per Studio, {per(q,lambda x:x['cpu']):.2f} core-s a job"); kinds(q); phases(q,look)
+                for q in versus(d,cfgs): kinds(q); phases(q,look)
             else: phases(d,look)
             logs(sorted({f for r in out for f in r['logs']}))
             os.makedirs(raw.OUT,exist_ok=True); json.dump(out,open(raw.OUT+f"fit-{time.strftime('%H%M%S')}.json",'w'))
