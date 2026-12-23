@@ -72,7 +72,6 @@ pub enum Kind {
         /// Always `Workspace`, `Workspace.A.B` or `PlayerGui.Shop.Buy`, a name with a space as it is: `Workspace.Big Door`.
         of: Vec<String>,
         to: Option<PathBuf>,
-        light: bool,
     },
     NoErrors,
     /// `None`: the place file itself.
@@ -121,7 +120,7 @@ type|input text write||--@ type hello world
 click|tap button press||--@ click \"Buy\"
 hover|mouse||--@ hover \"Buy\"
 wait|sleep delay pause||--@ wait 3s
-shot|screenshot screen picture image photo capture snapshot look|of to light|--@ shot name of=Workspace.Door to=door.png light
+shot|screenshot screen picture image photo capture snapshot look|of to|--@ shot name of=Workspace.Door to=door.png
 noerrors|errors error log logs console output||--@ noerrors
 save|store write|to|--@ save out.rbxl
 keep|stay hold||--@ keep
@@ -231,7 +230,7 @@ fn needs_a_player(part: &Part) -> bool {
     use Kind::*;
     match &part.kind {
         Client { .. } | Key { .. } | Type { .. } | Click { .. } => true,
-        Shot { of, light, .. } => *light || !of.iter().any(|of| of.starts_with("Workspace")),
+        Shot { of, .. } => !of.iter().any(|of| of.starts_with("Workspace")),
         Game { players: 0, size, .. } => size.is_some(),
         _ => part.player > 1,
     }
@@ -335,7 +334,7 @@ impl Line {
         }
         let text = self.options(luau.map_or(rest, |l| l.0));
         let bare = unquote(&text);
-        let [web, dry, draft, light] = ["web", "dry", "draft", "light"].map(|o| self.flag(o));
+        let [web, dry, draft] = ["web", "dry", "draft"].map(|o| self.flag(o));
         let [go_on, measure] = ["try", "measure"].map(|o| self.flag(o));
         let mut own = Duration::ZERO;
         let takes_none = has("edit server client noerrors keep tree", word);
@@ -386,7 +385,7 @@ impl Line {
                 let what = "path that begins with Workspace or PlayerGui";
                 let of = of.map(|p| self.need(path(p), p, what)).collect();
                 let to = to.map(|to| self.file(&to, "png"));
-                Kind::Shot { name, of, to, light }
+                Kind::Shot { name, of, to }
             }
             "save" => {
                 let to = Some(bare).filter(|t| !t.is_empty());
@@ -835,27 +834,26 @@ mod tests {
         {
             assert_eq!(click(&format!("{front}PlayerGui.Shop.Buy")), "PlayerGui.Shop.Buy");
         }
-        let shot = |name: &str, of: &[&str], to: Option<&str>, light| Kind::Shot {
+        let shot = |name: &str, of: &[&str], to: Option<&str>| Kind::Shot {
             name: name.into(),
             of: of.iter().map(|p| p.to_string()).collect(),
             to: to.map(Into::into),
-            light,
         };
         let door = ["Workspace.Door", "Workspace.Big Door"];
         assert_eq!(
-            one("--@ shot red one of=workspace.Door, \"game.Workspace.Big Door\" light").kind,
-            shot("red one", &door, None, true)
+            one("--@ shot red one of=workspace.Door, \"game.Workspace.Big Door\"").kind,
+            shot("red one", &door, None)
         );
         assert_eq!(
             one("--@ shot of=workspace.Door,Workspace.Big Door to=a.png").kind,
-            shot("", &door, Some("a.png"), false)
+            shot("", &door, Some("a.png"))
         );
         assert_eq!(
-            one("--@ shot lamp of=Workspace.Town.Street Light light").kind,
-            shot("lamp", &["Workspace.Town.Street Light"], None, true)
+            one("--@ shot lamp of=Workspace.Town.Street Light try").kind,
+            shot("lamp", &["Workspace.Town.Street Light"], None)
         );
-        assert_eq!(one("--@ shot Workspace.Door").kind, shot("", &door[..1], None, false));
-        assert_eq!(one("--@ shot a.png").kind, shot("", &[], Some("a.png"), false));
+        assert_eq!(one("--@ shot Workspace.Door").kind, shot("", &door[..1], None));
+        assert_eq!(one("--@ shot a.png").kind, shot("", &[], Some("a.png")));
         assert_eq!(one("--@ type  a = b, \"c\"").kind, Kind::Type { text: "a = b, \"c\"".into() });
         let studio =
             Kind::Studio { tool: "find".into(), args: serde_json::json!({"a": {"b": "max=1"}}) };
@@ -959,7 +957,7 @@ mod tests {
             ),
             ("--@ click Buy try", &["Put the words in quotes"]),
             ("--@ click \"Buy\" \"Sell\"", &["one pair of quotes"]),
-            ("--@ shot a of=Workspace.Big light Door", &["`Door` stands too far behind"]),
+            ("--@ shot a of=Workspace.Big try Door", &["`Door` stands too far behind"]),
             ("--@ shot of=Door light=no", &["`Door` is no path", "`light=no`"]),
             ("--@ studio find {a}", &["is no name of a tool with JSON"]),
         ] {

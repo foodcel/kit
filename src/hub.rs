@@ -860,7 +860,6 @@ fn world(parts: &[Part]) -> &'static str {
     let any = |of: fn(&Kind) -> bool| parts.iter().any(|p| of(&p.kind));
     let window = |k: &Kind| match k {
         Kind::Game { players, size, .. } => *players > 1 || size.is_some(),
-        Kind::Shot { light, .. } => *light,
         _ => false,
     };
     match () {

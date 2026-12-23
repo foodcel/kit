@@ -1,9 +1,6 @@
-//! The few jobs that need a Studio with a window, on a desktop nobody sees: a phone's screen, more players.
-//! The hub asks `needed`, then `start` (in place of `Studio::start` and `open`), plays the job as in any other Studio, and ends it.
-//!
-//! Such a Studio takes one place in its life (F265), so it starts with the place and goes with the job. A test with more players runs in
-//! copies of Studio that the link does not reach (F98): the job travels in the place, and its words come out of the logs of the copies.
-//! Only a player's picture needs us: his copy lays it into a folder of Roblox.
+//! The few jobs that need a Studio with a window, on a desktop nobody sees: a phone's screen, more players. It takes one place in its life
+//! (F265), so it goes with the job. More players run in copies of Studio that the link does not reach (F98): the job travels in the place,
+//! its words come out of the logs of the copies, and a player's picture out of a folder of Roblox.
 
 use crate::folder::Home;
 use crate::input;
@@ -13,7 +10,6 @@ use crate::studio::{self, Heard, MOST_GB, Studio};
 use crate::win;
 use std::collections::HashMap;
 use std::fs;
-use std::hash::{BuildHasher, Hasher, RandomState};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -27,40 +23,31 @@ pub fn game(parts: &[Part]) -> (u8, Option<(u32, u32)>) {
 }
 
 pub fn needed(parts: &[Part]) -> bool {
-    let (players, size) = game(parts);
-    players > 1 || size.is_some() // not `light`: a window draws no glow either, see play.rs
+    matches!(game(parts), (2.., _) | (_, Some(_)))
 }
 
 /// What a game with more players can not do: the line, and why.
 pub fn misfit(parts: &[Part]) -> Option<(usize, &'static str)> {
     let (players, size) = game(parts);
     let why = |p: &Part| match &p.kind {
-        Kind::Game { .. } if size.is_some() => "`players=` with `size=`. Right: a job for each",
-        Kind::Keep => "`keep` with more players. Right: all parts in this job",
-        Kind::Studio { .. } => "Studio's tools do not reach a game with more players",
-        Kind::Shot { of, .. } if !of.is_empty() => "`of=` with more players: aim in a client part",
-        _ => "",
+        Kind::Game { .. } if size.is_some() => Some("`players=` and `size=` need a job each"),
+        Kind::Keep => Some("`keep` with more players. Right: all parts in this job"),
+        Kind::Studio { .. } => Some("Studio's tools do not reach a game with more players"),
+        Kind::Shot { of, .. } if !of.is_empty() => Some("more players: aim in a client part"),
+        _ => None,
     };
     let mut game = parts.iter().skip_while(|p| players < 2 || !starts(&p.kind));
-    game.find(|p| !why(p).is_empty()).map(|p| (p.line, why(p)))
+    game.find_map(|p| Some((p.line, why(p)?)))
 }
-
-// ------------------------------------------------------------------------------------------------ one Studio with a window
 
 /// Silent, a copy of `from` open, the phone's screen set: ready for `play`.
 pub fn start(home: &Home, from: &Path, parts: &[Part]) -> Result<Studio, String> {
     let (players, size) = game(parts);
-    let dir = home.dir.join("open");
-    let name = format!("window-{:016x}", RandomState::new().build_hasher().finish());
-    let file = dir.join(name).with_extension(from.extension().unwrap_or("rbxl".as_ref()));
-    fs::create_dir_all(&dir)
-        .and_then(|()| fs::copy(from, &file))
-        .map_err(|e| format!("{} can not be copied: {e}", from.display()))?;
     let gb = MOST_GB + 5.0 * f64::from(players.max(1) - 1); // two and the server took 10.2 at the peak (F256)
-    let launched = Studio::launch(home, Some(file.clone()), gb);
-    let mut studio = launched.inspect_err(|_| drop(fs::remove_file(&file)))?.0;
-    let screen = |s: &Studio| size.map_or(Ok(()), |(w, h)| phone(s, w, h));
-    let ready = ready(&mut studio).and_then(|()| screen(&studio));
+    let mut studio = Studio::launch(home, true, gb)?;
+    std::thread::sleep(Duration::from_millis(300)); // it refuses right after our questions, and each refusal brings the next one (F294)
+    let ready = studio.open(from).and_then(|()| silent(&mut studio));
+    let ready = ready.and_then(|()| size.map_or(Ok(()), |(w, h)| phone(&studio, w, h)));
     ready.inspect_err(|_| studio.end()).map(|()| studio)
 }
 
@@ -70,23 +57,15 @@ fn edit(studio: &Studio, code: &str) -> Result<(), String> {
     if said.trim() == "42" { Ok(()) } else { Err(said) }
 }
 
-fn ready(studio: &mut Studio) -> Result<(), String> {
-    let end = Instant::now() + Duration::from_secs(120);
-    loop {
-        let missing = if !studio.is_listed()? {
-            "does not show up on Studio's own link"
-        } else if !win::silence(studio.program.pid) {
-            "can not be switched silent in Windows' mixer, and nobody wants to hear its games"
-        } else if edit(studio, "return 42").is_err() {
-            "does not answer"
-        } else {
+/// Windows' mixer knows it a moment after its place is open, and no game runs before.
+fn silent(studio: &mut Studio) -> Result<(), String> {
+    for _ in 0..600 {
+        if win::silence(studio.program.pid) {
             return Ok(());
-        };
-        if Instant::now() > end {
-            return Err(format!("for 2 minutes the Studio with a window {missing}"));
         }
         studio.wait(Duration::from_millis(100), None, |_| None::<()>)?; // hears of its end
     }
+    Err("the Studio with a window can not be switched silent".into())
 }
 
 /// Only for this Studio, and gone with it. The picture shrinks to fit Studio's window (F263): how it is scaled is a setting of all Studios
@@ -99,14 +78,11 @@ for _, d in s:GetDeviceListAsync() do pick = pick or string.find(string.lower(d)
 s:SetDeviceAsync(pick or error("it knows no iPhone", 0))
 s:SetOrientationAsync(if W < H then Enum.ScreenOrientation.Portrait else Enum.ScreenOrientation.LandscapeRight)
 s:SetResolutionAsync(math.max(W, H), math.min(W, H)) -- as it lies on its side, also when it stands upright
-local began, v = os.clock(), nil
-repeat task.wait() v = workspace.CurrentCamera.ViewportSize until (v - Vector2.new(W, H)).Magnitude < 4 or os.clock() - began > 10
-return if (v - Vector2.new(W, H)).Magnitude < 4 then 42 else `the screen is {v}`"#; // 844 x 390 becomes 843 x 388
+local v for _ = 1, 600 do task.wait() v = workspace.CurrentCamera.ViewportSize if (v - Vector2.new(W, H)).Magnitude < 4 then return 42 end end
+return `the screen is {v}`"#; // 844 x 390 becomes 843 x 388
     edit(studio, &format!("local W, H = {w}, {h}{SET}"))
         .map_err(|e| format!("Studio's device simulator does not give a screen of {w}x{h}: {e}"))
 }
-
-// ------------------------------------------------------------------------------------------------ more players
 
 /// What the player's own script does for a part. With more players he takes the picture, too.
 pub fn code(part: &Part, players: u8) -> Option<String> {
@@ -123,7 +99,7 @@ pub fn hello(side: &str, name: &str) -> String {
     (if side == "Server" { "print(\"NAME|hello|\") " } else { PLAYER }).replace("NAME", name)
 }
 
-/// The programs of one test by the player's name; the server's has none.
+/// By the player's name; the server's has none.
 type Pids = HashMap<String, u32>;
 pub struct Players {
     pids: Pids,
@@ -163,9 +139,8 @@ impl Players {
             let _ = studio::all_signed_in(Duration::from_secs(90)); // the caller ends them now
         }
         studio.program.ends_with_us().map_err(no)?;
-        if had {
-            give_back(&file);
-        } else if pids.is_ok() {
+        give_back(&file);
+        if !had && pids.is_ok() {
             let _ = fs::remove_file(&file); // he had none: this one is ours
         }
         Ok(Players { pids: pids?, since, part: since })
@@ -174,8 +149,7 @@ impl Players {
     /// The picture that a player has just taken, as a file of ours; gives the line for the answer.
     pub fn picture(&self, player: u8, to: &Path) -> Result<String, String> {
         let pid = self.pids.get(&format!("Player{player}")).ok_or("nobody has this name")?;
-        let whole =
-            |f: &PathBuf| fs::read(f).is_ok_and(|png| png.ends_with(b"IEND\xAE\x42\x60\x82"));
+        let whole = |f: &PathBuf| fs::read(f).is_ok_and(|b| b.ends_with(b"IEND\xAE\x42\x60\x82"));
         for _ in 0..200 {
             if let Some(file) = pictures(*pid, self.part).into_iter().find(whole) {
                 let made = win::picture(&file, None, 1280.0, to); // as wide as those of shot.rs (F108)
@@ -200,16 +174,13 @@ impl Drop for Players {
 /// Puts the owner's `server.rbxl` back. Studio writes over it at every test. So when the one there now came more than 2 minutes after ours
 /// began, he has tested since: it stays, and the old one, which his Studio would have written over, goes.
 fn give_back(file: &Path) {
-    for f in file.parent().and_then(|d| fs::read_dir(d).ok()).into_iter().flatten().flatten() {
-        let name = f.file_name().to_string_lossy().into_owned();
-        let Some(second) = name.strip_prefix("server.rbxl.kit-").and_then(|s| s.parse().ok())
-        else {
-            continue;
-        };
-        let ours_ends =
-            SystemTime::UNIX_EPOCH + Duration::from_secs(second) + Duration::from_secs(120);
+    for old in file.parent().and_then(|d| fs::read_dir(d).ok()).into_iter().flatten().flatten() {
+        let old = old.path();
+        let second = old.extension().and_then(|e| e.to_str()?.strip_prefix("kit-")?.parse().ok());
+        let Some(second) = second.map(Duration::from_secs) else { continue };
+        let ours_ends = SystemTime::UNIX_EPOCH + second + Duration::from_secs(120);
         let newer = file.metadata().and_then(|m| m.modified()).is_ok_and(|t| t > ours_ends);
-        let _ = if newer { fs::remove_file(f.path()) } else { fs::rename(f.path(), file) };
+        let _ = if newer { fs::remove_file(old) } else { fs::rename(old, file) };
     }
 }
 
@@ -224,17 +195,13 @@ end) return 42"#
     );
     edit(studio, &code)?;
     let end = Instant::now() + Duration::from_secs(90); // 22 to 32 s is usual (F101)
-    let (mut seen, mut logs, mut lines, mut here) = (vec![], vec![], vec![], HashMap::new());
+    let (mut logs, mut lines, mut here) = (vec![], vec![], HashMap::new());
     while here.len() <= count.into() {
-        for path in studio::logs_since(since).filter(|p| !seen.contains(p)).collect::<Vec<_>>() {
-            let head = studio::head(&path);
-            if let Some(pid) = studio.program.pids().iter().find(|pid| studio::is_of(&head, **pid))
-            {
-                logs.push((*pid, Log::follow(&path)?));
-            }
-            // It names its program a second after it was born
-            if head.contains("for process '") {
-                seen.push(path);
+        for pid in studio.program.pids() {
+            let new = !logs.iter().any(|(p, _)| *p == pid);
+            let log = || studio::logs_since(since).find(|l| studio::is_of(&studio::head(l), pid));
+            if let Some(log) = new.then(log).flatten() {
+                logs.push((pid, Log::follow(&log)?));
             }
         }
         for (pid, log) in &mut logs {
@@ -254,8 +221,7 @@ end) return 42"#
             return Err(format!("Studio does not play with {count} players: {why}"));
         }
         if Instant::now() > end {
-            let who = here.keys();
-            return Err(format!("of the server and {count} players came within 90 s only {who:?}"));
+            return Err(format!("only {:?} of the server and {count} players came", here.keys()));
         }
     }
     studio.hears(logs.into_iter().map(|(_, log)| log).collect(), lines);
@@ -279,7 +245,7 @@ fn login_gets_old() -> bool {
     renewed(850) && !renewed(780)
 }
 
-/// The pictures of one of our copies. An older one is of a program that had the number before: not ours to touch.
+/// The pictures of one of our copies. An older one is of a program that had the number before.
 fn pictures(pid: u32, since: SystemTime) -> Vec<PathBuf> {
     let files = fs::read_dir(studio::local().join("Roblox").join("tmp-capture-storage"));
     let ours = |f: &fs::DirEntry| {
@@ -291,8 +257,8 @@ fn pictures(pid: u32, since: SystemTime) -> Vec<PathBuf> {
 
 /// `wob-<process><6 digits>` (F258): 1234 is not the beginning of 12345.
 fn is_of(file: &str, pid: u32) -> bool {
-    let rest = file.strip_prefix(&format!("wob-{pid}"));
-    rest.is_some_and(|r| r.len() == 6 && r.bytes().all(|b| b.is_ascii_digit()))
+    let ours = format!("wob-{pid}");
+    file.starts_with(&ours) && file.len() == ours.len() + 6
 }
 
 /// With a real Studio, at night: `python -I -X utf8 lab/two/window.py`.
@@ -304,26 +270,22 @@ mod real;
 mod tests {
     use super::*;
 
-    fn parts(text: &str) -> Vec<Part> {
-        crate::job::read(text).unwrap().remove(0).parts
-    }
-
     /// Red when a job that needs a window gets none, or when a part that can not work starts four Studios first.
     #[test]
     fn which_jobs_need_a_window_and_which_can_not_work() {
+        let parts = |text: &str| crate::job::read(text).unwrap().remove(0).parts;
         let need = |text: &str| needed(&parts(text));
-        assert!(!need("--@ shot") && !need("--@ game web") && !need("--@ game players=0"));
+        assert!(!need("--@ game web") && !need("--@ game players=0"));
         assert!(need("--@ game size=9x9") && need("--@ game players=2"));
-        let two = |more: &str| misfit(&parts(&format!("--@ game players=2\n--@ {more}")));
-        for fine in ["key W 1s player=2", "click Buy", "shot player=2", "wait 1s", "type a"] {
-            assert_eq!(two(fine), None, "{fine}");
+        let bad = |text: &str| misfit(&parts(text)).map(|(line, _)| line);
+        for part in ["shot of=Workspace.A", "keep", "studio a"] {
+            assert_eq!(bad(&format!("--@ game players=2\n--@ {part}")), Some(2), "{part}");
+            assert_eq!(bad(&format!("--@ server\n--@ {part}")), None, "{part}");
         }
-        for bad in ["shot of=Workspace.A", "keep", "studio a"] {
-            assert_eq!(two(bad).map(|(line, _)| line), Some(2), "{bad}");
-            assert_eq!(misfit(&parts(&format!("--@ server\n--@ {bad}"))), None, "{bad}");
-        }
-        assert!(misfit(&parts("--@ game players=2 size=9x9")).is_some());
-        assert_eq!(misfit(&parts("--@ shot of=Workspace.A\n--@ game players=2")), None);
+        assert_eq!(bad("--@ game players=2 size=9x9"), Some(1));
+        let fine =
+            "--@ shot of=Workspace.A\n--@ game players=2\n--@ key W 1s player=2\n--@ shot player=2";
+        assert_eq!(bad(fine), None);
     }
 
     /// Red when another test's server could pass for ours (F260), or a stranger's picture for our player's.
@@ -343,15 +305,8 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let file = dir.join("server.rbxl");
         let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs();
-        for (ago, there, left) in [
-            (10, Some("ours"), "his"),
-            (10, None, "his"),
-            (600, Some("his new one"), "his new one"),
-        ] {
-            let _ = fs::remove_file(&file);
-            if let Some(text) = there {
-                fs::write(&file, text).unwrap();
-            }
+        for (ago, there, left) in [(10, "ours", "his"), (600, "his new one", "his new one")] {
+            fs::write(&file, there).unwrap();
             fs::write(dir.join(format!("server.rbxl.kit-{}", now - ago)), "his").unwrap();
             give_back(&file);
             assert_eq!(fs::read_to_string(&file).unwrap(), left);

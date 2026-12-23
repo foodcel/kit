@@ -18,6 +18,8 @@ g.Parent = game.Players.LocalPlayer.PlayerGui
 local t = 0
 game:GetService("RunService").RenderStepped:Connect(function(dt) t += dt f.Position = UDim2.fromOffset(100 + 250 * (math.floor(t) % 5), 300) end)
 --@ shot of=PlayerGui.Shop.Box to=Town.png
+--@ shot again of=PlayerGui.Shop.Box
+--@ shot third of=PlayerGui.Shop.Box
 --@ job aimed in plain Edit, and with the server alone
 --@ edit
 local p = Instance.new("Part")

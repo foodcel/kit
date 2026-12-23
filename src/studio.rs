@@ -26,7 +26,8 @@ fn switches() -> String {
     let file = local().join("Roblox").join("ClientSettings").join("StudioAppSettings.json");
     let theirs: Value =
         fs::read(file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-    let mut all = json!({"DFIntTaskSchedulerTargetFps": "60", "FFlagGameBasicSettingsFramerateCap5": "False", "DFLogWebSocketTrace": "7"});
+    // The picture's level: this Windows user's Studios stand on 1, where glow and smooth edges are missing, with a window too
+    let mut all = json!({"DFIntDebugFRMQualityLevelOverride": "21", "DFIntTaskSchedulerTargetFps": "60", "FFlagGameBasicSettingsFramerateCap5": "False", "DFLogWebSocketTrace": "7"});
     for name in ["DFStringHttpRetryOverridesDsv2", "FStringHttpRetryOverridesDsv2Static"] {
         let theirs = theirs["applicationSettings"][name].as_str().or(theirs[name].as_str());
         let rules = theirs.filter(|t| !t.is_empty()).into_iter().chain([NO_REST]);
@@ -57,6 +58,7 @@ pub struct Studio {
     host: String,
     dir: PathBuf,
     opened: u32,
+    pub window: bool,
     place: Option<Place>,
     /// Lines of the log that nobody has taken yet.
     lines: VecDeque<Line>,
@@ -93,18 +95,11 @@ fn secs(n: u64) -> Duration {
 impl Studio {
     /// Empty, signed in, ours.
     pub fn start(home: &Home) -> Result<Studio, String> {
-        let (mut studio, others) = Studio::launch(home, None, MOST_GB)?;
-        studio.host = studio.our_number(&others)?;
-        Ok(studio)
+        Studio::launch(home, false, MOST_GB)
     }
 
-    /// Signed in, and ours; and the numbers that stood on the link before. With a `place`, a copy that belongs to us, it has a window and
-    /// keeps that place for life (F265).
-    pub fn launch(
-        home: &Home,
-        place: Option<PathBuf>,
-        gb: f64,
-    ) -> Result<(Studio, Vec<String>), String> {
+    /// With a `window` it keeps the first place it opens for life (F265).
+    pub fn launch(home: &Home, window: bool, gb: f64) -> Result<Studio, String> {
         few_aside()?;
         let one = lock()?;
         let folder = folder(home)?;
@@ -113,11 +108,10 @@ impl Studio {
         fs::create_dir_all(&dir).map_err(no)?;
         let link = link::shared(&folder)?;
         all_signed_in(secs(90))?;
-        let others = numbers(&link)?;
-        let path = place.as_ref().map(|p| p.to_string_lossy());
-        let args = path.as_ref().map_or(vec!["--headless"], |p| vec!["-localPlaceFile", p]);
+        let others = numbers(&link, window)?;
+        let args: &[&str] = if window { &[] } else { &["--headless"] };
         let program: Arc<Program> =
-            Program::start(&folder.join(STUDIO), &args, &dir, gb).map_err(no)?.into();
+            Program::start(&folder.join(STUDIO), args, &dir, gb).map_err(no)?.into();
         let (pid, born) = (program.pid, SystemTime::now());
         let (seen, left) = (program.clone(), program.clone());
         let aside = || aside(pid, born, move || seen.lives(), move || left.end());
@@ -134,14 +128,8 @@ impl Studio {
             host: String::new(),
             dir,
             opened: 0,
-            place: place.map(|file| Place {
-                id: String::new(),
-                file,
-                plays: false,
-                used: false,
-                changed: false,
-                alone: false,
-            }),
+            window,
+            place: None,
             lines: VecDeque::new(),
             uploads: 0,
             hangs: false,
@@ -153,30 +141,18 @@ impl Studio {
         }
         drop(one);
         studio.program.ends_with_us().map_err(no)?;
-        Ok((studio, others))
+        studio.host = studio.our_number(&others)?;
+        Ok(studio)
     }
 
     fn our_number(&mut self, others: &[String]) -> Result<String, String> {
         let end = Instant::now() + secs(60);
         while Instant::now() < end && self.program.lives() {
-            if let Some(id) = whose(&self.link, &mut self.logs[0], others)? {
+            if let Some(id) = whose(&self.link, &mut self.logs[0], self.window, others)? {
                 return Ok(id);
             }
         }
         Err("the new Studio does not show up on Studio's own link".into())
-    }
-
-    /// With a window: is it on the link's list by now? Ours is the one that names our copy, whose name nobody else has (F29).
-    pub fn is_listed(&mut self) -> Result<bool, String> {
-        let Some(place) = &mut self.place else { return Ok(false) };
-        let name = place.file.file_stem().unwrap_or_default().to_string_lossy();
-        let ours = list(&self.link)?.into_iter().find(|s| s.to_string().contains(&*name));
-        place.id = ours.and_then(|s| Some(s["id"].as_str()?.to_string())).unwrap_or_default();
-        Ok(!place.id.is_empty())
-    }
-
-    pub fn has_window(&self) -> bool {
-        self.host.is_empty()
     }
 
     /// `from` lies open as it is on the disk, no game runs. The place of the job before is used again if it is the same and that job had
@@ -318,7 +294,7 @@ impl Studio {
 
     /// Back to an empty Studio. Refused while a game still starts, so it is asked again. An error: this Studio is of no use any more.
     pub fn close(&mut self) -> Result<(), String> {
-        if self.has_window() {
+        if self.window && self.place.is_some() {
             return Err("a Studio with a window keeps its place for life: end it".into()); // F265
         }
         if self.hangs {
@@ -449,9 +425,15 @@ pub fn lock() -> Result<Lock, String> {
 /// Which of the new numbers has the Studio that writes this log? Nothing says it (F250), and those of strangers must not be harmed: one that
 /// is told to open a file that does not exist loses its number (F297). So each gets many small questions at once. The log of the asked
 /// one has them all within a millisecond, any other only what goes to everybody: one message for each list that somebody asks for (F300).
-fn whose(link: &Link, log: &mut Log, others: &[String]) -> Result<Option<String>, String> {
+fn whose(
+    link: &Link,
+    log: &mut Log,
+    window: bool,
+    others: &[String],
+) -> Result<Option<String>, String> {
     const MANY: usize = 20;
-    let new: Vec<_> = numbers(link)?.into_iter().filter(|id| !others.contains(id)).collect();
+    let new: Vec<_> =
+        numbers(link, window)?.into_iter().filter(|id| !others.contains(id)).collect();
     // Another kit that asks for our number at this moment would be counted, too
     let _one =
         Lock::take(win::WHOSE, secs(30)).map_err(|e| format!("another kit is asking: {e}"))?;
@@ -492,11 +474,12 @@ fn list(link: &Link) -> Result<Vec<Value>, String> {
     Ok(v["studios"].as_array().or(v.as_array()).cloned().unwrap_or_default())
 }
 
-/// The empty ones among them. A place that is open has a number of its own.
-fn numbers(link: &Link) -> Result<Vec<String>, String> {
+/// The empty ones among them, with a `window` or without. A place that is open has a number of its own.
+fn numbers(link: &Link, window: bool) -> Result<Vec<String>, String> {
     let all = list(link)?;
-    let empty =
-        |s: &&Value| s["headless"] == true && s.to_string().to_lowercase().contains("not open");
+    let empty = |s: &&Value| {
+        (s["headless"] != true) == window && s.to_string().to_lowercase().contains("not open")
+    };
     Ok(all.iter().filter(empty).filter_map(|s| Some(s["id"].as_str()?.to_string())).collect())
 }
 
@@ -731,18 +714,22 @@ mod tests {
                 return "the link refuses: Request timeout".into(); // some Studio was slow: that is nobody's end
             }
             let id = args["studio_id"].as_str().unwrap_or_default().to_string();
-            if id.is_empty() || id == "ours" {
+            if ["", "ours", "window"].contains(&&*id) {
                 writeln!(&ours, "2026-12-23T15:41:36.372Z,0.372715,647c,7 [DFLog::WebSocketTrace] ws: 1 received type: 2").unwrap();
             }
             tell.send((id, tool.to_string())).unwrap();
             let one = |id| json!({"id": id, "headless": true, "state": "Place is not open"});
-            json!({"studios": (["old", "stranger", "ours"].map(one))}).to_string()
+            let mut all = ["old", "stranger", "ours", "window"].map(one);
+            all[3]["headless"] = Value::Null; // so says one with a window: the owner's start page, or ours
+            json!({"studios": all}).to_string()
         });
-        assert_eq!(whose(&link, &mut log, &["old".into()]), Ok(Some("ours".into())));
-        assert_eq!(whose(&link, &mut log, &["old".into(), "ours".into()]), Ok(None));
+        assert_eq!(whose(&link, &mut log, false, &["old".into()]), Ok(Some("ours".into())));
+        assert_eq!(whose(&link, &mut log, false, &["old".into(), "ours".into()]), Ok(None));
         let asked: Vec<_> = asked.try_iter().filter(|(id, _)| !id.is_empty()).collect();
-        assert!(asked.iter().all(|(id, tool)| id != "old" && tool == "get_studio_state"));
+        assert!(asked.iter().all(|(_, tool)| tool == "get_studio_state"));
+        assert!(!asked.iter().any(|(id, _)| id == "old" || id == "window"));
         assert!(asked.iter().any(|(id, _)| id == "stranger"));
+        assert_eq!(whose(&link, &mut log, true, &["old".into()]), Ok(Some("window".into())));
         let _ = fs::remove_file(path);
     }
 
