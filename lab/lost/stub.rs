@@ -21,9 +21,8 @@ pub fn of_the_hub(k: &Kind) -> bool {
     use Kind::*;
     matches!(k, Save { .. } | Diff { .. } | Pull { .. } | Publish { .. } | Cloud { .. } | Keep | Game { .. })
 }
-pub fn clean(home: &Home) -> Result<(), String> {
+pub fn clean(home: &Home) {
     let _ = fs::remove_dir_all(home.dir.join("open"));
-    Ok(())
 }
 pub fn old_versions(_: &Home) {}
 fn sleep(ms: u64) {
