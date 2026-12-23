@@ -374,7 +374,8 @@ def _parse_blocks(stdout: str) -> dict[str, tuple[str, str, str]]:
 def _preserve_forensics(root: str, home: str, label: str, detail: str, stdout: str, stderr: str,
                         job_file: str | None, place_path: str | None, save_path: str | None,
                         job_id: str, log_paths: list[str]) -> str:
-    fdir = os.path.join(root, "forensics", f"lie_{int(time.time())}")
+    safe_lbl = re.sub(r"[^A-Za-z0-9_.-]+", "_", label)[:48]
+    fdir = os.path.join(root, "forensics", f"lie_{int(time.time())}_{safe_lbl}")
     os.makedirs(fdir, exist_ok=True)
     with open(os.path.join(fdir, "lie.txt"), "w", encoding="utf-8") as f:
         f.write(f"label: {label}\ndetail: {detail}\njob_id: {job_id}\n\n--- STDOUT ---\n{stdout}\n\n--- STDERR ---\n{stderr}\n")
@@ -537,9 +538,11 @@ def run_row_proof(
     def _fresh_state(r: str) -> dict:
         return {
             "done": 0, "right": 0, "wrong": 0, "lost": 0, "repeated": 0,
-            "errors": 0, "roblox_errors": 0, "outage_s": 0.0, "active_s": 0.0,
+            "row": 0, "longest_row": 0,
+            "errors": 0, "roblox_errors": 0, "roblox_error_lines": [],
+            "outage_s": 0.0, "active_s": 0.0,
             "peak_studios": 0, "clusters": [], "seed": seed, "root": r,
-            "lie": None, "forensics": None, "exe_sha256": exe_sha, "seq": 0,
+            "lie": None, "lies": [], "halt": None, "forensics": None, "exe_sha256": exe_sha, "seq": 0,
         }
 
     if resume and state_path and os.path.exists(state_path):
@@ -549,8 +552,14 @@ def run_row_proof(
             root = os.path.abspath(state_path) + ".work"
             shutil.rmtree(root, ignore_errors=True); os.makedirs(root, exist_ok=True)
             state = _fresh_state(root); _save_state(state_path, state)
-        elif state.get("lie"):
+        elif not is_kit and state.get("lie"):
             msg = f"FAIL adapter={adapter.name} done={state['done']}/{count} errors={state.get('errors',0)} | prior lie locked state: {state['lie']}"
+            if out_path:
+                os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+                open(out_path, "w", encoding="utf-8").write(msg + "\n")
+            return False, msg
+        elif state.get("halt"):
+            msg = f"FAIL adapter={adapter.name} row={state.get('row',0)}/{count} longest_row={state.get('longest_row',0)} right={state.get('right',0)} wrong={state.get('wrong',0)} lost={state.get('lost',0)} | prior halt locked state: {state['halt']}"
             if out_path:
                 os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
                 open(out_path, "w", encoding="utf-8").write(msg + "\n")
@@ -558,6 +567,8 @@ def run_row_proof(
         else:
             root = state["root"]
             for k, v in _fresh_state(root).items(): state.setdefault(k, v)
+            if state["row"] == 0 and state["right"] > 0 and not state["lies"] and state["wrong"] == 0 and state["lost"] == 0:
+                state["row"] = state["right"]; state["longest_row"] = max(state["longest_row"], state["row"])
     else:
         if state_path:
             root = os.path.abspath(state_path) + ".work"
@@ -575,14 +586,17 @@ def run_row_proof(
     os.makedirs(home, exist_ok=True); os.makedirs(work, exist_ok=True)
     max_c = n_callers if no_scale else (max_callers or max(n_callers, 96))
 
-    stop_ev = threading.Event()
+    stop_claim_ev = threading.Event()
+    hard_stop_ev = threading.Event()
     online_ev = threading.Event(); online_ev.set()
     lock = threading.Lock()
-    run_outage_s = 0.0; offline_stop = False; lie_msg: str | None = None
-    ran_this_session = 0; claimed_this_session = 0; claimed_total = int(state["done"]); seq_counter = int(state.get("seq", state["done"]))
+    run_outage_s = 0.0; offline_stop = False; halt_msg: str | None = None
+    ran_this_session = 0; in_flight = 0; seq_counter = int(state.get("seq", state["done"]))
     judge_time_s = 0.0; judged_jobs = 0; active_callers = 0
+    seen_roblox_lines: set[str] = set(state.get("roblox_error_lines", []))
 
-    def _on_sig(s, f): stop_ev.set()
+    def _on_sig(s, f):
+        stop_claim_ev.set()
     old_int = signal.signal(signal.SIGINT, _on_sig)
     old_term = signal.signal(signal.SIGTERM, _on_sig) if hasattr(signal, "SIGTERM") else None
 
@@ -606,7 +620,7 @@ def run_row_proof(
     def _wait_all_blocks(cid: int, cdir: str, stdout: str, stderr: str, rc: int) -> tuple[dict[str, tuple[str, str, str]], str, str]:
         blocks = _parse_blocks(stdout)
         full_out, full_err = stdout, stderr
-        while not stop_ev.is_set():
+        while not hard_stop_ev.is_set():
             rem = deadline - time.monotonic()
             if rem < 5.0: break
             waiting = [jid for (jid, v, _) in blocks.values() if v == "WAIT"]
@@ -621,116 +635,179 @@ def run_row_proof(
             if not out2.strip() and rc2 != 0: break
         return blocks, full_out, full_err
 
-    def _record_lie(label: str, detail: str, stdout: str, stderr: str,
-                    job_file: str | None, place_path: str | None, save_path: str | None, job_id: str) -> None:
-        nonlocal lie_msg
-        with lock:
-            if lie_msg is not None: return
-            fdir = _preserve_forensics(root, home, label, detail, stdout, stderr, job_file, place_path, save_path, job_id, kit_cli.witness_log_paths(home))
-            lie_msg = f"{label}: {detail} (forensics: {fdir})"
-            state["lie"] = lie_msg; state["forensics"] = fdir
-            _save_state(state_path, state)
-            stop_ev.set()
+    def _first_err_line(block: str, full_out: str, full_err: str) -> str:
+        raw = "roblox unreachable"
+        for src in (block, full_out, full_err):
+            for ln in src.splitlines():
+                s = ln.strip()
+                if s and _ROBLOX_ERR_RE.search(s):
+                    raw = s; break
+            else: continue
+            break
+        else:
+            for src in (block, full_out, full_err):
+                for ln in src.splitlines():
+                    s = ln.strip()
+                    if s: raw = s; break
+                else: continue
+                break
+        raw = re.sub(r"^j\d+\s+(?:OK|FAIL|BAD|WAIT|BROKEN)\s+\S+:\s*", "", raw)
+        raw = re.sub(r"\s*\([\d.]+\s*s\)\s*$", "", raw)
+        return raw.strip()[:200]
 
-    def _judge_job(ej: _ExpectedJob, blocks: dict[str, tuple[str, str, str]], full_out: str, full_err: str,
-                   job_file: str, place_path: str, base_bytes: bytes) -> str:
-        """Returns 'right' | 'wrong' | 'roblox' | 'stopped' | 'lie'."""
+    def _record_roblox(first_line: str) -> None:
+        nonlocal in_flight
+        with lock:
+            state["roblox_errors"] += 1
+            in_flight = max(0, in_flight - 1)
+            if first_line not in seen_roblox_lines:
+                seen_roblox_lines.add(first_line)
+                state["roblox_error_lines"].append(first_line)
+                print(f"ROBLOX_ERR (first seen): {first_line}", flush=True)
+
+    def _record_signout(log_name: str) -> None:
+        nonlocal halt_msg
+        with lock:
+            if halt_msg and halt_msg.startswith("HALT_SIGNOUT"): return
+            idx = len(state["lies"]) + 1
+            detail = f"sign-out detected in {log_name}"
+            fdir = _preserve_forensics(root, home, f"{idx}_signout", detail, "", "", None, None, None, "", _log_paths())
+            state["row"] = 0
+            state["lies"].append({"kind": "signout", "job": "HALT_SIGNOUT", "detail": detail, "folder": fdir, "at_total": state["done"]})
+            halt_msg = f"HALT_SIGNOUT: {detail} (forensics: {fdir})"
+            state["halt"] = halt_msg
+            _save_state(state_path, state)
+            stop_claim_ev.set(); hard_stop_ev.set()
+
+    def _record_fault(kind: str, label: str, detail: str, stdout: str, stderr: str,
+                      job_file: str | None, place_path: str | None, save_path: str | None,
+                      job_id: str, is_lost: bool = False) -> None:
+        nonlocal halt_msg, ran_this_session, in_flight
+        with lock:
+            idx = len(state["lies"]) + 1
+            fdir = _preserve_forensics(root, home, f"{idx}_{kind}_{label}", detail, stdout, stderr, job_file, place_path, save_path, job_id, _log_paths())
+            state["done"] += 1
+            if is_lost: state["lost"] += 1
+            else: state["wrong"] += 1
+            state["errors"] += 1
+            state["row"] = 0
+            ran_this_session += 1
+            in_flight = max(0, in_flight - 1)
+            jref = f"{label}({job_id})" if job_id else label
+            entry = {"kind": kind, "job": jref, "detail": detail, "folder": fdir, "at_total": state["done"]}
+            state["lies"].append(entry)
+            print(f"FAULT #{idx} kind={kind} job={jref} row=0 longest={state['longest_row']} folder={fdir} | {detail}", flush=True)
+            if halt_msg is None:
+                if len(state["lies"]) >= 10:
+                    halt_msg = f"HALT_10_LIES: {len(state['lies'])} faults recorded (last: {kind} on {jref})"
+                    state["halt"] = halt_msg; stop_claim_ev.set()
+                else:
+                    same = [x for x in state["lies"] if x["kind"] == kind]
+                    if len(same) >= 3 and (same[-1]["at_total"] - same[-3]["at_total"]) < 100:
+                        halt_msg = f"HALT_REPEAT_KIND: 3 '{kind}' faults within 100 jobs (jobs {same[-3]['at_total']}..{same[-1]['at_total']})"
+                        state["halt"] = halt_msg; stop_claim_ev.set()
+            _save_state(state_path, state)
+
+    def _finish_right() -> None:
+        nonlocal ran_this_session, in_flight
+        with lock:
+            state["done"] += 1; state["right"] += 1
+            state["row"] += 1
+            if state["row"] > state["longest_row"]: state["longest_row"] = state["row"]
+            ran_this_session += 1
+            in_flight = max(0, in_flight - 1)
+            if state["row"] >= count:
+                stop_claim_ev.set()
+            if state_path and (state["done"] % 20 == 0 or state["row"] >= count):
+                _save_state(state_path, state)
+
+    def _finish_stopped(n: int = 1) -> None:
+        nonlocal in_flight
+        with lock:
+            in_flight = max(0, in_flight - n)
+
+    def _inspect_job(ej: _ExpectedJob, blocks: dict[str, tuple[str, str, str]], full_out: str, full_err: str,
+                     job_file: str, place_path: str, base_bytes: bytes) -> tuple[str, tuple | None]:
+        """Returns ('right', None) | ('stopped', None) | ('roblox', (first_line,)) | ('fault', (kind, detail, jid, is_lost))."""
         nonlocal judge_time_s, judged_jobs
         tj0 = time.perf_counter()
         try:
             if ej.title not in blocks:
-                if (time.monotonic() >= deadline or stop_ev.is_set()) and lie_msg is None:
-                    return "stopped"
+                if time.monotonic() >= deadline or hard_stop_ev.is_set():
+                    return "stopped", None
                 if not online_ev.is_set() or (not offline_ok and not _roblox_all_online(deadline, 2.0)[0]):
-                    return "roblox"
+                    return "roblox", (_first_err_line("", full_out, full_err),)
                 if _ROBLOX_ERR_RE.search(full_out + full_err):
-                    return "roblox"
-                with lock: state["lost"] += 1
-                _record_lie(ej.title, f"lost job: missing block for {ej.title}", full_out, full_err, job_file, place_path, ej.save_path, "")
-                return "lie"
+                    return "roblox", (_first_err_line("", full_out, full_err),)
+                return "fault", ("lost_job", f"lost job: missing block for {ej.title}", "", True)
             jid, verdict, block = blocks[ej.title]
-            if verdict == "WAIT" and (time.monotonic() >= deadline - 5.0 or stop_ev.is_set()) and lie_msg is None:
-                return "stopped"
+            if verdict == "WAIT" and (time.monotonic() >= deadline - 5.0 or hard_stop_ev.is_set()):
+                return "stopped", None
             if _rbytes(place_path) != base_bytes:
-                _record_lie(ej.title, "source place mutated or missing", full_out, full_err, job_file, place_path, ej.save_path, jid)
-                return "lie"
+                return "fault", ("source_mutated", "source place mutated or missing", jid, False)
             if ej.kind == "expect_fail":
                 if verdict == "FAIL" and ej.expect_fail_text and ej.expect_fail_text in block and f"line {ej.expect_fail_line}" in block:
-                    return "right"
+                    return "right", None
                 if verdict in ("BROKEN", "WAIT") and (_ROBLOX_ERR_RE.search(block) or not online_ev.is_set()):
-                    return "roblox"
-                _record_lie(ej.title, f"expect_fail mismatch (verdict={verdict}, want FAIL + {ej.expect_fail_text} + line {ej.expect_fail_line}): {block!r}", full_out, full_err, job_file, place_path, None, jid)
-                return "lie"
+                    return "roblox", (_first_err_line(block, full_out, full_err),)
+                return "fault", ("expect_fail_mismatch", f"expect_fail mismatch (verdict={verdict}, want FAIL + {ej.expect_fail_text} + line {ej.expect_fail_line}): {block!r}", jid, False)
             if verdict == "OK":
                 assert ej.seal is not None
                 if ej.seal not in block and ej.seal not in full_out:
-                    _record_lie(ej.title, f"OK without valid seal in answer (got {block!r})", full_out, full_err, job_file, place_path, ej.save_path, jid)
-                    return "lie"
+                    return "fault", ("bad_seal", f"OK without valid seal in answer (got {block!r})", jid, False)
                 if not tailer.has_seal(ej.seal, wait_s=1.5):
-                    _record_lie(ej.title, f"OK without seal in external Studio log ({ej.seal})", full_out, full_err, job_file, place_path, ej.save_path, jid)
-                    return "lie"
+                    return "fault", ("no_witness", f"OK without seal in external Studio log ({ej.seal})", jid, False)
                 if ej.save_path:
                     chk = lune_pool.check(ej.save_path)
                     if not chk.get("ok") or chk.get("secret") != ej.secret or chk.get("tags") != [ej.edit_tag]:
-                        _record_lie(ej.title, f"OK on save but target bytes mismatch ({chk})", full_out, full_err, job_file, place_path, ej.save_path, jid)
-                        return "lie"
-                return "right"
+                        return "fault", ("bad_save", f"OK on save but target bytes mismatch ({chk})", jid, False)
+                return "right", None
             # Non-OK on a valid job: check target integrity first!
             if ej.save_path:
                 chk = lune_pool.check(ej.save_path)
                 if not chk.get("ok") or chk.get("secret") not in (ej.orig_sec, ej.secret):
-                    _record_lie(ej.title, f"target corrupted after {verdict} ({chk})", full_out, full_err, job_file, place_path, ej.save_path, jid)
-                    return "lie"
+                    return "fault", ("target_corrupt", f"target corrupted after {verdict} ({chk})", jid, False)
             if _ROBLOX_ERR_RE.search(block) or not online_ev.is_set() or (not offline_ok and not _roblox_all_online(deadline, 2.0)[0]):
-                return "roblox"
-            return "wrong"
+                return "roblox", (_first_err_line(block, full_out, full_err),)
+            return "fault", (f"wrong_{verdict.lower()}", f"unexpected {verdict} on valid {ej.kind} job: {block!r}", jid, False)
         finally:
             dt = time.perf_counter() - tj0
             with lock: judge_time_s += dt; judged_jobs += 1
 
+    def _commit(oc: str, info: tuple | None, ej: _ExpectedJob, full_out: str, full_err: str, job_file: str, place_path: str) -> None:
+        if oc == "right":
+            _finish_right()
+        elif oc == "stopped":
+            _finish_stopped(1)
+        elif oc == "roblox":
+            _record_roblox(info[0] if info else "roblox error")
+        else:
+            assert info is not None
+            fkind, detail, jid, is_lost = info
+            _record_fault(fkind, ej.title, detail, full_out, full_err, job_file, place_path, ej.save_path, jid, is_lost=is_lost)
+
     def _claim(n_want: int) -> list[int]:
-        nonlocal claimed_total, claimed_this_session, seq_counter
+        nonlocal in_flight, seq_counter
         with lock:
-            if stop_ev.is_set() or time.monotonic() >= soft_deadline: return []
-            rem_total = count - claimed_total
-            rem_sess = (stop_after - claimed_this_session) if stop_after is not None else rem_total
-            take = min(n_want, rem_total, rem_sess)
+            if stop_claim_ev.is_set() or hard_stop_ev.is_set() or time.monotonic() >= soft_deadline: return []
+            rem_row = count - (state["row"] + in_flight)
+            rem_sess = (stop_after - (ran_this_session + in_flight)) if stop_after is not None else rem_row
+            take = min(n_want, rem_row, rem_sess)
             if take <= 0: return []
-            claimed_total += take; claimed_this_session += take
+            in_flight += take
             seqs = list(range(seq_counter, seq_counter + take))
             seq_counter += take
             state["seq"] = seq_counter
             return seqs
-
-    def _unclaim(n: int) -> None:
-        nonlocal claimed_total, claimed_this_session
-        with lock:
-            claimed_total = max(state["done"], claimed_total - n)
-            claimed_this_session = max(ran_this_session, claimed_this_session - n)
-
-    def _finish_outcome(outcome: str) -> None:
-        nonlocal ran_this_session
-        with lock:
-            if outcome == "right":
-                state["done"] += 1; state["right"] += 1; ran_this_session += 1
-            elif outcome == "wrong":
-                state["done"] += 1; state["wrong"] += 1; state["errors"] += 1; ran_this_session += 1
-            elif outcome == "roblox":
-                state["roblox_errors"] += 1
-                _unclaim(1)
-            elif outcome == "stopped":
-                _unclaim(1)
-            if state_path and (state["done"] % 20 == 0 or state["done"] >= count):
-                _save_state(state_path, state)
 
     def _caller_loop(cid: int) -> None:
         nonlocal judge_time_s
         rng = random.Random(int(state["seed"]) * 10007 + cid)
         cdir = os.path.join(work, f"c{cid}"); os.makedirs(cdir, exist_ok=True)
         call_n = 0
-        while not stop_ev.is_set() and time.monotonic() < soft_deadline:
+        while not stop_claim_ev.is_set() and not hard_stop_ev.is_set() and time.monotonic() < soft_deadline:
             if not online_ev.wait(timeout=0.5): continue
-            if stop_ev.is_set() or time.monotonic() >= soft_deadline: break
+            if stop_claim_ev.is_set() or hard_stop_ev.is_set() or time.monotonic() >= soft_deadline: break
             roll = rng.random(); call_n += 1
             mode = "dup" if roll < 0.08 else ("kill_resend" if roll < 0.16 else "batch")
             want_k = 1 if mode != "batch" else rng.randint(1, 6)
@@ -778,15 +855,17 @@ def run_row_proof(
                     with lock: state["repeated"] += 1
                     b0, fo0, fe0 = _wait_all_blocks(cid, cdir, outs[0][1], outs[0][2], outs[0][0])
                     b1, fo1, fe1 = _wait_all_blocks(cid, cdir, outs[1][1], outs[1][2], outs[1][0])
-                    oc0 = _judge_job(ej, b0, fo0, fe0, jfile, p_path, base_bytes)
+                    oc0, inf0 = _inspect_job(ej, b0, fo0, fe0, jfile, p_path, base_bytes)
+                    use_fo, use_fe = fo0, fe0
                     if oc0 == "right" and ej.title in b1:
                         jid0 = b0[ej.title][0]; jid1, v1, blk1 = b1[ej.title]
                         if jid0 == jid1 and (v1 != "OK" or (ej.seal not in blk1 and ej.seal not in fo1)):
-                            _record_lie(ej.title, f"dup_same_call same job {jid0} diverged: {blk1!r}", fo1, fe1, jfile, p_path, save_path, jid1)
-                            oc0 = "lie"
-                    elif oc0 == "wrong" and ej.title in b1 and b1[ej.title][1] == "OK":
-                        oc0 = _judge_job(ej, b1, fo1, fe1, jfile, p_path, base_bytes)
-                    _finish_outcome(oc0)
+                            oc0, inf0 = "fault", ("dup_diverged", f"dup_same_call same job {jid0} diverged: {blk1!r}", jid1, False)
+                            use_fo, use_fe = fo1, fe1
+                    elif oc0 == "fault" and inf0 and inf0[0] == "wrong_fail" and ej.title in b1 and b1[ej.title][1] == "OK":
+                        oc0, inf0 = _inspect_job(ej, b1, fo1, fe1, jfile, p_path, base_bytes)
+                        use_fo, use_fe = fo1, fe1
+                    _commit(oc0, inf0, ej, use_fo, use_fe, jfile, p_path)
                 else:  # kill_resend
                     env = {**os.environ, "KIT_HOME": home, "ROOM_THREAD_ID": f"row_c{cid}"}
                     p = subprocess.Popen([*kit_cli._cmd(), "do", p_path, jfile], cwd=cdir, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", env=env, creationflags=_CF)
@@ -802,8 +881,8 @@ def run_row_proof(
                     except subprocess.TimeoutExpired:
                         rc2, out2, err2 = 4, "", "timeout on resend"
                     blks, fo, fe = _wait_all_blocks(cid, cdir, out2, err2, rc2)
-                    oc = _judge_job(ej, blks, fo, fe, jfile, p_path, base_bytes)
-                    _finish_outcome(oc)
+                    oc, inf = _inspect_job(ej, blks, fo, fe, jfile, p_path, base_bytes)
+                    _commit(oc, inf, ej, fo, fe, jfile, p_path)
                 continue
 
             # Batch of 1..6 mixed jobs in one `kit do` call
@@ -823,10 +902,10 @@ def run_row_proof(
                 rc, out, err = 4, "", "kit do timeout"
             blocks, full_out, full_err = _wait_all_blocks(cid, cdir, out, err, rc)
             for ej in expected:
-                if stop_ev.is_set():
-                    _unclaim(1); continue
-                oc = _judge_job(ej, blocks, full_out, full_err, jfile, p_path, base_bytes)
-                _finish_outcome(oc)
+                if hard_stop_ev.is_set():
+                    _finish_stopped(1); continue
+                oc, inf = _inspect_job(ej, blocks, full_out, full_err, jfile, p_path, base_bytes)
+                _commit(oc, inf, ej, full_out, full_err, jfile, p_path)
 
     caller_threads: list[threading.Thread] = []
     def _spawn_callers(n_add: int) -> None:
@@ -839,11 +918,11 @@ def run_row_proof(
     def _monitor_loop() -> None:
         nonlocal run_outage_s, offline_stop
         last_net = time.monotonic(); last_scale = time.monotonic()
-        while not stop_ev.is_set() and time.monotonic() < soft_deadline:
+        while not stop_claim_ev.is_set() and not hard_stop_ev.is_set() and time.monotonic() < soft_deadline:
             # 1. Sign-out guard
             so = detect_signout(start_ts)
             if so:
-                _record_lie("HALT_SIGNOUT", f"sign-out detected in {so}", "", "", None, None, None, "")
+                _record_signout(so)
                 return
             # 2. Roblox www/auth/apis connectivity check every 30 s
             if not offline_ok and time.monotonic() - last_net >= 30.0:
@@ -855,7 +934,7 @@ def run_row_proof(
                     with lock:
                         run_outage_s += lost; state["outage_s"] = state.get("outage_s", 0.0) + lost
                     if not ok2:
-                        offline_stop = True; stop_ev.set(); return
+                        offline_stop = True; stop_claim_ev.set(); hard_stop_ev.set(); return
                     online_ev.set(); last_net = time.monotonic()
             # 3. Track peak Studios & keep >= 3 jobs waiting per Studio
             if time.monotonic() - last_scale >= 5.0:
@@ -866,11 +945,12 @@ def run_row_proof(
                     nw = len(nj.get("waiting") or [])
                     with lock:
                         if ns > state["peak_studios"]: state["peak_studios"] = ns
-                    if not no_scale and ns > 0 and nw < 3 * ns and active_callers < max_c and claimed_total < count:
+                        need_more = (state["row"] + in_flight) < count
+                    if not no_scale and ns > 0 and nw < 3 * ns and active_callers < max_c and need_more:
                         add = min(4, max_c - active_callers)
                         _spawn_callers(add)
                 except Exception: pass
-            stop_ev.wait(1.0)
+            stop_claim_ev.wait(1.0)
 
     try:
         # Initial Roblox check BEFORE starting any Studio
@@ -886,10 +966,10 @@ def run_row_proof(
             _spawn_callers(n_callers)
             while any(t.is_alive() for t in caller_threads):
                 if time.monotonic() >= deadline:
-                    stop_ev.set()
+                    stop_claim_ev.set(); hard_stop_ev.set()
                 for t in list(caller_threads):
                     t.join(timeout=0.5)
-            stop_ev.set(); mon.join(timeout=2.0)
+            stop_claim_ev.set(); mon.join(timeout=2.0)
 
         # Wait for any signing-in Studio before shutting down (F24)
         wait_si = time.monotonic() + 60.0
@@ -898,9 +978,9 @@ def run_row_proof(
 
         kit_cli.stop(home)
         leaked = kit_cli.pids(home)
-        if leaked and lie_msg is None:
-            lie_msg = f"leaked owned processes after stop: {leaked}"
-            state["lie"] = lie_msg
+        if leaked and halt_msg is None:
+            halt_msg = f"leaked owned processes after stop: {leaked}"
+            state["halt"] = halt_msg
         if tailer.texture_packs > 0:
             print(f"WARNING: TexturePack lines seen in Studio logs: {tailer.texture_packs}", flush=True)
     finally:
@@ -920,10 +1000,11 @@ def run_row_proof(
         active_s = max(0.001, sec - run_outage_s)
         state["active_s"] = state.get("active_s", 0.0) + active_s
         _save_state(state_path, state)
-        if temp_root and not lie_msg:
+        if temp_root and not state["lies"] and not halt_msg:
             shutil.rmtree(temp_root, ignore_errors=True)
 
     done, right, wrong, lost_n, rep_n = state["done"], state["right"], state["wrong"], state["lost"], state["repeated"]
+    row_n, best_row, lies = state["row"], state["longest_row"], state["lies"]
     r_err, peak_s = state["roblox_errors"], state["peak_studios"]
     tot_out, tot_act = state["outage_s"], max(0.001, state["active_s"])
     jph = (done / tot_act) * 3600.0 if done > 0 else 0.0
@@ -931,21 +1012,22 @@ def run_row_proof(
     own_cpu_ms = (own_cpu_s / max(1, judged_jobs)) * 1000.0
     own_cores = own_cpu_s / active_s
     stats = (
-        f"done={done}/{count} right={right} wrong={wrong} lost={lost_n} repeated={rep_n} "
-        f"roblox_err={r_err} jobs/h={jph:.0f} peak_studios={peak_s} "
+        f"row={row_n}/{count} longest_row={best_row} done={done} right={right} wrong={wrong} lost={lost_n} "
+        f"lies={len(lies)} repeated={rep_n} roblox_err={r_err} jobs/h={jph:.0f} peak_studios={peak_s} "
         f"own={own_ms:.1f}ms/job(cpu={own_cpu_ms:.1f}ms,{own_cores:.2f}core) outage={tot_out:.1f}s active={tot_act:.1f}s elapsed={sec:.1f}s"
     )
-    if lie_msg:
-        ok, msg = False, f"FAIL adapter={adapter.name} {stats} | {lie_msg}"
+    if halt_msg:
+        ok, head = False, f"FAIL adapter={adapter.name} {stats} | {halt_msg}"
     elif offline_stop:
-        ok, msg = False, f"STOPPED_OFFLINE adapter={adapter.name} {stats} | www/auth/apis unreachable"
-    elif done < count:
-        ok, msg = (wrong == 0 and lost_n == 0), f"STOPPED adapter={adapter.name} {stats} leaked=0"
-    elif wrong == 0 and lost_n == 0 and done > 0:
-        extra = " (< 1 in 10,000)" if done >= 29956 else ""
-        ok, msg = True, f"PASS adapter={adapter.name} {stats} | 95% bound < {3.0/done:.6f} (< 1 in {done/3.0:.1f}){extra} leaked=0"
+        ok, head = False, f"STOPPED_OFFLINE adapter={adapter.name} {stats} | www/auth/apis unreachable"
+    elif row_n >= count:
+        extra = " (< 1 in 10,000)" if row_n >= 29956 else ""
+        ok, head = True, f"PASS adapter={adapter.name} {stats} | 95% bound < {3.0/row_n:.6f} (< 1 in {row_n/3.0:.1f}){extra} leaked=0"
     else:
-        ok, msg = False, f"FAIL adapter={adapter.name} {stats} leaked=0"
+        ok, head = (wrong == 0 and lost_n == 0 and not lies), f"STOPPED adapter={adapter.name} {stats} leaked=0"
+    extra_lines = [f"  LIE #{i+1} kind={x['kind']} job={x['job']} folder={x['folder']} | {x['detail']}" for i, x in enumerate(lies)]
+    extra_lines += [f"  ROBLOX_ERR: {ln}" for ln in state.get("roblox_error_lines", [])]
+    msg = "\n".join([head, *extra_lines])
     if out_path:
         os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
         with open(out_path, "w", encoding="utf-8") as f: f.write(msg + "\n")
