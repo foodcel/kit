@@ -50,17 +50,19 @@ def now():
         try: return json.loads((HOME / 'now.json').read_bytes())
         except (PermissionError, json.JSONDecodeError): time.sleep(.02)      # the hub is just replacing it
 class Pc(ctypes.Structure): _fields_ = [('cb', w.DWORD)] + [(n, ctypes.c_size_t) for n in ('promised', 'limit', 'peak', 'all', 'free', 'cache', 'kernel', 'paged', 'nonpaged', 'page')] + [(n, w.DWORD) for n in ('handles', 'programs', 'threads')]
+NAMES = {}      # GB of all others by the name of their program, at the last call of where()
 def where(ours):
     "GB by who has them: our Studios' own pages, the biggest shared part of one of them, everybody else's own pages, Windows' own (paged and not)"
-    p = Pc(); p.cb = ctypes.sizeof(p); K.K32GetPerformanceInfo(ctypes.byref(p), p.cb); g = p.page / 2**30; rest = 0.0
+    p = Pc(); p.cb = ctypes.sizeof(p); K.K32GetPerformanceInfo(ctypes.byref(p), p.cb); g = p.page / 2**30; rest = 0.0; NAMES.clear()
     for l in turn.tree().values():
-        for pid, _ in l: rest += 0 if pid in ours else held(pid)
+        for pid, name in l:
+            if pid not in ours: gb = held(pid); rest += gb; name = str(name); NAMES[name] = NAMES.get(name, 0) + gb
     return {'free': turn.free()[0], 'ours': sum(ours.values()), 'others': rest, 'paged': p.paged * g, 'nonpaged': p.nonpaged * g}
 state = {'low': 99, 'most': 0, 'n': 0, 'over': False}
 def watch():
     while not state['over']:
         t = time.time(); s = studios(); f = turn.free()[0]
-        if f < state['low']: state['at'] = where(s); state['each'] = sorted((round(x, 1) for x in s.values()), reverse=True)
+        if f < state['low']: state['at'] = where(s); state['who'] = dict(NAMES); state['each'] = sorted((round(x, 1) for x in s.values()), reverse=True)
         state.update(low=min(state['low'], f), most=max(state['most'], sum(s.values())), n=max(state['n'], len(s)))
         if f < 3 and s and not state.get('hit'): state['hit'] = True; print(f'!!! {f:.1f} GB free: its job is stopped', flush=True); [kit('stop', f"j{x['job']}") for x in now()['studios'] if x.get('job')]
         time.sleep(max(0, 1 - (time.time() - t)))
@@ -79,7 +81,7 @@ with turn.turn(gb=8.5, minutes=5, who='window', one=True):
     try:
         for name in WANT:
             if time.time() - T > 215 or state.get('hit'): print('no time or no memory left for', name); continue
-            first = where({}); state.update(low=99, most=0, n=0); t = time.time(); start = turn.free()[0]; out = []
+            first = where({}); who = dict(NAMES); state.update(low=99, most=0, n=0); t = time.time(); start = turn.free()[0]; out = []
             p = threading.Thread(target=lambda: out.append(kit('do', 'a.rbxl', JOBS[name]))); p.start()
             if name == 'robbed': threading.Thread(target=rob, daemon=True).start()
             if name == 'stop':
@@ -89,7 +91,7 @@ with turn.turn(gb=8.5, minutes=5, who='window', one=True):
             while (m := re.search(r'^(j\d+) WAIT', text, re.M)) and time.time() - T < 280: text = kit('wait', m[1])
             took = time.time() - t; end = time.time() + 20
             while studios() and time.time() < end: time.sleep(.2)
-            print('        at the lowest, against the beginning:', ', '.join(f'{k} {state["at"][k] - first[k]:+.1f}' for k in first), 'GB; each of ours', state['each'])
+            print('        at the lowest, against the beginning:', ', '.join(f'{k} {state["at"][k] - first[k]:+.1f}' for k in first), 'GB; each of ours', state['each'], '; others that grew:', {k: round(v - who.get(k, 0), 2) for k, v in state['who'].items() if v - who.get(k, 0) > .05})
             print(f"{took:6.1f} s  {name}: least free {state['low']:.1f} GB (before it {start:.1f}), most held {state['most']:.1f} GB by {state['n']} Studios; all gone {time.time() - t - took:.1f} s after the answer: {not studios()}\n    " + text.replace('\n', '\n    '), flush=True)
         print('is he still signed in? an edit job without a window:', kit('do', 'a.rbxl', '--@ edit\nreturn "yes"').split('\n')[-1][:80] if time.time() - T < 270 else 'not asked')
     finally:
