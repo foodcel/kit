@@ -21,38 +21,40 @@ const WIDE: f64 = 1280.0;
 /// Under this mean brightness there is nothing to see: not drawn yet, or the game fades in (F109, F231).
 const DARK: u32 = 4;
 
-/// One picture into the file `to`; gives the line for the answer.
+/// One picture into the file `to`; gives the line for the answer. `raw`: a file of the job's own, where Studio's picture lies until it is cut.
 /// `light` and a phone's screen will need a Studio with a window; the same call works there.
-pub fn take(studio: &Studio, game: bool, of: &[String], to: &Path) -> Result<String, String> {
+pub fn take(
+    studio: &Studio,
+    game: bool,
+    of: &[String],
+    raw: &Path,
+    to: &Path,
+) -> Result<String, String> {
     let ask = |tool: &str, args, wait| match wait {
         true => studio.tool(tool, args),
         false => studio.send(tool, args).map(|_| Value::Null),
     };
-    shoot(&ask, game, of, to)
+    shoot(&ask, game, of, raw, to)
 }
 
-fn shoot(ask: Ask, game: bool, of: &[String], to: &Path) -> Result<String, String> {
-    let (plan, sent) = look(ask, game, of)?;
+fn shoot(ask: Ask, game: bool, of: &[String], raw: &Path, to: &Path) -> Result<String, String> {
+    let (mut plan, mut sent) = look(ask, game, of)?;
     let drawn = Instant::now(); // the first one alone takes 1.0 to 1.8 s in Edit, 1.4 to 2.8 in a small game: the renderer starts (F230)
-    let file = |sent: &[u8]| {
-        let raw = to.with_extension("raw");
-        std::fs::write(&raw, sent).map_err(|e| format!("{}: {e}", raw.display()))?;
-        let made = win::picture(&raw, serde_json::from_value(plan["piece"].clone()).ok(), WIDE, to);
-        let _ = std::fs::remove_file(&raw);
+    let file = |plan: &Value, sent: &[u8]| {
+        std::fs::write(raw, sent).map_err(|e| format!("{}: {e}", raw.display()))?;
+        let made = win::picture(raw, serde_json::from_value(plan["piece"].clone()).ok(), WIDE, to);
+        let _ = std::fs::remove_file(raw);
         made
     };
-    let (mut wide, mut high, mut bright) = file(&sent)?;
+    let (mut wide, mut high, mut bright) = file(&plan, &sent)?;
     // The first one of a place or a game can be black or half drawn; later ones are right at once. Two are alike when their files are
     // nearly as long: a clock or a menu that moves may differ. 1 s once there is something to see, 3 while there is nothing.
-    let (mut long, mut alike) = (sent.len(), false);
-    while plan["first"] == true
-        && !alike
-        && drawn.elapsed() < Duration::from_secs(if bright < DARK { 3 } else { 1 })
-    {
-        let next = look(ask, game, of)?.1;
-        (wide, high, bright) = file(&next)?;
-        alike = bright >= DARK && next.len().abs_diff(long) < long / 50;
-        long = next.len();
+    let mut done = plan["first"] != true;
+    while !done && drawn.elapsed() < Duration::from_secs(if bright < DARK { 3 } else { 1 }) {
+        let long = sent.len();
+        (plan, sent) = look(ask, game, of)?;
+        (wide, high, bright) = file(&plan, &sent)?;
+        done = bright >= DARK && sent.len().abs_diff(long) < long / 50;
     }
     let mut said = format!("{wide} x {high}");
     for more in plan["say"].as_array().into_iter().flatten() {
@@ -157,8 +159,8 @@ mod tests {
         while let Some(wish) = next() {
             let of: Vec<String> = serde_json::from_value(wish["of"].clone()).unwrap();
             let start = Instant::now();
-            let got =
-                shoot(&ask, wish["game"] == true, &of, Path::new(wish["to"].as_str().unwrap()));
+            let to = Path::new(wish["to"].as_str().unwrap());
+            let got = shoot(&ask, wish["game"] == true, &of, &to.with_extension("raw"), to);
             say(json!({ "ms": start.elapsed().as_millis() as u64, "said": format!("{got:?}") }));
         }
     }
@@ -206,6 +208,33 @@ mod tests {
             Ok((200, 100))
         );
         assert!(std::fs::read(&white).unwrap().len() > one.len());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Studio's picture is 8 x 2, black on the left and white on the right; the menu stands left at the first try and right at the second.
+    /// Turns red when the second picture is cut where the menu was before, or when a file of the agent beside the picture is lost.
+    #[cfg(windows)]
+    #[test]
+    fn a_menu_that_moves_and_a_file_of_the_agent() {
+        const SENT: &str = "Qk1mAAAAAAAAADYAAAAoAAAACAAAAAIAAAABABgAAAAAADAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA////////////////AAAAAAAAAAAAAAAA////////////////";
+        let dir = std::env::temp_dir().join(format!("kit-shot-moves-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Town.raw"), "mine").unwrap();
+        let tries = std::cell::Cell::new(0);
+        let ask = |tool: &str, _: Value, wait: bool| {
+            let plan = json!({ "first": tries.get() == 0, "piece": [tries.get() as f64 / 2.0, 0.0, 0.5, 1.0], "say": [] });
+            Ok(match tool {
+                "screen_capture" => {
+                    tries.set(1);
+                    json!({ "content": [{ "data": SENT }] })
+                }
+                _ if wait => json!({ "content": [{ "text": plan.to_string() }] }),
+                _ => Value::Null,
+            })
+        };
+        let said = shoot(&ask, true, &[], &dir.join("sent"), &dir.join("Town.png"));
+        let raw = std::fs::read_to_string(dir.join("Town.raw"));
+        assert_eq!((said.as_deref(), raw.ok().as_deref()), (Ok("4 x 2"), Some("mine")));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
