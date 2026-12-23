@@ -307,6 +307,7 @@ impl Studio {
 
     /// What was said until now belongs to nobody.
     pub fn forget(&mut self) {
+        self.lines.extend(self.log.more());
         let _ = self.wait(Duration::ZERO, None, |_| None::<()>);
     }
 
