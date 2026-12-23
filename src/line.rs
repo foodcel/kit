@@ -37,6 +37,8 @@ pub fn next(
 
 /// Stays free for everybody else on the PC.
 pub const FLOOR: f64 = 6.0;
+/// With so much free one job runs all the same, so that the line never stands still.
+pub const ONE_RUNS: f64 = 3.0;
 /// The part of all processors that our Studios may burn together: above it one more only makes the others slower.
 pub const BUSY: f64 = 0.9;
 
@@ -72,18 +74,20 @@ impl Sizes {
 }
 
 /// Is there memory for `more` GB? For one more Studio that is what its job needs, for a warm one what its job needs above what it holds.
-/// `free`: GB of memory nobody uses; `promise`: GB Windows can still promise (F131: two different walls); `studios`: what each of
-/// ours holds now and what its job will need: a Studio that is only starting holds 0. The answer for the waiting agent when not.
-pub fn room(free: f64, promise: f64, studios: &[(f64, f64)], more: f64) -> Result<(), String> {
-    let grow: f64 = studios.iter().map(|(holds, needs)| (needs - holds).max(0.0)).sum();
-    let left = free.min(promise) - FLOOR - grow;
-    if more <= 0.0 || left >= more {
+/// `free`: GB of memory nobody uses; `promise`: GB Windows can still promise (F131: two different walls); `at_work`: those of ours that
+/// have a job, what each holds now and what its job will need: one that is only starting holds 0. The answer for the waiting agent when not.
+pub fn room(free: f64, promise: f64, at_work: &[(f64, f64)], more: f64) -> Result<(), String> {
+    let free = free.min(promise);
+    let grow: f64 = at_work.iter().map(|(holds, needs)| (needs - holds).max(0.0)).sum();
+    let left = free - FLOOR - grow;
+    let alone = at_work.is_empty() && free >= ONE_RUNS.max(more + 1.0);
+    if more <= 0.0 || left >= more || alone {
         return Ok(());
     }
     Err(format!(
-        "needs {more:.1} GB of memory, {:.1} to give; {} Studios work",
+        "needs {more:.1} GB of memory, {:.1} to give; {} at work",
         left.max(0.0),
-        studios.len()
+        at_work.len()
     ))
 }
 
@@ -130,15 +134,20 @@ mod tests {
 
     #[test]
     fn a_studio_that_only_starts_counts_with_what_it_will_need() {
-        assert!(room(7.7, 40.0, &[], 1.6).is_ok());
-        let why = room(7.7, 40.0, &[(0.4, 1.6)], 1.6).unwrap_err();
-        assert_eq!(why, "needs 1.6 GB of memory, 0.5 to give; 1 Studios work");
-        assert!(room(20.0, 7.0, &[], 1.6).is_err(), "the promise runs out");
-        assert!(room(9.4, 40.0, &[(2.9, 1.6), (1.6, 1.6)], 1.6).is_ok());
-        assert!(
-            room(3.0, 40.0, &[], -0.2).is_ok(),
-            "a warm Studio that holds more already asks for nothing"
-        );
+        assert!(room(9.3, 40.0, &[(1.6, 1.6)], 1.6).is_ok());
+        let why = room(9.3, 40.0, &[(0.4, 2.4)], 1.6).unwrap_err();
+        assert_eq!(why, "needs 1.6 GB of memory, 1.3 to give; 1 at work");
+        assert!(room(20.0, 7.0, &[(1.0, 1.0)], 1.6).is_err(), "the promise runs out");
+        let warm = room(3.0, 40.0, &[(1.0, 1.0)], -0.2);
+        assert!(warm.is_ok(), "a warm Studio that holds enough asks for nothing");
+    }
+
+    #[test]
+    fn one_job_always_runs() {
+        assert!(room(3.2, 40.0, &[], 1.6).is_ok());
+        assert!(room(3.2, 40.0, &[(1.0, 1.0)], 1.6).is_err(), "the second waits for the 6 GB");
+        assert!(room(2.9, 40.0, &[], 0.5).is_err());
+        assert!(room(3.2, 40.0, &[], 3.0).is_err(), "it would take all there is");
     }
 
     #[test]

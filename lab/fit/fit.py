@@ -50,10 +50,12 @@ class Studio:
         "a new empty Studio; only ever the one we started (Job.empty)"
         F=s.F
         with F.starting:
+            if F.halt: raise SystemExit(F.halt)
             t=time.time(); F.J.x=flags.exe(s.cfg['flags']) if 'flags' in s.cfg else F.x
             for a in range(4):
                 was=F.J.last
                 try: s.id=F.J.empty(F.L,s.name); break
+                except TimeoutError as e: F.halt=f'a sign-in hangs, no start more: {e}'; F.stop=True; say(F.halt); raise SystemExit(F.halt)      # is the PC signed out? One more start could only make it worse
                 except OSError as e:
                     if F.J.last is not was: K.TerminateProcess(F.J.last.p,1); K.WaitForSingleObject(F.J.last.p,5000)      # started, but not sure which number is its own
                     say(f'Studio {s.k}: {e}'); time.sleep(1)
@@ -109,15 +111,22 @@ def need(got,want,what):
     if str(want) not in got: raise Bad(f'{what}: wanted {want}, got {got[:120]!r}')
 class Fleet:
     "Studios in one job object behind one link; `with Fleet(gb) as F: F.grow(4); F.run(60)`"
-    def __init__(s,gb,minutes): s.J=Job2(int(gb*1024*1.5)+2500,minutes=minutes); s.x=s.J.x; s.L=Link2(s.x); s.S=[]; s.starting=threading.RLock(); s.on=True; s.low=0; s.stop=False; threading.Thread(target=s.watch,daemon=True).start()
+    def __init__(s,gb,minutes): s.J=Job2(int(gb*1024*1.5)+2500,minutes=minutes); s.x=s.J.x; s.L=Link2(s.x); s.S=[]; s.starting=threading.RLock(); s.on=True; s.low=0; s.stop=False; s.halt=''; threading.Thread(target=s.watch,daemon=True).start()
     def __enter__(s): return s
-    def __exit__(s,*a): 
-        s.on=False; s.J.end(); [K.WaitForSingleObject(x.pi.p,5000) for x in s.S]; s.L.end()
+    def __exit__(s,*a):
+        s.on=False
+        with s.starting:                                    # nobody is ended in the middle of a sign-in
+            t=time.time()
+            while s.halt and raw.signing_in() and time.time()-t<200: time.sleep(1)
+            s.halt=s.halt or 'the end'; s.J.end()
+        [K.WaitForSingleObject(x.pi.p,5000) for x in s.S]; s.L.end()
         for f in glob.glob(raw.OUT+f'fit{os.getpid()}_*.rbxl*'):
             with contextlib.suppress(OSError): os.remove(f)
     def grow(s,n,cfgs=({},)):
         while len(s.S)<n: s.S.append(Studio(s,len(s.S),cfgs[len(s.S)%len(cfgs)]))
         say(f'{n} Studios; warm after',[round(x.start,1) for x in s.S],'s; empty',[round(x.mem()[0],2) for x in s.S],'GB; free (memory, promised)',[round(x,1) for x in room()])
+    def less(s,n):
+        while len(s.S)>n: x=s.S.pop(); time.sleep(.2); x.end()
     def watch(s):
         s.pings=[]; s.late=[]; s.frees=[]; s.sum=[]; t=time.time(); n=0
         while s.on:
