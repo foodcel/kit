@@ -1,7 +1,10 @@
 //! Who gets the next free Studio, and is there room for one more? Plain functions; `hub.rs` asks them many times a second.
 //!
 //! The one idea: nobody plans. A Studio that becomes free takes the best job of that moment, and as long as jobs wait and
-//! memory lasts, one more Studio starts.
+//! memory and processor last, one more Studio starts. What a job needs is learned from the jobs before it.
+
+use serde_json::Value;
+use std::collections::HashMap;
 
 /// A job in the line.
 #[derive(Debug, Clone, PartialEq)]
@@ -32,36 +35,79 @@ pub fn next(
     waiting.iter().position(|w| w.n == best.n)
 }
 
-/// What a Studio with a small game holds; a real map more (F62, F236). shortcut: one number for every place, until the days/ lines teach sizes.
-pub const ONE: f64 = 1.6;
 /// Stays free for everybody else on the PC.
 pub const FLOOR: f64 = 6.0;
+/// With so much free one job runs all the same, so that the line never stands still.
+pub const ONE_RUNS: f64 = 3.0;
+/// The part of all processors that our Studios may burn together: above it one more only makes the others slower.
+pub const BUSY: f64 = 0.9;
 
-/// May one more Studio start? `free`: GB of memory nobody uses; `promise`: GB Windows can still promise (F131: two different walls);
-/// `studios`: what each of ours holds now, 0 for one that is only starting. The answer for the waiting agent when not.
-pub fn room(free: f64, promise: f64, studios: &[f64]) -> Result<(), String> {
-    let grow: f64 = studios.iter().map(|gb| (ONE - gb).max(0.0)).sum();
-    let left = free.min(promise) - FLOOR - grow;
-    if left >= ONE {
+/// The most a Studio held in the last jobs of each sort, out of the lines in `days/`. A sort: the place, `world`, with a picture or not.
+#[derive(Default)]
+pub struct Sizes(HashMap<(String, String, bool), Vec<f64>>);
+
+impl Sizes {
+    /// One line of `days/`, oldest first. A job that never had a Studio has no `gb` and teaches nothing.
+    pub fn learn(&mut self, line: &Value) {
+        let word = |k: &str| line[k].as_str().unwrap_or("").to_string();
+        let Some(gb) = line["gb"].as_f64().filter(|gb| *gb > 0.0) else {
+            return;
+        };
+        let picture = !word("picture").is_empty();
+        let last = self.0.entry((word("place"), word("world"), picture)).or_default();
+        last.push(gb);
+        if last.len() > 5 {
+            last.remove(0);
+        }
+    }
+
+    /// GB to have ready for a job: the most of the last five of its sort. Never seen: what a 19 MB map needs (F62).
+    pub fn need(&self, place: &str, world: &str, picture: bool) -> f64 {
+        let sort = (place.to_string(), world.to_string(), picture);
+        match self.0.get(&sort) {
+            Some(last) => last.iter().copied().fold(0.0, f64::max),
+            None if picture || world == "window" => 2.1,
+            None if world == "game" => 1.5,
+            None => 0.8,
+        }
+    }
+}
+
+/// Is there memory for `more` GB? For one more Studio that is what its job needs, for a warm one what its job needs above what it holds.
+/// `free`: GB of memory nobody uses; `promise`: GB Windows can still promise (F131: two different walls); `at_work`: those of ours that
+/// have a job, what each holds now and what its job will need: one that is only starting holds 0. The answer for the waiting agent when not.
+pub fn room(free: f64, promise: f64, at_work: &[(f64, f64)], more: f64) -> Result<(), String> {
+    let free = free.min(promise);
+    let grow: f64 = at_work.iter().map(|(holds, needs)| (needs - holds).max(0.0)).sum();
+    let left = free - FLOOR - grow;
+    let alone = at_work.is_empty() && free >= ONE_RUNS.max(more + 1.0);
+    if more <= 0.0 || left >= more || alone {
         return Ok(());
     }
     Err(format!(
-        "one more Studio needs {ONE} GB of memory, {:.1} to give; {} work",
+        "needs {more:.1} GB of memory, {:.1} to give; {} at work",
         left.max(0.0),
-        studios.len()
+        at_work.len()
     ))
+}
+
+/// Does one more Studio pay? `burnt`: processors that our `studios` keep busy now, out of `all`. Only ours count: with the PC 98 % full
+/// of other programs four Studios still finished 60 % more than two (lab/fit), because a job mostly waits.
+pub fn pays(all: f64, burnt: f64, studios: usize) -> Result<(), String> {
+    let one = burnt / studios.max(1) as f64;
+    if burnt + one <= all * BUSY {
+        return Ok(());
+    }
+    Err(format!("the processor is full: {studios} Studios burn {burnt:.1} of {all:.0}"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn wait(n: u32, chat: &str, after: Option<u32>) -> Wait {
-        Wait {
-            n,
-            chat: chat.into(),
-            after,
-        }
+        Wait { n, chat: chat.into(), after }
     }
 
     #[test]
@@ -78,11 +124,7 @@ mod tests {
         let all = [wait(1, "a", None), wait(2, "b", Some(7))];
         assert_eq!(next(&all, Some(7), &[], &[]), Some(1));
         assert_eq!(next(&all, Some(8), &[7], &[]), None);
-        assert_eq!(
-            next(&all[1..], None, &[7], &[]),
-            None,
-            "somebody else holds its game"
-        );
+        assert_eq!(next(&all[1..], None, &[7], &[]), None, "somebody else holds its game");
         assert_eq!(
             next(&all[1..], None, &[], &[]),
             Some(0),
@@ -92,13 +134,40 @@ mod tests {
 
     #[test]
     fn a_studio_that_only_starts_counts_with_what_it_will_need() {
-        assert!(room(7.7, 40.0, &[]).is_ok());
-        assert!(
-            room(7.7, 40.0, &[0.4])
-                .unwrap_err()
-                .contains("0.5 to give; 1 work")
-        );
-        assert!(room(20.0, 7.0, &[]).is_err(), "the promise runs out first");
-        assert!(room(9.4, 40.0, &[2.9, 1.6]).is_ok());
+        assert!(room(9.3, 40.0, &[(1.6, 1.6)], 1.6).is_ok());
+        let why = room(9.3, 40.0, &[(0.4, 2.4)], 1.6).unwrap_err();
+        assert_eq!(why, "needs 1.6 GB of memory, 1.3 to give; 1 at work");
+        assert!(room(20.0, 7.0, &[(1.0, 1.0)], 1.6).is_err(), "the promise runs out");
+        let warm = room(3.0, 40.0, &[(1.0, 1.0)], -0.2);
+        assert!(warm.is_ok(), "a warm Studio that holds enough asks for nothing");
+    }
+
+    #[test]
+    fn one_job_always_runs() {
+        assert!(room(3.2, 40.0, &[], 1.6).is_ok());
+        assert!(room(3.2, 40.0, &[(1.0, 1.0)], 1.6).is_err(), "the second waits for the 6 GB");
+        assert!(room(2.9, 40.0, &[], 0.5).is_err());
+        assert!(room(3.2, 40.0, &[], 3.0).is_err(), "it would take all there is");
+    }
+
+    #[test]
+    fn a_place_teaches_what_its_jobs_need() {
+        let mut sizes = Sizes::default();
+        assert_eq!(sizes.need("Town.rbxl", "game", false), 1.5);
+        for gb in [9.0, 1.0, 1.2, 1.1, 1.0, 0.9] {
+            sizes.learn(&json!({"place": "Town.rbxl", "world": "game", "gb": gb}));
+        }
+        sizes.learn(&json!({"place": "Town.rbxl", "world": "game"}));
+        assert_eq!(sizes.need("Town.rbxl", "game", false), 1.2, "9 GB is long ago");
+        assert_eq!(sizes.need("Town.rbxl", "game", true), 2.1);
+        assert_eq!(sizes.need("Other.rbxl", "edit", false), 0.8);
+    }
+
+    #[test]
+    fn the_same_rule_on_a_bigger_pc() {
+        assert!(pays(16.0, 0.0, 0).is_ok(), "the first one always");
+        assert!(pays(16.0, 12.0, 8).is_ok());
+        assert!(pays(16.0, 13.5, 9).is_err());
+        assert!(pays(48.0, 13.5, 9).is_ok());
     }
 }
