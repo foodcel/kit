@@ -4,7 +4,7 @@
 //! has attributes or tags. What speaks is shown one by one, and folded only with what says the very same; all else is counted.
 //! From the top down each branch is opened while there is room, and a shut one says what is in it.
 
-use crate::place::{default_of, hash, item, read, short, write_file};
+use crate::place::{default_of, hash, in_eight, item, read, short, write_file};
 use rbx_dom_weak::types::{Ref, Variant};
 use rbx_dom_weak::{Instance, WeakDom, ustr};
 use std::collections::hash_map::Entry;
@@ -44,8 +44,7 @@ pub fn tree(file: &Path, dir: &Path, room: usize) -> Result<String, String> {
     }
     let line = |i: &&Instance| {
         let round = |v: [f32; 3]| v.map(|n| (f64::from(n) * 100.0).round() / 100.0);
-        let get = |name| i.properties.get(&ustr(name)).or_else(|| default_of(&i.class, name));
-        let at = match (get("CFrame"), get("Size")) {
+        let at = match (get(i, "CFrame"), get(i, "Size")) {
             (Some(Variant::CFrame(c)), Some(Variant::Vector3(s))) => {
                 let at = round([c.position.x, c.position.y, c.position.z]);
                 format!(" at {at:?} size {:?}", round([s.x, s.y, s.z]))
@@ -62,8 +61,7 @@ pub fn tree(file: &Path, dir: &Path, room: usize) -> Result<String, String> {
     let mut code: Vec<(String, &str)> = vec![];
     for i in &things {
         let Some(source) = source(i) else { continue };
-        let context =
-            i.properties.get(&ustr("RunContext")).map(|v| short("Script", "RunContext", v));
+        let context = get(i, "RunContext").map(|v| short("Script", "RunContext", v));
         let kind = match i.class.as_str() {
             "ModuleScript" => "",
             "Script" if context.as_deref() != Some("Client") => ".server",
@@ -82,11 +80,7 @@ pub fn tree(file: &Path, dir: &Path, room: usize) -> Result<String, String> {
         std::fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
         write_file(&file, source.as_bytes())
     };
-    std::thread::scope(|s| {
-        let parts = code.chunks(code.len() / 8 + 1);
-        let all: Vec<_> = parts.map(|p| s.spawn(move || p.iter().try_for_each(write))).collect();
-        all.into_iter().try_for_each(|t| t.join().expect("nothing in it panics"))
-    })?;
+    in_eight(&code, write)?;
 
     let end = format!(
         "\nevery thing with its whole path and value, parts with position and size to 0.01: {0}/tree.txt ({1} lines)\n{2} scripts, {3} lines: {0}/code",
@@ -106,6 +100,11 @@ pub fn tree(file: &Path, dir: &Path, room: usize) -> Result<String, String> {
         out += if own.chars().count() < room { &own } else { "" };
     }
     Ok(out)
+}
+
+/// What the file says, or what it leaves out because it is at its default.
+fn get<'a>(i: &'a Instance, name: &str) -> Option<&'a Variant> {
+    i.properties.get(&ustr(name)).or_else(|| default_of(&i.class, name))
 }
 
 fn source(i: &Instance) -> Option<&str> {
@@ -132,7 +131,7 @@ impl Tree<'_> {
         let mut above =
             db.classes.get(i.class.as_str()).into_iter().flat_map(|c| db.superclasses_iter(c));
         let kind = above.find(|c| matches!(c.name, "GuiBase2d" | "ValueBase")).map(|c| c.name);
-        let get = |name| i.properties.get(&ustr(name)).or_else(|| default_of(&i.class, name));
+        let get = |name| get(i, name);
         let is = |name, value| get(name) == Some(&Variant::Bool(value));
         let show = |name: &str, value: &Variant| match value {
             Variant::Ref(r) => {
@@ -226,14 +225,12 @@ impl Tree<'_> {
         let sum: i64 = count.values().sum();
         let mut all: Vec<_> = count.iter().map(|((quiet, class), n)| (quiet, n, class)).collect();
         all.sort();
-        let more = if all.len() > 8 { ", and more classes" } else { "" };
-        let all: Vec<_> =
-            all.iter().take(8).map(|(_, n, class)| format!("{} {class}", -**n)).collect();
-        if sum == 0 {
-            String::new()
-        } else {
-            format!(": {} things ({}{more})", -sum, all.join(", "))
+        if all.is_empty() {
+            return String::new();
         }
+        let more = if all.len() > 8 { ", and more classes" } else { "" };
+        let first = all.iter().take(8).map(|(_, n, class)| format!("{} {class}", -**n));
+        format!(": {} things ({}{more})", -sum, first.collect::<Vec<_>>().join(", "))
     }
 
     /// The tree to read. What speaks is opened first, level by level; the names of the rest get half of the room.
@@ -271,25 +268,24 @@ fn print(open: &HashMap<Ref, Vec<Row>>, of: Ref, depth: usize) -> String {
     open.get(&of).into_iter().flatten().map(line).collect()
 }
 
+/// `Block60` is `Block` and 60.
+type Name = (String, Option<u64>);
+
 /// `Floor, Shop, Block1 to Block60, Wall x4`. `silent`: gaps in the numbers do not count, and ten of these are enough.
 fn names(all: &[&Instance], silent: bool) -> String {
     let cut = |i: &&Instance| {
         let text = i.name.trim_end_matches(|c: char| c.is_ascii_digit());
-        let number = i.name[text.len()..].parse::<u64>().ok();
-        match number.filter(|n| n.to_string() == i.name[text.len()..]) {
-            Some(n) => (text.to_owned(), Some(n)),
-            None => (i.name.clone(), None),
-        }
+        let digits = &i.name[text.len()..];
+        // `07` and what is longer than a number belong to the text.
+        let number = digits.parse::<u64>().ok().filter(|n| n.to_string() == digits);
+        (number.map_or(&*i.name, |_| text).to_owned(), number)
     };
-    let mut names: Vec<_> = all.iter().map(cut).collect();
+    let mut names: Vec<Name> = all.iter().map(cut).collect();
     names.sort();
-    let word = |(text, n): &(String, Option<u64>)| {
-        one_line(text) + &n.map_or(String::new(), |n| n.to_string())
-    };
-    let next = |a: &(String, Option<u64>), b: &(String, Option<u64>)| {
-        a.0 == b.0 && (silent || a.1 == b.1 || a.1.map(|n| n + 1) == b.1)
-    };
-    let piece = |run: &[(String, Option<u64>)]| match (&run[0], &run[run.len() - 1]) {
+    let word = |(text, n): &Name| one_line(text) + &n.map_or(String::new(), |n| n.to_string());
+    let next =
+        |a: &Name, b: &Name| a.0 == b.0 && (silent || a.1 == b.1 || a.1.map(|n| n + 1) == b.1);
+    let piece = |run: &[Name]| match (&run[0], &run[run.len() - 1]) {
         (a, b) if a == b && run.len() > 1 => format!("{} x{}", word(a), run.len()),
         (a, b) if run.len() > 2 => format!("{} to {}", word(a), word(b)),
         _ => run.iter().map(word).collect::<Vec<_>>().join(", "),

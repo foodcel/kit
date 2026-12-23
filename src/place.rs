@@ -37,17 +37,14 @@ pub fn ask(op: &str, paths: &[&Path]) -> Result<Value, String> {
 
 /// `ask`, for the answers that are a list: `diff`, `left` and `tidy`.
 pub fn list(op: &str, paths: &[&Path]) -> Result<Vec<String>, String> {
-    let list = ask(op, paths)?;
-    let list = list.as_array().into_iter().flatten();
-    Ok(list.filter_map(|v| Some(v.as_str()?.to_owned())).collect())
+    serde_json::from_value(ask(op, paths)?).map_err(|e| e.to_string())
 }
 
 /// The child's side of `ask`.
 pub fn answer(op: &str, paths: &[&Path]) -> Result<Value, String> {
     match (op, paths) {
         ("read", [path]) => read(path).map(|_| Value::Null),
-        ("diff", [old, new]) => compare(old, new, true).map(|sentences| json!(sentences)),
-        ("left", [old, new]) => compare(old, new, false).map(|sentences| json!(sentences)),
+        ("diff" | "left", [old, new]) => compare(old, new, op == "diff").map(|all| json!(all)),
         ("tidy", [base, place, a, b]) => write_tidy(base, place, a, b).map(|unsure| json!(unsure)),
         ("tree", [path, dir, room]) => {
             let room = room.to_str().and_then(|r| r.parse().ok()).ok_or("no number of letters")?;
@@ -56,11 +53,7 @@ pub fn answer(op: &str, paths: &[&Path]) -> Result<Value, String> {
         ("only_studio", [path]) => read(path).map(|dom| json!(crate::cloud::only_studio(&dom))),
         ("quiet", [path, out, packs]) => surfaces::write_quiet(path, out, packs).map(|n| json!(n)),
         ("put_back", [path, shown, out]) => {
-            let mut bytes = bytes_of(path)?;
-            // XML with surfaces is never saved: `hub.rs` says no before.
-            if bytes.starts_with(b"<roblox!") {
-                bytes = surfaces::put_back(&bytes, &bytes_of(shown)?)?;
-            }
+            let bytes = surfaces::put_back(bytes_of(path)?, &bytes_of(shown)?)?;
             write_file(out, &bytes).map(|()| Value::Null)
         }
         _ => Err(format!("_file does not know `{op}` like that")),
@@ -81,12 +74,9 @@ pub fn read(path: &Path) -> Result<WeakDom, String> {
     } else if !binary && !text.starts_with(b"<roblox") && !text.starts_with(b"<?xml") {
         return bad("is no Roblox file: it does not begin like one");
     }
-    let ending = path.extension().unwrap_or_default().to_ascii_lowercase();
-    match ending.to_str() {
-        Some("rbxl") if !binary => return bad("holds XML: its name must end in .rbxlx"),
-        Some("rbxlx") if binary => return bad("is binary: its name must end in .rbxl"),
-        Some("rbxl" | "rbxlx") => {}
-        _ => return bad("must end in .rbxl or .rbxlx"),
+    let (what, wanted) = if binary { ("is binary", "rbxl") } else { ("holds XML", "rbxlx") };
+    if !path.extension().is_some_and(|ending| ending.eq_ignore_ascii_case(wanted)) {
+        return bad(&format!("{what}: its name must end in .{wanted}"));
     }
     let dom = if binary {
         rbx_binary::from_reader(bytes.as_slice()).map_err(|e| e.to_string())
@@ -109,9 +99,10 @@ fn service<'a>(dom: &'a WeakDom, class: &str) -> Option<&'a Instance> {
     all.find(|i| i.class == class)
 }
 
-fn has_tag(class: &str, tag: &str) -> bool {
+/// Can only Roblox itself make one?
+fn is_fixed(class: &str) -> bool {
     let class = rbx_reflection_database::get_bundled().classes.get(class);
-    class.is_some_and(|c| c.tags.iter().any(|t| format!("{t:?}") == tag))
+    class.is_some_and(|c| c.tags.iter().any(|t| format!("{t:?}") == "NotCreatable"))
 }
 
 pub fn default_of(class: &str, name: &str) -> Option<&'static Variant> {
@@ -130,9 +121,15 @@ fn is_nothing(value: &Variant) -> bool {
     match value {
         Variant::Ref(r) => r.is_none(),
         Variant::String(s) => s.is_empty(),
-        Variant::BinaryString(b) => AsRef::<[u8]>::as_ref(b).is_empty(),
-        Variant::SharedString(s) => s.data().is_empty(),
-        _ => false,
+        _ => raw(value).is_some_and(<[u8]>::is_empty),
+    }
+}
+
+fn raw(value: &Variant) -> Option<&[u8]> {
+    match value {
+        Variant::BinaryString(b) => Some(b.as_ref()),
+        Variant::SharedString(s) => Some(s.data()),
+        _ => None,
     }
 }
 
@@ -172,19 +169,16 @@ fn tidy(dom: &mut WeakDom, other: &HashSet<(Ustr, Ustr)>) -> BTreeSet<String> {
                 *list = all.filter(|(k, _)| !k.starts_with("RBX")).collect();
             }
             let lone = !other.contains(&(class, *name));
+            let is = |c: &str, property: &str, text: &str| {
+                class == c && name == property && short(&class, name, value) == text
+            };
             // So Studio opens a file that says nothing about its light (F70). If it speaks of `Lighting`, somebody may
             // have set just that.
-            let light = match (class.as_str(), name.as_str()) {
-                ("Lighting", "Brightness") => *value == Variant::Float32(1.0),
-                ("Lighting", "Technology") => short(&class, name, value) == "Compatibility",
-                _ => false,
-            };
+            let light = is("Lighting", "Brightness", "1.0")
+                || is("Lighting", "Technology", "Compatibility");
             // And these always, so with them there is no difference to see.
-            let silent = match (class.as_str(), name.as_str()) {
-                ("StarterGui", "CopyWithoutCharacter") => *value == Variant::Bool(false),
-                ("Workspace", "UseNewLuauTypeSolver") => short(&class, name, value) == "Disabled",
-                _ => false,
-            };
+            let silent = is("StarterGui", "CopyWithoutCharacter", "false")
+                || is("Workspace", "UseNewLuauTypeSolver", "Disabled");
             // A property newer than our class list (F122): Studio stores its default, mostly `false`.
             // If the other place stores it too, somebody may have switched it off.
             let off = *value == Variant::Bool(false) && default_of(&class, name).is_none();
@@ -214,20 +208,20 @@ fn write_tidy(base: &Path, place: &Path, a: &Path, b: &Path) -> Result<BTreeSet<
     keep_case(&mut dom, &names);
     let mut bytes = binary_of(&dom, place)?;
     if stored(&dom).iter().any(|(_, name)| is_pack(name)) {
-        bytes = surfaces::put_back(&bytes, &bytes_of(a)?)?; // no old pack beside a new map
+        bytes = surfaces::put_back(bytes, &bytes_of(a)?)?; // no old pack beside a new map
     }
     write_file(b, &bytes).map(|()| unsure)
 }
 
-/// All names of a place, under the path to them in small letters.
-fn names(dom: &WeakDom) -> HashMap<String, Vec<String>> {
-    let mut names: HashMap<String, Vec<String>> = HashMap::new();
+/// All things of a place with their names, under the path to them in small letters.
+fn names(dom: &WeakDom) -> HashMap<String, Vec<(Ref, String)>> {
+    let mut names: HashMap<String, Vec<_>> = HashMap::new();
     let mut open = vec![(dom.root_ref(), String::new())];
     while let Some((r, path)) = open.pop() {
         for &child in item(dom, r).children() {
             let name = &item(dom, child).name;
             let path = format!("{path}/{}", name.to_lowercase());
-            names.entry(path.clone()).or_default().push(name.clone());
+            names.entry(path.clone()).or_default().push((child, name.clone()));
             open.push((child, path));
         }
     }
@@ -236,17 +230,10 @@ fn names(dom: &WeakDom) -> HashMap<String, Vec<String>> {
 
 /// `Tools` is renamed `tools`: to Windows both are one file, and Rojo writes the new one and then deletes the old one, so
 /// both are gone. So Rojo sees the old name, and the rename is named as what is left.
-fn keep_case(dom: &mut WeakDom, base: &HashMap<String, Vec<String>>) {
-    let now = names(dom);
-    let mut open = vec![(dom.root_ref(), String::new())];
-    while let Some((r, path)) = open.pop() {
-        for child in item(dom, r).children().to_vec() {
-            let i = dom.get_by_ref_mut(child).expect("a listed item is there");
-            let path = format!("{path}/{}", i.name.to_lowercase());
-            if let (Some([old]), [_]) = (base.get(&path).map(Vec::as_slice), &now[&path][..]) {
-                i.name.clone_from(old);
-            }
-            open.push((child, path));
+fn keep_case(dom: &mut WeakDom, base: &HashMap<String, Vec<(Ref, String)>>) {
+    for (path, now) in names(dom) {
+        if let (Some([(_, old)]), [(r, _)]) = (base.get(&path).map(Vec::as_slice), &now[..]) {
+            dom.get_by_ref_mut(*r).expect("a listed item is there").name.clone_from(old);
         }
     }
 }
@@ -254,12 +241,24 @@ fn keep_case(dom: &mut WeakDom, base: &HashMap<String, Vec<String>>) {
 pub fn binary_of(dom: &WeakDom, path: &Path) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     let done = rbx_binary::to_writer(&mut bytes, dom, dom.root().children());
-    done.map_err(|e| format!("{} cannot be written again: {e}", path.display()))?;
-    Ok(bytes)
+    done.map(|()| bytes).map_err(|e| format!("{} cannot be written again: {e}", path.display()))
 }
 
 pub fn write_file(out: &Path, bytes: &[u8]) -> Result<(), String> {
     std::fs::write(out, bytes).map_err(|e| format!("{} cannot be written: {e}", out.display()))
+}
+
+/// Eight at a time: one alone waits mostly for the disk and for what looks at each new file.
+pub fn in_eight<T: Sync>(
+    all: &[T],
+    work: impl Fn(&T) -> Result<(), String> + Sync,
+) -> Result<(), String> {
+    let work = &work;
+    std::thread::scope(|s| {
+        let parts = all.chunks(all.len() / 8 + 1);
+        let all: Vec<_> = parts.map(|p| s.spawn(move || p.iter().try_for_each(work))).collect();
+        all.into_iter().try_for_each(|t| t.join().expect("nothing in it panics"))
+    })
 }
 
 // ---- what the reader cannot hold
@@ -274,10 +273,10 @@ fn unread(path: &Path, held: &HashSet<(Ustr, Ustr)>) -> Result<BTreeMap<String, 
         return Ok(out);
     }
     for chunk in chunks(&bytes)? {
-        if is(chunk, b"INST") {
+        if chunk.starts_with(b"INST") {
             let (class, name) = peek(chunk)?;
             classes.insert(class, ustr(&name));
-        } else if is(chunk, b"PROP")
+        } else if chunk.starts_with(b"PROP")
             && let (class, name) = peek(chunk)?
             && let Some(&class) = classes.get(&class)
             && name != "Name"
@@ -309,10 +308,6 @@ pub fn chunks(bytes: &[u8]) -> Result<Vec<&[u8]>, String> {
     Ok(all)
 }
 
-pub fn is(chunk: &[u8], kind: &[u8]) -> bool {
-    chunk.starts_with(kind)
-}
-
 pub fn unpack(chunk: &[u8]) -> Result<Cow<'_, [u8]>, String> {
     let (packed, plain, data) = (number(chunk, 4)?, number(chunk, 8)?, &chunk[16..]);
     let bad = |e: String| format!("this place is damaged: {e}");
@@ -327,16 +322,14 @@ pub fn unpack(chunk: &[u8]) -> Result<Cow<'_, [u8]>, String> {
 }
 
 /// INST: number of the class, its name, a sign, how many. PROP: number of the class, name of the property, kind, values.
-pub fn head(data: &[u8]) -> Result<(usize, &str, &[u8]), String> {
+pub fn head(data: &[u8]) -> Result<(usize, String, &[u8]), String> {
     let (name, rest) = text(data.get(4..).ok_or(TORN)?)?;
+    let name = String::from_utf8_lossy(name);
     // No name in 742 places has another sign. Studio opens a file with a broken one, and all of that class is gone.
-    if name.iter().any(|b| !b.is_ascii_alphanumeric() && *b != b'_') {
-        return Err(format!(
-            "this place is damaged: {:?} is no name",
-            String::from_utf8_lossy(name)
-        ));
+    if !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return Err(format!("this place is damaged: {name:?} is no name"));
     }
-    Ok((number(data, 0)?, str::from_utf8(name).map_err(|_| TORN)?, rest))
+    Ok((number(data, 0)?, name.into(), rest))
 }
 
 /// The number of the class and the name, of an INST or a PROP. They stand first, and packing leaves the first bytes nearly as
@@ -352,16 +345,14 @@ pub fn peek(chunk: &[u8]) -> Result<(usize, String), String> {
         }
         // The other packing says first how many bytes follow as they are; from 15 on the next bytes count too.
         [n, rest @ ..] => {
-            let more =
-                if *n < 0xF0 { 0 } else { 1 + rest.iter().take_while(|b| **b == 255).count() };
-            let more = more.min(rest.len());
-            let long =
-                rest[..more].iter().map(|b| usize::from(*b)).sum::<usize>() + usize::from(n >> 4);
-            rest[more..rest.len().min(more + long)].into()
+            let last = rest.iter().position(|b| *b < 255).ok_or(TORN)?;
+            let (more, rest) = rest.split_at(if *n < 0xF0 { 0 } else { last + 1 });
+            let long = usize::from(n >> 4) + more.iter().map(|b| usize::from(*b)).sum::<usize>();
+            rest[..long.min(rest.len())].into()
         }
         [] => data.into(),
     };
-    let named = |data: &[u8]| head(data).map(|(class, name, _)| (class, name.to_owned()));
+    let named = |data: &[u8]| head(data).map(|(class, name, _)| (class, name));
     named(&start).or_else(|_| named(&unpack(chunk)?))
 }
 
@@ -417,8 +408,7 @@ fn says(i: &Instance) -> BTreeMap<Cow<'_, str>, &Variant> {
                 all.extend(own.map(|(k, v)| (format!("attribute {k}").into(), v)));
             }
             Variant::Tags(t) => {
-                let all_tags = t.iter().map(|t| format!("tag {t}").into());
-                all.extend(all_tags.map(|t| (t, &Variant::Bool(true))));
+                all.extend(t.iter().map(|t| (format!("tag {t}").into(), &Variant::Bool(true))));
             }
             _ if is_default(&i.class, name, value) => {}
             _ => _ = all.insert(name.as_str().into(), value),
@@ -435,9 +425,7 @@ pub fn hash(value: impl Hash) -> u64 {
 fn hash_value(value: &Variant) -> u64 {
     match value {
         Variant::Ref(_) => 0,
-        Variant::BinaryString(b) => hash(AsRef::<[u8]>::as_ref(b)),
-        Variant::SharedString(s) => hash(s.data()),
-        _ => hash(format!("{value:?}")),
+        _ => raw(value).map_or_else(|| hash(format!("{value:?}")), hash),
     }
 }
 
@@ -503,7 +491,7 @@ impl<'a> Side<'a> {
     fn lone(&self, word: &str, r: Ref, out: &mut Vec<String>) {
         let (i, path) = (item(self.dom, r), self.path(r));
         let fixed = match self.dom.get_by_ref(i.parent()).map_or("", |p| &p.class) {
-            "StarterPlayer" | "TextChatService" => has_tag(&i.class, "NotCreatable"),
+            "StarterPlayer" | "TextChatService" => is_fixed(&i.class),
             _ => i.class == "Terrain" || i.parent() == self.dom.root_ref(),
         };
         if !fixed {
@@ -537,11 +525,9 @@ fn compare(old_file: &Path, new_file: &Path, all: bool) -> Result<Vec<String>, S
     let names = x.keys().chain(y.keys()).filter(|name| x.get(*name) != y.get(*name));
     let cannot = |name| format!("{name}: differs, but kit cannot read it: look at it in Studio");
     let mut out: Vec<String> = names.collect::<BTreeSet<_>>().into_iter().map(cannot).collect();
-    let unsure = [tidy(&mut old, &in_new), tidy(&mut new, &in_old)];
-    let own = |what: &String| {
-        format!("{what}: only one of them says so. Studio writes that by itself, too")
-    };
-    out.extend(unsure.iter().flatten().filter(|_| all).map(own));
+    let unsure = [tidy(&mut old, &in_new), tidy(&mut new, &in_old)].into_iter().flatten();
+    let own = "only one of them says so. Studio writes that by itself, too";
+    out.extend(unsure.filter(|_| all).map(|what| format!("{what}: {own}")));
     let (a, b) = (Side::new(&old), Side::new(&new));
     let (mut pairs, mut next) = (vec![(old.root_ref(), new.root_ref())], 0);
     while let Some(&(old, new)) = pairs.get(next) {
@@ -581,8 +567,11 @@ fn pair(a: &Side, b: &Side, old: Ref, new: Ref, pairs: &mut Vec<(Ref, Ref)>) -> 
     let mut left = item(a.dom, old).children().to_vec();
     let mut right = item(b.dom, new).children().to_vec();
     for step in 0..4 {
+        if left.is_empty() || right.is_empty() {
+            break;
+        }
         let mut free: HashMap<u64, VecDeque<Ref>> = HashMap::new();
-        for &r in right.iter().filter(|_| !left.is_empty()) {
+        for &r in &right {
             free.entry(key(b, r, step)).or_default().push_back(r);
         }
         left.retain(|&l| {
@@ -590,10 +579,8 @@ fn pair(a: &Side, b: &Side, old: Ref, new: Ref, pairs: &mut Vec<(Ref, Ref)>) -> 
             pairs.extend(twin.map(|r| (l, r)));
             twin.is_none()
         });
-        if !free.is_empty() {
-            let rest: HashSet<Ref> = free.into_values().flatten().collect();
-            right.retain(|r| rest.contains(r));
-        }
+        let rest: HashSet<Ref> = free.into_values().flatten().collect();
+        right.retain(|r| rest.contains(r));
     }
     [left, right]
 }
@@ -611,8 +598,6 @@ fn changes(a: &Side, b: &Side, old: Ref, new: Ref, same: &HashMap<Ref, Ref>) -> 
         let default = default_of(&i.class, name);
         let (from, to) = (x.get(name).copied().or(default), y.get(name).copied().or(default));
         let show = |s: &Side, v: Option<&Variant>| v.map_or("unset".into(), |v| s.show(i, name, v));
-        let there = |s: &Side, v: Option<&Variant>| matches!(v, Some(Variant::Ref(r)) if s.dom.get_by_ref(*r).is_some());
-        let other = there(a, from) && there(b, to);
         match (from, to) {
             _ if from == to => {}
             (Some(Variant::Ref(f)), Some(Variant::Ref(t))) if same.get(f) == Some(t) => {}
@@ -621,7 +606,10 @@ fn changes(a: &Side, b: &Side, old: Ref, new: Ref, same: &HashMap<Ref, Ref>) -> 
             }
             _ => match (show(a, from), show(b, to)) {
                 (from, to) if from != to => out.push(format!("{name} {from} -> {to}")),
-                (_, to) if other => out.push(format!("{name} points to another {to}")),
+                (_, to) if to.is_empty() => {} // links to nothing that is there
+                (_, at) if matches!(to, Some(Variant::Ref(_))) => {
+                    out.push(format!("{name} points to another {at}"));
+                }
                 (_, to) if to.ends_with("...") || to.ends_with(" bytes") => {
                     out.push(format!("{name} changed, still {to}"));
                 }
@@ -634,14 +622,11 @@ fn changes(a: &Side, b: &Side, old: Ref, new: Ref, same: &HashMap<Ref, Ref>) -> 
 
 /// `0.45`, `Neon`, `Vector3 { x: 1.0, ...`: at most 400 letters, enough for a `CFrame`, for an agent may have to type it in.
 pub fn short(class: &str, name: &str, value: &Variant) -> String {
-    let bytes = |b: &[u8]| match str::from_utf8(b) {
-        Ok(text) => format!("{text:?}"), // an attribute is text or not, the file does not say (F127)
-        Err(_) => format!("{} bytes", b.len()),
-    };
-    let text = match value {
-        Variant::BinaryString(b) => bytes(b.as_ref()),
-        Variant::SharedString(s) => bytes(s.data()),
-        Variant::Enum(n) if let Some(text) = enum_name(class, name, n.to_u32()) => text.to_owned(),
+    let text = match (raw(value), value) {
+        // An attribute is text or not, the file does not say (F127).
+        (Some(b), _) => str::from_utf8(b)
+            .map_or_else(|_| format!("{} bytes", b.len()), |text| format!("{text:?}")),
+        (_, Variant::Enum(n)) if let Some(text) = enum_name(class, name, n.to_u32()) => text.into(),
         _ => format!("{value:?}"), // `Float32(0.45)`: the type goes
     };
     let inner = text.split_once('(').filter(|(kind, _)| kind.chars().all(char::is_alphanumeric));
