@@ -17,6 +17,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime};
 use std::{env, fs, io, thread};
 
+#[derive(Default)]
 pub struct Pulled {
     pub writes: Vec<Write>,
     /// Folders whose items are gone, the inner ones first. Take away what is empty after the writes: Rojo makes items of them.
@@ -74,8 +75,8 @@ fn keep(kept: &Path, name: &str, out: &Path) {
 pub fn pull(home: &Home, project: &Path, place: &Path, dir: &Path) -> Result<Pulled, String> {
     let (project, dir) = (&full(project)?, full(dir)?);
     let _ = fs::remove_dir_all(&dir); // from a try that died
-    let [a, b, after, old] = ["a", "b", "after", "old"].map(|name| dir.join(name));
-    fs::create_dir_all(&dir).map_err(failed("make", &dir))?;
+    let [a, b, after] = ["a", "b", "after"].map(|name| dir.join(name));
+    make(&dir)?;
     let base = dir.join("base.rbxl");
     let mut notes = build(home, project, &base)?;
     let program = &find_rojo(project)?;
@@ -100,46 +101,46 @@ pub fn pull(home: &Home, project: &Path, place: &Path, dir: &Path) -> Result<Pul
     })
     .map_err(|e| format!("this place has no way back: {e}"))?;
 
-    let (writes, [json, mut left]) = sort(root, &a, &b, &old, place)?;
+    let (mut out, json) = sort(root, &a, &b, place)?;
     for path in paths {
         let (mine, copy, to) = (root.join(path), a.join(path), after.join(path));
         if mine.is_dir() {
-            fs::create_dir_all(&to).map_err(failed("make", &to))?;
-        } else if same_time(&copy, &mine) {
-            // Rojo only reads here. Never a link to the project's own file: that alone would make it look changed.
-            put(&copy, &to, fs::hard_link)?;
+            make(&to)?;
         } else {
-            put(&mine, &to, fs::copy)?;
+            // Rojo only reads here. Never a link to the project's own file: that alone would make it look changed.
+            let link = same_time(&copy, &mine);
+            put(if link { &copy } else { &mine }, &to, link)?;
         }
     }
-    for w in &writes {
+    for w in &out.writes {
         let file = after.join(w.to.strip_prefix(root).expect("it was made of the root"));
         let _ = fs::remove_file(&file); // the link, before something else takes its name
         if let Some(new) = &w.new {
-            put(new, &file, fs::hard_link)?;
+            put(new, &file, true)?;
         }
     }
     let is_gone = |dir: &&PathBuf| a.join(dir).is_dir() && !b.join(dir).exists();
     let gone = paths.iter().rev().filter(is_gone);
     let gone = gone.filter(|dir| fs::remove_dir(after.join(dir)).is_ok());
-    let emptied: Vec<_> = gone.map(|dir| root.join(dir)).collect();
+    out.emptied = gone.map(|dir| root.join(dir)).collect();
     let mut built = base;
-    if !(writes.is_empty() && emptied.is_empty()) {
+    if !(out.writes.is_empty() && out.emptied.is_empty()) {
         built = dir.join("after.rbxl");
         rojo(program, "build", &after.join(inside), "-o", &built)?;
     }
-    left.extend(place::list("left", &[&built, place])?);
-    if left.iter().any(|l| l.contains("in upper and lower case only")) {
+    out.left.extend(place::list("left", &[&built, place])?);
+    if out.left.iter().any(|l| l.contains("in upper and lower case only")) {
         notes.push("Windows takes two such names for one: rename its file yourself".into());
     }
-    if !left.is_empty() && !json.is_empty() {
+    if !out.left.is_empty() && !json.is_empty() {
         let what = "pull writes no JSON. A value that is left may stand in";
         notes.push(format!("{what} {}", json.join(", ")));
     }
-    if writes.iter().any(|w| w.old.is_some()) {
-        notes.push(format!("the files as they were lie in {}", shown(&old)));
+    if out.writes.iter().any(|w| w.old.is_some()) {
+        notes.push(format!("the files as they were lie in {}", shown(&dir.join("old"))));
     }
-    Ok(Pulled { writes, emptied, left, notes })
+    out.notes = notes;
+    Ok(out)
 }
 
 /// Has Rojo left this copy as it was? A copy keeps the time of its file (not on Linux: there each one is read).
@@ -149,32 +150,24 @@ fn same_time(copy: &Path, file: &Path) -> bool {
 }
 
 /// Each file that differs between the two ways back, `a` untouched and `b` edited, goes one of three ways: it is written, and
-/// what it was is kept in `kept`; it is a JSON file with an edit in it, or only sorted anew by Rojo; or it holds newer work, and
-/// gets a sentence.
-fn sort(
-    root: &Path,
-    a: &Path,
-    b: &Path,
-    kept: &Path,
-    place: &Path,
-) -> Result<(Vec<Write>, [Vec<String>; 2]), String> {
-    let (mut writes, mut json, mut left) = (vec![], vec![], vec![]);
+/// what it was is kept in `old`; it is a JSON file with an edit in it, or only sorted anew by Rojo, and is answered beside; or
+/// it holds newer work, and gets a sentence.
+fn sort(root: &Path, a: &Path, b: &Path, place: &Path) -> Result<(Pulled, Vec<String>), String> {
+    let (mut out, mut json) = (Pulled::default(), vec![]);
     let meta = fs::metadata(place).map_err(failed("read", place))?;
     // Saving again moves the first, copying the second. Some drives know no time of creation.
-    let times = [meta.modified(), meta.created()];
-    let made = times.into_iter().flatten().min();
+    let made = [meta.modified(), meta.created()].into_iter().flatten().min();
     let made = made.ok_or("this drive does not say when the place was made")?;
     for file in list(a)?.union(&list(b)?) {
-        let to = root.join(file);
-        if same_time(&a.join(file), &to) && same_time(&b.join(file), &to) {
+        let (to, copy) = (root.join(file), b.join(file));
+        if same_time(&a.join(file), &to) && same_time(&copy, &to) {
             continue;
         }
-        let read = |copy: &Path| fs::read(copy.join(file)).ok();
-        let (old, mut new) = (read(root), read(b));
-        if read(a) == new || old == new {
+        let [old, untouched, mut new] = [&to, &a.join(file), &copy].map(|path| fs::read(path).ok());
+        if untouched == new || old == new {
             continue;
         }
-        let (name, copy) = (shown(file), b.join(file));
+        let name = shown(file);
         let folder = file.with_extension("");
         let was_folder = root.join(&folder).is_dir() && !b.join(&folder).exists();
         if name.ends_with(".rbxm") && old.is_none() && was_folder {
@@ -205,21 +198,20 @@ fn sort(
             let studio = new.map(|_| format!("lies in {}", shown(&copy)));
             let studio = studio.unwrap_or("has no such file".into());
             // Saved over an older place it keeps that one's birth, and nothing says when it was built.
-            left.push(format!(
+            out.left.push(format!(
                 "{name}: not written: changed {changed} s ago, the place was made {made} s ago. \
                  Studio's version {studio}. Is that change in the place already? Pull a copy of the place"
             ));
             continue;
         }
         let keep = |old: Vec<u8>| {
-            let path = kept.join(file);
-            let folder = path.parent().expect("a file is in a folder");
-            let done = fs::create_dir_all(folder).and_then(|()| fs::write(&path, old));
-            done.map_err(failed("write", &path)).map(|()| path)
+            let path = b.with_file_name("old").join(file);
+            make(path.parent().expect("a file is in a folder"))?;
+            fs::write(&path, old).map_err(failed("write", &path)).map(|()| path)
         };
-        writes.push(Write { to, old: old.map(keep).transpose()?, new: new.map(|_| copy) });
+        out.writes.push(Write { to, old: old.map(keep).transpose()?, new: new.map(|_| copy) });
     }
-    Ok((writes, [json, left]))
+    Ok((out, json))
 }
 
 /// A path as agents write it, in every shell.
@@ -373,13 +365,13 @@ fn plain_json(text: &str) -> String {
     let (mut rest, mut out) = (text.trim_start_matches('\u{feff}'), String::new());
     while let Some(c) = rest.chars().next() {
         let mut escaped = false;
-        let mut closes = |c: char| {
+        let closes = |c: char| {
             let end = c == '"' && !escaped;
             escaped = c == '\\' && !escaped;
             end
         };
         let len = match c {
-            '"' => rest[1..].find(&mut closes).map(|n| n + 2),
+            '"' => rest[1..].find(closes).map(|n| n + 2),
             '/' if rest.starts_with("//") => rest.find('\n'),
             '/' if rest.starts_with("/*") => rest.find("*/").map(|n| n + 2),
             _ => Some(c.len_utf8()),
@@ -408,13 +400,16 @@ fn name_of(path: &Path) -> String {
 fn full(path: &Path) -> Result<PathBuf, String> {
     let mut out = PathBuf::new();
     for part in std::path::absolute(path).map_err(failed("find", path))?.components() {
-        if part != Component::ParentDir {
-            out.push(part);
-        } else {
-            out.pop();
+        match part {
+            Component::ParentDir => _ = out.pop(),
+            _ => out.push(part),
         }
     }
     Ok(out)
+}
+
+fn make(dir: &Path) -> Result<(), String> {
+    fs::create_dir_all(dir).map_err(failed("make", dir))
 }
 
 fn entries(dir: &Path) -> Result<Vec<PathBuf>, String> {
@@ -437,29 +432,16 @@ fn list(root: &Path) -> Result<BTreeSet<PathBuf>, String> {
     Ok(all)
 }
 
-/// `fs::copy` or `fs::hard_link`.
-type How<T> = fn(PathBuf, PathBuf) -> io::Result<T>;
-
-/// Eight at a time: one alone waits mostly for the disk and for what looks at each new file.
 fn copy(paths: &BTreeSet<PathBuf>, from: &Path, to: &Path) -> Result<(), String> {
     let (dirs, files): (Vec<_>, Vec<_>) = paths.iter().partition(|p| from.join(p).is_dir());
-    for dir in dirs.iter().map(|dir| to.join(dir)) {
-        fs::create_dir_all(&dir).map_err(failed("make", &dir))?;
-    }
-    thread::scope(|s| {
-        let part = |all: &[&PathBuf]| {
-            all.iter().try_for_each(|p| put(&from.join(p), &to.join(p), fs::copy))
-        };
-        let all = files.chunks(files.len() / 8 + 1).map(|all| s.spawn(move || part(all)));
-        let all: Vec<_> = all.collect();
-        all.into_iter().try_for_each(|t| t.join().expect("nothing in it panics"))
-    })
+    dirs.iter().try_for_each(|dir| make(&to.join(dir)))?;
+    place::in_eight(&files, |file| put(&from.join(file), &to.join(file), false))
 }
 
-fn put<T>(from: &Path, to: &Path, how: How<T>) -> Result<(), String> {
-    let folder = to.parent().expect("a file is in a folder");
-    fs::create_dir_all(folder).map_err(failed("make", folder))?;
-    how(from.into(), to.into()).map(drop).map_err(failed("copy", from))
+fn put(from: &Path, to: &Path, link: bool) -> Result<(), String> {
+    make(to.parent().expect("a file is in a folder"))?;
+    let done = if link { fs::hard_link(from, to) } else { fs::copy(from, to).map(drop) };
+    done.map_err(failed("copy", from))
 }
 
 // ---- Rojo

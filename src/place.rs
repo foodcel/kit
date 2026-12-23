@@ -252,6 +252,19 @@ pub fn write_file(out: &Path, bytes: &[u8]) -> Result<(), String> {
     std::fs::write(out, bytes).map_err(|e| format!("{} cannot be written: {e}", out.display()))
 }
 
+/// Eight at a time: one alone waits mostly for the disk and for what looks at each new file.
+pub fn in_eight<T: Sync>(
+    all: &[T],
+    work: impl Fn(&T) -> Result<(), String> + Sync,
+) -> Result<(), String> {
+    let work = &work;
+    std::thread::scope(|s| {
+        let parts = all.chunks(all.len() / 8 + 1);
+        let all: Vec<_> = parts.map(|p| s.spawn(move || p.iter().try_for_each(work))).collect();
+        all.into_iter().try_for_each(|t| t.join().expect("nothing in it panics"))
+    })
+}
+
 // ---- what the reader cannot hold
 
 /// The properties that lie in the file but that the reader leaves out without a word: a kind of value newer than the

@@ -4,7 +4,7 @@
 //! has attributes or tags. What speaks is shown one by one, and folded only with what says the very same; all else is counted.
 //! From the top down each branch is opened while there is room, and a shut one says what is in it.
 
-use crate::place::{default_of, hash, item, read, short, write_file};
+use crate::place::{default_of, hash, in_eight, item, read, short, write_file};
 use rbx_dom_weak::types::{Ref, Variant};
 use rbx_dom_weak::{Instance, WeakDom, ustr};
 use std::collections::hash_map::Entry;
@@ -82,11 +82,7 @@ pub fn tree(file: &Path, dir: &Path, room: usize) -> Result<String, String> {
         std::fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
         write_file(&file, source.as_bytes())
     };
-    std::thread::scope(|s| {
-        let parts = code.chunks(code.len() / 8 + 1);
-        let all: Vec<_> = parts.map(|p| s.spawn(move || p.iter().try_for_each(write))).collect();
-        all.into_iter().try_for_each(|t| t.join().expect("nothing in it panics"))
-    })?;
+    in_eight(&code, write)?;
 
     let end = format!(
         "\nevery thing with its whole path and value, parts with position and size to 0.01: {0}/tree.txt ({1} lines)\n{2} scripts, {3} lines: {0}/code",
