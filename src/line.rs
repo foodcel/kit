@@ -178,6 +178,19 @@ mod tests {
         assert_eq!(opens, 2);
     }
 
+    /// Red when a job whose place lies open here passes an older one of its chat again and again: j86 waited 212 s that way.
+    #[test]
+    fn a_job_is_passed_only_by_those_sent_soon_after_it() {
+        let on = |n: u32, place: &str, sent: u64| {
+            let place = place.into();
+            Wait { place, sent: sent * 1000, ..wait(n, "a", None) }
+        };
+        let me = Seat { place: "Town".into(), ..Seat::default() };
+        let two = |sent| next(&[on(86, "Hill", 183), on(247, "Town", sent)], &me, &[], never);
+        assert_eq!(two(184), Some(1), "its place lies open here");
+        assert_eq!(two(268), Some(0), "sent 85 s later");
+    }
+
     /// The owner's rule: one single job may run as long as 3 GB stay free, a second one needs 6 GB.
     #[test]
     fn one_job_alone_leaves_3_gb_and_two_leave_6() {
