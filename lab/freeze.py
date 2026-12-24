@@ -1,0 +1,48 @@
+"""A PC so full that Studio gets no turn for many seconds (F346): does each job still get its one right answer?
+python -I -X utf8 freeze.py <exe> <empty folder> [twice]      about 45 s, 3 GB. Stops only the Studios of its own home, and wakes them again.
+Red when a wait in the game goes by the clock on the wall: the gate, the player's side and the walk then come back as FAIL.
+`twice`: one job, frozen in two Studios one after the other for as long as an endless loop would take. Red when kit calls that a loop."""
+import ctypes, json, os, shutil, subprocess, sys, time
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from turn import turn
+exe, here, twice = sys.argv[1], os.path.abspath(sys.argv[2]), 'twice' in sys.argv[3:]
+# its text, the part in which Studio stands still, for how many seconds, and what the answer must hold
+GATE = '--@ job gate\n--@ server\ntask.delay(3, function() workspace:SetAttribute("Gate", true) end) return "armed"\n--@ server until workspace:GetAttribute("Gate") max=15s\nreturn "open"\n'
+JOBS = [(GATE, 2, 50, ['OK', 'open'])] if twice else [
+    (GATE, 2, 16, ['OK', 'open']),
+    ('--@ job side\n--@ client max=4s\ntask.wait(3) return "back"\n', 1, 16, ['OK', 'back']),
+    ('--@ job walk\n--@ server\nlocal n = 0 task.spawn(function() while task.wait(0.1) do n += 1 workspace:SetAttribute("n", n) end end)\n--@ wait 5s\n'
+     '--@ server\nlocal n = workspace:GetAttribute("n") assert(n > 30, n) return "walked"\n', 2, 16, ['OK', 'walked']),
+    ('--@ job never\n--@ server until false max=3s\n', 1, 9, ['FAIL', 'not true within 3 s, and the game stood still for'])]
+nt = ctypes.WinDLL('ntdll'); K = ctypes.WinDLL('kernel32'); K.OpenProcess.restype = ctypes.c_void_p
+def stands(pid, still):
+    h = ctypes.c_void_p(K.OpenProcess(0x0800, False, pid))
+    if h: (nt.NtSuspendProcess if still else nt.NtResumeProcess)(h); K.CloseHandle(h)
+def read(path):
+    try: return json.load(open(path, encoding='utf-8'))
+    except (OSError, ValueError): return {}
+
+assert not os.path.exists(here + '/home'), 'an empty folder, please'
+os.makedirs(here + '/home'); shutil.copy2(exe, here + '/kit.exe'); shutil.copy2(os.path.dirname(os.path.abspath(__file__)) + '/saved.rbxl', here + '/P.rbxl')
+env = {**os.environ, 'KIT_HOME': here + '/home', 'ROOM_THREAD_ID': 'freeze'}; still = {}; frozen = {}; t0 = time.time()
+def kit(*a, **k): return subprocess.Popen([here + '/kit.exe', *a], cwd=here, env=env, stdout=subprocess.PIPE, text=True, encoding='utf-8', **k)
+with turn(gb=2.6, minutes=5, who='freeze', core=True):
+    try:
+        ask = kit('do', 'P.rbxl', stdin=subprocess.PIPE); ask.stdin.write(''.join(j[0] for j in JOBS)); ask.stdin.close()
+        while not all(os.path.exists(f'{here}/home/jobs/{n + 1}/answer.json') for n in range(len(JOBS))) and time.time() - t0 < 280:
+            for s in read(here + '/home/now.json').get('studios', []):
+                n = s.get('job')
+                if n and str(s.get('part')).startswith(f'{JOBS[n - 1][1]} of ') and s['pid'] not in still and (n, s['pid']) not in frozen and sum(j == n for j, _ in frozen) < 1 + twice:
+                    stands(s['pid'], True); still[s['pid']] = time.time() + JOBS[n - 1][2]; frozen[n, s['pid']] = 1; print(f'{time.time() - t0:5.1f} s: the Studio of job {n} stands still for {JOBS[n - 1][2]} s', flush=True)
+            for pid in [p for p, end in still.items() if time.time() > end]: stands(pid, False); del still[pid]
+            time.sleep(0.05)
+    finally:
+        for pid in still: stands(pid, False)
+        kit('stop', *[f'j{n + 1}' for n in range(len(JOBS))]).wait(60)
+        open(here + '/home/pause', 'w').close()
+wrong = 0
+for n, (_, _, _, right) in enumerate(JOBS, 1):
+    a = read(f'{here}/home/jobs/{n}/answer.json'); said = json.dumps(a); tries = open(f'{here}/home/jobs/{n}/tries').read().strip()
+    froze = sum(j == n for j, _ in frozen); good = a.get('verdict') == right[0] and right[1] in said and froze == 1 + twice; wrong += not good
+    print(f"{'right' if good else 'WRONG'}  job {n}: {a.get('verdict')}, frozen {froze} times, try {tries} | {a.get('why') or [p['value'] for p in a.get('parts', [])]}")
+print(f'{time.time() - t0:.0f} s, {"ALL RIGHT" if not wrong else str(wrong) + " WRONG"}'); sys.exit(bool(wrong))

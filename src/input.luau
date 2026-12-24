@@ -20,9 +20,18 @@ local function named(x)
 	return (string.gsub(x:GetFullName(), "^Players%.[^.]*%.", ""))
 end
 
+-- The clock of all that waits. A frame counts for a quarter of a second at most, the rest is `stood`: other programs can take the whole processor
+-- for 15 s, and what the game had set going has had no turn in them (F346).
+local passed, stood, seen = 0, 0, os.clock()
+local function clock()
+	local took = os.clock() - seen
+	passed, stood, seen = passed + math.min(took, 0.25), stood + math.max(took - 0.25, 0), seen + took
+	return passed
+end
+
 local function wait_for(seconds, f)
-	local began = os.clock()
-	while not f() and os.clock() - began < seconds do task.wait(1 / 60) end -- not in each of 240 frames: `f` may read a whole screen
+	local began = clock()
+	while not f() and clock() - began < seconds do task.wait(1 / 60) end -- not in each of 240 frames: `f` may read a whole screen
 	return f()
 end
 
@@ -272,20 +281,20 @@ end
 -- What the hand does. A new game runs for a while before its input is connected, up to 1.2 s on a full PC: Studio refuses then, and loses without
 -- a word what comes in the very frame that connects it (F332). So a game's first input goes out once more if `got` says that it did not arrive.
 local function send(got, what, ...)
-	local began, sure = os.clock(), INPUT.hand ~= nil or not got
+	local began, sure = clock(), INPUT.hand ~= nil or not got
 	while true do
 		local hand = INPUT.hand or UIS:CreateVirtualInput()
 		local fine, e = pcall(hand[what], hand, ...)
 		if fine and not sure then
-			local sent, frames = os.clock(), 0 -- drawn ones: only they bring input
+			local sent, frames = clock(), 0 -- drawn ones: only they bring input
 			local hook = game:GetService("RunService").RenderStepped:Connect(function() frames += 1 end)
-			wait_for(10, function() return got() or frames > 3 and os.clock() - sent > 0.05 end)
+			wait_for(10, function() return got() or frames > 3 and clock() - sent > 0.05 end)
 			hook:Disconnect()
 			sure = true -- by now it is connected
 			if not got() then continue end
 		end
 		if fine then INPUT.hand = hand return end
-		if os.clock() - began > 10 or not string.find(tostring(e), "input pipeline", 1, true) then fail(`Studio does not do this in a game: {e}`) end
+		if clock() - began > 10 or not string.find(tostring(e), "input pipeline", 1, true) then fail(`Studio does not do this in a game: {e}`) end
 		INPUT.hand, sure = nil, not got
 		task.wait()
 	end
@@ -312,12 +321,12 @@ end
 -- `find` is "words" or "path". What still slides in or lies under a lid gets 3 s from when it is there, a screen without it 3 s, one without
 -- any button is still loading: `max`.
 function INPUT.click(find, text, hover, max)
-	local began, since, last, size, x, button, at = os.clock(), os.clock(), nil, nil, nil, nil, nil
+	local began, since, last, size, x, button, at = clock(), clock(), nil, nil, nil, nil, nil
 	while true do -- until it stands still where he sees it
 		look()
 		local had, now, why, none = x, room(), nil, nil
 		x, button, none = (if find == "words" then by_words else by_path)(text)
-		if none or x and not had then since = os.clock() end
+		if none or x and not had then since = clock() end
 		if x then
 			why, at = unseen(x)
 			if why == CUT then bring(x) end
@@ -325,8 +334,8 @@ function INPUT.click(find, text, hover, max)
 		else
 			why = button
 		end
-		local late = os.clock() - since > 3
-		if why and (late or os.clock() - began > max * 0.9) then fail(why) end
+		local late = clock() - since > 3
+		if why and (late or clock() - began > max * 0.9) then fail(why) end
 		if not why and last and ((at - last).Magnitude < 1 and now == size or late) then
 			send(function() return (UIS:GetMouseLocation() - at).Magnitude < 1 end, "SendMousePosition", at)
 			task.wait()
@@ -376,7 +385,8 @@ function INPUT.key(name, seconds)
 	local hook = UIS.InputBegan:Connect(function(i) came = came or i.KeyCode == key end)
 	local function got() return came end
 	send(got, "SendKey", true, key)
-	task.wait(seconds)
+	local down = clock()
+	repeat task.wait() until clock() - down >= seconds
 	send(nil, "SendKey", false, key)
 	wait_for(1, got)
 	hook:Disconnect()

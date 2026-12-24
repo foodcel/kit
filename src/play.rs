@@ -443,6 +443,7 @@ impl<'a> Play<'a> {
                     self.answered(&v, edit)?;
                     continue;
                 }
+                Got::Word(_, word, _) if word == "late" => continue, // it lives, but the PC is full
                 Got::Word(_, word, _) if word == "nobody" => {
                     format!("no player came into the game within {} s", self.start())
                 }
@@ -636,6 +637,7 @@ impl<'a> Play<'a> {
     /// word of it came before the answer. If not, code runs for ever in it: the job's or the game's, if Studio has said so, or the job's when it
     /// happens a second time, in another Studio. Else it may be something of Studio itself.
     fn comes(&mut self, limit: Duration, runs: Option<&Part>) -> Result<Got, Stop> {
+        let (asked, cpu) = (Instant::now(), self.studio.program.cpu());
         if let Some(got) = self.next(limit)? {
             return Ok(got);
         }
@@ -651,7 +653,9 @@ impl<'a> Play<'a> {
         }
         self.studio.hangs = true;
         let twice = runs.filter(|_| self.job.tries() > 1).map(|p| format!("line {}", p.line));
-        Err(match self.ear.runs_on.take().or(twice) {
+        // A loop burns a processor. Who got less than half of one had no turn on a full PC (F346)
+        let loops = self.studio.program.cpu() - cpu > asked.elapsed().as_secs_f64() / 2.0;
+        Err(match self.ear.runs_on.take().or(twice).filter(|_| loops) {
             Some(place) => Stop::Over(Verdict::Fail, format!("{place}: {ENDLESS}")),
             None => Stop::Dead("Studio hangs".into()),
         })

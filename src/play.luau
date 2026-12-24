@@ -145,9 +145,24 @@ local function say(n, word, text)
 	end
 end
 
+-- Who listens outside takes a silent Studio for a dead one: a part that has stood still for 5 s more says that it lives.
+local function late(n) say(n, "late", "") end
+local function lasts(n, seconds, over)
+	local began, told = clock(), stood
+	while not over() and clock() - began < seconds do
+		task.wait()
+		if stood - told > 5 then
+			told = stood
+			late(n)
+		end
+	end
+end
+
 -- Runs one part with its time limit: is it right, what it says. Its value is then R[n].
 local function run(p)
-	local began, over, good, text, met, why = os.clock(), false, false, "", not KIT.UNTIL[p.n], nil
+	local over, good, text, met, why = false, false, "", not KIT.UNTIL[p.n], nil
+	clock()
+	local before = stood
 	table.clear(said)
 	now, size = p.n, 0
 	local frames = p.measure and INPUT.frames()
@@ -174,13 +189,14 @@ local function run(p)
 		end
 		over = true
 	end)
-	while not over and os.clock() - began < p.max do task.wait() end
+	lasts(p.n, p.max, function() return over end)
 	local measured = frames and frames() -- also of a part that failed, or it would go on
 	if over and good and measured then text ..= (if text == "" then "" else "\n") .. measured end
 	if over then return good, text end
 	pcall(task.cancel, thread)
 	why = if why == nil then "" else ": " .. string.gsub(words(why), "^[^:]*:%d+: ", "")
-	return false, prints() .. "\0" .. (if met then `not over after {p.max} s` else `not true within {p.max} s{why}`) .. "\0"
+	local more = if stood - before < 1 then "" else `, and the game stood still for {(stood - before) // 1} s more`
+	return false, prints() .. "\0" .. (if met then `not over after {p.max} s{more}` else `not true within {p.max} s{more}{why}`) .. "\0"
 end
 
 if SIDE == "Edit" then
@@ -303,6 +319,7 @@ end
 if SIDE == "Client" then
 	function KIT.go()
 		local ask = HOME:WaitForChild(N .. "ask")
+		function late() task.spawn(ask.InvokeServer, ask) end
 		if not game:IsLoaded() then game.Loaded:Wait() end
 		-- A window is 1 x 1 until Studio has drawn it (F257), and a menu game has no character to wait for
 		wait_for(10, function() return workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize.X > 1 end)
@@ -336,15 +353,20 @@ function KIT.go()
 		if p.kind == "server" then
 			good, text = run(p)
 		elseif p.kind == "wait" then
-			task.wait(p.seconds)
+			lasts(p.n, p.seconds, function() end)
 		elseif p.kind == "client" then
-			local got
+			local got, lives
+			function ask.OnServerInvoke()
+				lives = true
+				late(p.n)
+			end
 			task.spawn(function()
 				local values = {}
 				for k, v in packed do values[tostring(k)] = v end
 				got = table.pack(pcall(ask.InvokeClient, ask, player(p), p, values))
 			end)
-			if not wait_for(p.max + 10, function() return got end) then
+			while wait_for(p.max + 10, function() return got or lives end) and not got do lives = false end
+			if not got then
 				good, text = false, "\0the player's side does not answer any more: does its code run for ever without a task.wait()?\0"
 			elseif not got[1] then
 				good, text = false, "\0the player's side broke off: " .. safe(tostring(got[2])) .. "\0"
