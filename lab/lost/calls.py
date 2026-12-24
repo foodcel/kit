@@ -185,6 +185,10 @@ for name, words in files.items():
 left = [j.name for j in (HOME / "line").iterdir()]
 if left:
     wrong.append(f"still in the line: {left}")
+for j in (HOME / "jobs").iterdir():  # an ended link helper costs a job no try, five times at most
+    died = (j / "died").read_text().splitlines() if (j / "died").exists() else []
+    if 3 <= len(died) <= 5 and all("link helper has ended" in d for d in died) and '"BROKEN"' in (j / "answer.json").read_text("utf8"):
+        wrong.append(f"job {j.name} paid for the end of the link helper: {died}")
 kill(hub() or 0)
 times.sort()
 begun = sum(len((j / "tries").read_bytes()) > 1 for j in (HOME / "jobs").iterdir() if (j / "tries").exists())
