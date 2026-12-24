@@ -547,8 +547,8 @@ def run_row_proof(
     deadline = t0 + minutes * 60.0
     u_dl = _parse_until(until_str)
     if u_dl is not None: deadline = min(deadline, u_dl)
-    drain_s = min(60.0, max(20.0, (deadline - t0) * 0.30))
-    soft_deadline = max(t0 + 5.0, deadline - drain_s)
+    drain_s = min(240.0, max(20.0, (deadline - t0) * 0.25)) if (deadline - t0) >= 600.0 else min(60.0, max(1.0, (deadline - t0) * 0.30))
+    soft_deadline = max(t0 + 1.0, deadline - drain_s)
 
     is_kit = adapter_spec.startswith("kit:")
     kit_cli = KitCliAdapter(adapter_spec, [adapter_spec[4:]], is_real_studio=True) if is_kit else None
@@ -877,6 +877,8 @@ def run_row_proof(
                     with lock: state["repeated"] += 1
                     b0, fo0, fe0 = _wait_all_blocks(cid, cdir, outs[0][1], outs[0][2], outs[0][0])
                     b1, fo1, fe1 = _wait_all_blocks(cid, cdir, outs[1][1], outs[1][2], outs[1][0])
+                    if hard_stop_ev.is_set() or time.monotonic() >= deadline - 5.0:
+                        _finish_stopped(1); continue
                     oc0, inf0 = _inspect_job(ej, b0, fo0, fe0, jfile, p_path, base_bytes)
                     use_fo, use_fe = fo0, fe0
                     if oc0 == "right" and ej.title in b1:
@@ -903,6 +905,8 @@ def run_row_proof(
                     except subprocess.TimeoutExpired:
                         rc2, out2, err2 = 4, "", "timeout on resend"
                     blks, fo, fe = _wait_all_blocks(cid, cdir, out2, err2, rc2)
+                    if hard_stop_ev.is_set() or time.monotonic() >= deadline - 5.0:
+                        _finish_stopped(1); continue
                     oc, inf = _inspect_job(ej, blks, fo, fe, jfile, p_path, base_bytes)
                     _commit(oc, inf, ej, fo, fe, jfile, p_path)
                 continue
@@ -953,7 +957,7 @@ def run_row_proof(
     floor_gb, alarm_gb = (None, DAY_ALARM_GB)
 
     def _monitor_loop() -> None:
-        nonlocal run_outage_s, offline_stop, low_ram_stop, zero_saved
+        nonlocal run_outage_s, offline_stop, low_ram_stop, zero_saved, floor_gb
         last_net = time.monotonic(); last_scale = time.monotonic(); last_floor_touch = time.monotonic()
         low_ram_since: float | None = None
         while not stop_claim_ev.is_set() and not hard_stop_ev.is_set() and time.monotonic() < soft_deadline:
@@ -972,11 +976,12 @@ def run_row_proof(
                         low_ram_stop = True; stop_claim_ev.set(); hard_stop_ev.set(); return
                 else:
                     low_ram_since = None
-            # 1c. Refresh <home>/floor TTL hourly on long slots
-            if floor_gb is not None and time.monotonic() - last_floor_touch >= 3600.0:
+            # 1c. Refresh <home>/floor TTL every 30 min on long slots (90 min TTL in hub.rs)
+            if floor_gb is not None and time.monotonic() - last_floor_touch >= 1800.0:
                 last_floor_touch = time.monotonic()
                 try:
-                    with open(os.path.join(home, "floor"), "w", encoding="utf-8") as f: f.write(f"{floor_gb:g}\n")
+                    fg_new, _ = configure_home_floor(home, floor_file)
+                    if fg_new is not None: floor_gb = fg_new
                 except OSError: pass
             # 2. Roblox www/auth/apis connectivity check every 30 s
             if not offline_ok and time.monotonic() - last_net >= 30.0:
