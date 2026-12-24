@@ -566,7 +566,8 @@ impl<'a> Play<'a> {
         if error.starts_with("the player's side does not answer") {
             // Code of the job runs for ever over there, so this Studio is good for nothing any more
             self.studio.hangs = true;
-            self.ear.starved |= self.idle();
+            // His side may be a Studio of its own, and stand still alone
+            self.ear.starved |= self.players.is_some() && self.idle();
         }
         let prints = &self.ear.words(prints).0;
         let (mut error, line) = self.ear.words(error);

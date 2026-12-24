@@ -20,13 +20,14 @@ local function named(x)
 	return (string.gsub(x:GetFullName(), "^Players%.[^.]*%.", ""))
 end
 
--- The clock of all that waits. A frame counts for a quarter of a second at most, the rest is `stood`: other programs can take the whole processor
--- for 15 s, and what the game had set going has had no turn in them (F346). Who listens outside takes a silent Studio for a dead one: so each
--- 5 s of `stood` say that it is `alive`.
+-- The clock of all that waits: the one on the wall, as the game's own timers go. But 2 s in one frame are no frame: other programs can take the
+-- whole processor for 15 s, and what the game had set going has had no turn in them (F346). They count for a quarter of a second, the rest is
+-- `stood`. Who listens outside takes a silent Studio for a dead one: so each 5 s of `stood` say that it is `alive`.
 local passed, stood, told, seen, alive = 0, 0, 0, os.clock(), nil
 local function clock()
 	local took = os.clock() - seen
-	passed, stood, seen = passed + math.min(took, 0.25), stood + math.max(took - 0.25, 0), seen + took
+	local counts = if took < 2 then took else 0.25
+	passed, stood, seen = passed + counts, stood + took - counts, seen + took
 	if alive and stood - told > 5 then
 		told = stood
 		alive()
@@ -34,13 +35,10 @@ local function clock()
 	return passed
 end
 
--- By the clock on the wall, as the game's own timers go. But from the first full second on what was lost in long frames does not count: a minute
--- of it at most, or code that takes 5 s in each frame would be waited for 20 times too long.
+-- A minute longer than on the wall is the most: code that takes 5 s in each frame would be waited for 20 times too long.
 local function wait_for(seconds, f, pause)
 	local began, before = clock(), stood
-	while not f() do
-		local gone, lost = clock() - began, stood - before
-		if gone + (if lost < 1 then lost else math.max(lost - 60, 0)) >= seconds then break end
+	while not f() and clock() - began + math.max(stood - before - 60, 0) < seconds do
 		task.wait(pause or 1 / 60) -- not in each of 240 frames: `f` may read a whole screen
 	end
 	return f()

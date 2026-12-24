@@ -182,6 +182,7 @@ local function run(p)
 		thread = thread or task.spawn(code)
 		return over
 	end, 0)
+	clock() -- its last frame, too: `alive` comes before how it ended
 	local measured = frames and frames() -- also of a part that failed, or it would go on
 	if over and good and measured then text ..= (if text == "" then "" else "\n") .. measured end
 	if over then return good, text end
@@ -350,6 +351,7 @@ function KIT.go()
 		if p.kind == "server" then
 			good, text = run(p)
 		elseif p.kind == "wait" then
+			task.wait() -- `--@ game` alone waits 0 s
 			wait_for(p.seconds, function() end, 0)
 		elseif p.kind == "client" then
 			local got

@@ -1,6 +1,6 @@
 -- The clock of src/input.luau without Studio, in 0.1 s: lune run lab/clock.luau
--- Red when a wait ends before its time on the wall, when one long frame makes it longer (a key held 0.5 s must not become 0.85), when a freeze
--- eats it up, or when slow frames make it more than a minute longer.
+-- Red when a wait ends before its time on the wall, when slow frames make it longer (a key held 0.5 s must not become 0.85), when a freeze eats
+-- it up, or when it goes on for more than a minute because of freezes.
 local fs, luau = require("@lune/fs"), require("@lune/luau")
 local text = fs.readFile("src/input.luau")
 local from, to = string.find(text, "local passed, stood", 1, true), select(2, string.find(text, "return f()\nend\n", 1, true))
@@ -18,9 +18,10 @@ for _, c in {
 	{ "60 frames a second", 5, function() return 1 / 60 end, 5, 5.1 },
 	{ "a key, its first frame 0.6 s", 0.5, function(n) return if n == 1 then 0.6 else 1 / 60 end, 0.59, 0.61 },
 	{ "one frame of 0.6 s", 3, function(n) return if n == 9 then 0.6 else 1 / 60 end, 3, 3.02 },
+	{ "one of 1.3 s", 2, function(n) return if n == 9 then 1.3 else 1 / 60 end, 1.99, 2.02 },
 	{ "one freeze of 15 s", 15, function(n) return if n == 1 then 15 else 1 / 60 end, 29.7, 29.9 },
-	{ "3 frames a second, 10 minutes", 600, function() return 0.3 end, 600, 660.3 },
-	{ "2 frames a second, 5 s", 5, function() return 0.5 end, 9.9, 10.1 },
+	{ "3 frames a second, 10 minutes", 600, function() return 0.3 end, 599.9, 600.4 },
+	{ "2 frames a second, 5 s", 5, function() return 0.5 end, 5, 5.1 },
 	{ "6 s in each frame", 3, function() return 6 end, 63, 69 },
 } do
 	local took, frames, said = wall(c[2], c[3])
