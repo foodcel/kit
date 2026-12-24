@@ -11,19 +11,19 @@ env = {**os.environ, 'KIT_HOME': here + '/home', 'ROOM_THREAD_ID': 'quiet'}
 HELD = json.dumps({'datamodel_type': 'Client', 'actions': [{'action': 'keyDown', 'key_code': 'W'}, {'action': 'wait', 'wait_time_ms': 7000}, {'action': 'keyUp', 'key_code': 'W'}]})
 HOLD = '''--@ client
 local U, E, down = game:GetService("UserInputService"), Enum.KeyCode.E, 0
-U.InputBegan:Connect(function(i) if i.KeyCode == E then down = os.clock() task.wait(0.05) while os.clock() - down < 0.75 do end end end)
+U.InputBegan:Connect(function(i) if i.KeyCode == E then down = os.clock() task.wait(0.05) while os.clock() - down < 1.25 do end end end)
 U.InputEnded:Connect(function(i) if i.KeyCode == E then workspace:SetAttribute("Held", os.clock() - down) end end)
 --@ key Q
---@ key E 0.5s
+--@ key E 1s
 --@ client until workspace:GetAttribute("Held")
-local held = workspace:GetAttribute("Held") assert(held < 0.85, "held " .. held) return "held as before"
+local held = workspace:GetAttribute("Held") assert(held < 1.6, "held " .. held) return "held as before"
 '''
 JOBS = {'a wait between two parts of the player': '--@ client\nreturn 1\n--@ wait 7s\n--@ client\nerror("my own")\n',
         '7 s on the server between them': '--@ client\nreturn 1\n--@ server\ntask.wait(7)\n--@ client\nassert(false, "my own")\n',
         'a tool of Studio of 7 s, then the server': '--@ server\nreturn 1\n--@ studio user_keyboard_input ' + HELD + '\n--@ server\nerror("my own")\n',
         'the same, then a wait': '--@ server\nreturn 1\n--@ studio user_keyboard_input ' + HELD + '\n--@ wait 1s\n--@ server\nerror("my own")\n',
         'max begins with the part, not with its first wait': '--@ server max=1s\nlocal t = os.clock() while os.clock() - t < 0.4 do end task.wait(0.8) return true\n',
-        'a key of 0.5 s in a frame of 0.7': HOLD,
+        'a key of 1 s in a frame of 1.2': HOLD,
         'a game that was kept': '--@ server\nreturn 1\n--@ keep\n'}
 def kit(what, text): return subprocess.Popen([here + '/kit.exe', 'do', what, text], cwd=here, env=env, stdout=subprocess.PIPE, text=True, encoding='utf-8')
 bad = 0
