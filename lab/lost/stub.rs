@@ -117,6 +117,7 @@ impl Studio {
         }
         Ok(())
     }
+    pub fn begin(&mut self) {}
     pub fn end(&mut self) {
         self.program.end();
         self.stays = false;
