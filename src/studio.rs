@@ -59,7 +59,7 @@ pub struct Studio {
     logs: Vec<Log>,
     /// The hub's first thread measures it while a job is played.
     pub program: Arc<Program>,
-    /// GB it may take: from its start on, and with the place that is open.
+    /// GB it may take: from its start on, and since it has opened its biggest place.
     usual: f64,
     pub most: f64,
     /// The number of the empty Studio on the link: it opens places. Empty when it has a window.
@@ -172,7 +172,9 @@ impl Studio {
             return Ok(());
         }
         self.close().map_err(|e| format!("{BEFORE}{e}"))?;
-        self.most = self.usual + MORE_GB * line::bigger(from.metadata().map_or(0, |m| m.len()));
+        // Never less than before: what the last place has left may still be above that, and Windows then refuses Studio the next bit
+        let more = MORE_GB * line::bigger(from.metadata().map_or(0, |m| m.len()));
+        self.most = self.most.max(self.usual + more);
         let no = |e| format!("Windows does not give Studio {} GB: {e}", self.most);
         self.program.holds(self.most, true).map_err(no)?;
         self.opened += 1;
