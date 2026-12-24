@@ -460,7 +460,8 @@ impl Call {
         self.copy.replacen("place", "saved", 1)
     }
 
-    /// Names the promise in `same/`. FNV-1a over all that makes two calls the same one.
+    /// Names the promise in `same/`, by all that makes two calls the same one.
+    /// On the disk, and read by later versions: never change it, or a call that is sent again after an update runs a second time.
     fn key(&self) -> String {
         let nth = format!("{} {}", self.nth_place, self.nth_job);
         let cwd = self.cwd.to_string_lossy();
@@ -531,6 +532,12 @@ pub mod tests {
             ..Call::default()
         }
     }
+    /// Red when it changes: see `key`.
+    #[test]
+    fn the_name_of_a_call_is_the_same_in_every_version() {
+        assert_eq!(call(0).key(), "19dc105abbe52a45");
+    }
+
     fn make(h: &Home, c: &Call, place: &str) -> Made {
         let job = h.new_folder().unwrap();
         fs::write(job.path("place.rbxl"), place).unwrap();

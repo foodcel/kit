@@ -1,5 +1,5 @@
 -- What a player does: finds a button by its words, brings it into view, clicks, points, types, holds a key; and what he sees.
--- It stands in front of play.luau and runs on the player's side, inside a part like any other. `input.rs` writes the calls. It stands in
+-- It stands in front of play.luau and runs on the player's side, inside a part like any other. `play.rs` writes the calls. It stands in
 -- front of shot.luau, too: that finds things by `at_path` and names them by `named`, there also in Edit and on the server.
 -- The one idea: Studio gives a script of the game a mouse and a keyboard of its own (`CreateVirtualInput`). So nothing comes from
 -- outside, no trip of 80 ms and no tool of 570, and the part's answer reaches the server behind all that the click has sent there.
@@ -216,10 +216,26 @@ local function by_path(text)
 		else `{named(x)} takes a key: --@ key {x.KeyboardKeyCode.Name} {x.HoldDuration + 0.2}s, within {x.MaxActivationDistance} studs of it`
 end
 
-local function send(what, ...)
-	INPUT.hand = INPUT.hand or UIS:CreateVirtualInput()
-	local fine, e = pcall(INPUT.hand[what], INPUT.hand, ...)
-	if not fine then fail(`Studio does not do this in a game: {e}`) end
+-- What the hand does. A new game runs for a while before its input is connected, up to 1.2 s on a full PC: Studio refuses then, and loses without
+-- a word what comes in the very frame that connects it (F332). So a game's first input goes out once more if `got` says that it did not arrive.
+local function send(got, what, ...)
+	local began, sure = os.clock(), INPUT.hand ~= nil or not got
+	while true do
+		local hand = INPUT.hand or UIS:CreateVirtualInput()
+		local fine, e = pcall(hand[what], hand, ...)
+		if fine and not sure then
+			local frames = 0 -- drawn ones: only they bring input
+			local hook = game:GetService("RunService").RenderStepped:Connect(function() frames += 1 end)
+			wait_for(10, function() return got() or frames > 3 end)
+			hook:Disconnect()
+			sure = true -- by now it is connected
+			if not got() then continue end
+		end
+		if fine then INPUT.hand = hand return end
+		if os.clock() - began > 10 or not string.find(tostring(e), "input pipeline", 1, true) then fail(`Studio does not do this in a game: {e}`) end
+		INPUT.hand, sure = nil, not got
+		task.wait()
+	end
 end
 
 -- Scrolls the frames around x so far that its middle comes into them.
@@ -252,7 +268,7 @@ function INPUT.click(find, text, hover, max)
 		if not why and last and ((at - last).Magnitude < 1 or since > 3) then break end
 		last = not why and at
 	end
-	send("SendMousePosition", at)
+	send(function() return (UIS:GetMouseLocation() - at).Magnitude < 1 end, "SendMousePosition", at)
 	task.wait()
 	if hover then return "" end
 
@@ -266,9 +282,9 @@ function INPUT.click(find, text, hover, max)
 		elseif button:IsA("TextBox") then {}
 		else { UIS.InputBegan }
 	for i, sign in signs do signs[i] = sign:Connect(function() done = true end) end
-	send("SendMouseButton", at, LEFT, true)
+	send(nil, "SendMouseButton", at, LEFT, true)
 	task.wait()
-	send("SendMouseButton", at, LEFT, false)
+	send(nil, "SendMouseButton", at, LEFT, false)
 	local came = wait_for(1, function() return done or UIS:GetFocusedTextBox() == button or not button:IsDescendantOf(game) end)
 	for _, hook in signs do hook:Disconnect() end
 	if not came then
@@ -293,10 +309,11 @@ end
 function INPUT.key(name, seconds)
 	local came, key = false, Enum.KeyCode[name]
 	local hook = UIS.InputBegan:Connect(function(i) came = came or i.KeyCode == key end)
-	send("SendKey", true, key)
+	local function got() return came end
+	send(got, "SendKey", true, key)
 	task.wait(seconds)
-	send("SendKey", false, key)
-	wait_for(1, function() return came end)
+	send(nil, "SendKey", false, key)
+	wait_for(1, got)
 	hook:Disconnect()
 	if not came then fail(`the game has not seen {name}`) end
 end
@@ -309,8 +326,12 @@ function INPUT.type(text)
 		end
 		fail(`no text box has the focus. Right: --@ click on one first. On the screen: {some(there, "")}`)
 	end
-	local was = box.Text
-	send("SendTextInput", text)
-	if not wait_for(1, function() return box.Text ~= was end) then fail(`{named(box)} takes no text{if box.TextEditable then "" else ": its TextEditable is false"}`) end
+	local came = false -- a box may clear itself at once: a code that is right, a letter where only numbers go
+	local hook = box:GetPropertyChangedSignal("Text"):Connect(function() came = true end)
+	local function got() return came end
+	send(got, "SendTextInput", text)
+	wait_for(1, got)
+	hook:Disconnect()
+	if not came then fail(`{named(box)} takes no text{if box.TextEditable then "" else ": its TextEditable is false"}`) end
 	if not string.find(box.Text, text, 1, true) then return `{named(box)} now says "{box.Text}"` end
 end

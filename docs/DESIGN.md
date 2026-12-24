@@ -22,7 +22,7 @@
   hub.log                      only when kit itself has a fault: the last words of a thread that fell
   now.json                     once a second while the hub works: its exe, Studios (job, since, GB, processor), who waits, what is wrong
   line/812                     an empty file: job 812 has no answer yet. The promise
-  same/<key>                   chat, folder, text, which place and which job of the call: this was asked and its answer not read yet. The same call again finds its job here
+  same/<key>                   chat, folder, text, which place and which job of the call: this was asked and its answer not read yet. The same call again finds its job here, also in a later version of kit: never change how the key is made
   same/<key>.read              an agent has printed the answer: the same call, begun after this, is a new job
   same.lock                    held for a moment by whoever makes or takes a key
   last                         a hint where the next free number is
@@ -87,17 +87,18 @@ A slip in the Luau itself is found by Studio, in the first trip of step 9: also 
 | `answer.json` | only the line was left: takes it away. Was there a save, it is in: file and answer are one move |
 | `played.json` | the Studio's part is done: goes on with what is left |
 | `once` | `BROKEN`: says what may have gone out |
-| three letters in `tries` | `BROKEN`: this job has ended the tool or its Studio three times |
+| three letters in `tries` | `BROKEN`: this job has ended the tool or its Studio three times; `died` says how, one line each, also those that cost no try |
 | a file that is there but can not be read | counts as there: never played again, the answer names the file |
 | nothing of these | plays it |
 
-- **Studio dead, hung or talking nonsense:** end it, take another, play again, three times at most. Is it lost while it puts away the game of the job before (F301, F325), that costs the new job no try. Code that runs on and on without a wait is no such case: Studio's log says which line it is (F327), so the job fails at its first try, on the server of a game after 10 s and with a sound Studio.
+- **Studio dead, hung or talking nonsense:** end it, take another, play again, three times at most. Two deaths are no fault of the job and cost it no try, five times at most: the game of the job before does not end (F301, F325), or the link helper that all our Studios hang on has ended. Code that runs on and on without a wait is no such case: Studio's log says which line it is (F327), so the job fails at its first try, on the server of a game after 10 s and with a sound Studio.
 - **`kit do j812`** while that game is still held: the new parts go to that Studio. Later: it is a new job, made of j812's place and text (without its `save`, `publish`, `cloud`) and the new parts behind them.
 - **The same call sent again** (F198: a shell dies, the agent repeats itself) finds its job through `same/` and prints that answer, until somebody has read it; also when it had begun before that and came late. Else an edit would go in twice: the second copy already holds the first one's save. Has the place changed since, and not by that job, line 1 says so. `BAD` leaves nothing behind.
 - **A new kit:** the hub runs from a copy of the exe, so installing never meets a file in use. The hub looks at that exe once a second: is it another one, it ends its jobs, goes, and starts the new one itself if jobs still wait.
-- **Who is next** (`line.rs`): the chat with the fewest running jobs, then the one served longest ago; of its jobs one whose place lies open here, then the oldest. A job without room is passed by smaller ones, for two minutes. One Studio starts at a time.
-- **Memory** (the owner's rule): one single job may run as long as 3 GB stay free, a second one needs 6 GB. What a job will take counts before it begins. A free Studio takes the next job at once, so another one starts only when that still leaves it its share. Before that rule 24 small jobs at once with little memory started 16 Studios; eleven found no room for a job, went within 12 s and had burnt 87 core seconds: 190 s. With it 8 Studios, 97 s (23 Dec, the owner's other Studios beside it).
-- **A Studio with a window** keeps its place for life (F265). When its job has changed nothing it plays those that want the same place on another screen, by the same rules for memory and turns as all others, and for a minute only while others wait for a window. While its job is younger than 30 s, the next one at the same place waits for it: a new Studio is not there sooner. Four screens of one place in one call, PC 100 % full: 151.7 s with four Studios before, 38.2 s with two now, 46.5 s with one when memory was short (23 Dec).
+- **Who is next** (`line.rs`): the chat with the fewest running jobs, then the one served longest ago; of its jobs one whose place lies open here, then the oldest; but none passes a job of its chat that was sent more than 60 s before it (in the night to 24 Dec one waited 212 s behind younger ones). A job without room is passed by smaller ones, for two minutes. One Studio starts at a time.
+- **Memory** (the owner's rule): one single job may run as long as 3 GB stay free, a second one needs 6 GB. What a job will take counts before it begins: the most of the last five jobs on a place of that name and about that size (not that path: each agent has a copy of his own); never seen, what a 19 MB map took, and more for a bigger file (a guess). Of the jobs that are such a guess on a file over 19 MB only one begins at a time: the next one after its end or its first minute, and then with no less than it holds; smaller jobs pass them. A free Studio takes the next job at once, so another one starts only when that still leaves it its share. Before that rule 24 small jobs at once with little memory started 16 Studios; eleven found no room for a job, went within 12 s and had burnt 87 core seconds: 190 s. With it 8 Studios, 97 s (23 Dec, the owner's other Studios beside it). One Studio may take 8 GB, and 4 more for each 19 MB that its place is bigger: a job that eats memory ends itself and not the PC (F331).
+- **The roof** (`line.rs`): Studio lets 12 of its kind run on one PC, whoever started them; the 13th ends by itself (F328). So one more starts only when it finds a place among all of them. A game with N players takes N + 2 places from its start. By day kit takes 8 at most: the owner's own Studio and his test with two players (4) always find a place. With the file `floor` it takes all that are free. Idle Studios go for a job with a window that finds no place. A game that needs more places than the hour allows (7 or 8 players by day) gets FAIL at once, with the number that fits.
+- **A Studio with a window** keeps its place for life (F265). When its job has changed nothing it plays those that want the same place on another screen, by the same rules for memory and turns as all others, and for a minute only while others wait for a window, or a job without one has waited for two minutes. While its job is younger than 30 s, the next one at the same place waits for it: a new Studio is not there sooner. Four screens of one place in one call, PC 100 % full: 151.7 s with four Studios before, 38.2 s with two now, 46.5 s with one when memory was short (23 Dec).
 - **An empty Studio** goes after ten minutes, sooner when less than 6 GB are free (all but one, after ten seconds) or 3 GB (at once). And when a job with a window finds room only without it. A held game stays two minutes; when others wait, as long as its job took, but at least 30 s.
 - **A picture** is 1280 wide: an agent pays for each dot it looks at (F108). One with a file name of its own (`to=`) is for others, a thumbnail say, and keeps Studio's 1920 x 1080. A piece of the screen keeps its size.
 
@@ -105,24 +106,24 @@ A slip in the Luau itself is found by Studio, in the first trip of step 9: also 
 
 | File | Does | Lines without tests |
 |---|---|---|
-| `main.rs` | the commands; makes the folder, waits, prints | 569 |
+| `main.rs` | the commands; makes the folder, waits, prints | 568 |
 | `job.rs` | text to jobs and parts; everything that can be `BAD` | 643 |
-| `hub.rs` | one thread for each Studio, one that decides how many there are | 1079 |
+| `hub.rs` | one thread for each Studio, one that decides how many there are | 1185 |
 | `finish.rs` | what comes after Studio: diff, cloud, publish, pull, the save with the answer | 194 |
-| `folder.rs`, `answer.rs` | the folders above; the answer and its text | 508 + 184 |
-| `line.rs` | who gets what next, is there room: plain functions, tested with thousands of made-up days | 127 |
-| `studio.rs` | one Studio: start under the PC's lock, find its number, open, close, end | 695 |
+| `folder.rs`, `answer.rs` | the folders above; the answer and its text | 509 + 182 |
+| `line.rs` | who gets what next, is there room: plain functions, tested with thousands of made-up days | 201 |
+| `studio.rs` | one Studio: start under the PC's lock, find its number, open, close, end | 708 |
 | `link.rs` | talks to Studio's own link, `StudioMCP.exe` | 156 |
 | `log.rs` | reads Studio's log: signed in, place open, prints, errors, our values; and what must never stand there | 124 |
-| `play.rs`, `play.luau` | plays one job in one Studio | 856 + 362 |
+| `play.rs`, `play.luau` | plays one job in one Studio | 876 + 362 |
 | `save.rs` | the new file goes to its place, never over somebody else's work | 116 |
 | `shot.rs`, `shot.luau` | pictures: aim, wait until drawn; `picture` in `win.rs` cuts and shrinks | 105 + 229 |
-| `input.rs`, `input.luau` | clicks, keys, typing: how a player finds and uses what is on the screen | 30 + 316 |
-| `window.rs` | the few jobs that need a window: a phone's screen, more players | 306 |
+| `input.luau` | clicks, keys, typing: how a player finds and uses what is on the screen | 337 |
+| `window.rs` | the few jobs that need a window: a phone's screen, more players | 303 |
 | `place.rs`, `pull.rs`, `tree.rs`, `surfaces.rs` | place files and projects, without Studio | 662 + 488 + 298 + 362 |
 | `cloud.rs` | publish, code on Roblox's servers | 468 |
-| `win.rs` | every call to Windows | 566 |
-| **all** | | **9,443**, tests 2,875 more (the old tool: 33,364) |
+| `win.rs` | every call to Windows | 561 |
+| **all** | | **9,637**, tests 3,101 more (the old tool: 33,364) |
 
 ## What decides the speed
 
@@ -160,7 +161,7 @@ The board is a Cloudroom plugin (`board/`). It never talks to the hub: it reads 
 - `now.json`, once a second while the hub works, older than 10 s = nobody works:
   `{"at":ms, "pid":1, "exe":"...", "studios":[{"pid":2, "state":"starts|empty|opens|ready|plays|held|closes|ends", "job":812, "part":"3 of 5: click Buy", "since":ms, "gb":1.2, "cpu":0.4, "window":false}], "waiting":[{"job":813, "why":"needs 1.3 GB, 0.4 to give"}], "trouble":[{"what":"login|link|studio|uploads|disk|roblox", "say":"one sentence", "since":ms}]}`
 - `days/2026-12-23.jsonl`, one line for each finished job:
-  `{"job":812, "chat":"thr_...", "cwd":"C:/Repos/X", "title":"...", "place":"Town.rbxl", "verdict":"OK|FAIL|BROKEN|STOPPED", "why":"...", "sent":ms, "began":ms, "ended":ms, "tries":1, "gb":1.3, "world":"file|edit|game|window", "players":1, "saved":"path", "published":123456, "draft":true, "version":41, "picture":"door.jpg"}`
+  `{"job":812, "chat":"thr_...", "cwd":"C:/Repos/X", "title":"...", "place":"Town.rbxl", "size":5123456, "verdict":"OK|FAIL|BROKEN|STOPPED", "why":"...", "sent":ms, "began":ms, "ended":ms, "tries":1, "gb":1.3, "world":"file|edit|game|window", "players":1, "saved":"path", "published":123456, "draft":true, "version":41, "picture":"door.jpg"}`
 - `jobs/812/call.json` for the title and chat of a job that runs or waits; `jobs/812/asks`: `{"what":"publish|draft|cloud", "place":123456, "say":"...", "file":"fingerprint"}`.
 - `draft` is there only when `published` was saved at that place and is not live.
 - It writes `jobs/812/yes` or `jobs/812/no` (the owner's answer, counts once; in it stands the fingerprint out of `asks`, so it is for exactly that file) and `pause`, empty (no new job starts, running ones end, empty Studios go).

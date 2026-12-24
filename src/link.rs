@@ -30,7 +30,7 @@ pub struct Trip {
 
 /// Where Studios and helpers meet.
 pub const PORT: u16 = 13469;
-const ENDED: &str = "Studio's link helper has ended";
+pub const ENDED: &str = "Studio's link helper has ended";
 
 /// So begins the error of a trip that nobody answered.
 pub const SILENT: &str = "Studio gave no answer";

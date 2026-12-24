@@ -4,6 +4,7 @@
 //! The one idea: Studio's own log says what has happened, 0.35 s before the link does, and it says things the link does not.
 
 use crate::folder::{Home, alike};
+use crate::line;
 use crate::link::{self, Link, Trip};
 use crate::log::{Line, Log, SIGNED_IN};
 use crate::win::{self, Lock, Program};
@@ -47,8 +48,10 @@ return #was.all() == was.before"#;
 const STUDIO: &str = "RobloxStudioBeta.exe";
 /// Stands before the reason when a Studio is lost to what the job before has left in it: the new one has no part in that.
 pub const BEFORE: &str = "after the job before: ";
-/// What one Studio may take at most, so that a job that eats memory ends itself and not the PC.
+/// What one Studio may take at most, so that a job that eats memory ends itself and not the PC. And so much more for each 19 MB that its
+/// place is bigger: one of 53.5 MB had promised 7.1 GB after its first minute of play, and still grew (F331).
 pub const MOST_GB: f64 = 8.0;
+const MORE_GB: f64 = 4.0;
 
 pub struct Studio {
     link: Arc<Link>,
@@ -56,6 +59,9 @@ pub struct Studio {
     logs: Vec<Log>,
     /// The hub's first thread measures it while a job is played.
     pub program: Arc<Program>,
+    /// GB it may take: from its start on, and since it has opened its biggest place.
+    usual: f64,
+    pub most: f64,
     /// The number of the empty Studio on the link: it opens places. Empty when it has a window.
     host: String,
     dir: PathBuf,
@@ -128,6 +134,8 @@ impl Studio {
             link,
             logs: vec![Log::follow(&log)?],
             program,
+            usual: gb,
+            most: gb,
             host: String::new(),
             dir,
             opened: 0,
@@ -143,7 +151,7 @@ impl Studio {
             return Err("login: the new Studio has not signed in for 3 minutes. Is the owner signed in to Roblox Studio on this PC?".into());
         }
         drop(one);
-        studio.program.ends_with_us().map_err(no)?;
+        studio.program.holds(gb, true).map_err(no)?;
         let program = studio.program.clone();
         let anew = || {
             link::forget();
@@ -164,14 +172,19 @@ impl Studio {
             return Ok(());
         }
         self.close().map_err(|e| format!("{BEFORE}{e}"))?;
+        // Never less than before: what the last place has left may still be above that, and Windows then refuses Studio the next bit
+        let more = MORE_GB * line::bigger(from.metadata().map_or(0, |m| m.len()));
+        self.most = self.most.max(self.usual + more);
+        let no = |e| format!("Windows does not give Studio {} GB: {e}", self.most);
+        self.program.holds(self.most, true).map_err(no)?;
         self.opened += 1;
         let name = format!("{}-{}", self.program.pid, self.opened);
         let file = self.dir.join(name).with_extension(from.extension().unwrap_or("rbxl".as_ref()));
         fs::copy(from, &file).map_err(|e| format!("{} can not be copied: {e}", from.display()))?;
         let ours = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        // What Studio had open before takes a moment to go
+        // What Studio had open before takes a moment to go, and right behind it the link may not know this Studio
         let id = self
-            .again(secs(15), &["already has a place open"], |s| {
+            .again(secs(15), &["already has a place open", "not connected"], |s| {
                 let to = json!({"studio_id": s.host, "file_path": file});
                 let mut trip = s.link.send("open_place", to)?;
                 let opened = |h: Heard| match h {
@@ -600,7 +613,7 @@ pub fn all_signed_in(limit: Duration) -> Result<(), String> {
     Ok(())
 }
 
-fn programs(name: &str) -> Vec<(u32, PathBuf)> {
+pub fn programs(name: &str) -> Vec<(u32, PathBuf)> {
     let is = |p: &Path| p.file_stem().is_some_and(|n| n.eq_ignore_ascii_case(name));
     win::programs().into_iter().filter(|(_, p)| is(p)).collect()
 }

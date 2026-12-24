@@ -3,10 +3,10 @@
 //! reach (F98): the job travels in the place, its words come out of the logs of the copies, and a player's picture out of a folder of Roblox.
 
 use crate::folder::Home;
-use crate::input;
 use crate::job::{Kind, Part};
 use crate::link::{self, SILENT};
 use crate::log::{Line, Log};
+use crate::play::as_player;
 use crate::studio::{self, Heard, MOST_GB, Studio};
 use crate::win;
 use serde_json::json;
@@ -48,12 +48,6 @@ pub fn again(studio: &mut Studio, from: &Path, parts: &[Part]) -> Result<(), Str
 
 fn screen(studio: &mut Studio, parts: &[Part]) -> Result<(), String> {
     game(parts).1.map_or(Ok(()), |(w, h)| phone(studio, w, h))
-}
-
-/// Luau of our own in Edit. It says 42 when all went well, else what did not.
-fn edit(studio: &Studio, code: &str) -> Result<(), String> {
-    let said = studio.luau("Edit", code, Duration::from_secs(30))?;
-    if said.trim() == "42" { Ok(()) } else { Err(said) }
 }
 
 /// Windows' mixer knows it a moment after its place is open, and no game runs before.
@@ -119,7 +113,7 @@ return if becomes(W, H, 10) then `42 {DENSITY}` else `the screen is {workspace.C
 pub fn code(part: &Part, players: u8) -> Option<String> {
     const SHOT: &str = r#"local done = false game:GetService("CaptureService"):TakeScreenshotCaptureAsync(function() done = true end, { UICaptureMode = Enum.UICaptureMode.All }) while not done do task.wait() end return """#;
     let shot = players > 1 && matches!(part.kind, Kind::Shot { .. });
-    input::code(part).or(shot.then(|| SHOT.into()))
+    as_player(part).or(shot.then(|| SHOT.into()))
 }
 
 /// The first words of our script on each side, in one line. `name` is the word of this try: a server that says another one has loaded
@@ -157,7 +151,7 @@ impl Players {
         }
         give_back(&file); // what a killed run of ours has left (F261)
         let no = |e| format!("Windows does not keep the players alive: {e}");
-        studio.program.outlives_us().map_err(no)?;
+        studio.program.holds(studio.most, false).map_err(no)?;
         // The owner's own file, from his last test, goes aside, with the second in its name. Nothing returns before it is back
         let (since, had) = (SystemTime::now(), file.exists());
         let second = since.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
@@ -169,7 +163,7 @@ impl Players {
         if pids.is_err() {
             let _ = studio::all_signed_in(Duration::from_secs(90)); // the caller ends them now
         }
-        let ends = studio.program.ends_with_us().map_err(no);
+        let ends = studio.program.holds(studio.most, true).map_err(no);
         if had {
             give_back(&file);
         } else if pids.is_ok() {
@@ -233,7 +227,10 @@ fn come(studio: &mut Studio, name: &str, count: u8, since: SystemTime) -> Result
 	print("{name}|over|" .. (if good then "it is over already" else tostring(e)))
 end) return 42"#
     );
-    edit(studio, &code)?;
+    let said = studio.luau("Edit", &code, Duration::from_secs(30))?;
+    if said.trim() != "42" {
+        return Err(said);
+    }
     let end = Instant::now() + Duration::from_secs(90); // 22 to 32 s is usual (F101)
     let (mut seen, mut logs, mut lines, mut here) = (vec![], vec![], vec![], HashMap::new());
     while here.len() <= count.into() {
