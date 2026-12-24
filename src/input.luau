@@ -333,6 +333,7 @@ function INPUT.click(find, text, hover, max)
 			if room() == now or late then break end
 		end
 		last, size = not why and at, now
+		task.wait(1 / 60) -- at 240 frames a second what slides in slowly would seem to stand
 	end
 	if hover then return "" end
 

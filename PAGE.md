@@ -1,4 +1,4 @@
-kit do <what>... [job.luau]     runs jobs in Roblox Studio and answers. You never open, close or wait for a Studio.
+kit do <what>... [job.luau]     runs jobs in Roblox Studio. You never open, close or wait for a Studio.
 
 kit do Town.rbxl <<'EOF'
 --@ job does the laser open the door?
@@ -22,14 +22,14 @@ Jobs come from standard input, a file, or the call: kit do Town.rbxl '--@ tree'.
 --@ job title
 --@ tree  begin with it: all names, classes, values and texts, and the scripts as files
 --@ edit  changes the place before the game runs
---@ server, --@ client  code in the running game; tests go here. No part needs a player? --@ game players=0 above them is 3 times faster. In client, onscreen(x) tells if the player sees x, and why not
+--@ server, --@ client  code in the running game; tests go here. No part needs a player? --@ game players=0 above them is 3 times faster. In client, onscreen(x) returns true if the player sees x, or false and why
 --@ server until <Luau>  waits until this is true (an error is a not yet), then runs the code under it. client too
 --@ key W 2s  holds a key. --@ type hello world  writes into the focused box. --@ wait 3s
 --@ click "Buy"  the button with these words, or a path (PlayerGui.Shop.Buy); scrolls to it, waits for the game's answer. --@ hover: the same
 --@ shot [name] [of=Workspace.A,Workspace.B] [to=file.png]  a picture of what the player sees, or of the place if no game runs. of= aims at these things (Character: the player) without menus, or cuts out a gui (of=PlayerGui.Shop). With to= in full size
 --@ noerrors  fails if the game logs an error
 --@ save [out.rbxl]  keeps what edit changed, in the place file or another
---@ keep  the game stays 2 minutes for a call that must look first: kit do j812 '--@ click "Next"'. Later, j812 is played again first
+--@ keep  a game of one player stays 2 minutes for a call that must look first: kit do j812 '--@ click "Next"'. Later, j812 is played again first
 --@ diff other.rbxl  what differs
 --@ pull edited.rbxl [dry]  takes Studio edits back into the project; dry only names them
 --@ publish 123456 [draft]  sends the place live to that place id (draft: only saves it there). --@ cloud 123456  code on a server of Roblox, with its real saved data. Both wait for the owner's yes

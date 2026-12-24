@@ -17,8 +17,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
-/// Roblox's own switches, in our copy of Studio's folder only. 60 frames a second, as players have them; else the owner's own Studio
-/// setting counts, and an open place burns 18 % of a core instead of 9 (F272). And when Roblox refuses the web call that Studio's assistant
+/// Roblox's own switches, in our copy of Studio's folder only. 240 frames a second: each trip into Studio, and each step of a game that
+/// loads piece by piece, waits for a frame; at 60 one real map took 16 s to load, not 6 (F344). And when Roblox refuses the web call that Studio's assistant
 /// makes in each new place, Studio's web client does not rest for 5 s before the place answers (F278): one rule more behind Roblox's own.
 /// The log tells of each message from the link, for `whose`. And no surface sends a second file of its own for a trial of Roblox's (F319).
 /// A simulated phone does not play a slow phone: for that, Studio writes picture level 1 into the settings of the owner's own Studio (F342).
@@ -28,7 +28,7 @@ fn switches() -> String {
     let theirs: Value =
         fs::read(file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     // The picture's level: this Windows user's Studios stand on 1, where glow and smooth edges are missing, with a window too
-    let mut all = json!({"DFIntDebugFRMQualityLevelOverride": "21", "DFIntTaskSchedulerTargetFps": "60", "FFlagGameBasicSettingsFramerateCap5": "False", "DFLogWebSocketTrace": "7",
+    let mut all = json!({"DFIntDebugFRMQualityLevelOverride": "21", "DFIntTaskSchedulerTargetFps": "240", "FFlagGameBasicSettingsFramerateCap5": "False", "DFLogWebSocketTrace": "7",
         "FFlagDeviceSimulatorPerformanceV1": "False", "FFlagTexturePackShadowUploadPropertySets": "False", "FIntTexturePackShadowUploadPropertySetsHundredthPercent": "0"});
     for name in ["DFStringHttpRetryOverridesDsv2", "FStringHttpRetryOverridesDsv2Static"] {
         let theirs = theirs["applicationSettings"][name].as_str().or(theirs[name].as_str());

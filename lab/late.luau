@@ -55,7 +55,8 @@ try("another button first, ours 2.5 s later, sliding", 0, 3.2, 5, false, functio
 end)
 try("under a lid that stays", 0, 2.9, 4, true, function(s)
 	local b = make("TextButton", "Drive", s, 300, 200, 200, 50, TEXT)
-	make("Frame", "Lid", s, 0, 0, 3000, 3000, { ZIndex = 9, Active = true })
+	make("Frame", "Lid", s, 250, 150, 400, 200, { ZIndex = 9, Active = true })
+	make("TextButton", "Other", s, 100, 400, 200, 50, { Text = "Other" }) -- else the screen counts as still loading
 	return b
 end)
 try("never there, but another one is", 0, 2.9, 4, true, function(s) make("TextButton", "Other", s, 100, 400, 200, 50, { Text = "Other" }) return nil end)

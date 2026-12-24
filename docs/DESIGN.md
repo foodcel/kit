@@ -136,7 +136,7 @@ A slip in the Luau itself is found by Studio, in the first trip of step 9: also 
 | start a game, first value | 2.2 s through the log (3.0 through the link, 3.9 when Studio says "started") | parts lie in the place before the game starts |
 | wait for a character | 0.3 to 1 s, for ever on a map that spawns nobody | only when a part needs one (a click, a key, text, a picture, or code that names the character or the screen: `scripts` in `play.rs`) and the place spawns them by itself, 5 s at most |
 | close | 0.5 to 1.2 s; the big map took 5 to 13 until its surfaces stayed out of Studio (F289), a town of 53.5 MB 7.0 because Studio saved it | after the answer, over the running game (F306). From 4 MB on all of it is marked first as not to be saved: the town 1.7 s (F338). Not at all when the next job wants the same place: 10.1 s from job to job on the big map, not 14.6 (F324) |
-| an open place, an idle game | 9 % of a core at 60 frames a second, 18 % at 240 | our own copy of Studio's folder with Roblox's own switch file |
+| an open place, an idle game | 5 to 9 % of a core; 23 % at 240 frames a second, 11 % at 60 | 240 all the same: each trip and each step of a loading game waits for a frame, so 60 cost 15 % of all small jobs and up to 10 s of a real map (F344). Set in our own copy of Studio's folder, with Roblox's own switch file |
 
 ## What must never happen, and what stops it
 
