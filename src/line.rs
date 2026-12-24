@@ -45,7 +45,7 @@ pub fn next(
     // Of its jobs the one whose place lies open here costs no opening; one that lies open in another Studio is better off there.
     let far = |w: &Wait| (w.place != me.place, others.iter().any(|o| o.place == w.place), w.n);
     let his = waiting.iter().enumerate().filter(|(_, w)| free(w) && w.chat == *chat);
-    let last = his.clone().next()?.1.sent + LATER;
+    let last = his.clone().map(|(_, w)| w.sent).min()? + LATER; // the numbers may stand in another order
     his.filter(|(_, w)| w.sent <= last).min_by_key(|(_, w)| far(w)).map(|(at, _)| at)
 }
 
@@ -178,12 +178,16 @@ pub fn never(studios: usize, day: bool) -> Option<String> {
 
 /// Do so many `more` Studios find a place, beside the `others` on this PC and `ours`? The answer for the waiting agent when not.
 pub fn roof(others: usize, ours: usize, more: usize, day: bool) -> Result<(), String> {
-    let (all, too_many) = (others + ours, day && ours + more > OURS);
-    if !too_many && all + more <= ROOF {
+    let left = |day, open| {
+        let (who, most) = limit(day);
+        (most.saturating_sub(open), who, most, open)
+    };
+    let all = left(false, others + ours);
+    let (left, who, most, open) = if day { all.min(left(true, ours)) } else { all };
+    if more <= left {
         return Ok(());
     }
-    let ((who, most), open) = (limit(too_many), if too_many { ours } else { all });
-    let (s, left) = (if more == 1 { "" } else { "s" }, most.saturating_sub(open));
+    let s = if more == 1 { "" } else { "s" };
     Err(format!(
         "needs {more} more Studio{s}, {left} to give: {who} {most} at most, {open} are open"
     ))
@@ -253,6 +257,9 @@ mod tests {
         let two = |sent| next(&[on(86, "Hill", 183), on(247, "Town", sent)], &me, &[], never);
         assert_eq!(two(184), Some(1), "its place lies open here");
         assert_eq!(two(268), Some(0), "sent 85 s later");
+        // Two calls at once: the one sent later has got the lower number
+        let swapped = [on(86, "Town", 268), on(247, "Hill", 183)];
+        assert_eq!(next(&swapped, &me, &[], never), Some(1));
     }
 
     /// The owner's rule: one single job may run as long as 3 GB stay free, a second one needs 6 GB.
@@ -325,6 +332,10 @@ mod tests {
         assert_eq!(
             why(3, 9, 1, false),
             "needs 1 more Studio, 0 to give: Studio lets this PC open 12 at most, 12 are open"
+        );
+        assert_eq!(
+            why(8, 3, 6, true),
+            "needs 6 more Studios, 1 to give: Studio lets this PC open 12 at most, 11 are open"
         );
     }
 

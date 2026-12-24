@@ -11,7 +11,7 @@ use crate::answer::{Answer, Ended, Verdict};
 use crate::finish::takes_time;
 use crate::folder::{Folder, at};
 use crate::job::{Kind, Part, Target, starts};
-use crate::link::{SILENT, Trip};
+use crate::link::{self, SILENT, Trip};
 use crate::log::Line;
 use crate::studio::{Heard, Studio, secs};
 use crate::window::{self, Players};
@@ -501,6 +501,7 @@ impl<'a> Play<'a> {
         // No answer at all is Studio's fault first: the hub plays the job again, and only then it is the job's
         match said {
             Ok((text, files)) => self.note(n, &text, None, files, ms(began)),
+            Err(e) if e.contains(link::ENDED) => Err(Stop::Dead(e)),
             Err(e) if e.starts_with(SILENT) => Err(match self.comes(Duration::ZERO, Some(part)) {
                 Err(over @ Stop::Over(..)) => over,
                 _ => Stop::Dead(format!("line {}: {e}", part.line)),
@@ -638,7 +639,10 @@ impl<'a> Play<'a> {
         if let Some(got) = self.next(limit)? {
             return Ok(got);
         }
-        let sound = self.studio.luau("Edit", "return 42", secs(5)).is_ok();
+        let sound = match self.studio.luau("Edit", "return 42", secs(5)) {
+            Err(e) if e.contains(link::ENDED) => return Err(Stop::Dead(e)), // that says nothing about Studio
+            said => said.is_ok(),
+        };
         if let Some(got) = self.next(Duration::from_millis(if sound { 2000 } else { 1 }))? {
             return Ok(got);
         }
