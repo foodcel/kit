@@ -115,7 +115,7 @@ A slip in the Luau itself is found by Studio, in the first trip of step 9: also 
 | `studio.rs` | one Studio: start under the PC's lock, find its number, open, close, end | 726 |
 | `link.rs` | talks to Studio's own link, `StudioMCP.exe` | 156 |
 | `log.rs` | reads Studio's log: signed in, place open, prints, errors, our values; and what must never stand there | 124 |
-| `play.rs`, `play.luau` | plays one job in one Studio | 913 + 374 |
+| `play.rs`, `play.luau` | plays one job in one Studio | 914 + 380 |
 | `save.rs` | the new file goes to its place, never over somebody else's work | 116 |
 | `shot.rs`, `shot.luau` | pictures: aim, wait until drawn; `picture` in `win.rs` cuts and shrinks | 114 + 229 |
 | `input.luau` | clicks, keys, typing: how a player finds and uses what is on the screen | 420 |
@@ -123,7 +123,7 @@ A slip in the Luau itself is found by Studio, in the first trip of step 9: also 
 | `place.rs`, `pull.rs`, `tree.rs`, `surfaces.rs` | place files and projects, without Studio | 662 + 488 + 298 + 362 |
 | `cloud.rs` | publish, code on Roblox's servers | 468 |
 | `win.rs` | every call to Windows | 578 |
-| **all** | | **9,833**, tests 3,127 more (the old tool: 33,364) |
+| **all** | | **9,840**, tests 3,127 more (the old tool: 33,364) |
 
 ## What decides the speed
 
