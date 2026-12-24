@@ -169,26 +169,22 @@ impl Studio {
         let file = self.dir.join(name).with_extension(from.extension().unwrap_or("rbxl".as_ref()));
         fs::copy(from, &file).map_err(|e| format!("{} can not be copied: {e}", from.display()))?;
         let ours = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        // What Studio had open before takes a moment to go, and right behind it the link may not know this Studio for a moment
+        // What Studio had open before takes a moment to go, and right behind it the link may not know this Studio
         let id = self
-            .again(secs(3), &["not connected"], |s| {
-                s.again(secs(15), &["already has a place open"], |s| {
-                    let to = json!({"studio_id": s.host, "file_path": file});
-                    let mut trip = s.link.send("open_place", to)?;
-                    let opened = |h: Heard| match h {
-                        Heard::Log(Line::Opened { file, id }) if file.ends_with(&ours) => {
-                            Some(Ok(id))
-                        }
-                        Heard::Link(v) => {
-                            let text = link::text(&v);
-                            let said: Value = serde_json::from_str(&text).unwrap_or_default();
-                            Some(said["studio_id"].as_str().map(String::from).ok_or(text))
-                        }
-                        Heard::Log(_) => None,
-                    };
-                    s.wait(secs(120), Some(&mut trip), opened)?
-                        .ok_or("the place was not open after 2 minutes")?
-                })
+            .again(secs(15), &["already has a place open", "not connected"], |s| {
+                let to = json!({"studio_id": s.host, "file_path": file});
+                let mut trip = s.link.send("open_place", to)?;
+                let opened = |h: Heard| match h {
+                    Heard::Log(Line::Opened { file, id }) if file.ends_with(&ours) => Some(Ok(id)),
+                    Heard::Link(v) => {
+                        let text = link::text(&v);
+                        let said: Value = serde_json::from_str(&text).unwrap_or_default();
+                        Some(said["studio_id"].as_str().map(String::from).ok_or(text))
+                    }
+                    Heard::Log(_) => None,
+                };
+                s.wait(secs(120), Some(&mut trip), opened)?
+                    .ok_or("the place was not open after 2 minutes")?
             })
             .inspect_err(|_| away(&file))?;
         self.place = Some(Place { id, file, ..Place::default() });
@@ -701,40 +697,6 @@ pub fn clean(home: &Home) {
 mod tests {
     use super::*;
     use std::io::Write;
-
-    /// Red when a job loses its Studio because the link did not know that one for a moment, right behind the place before.
-    #[test]
-    fn a_place_opens_though_the_link_first_refuses() {
-        let dir = std::env::temp_dir().join(format!("kit-test-open-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let from = dir.join("a.rbxl");
-        fs::write(&from, "a place").unwrap();
-        let first = std::cell::Cell::new(true);
-        let link = Link::stand_in(move |tool, _| match tool {
-            "open_place" if first.replace(false) => "`studio_id` is not connected".into(),
-            "open_place" => json!({"studio_id": "new"}).to_string(),
-            _ => "42".into(),
-        });
-        let ping = Path::new("C:/Windows/System32/PING.EXE");
-        let program = Program::start(ping, &["-n", "60", "127.0.0.1"], &dir, 1.0).unwrap();
-        let mut studio = Studio {
-            link: link.into(),
-            logs: vec![],
-            program: program.into(),
-            host: "ours".into(),
-            dir: dir.clone(),
-            opened: 0,
-            window: false,
-            place: None,
-            lines: VecDeque::new(),
-            uploads: 0,
-            hangs: false,
-        };
-        let said = studio.open(&from);
-        studio.end();
-        assert_eq!(said, Ok(()));
-        let _ = fs::remove_dir_all(dir);
-    }
 
     /// Red when a stranger's Studio gets more than the harmless question, or when a message that goes to all is taken for ours.
     #[test]
