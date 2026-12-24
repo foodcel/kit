@@ -20,7 +20,7 @@ NIGHT, FLOOR = desk.night(), desk.floor_now()
 BOOK = min(float(sys.argv[5]) if len(sys.argv) > 5 else 2.6, max(2.6, free()[0] - FLOOR - 1))
 HOME = Path(f'C:/tmp/kit-new/lost/n{SEED}'); WORK = Path(f'{HOME}-work'); HOME.mkdir(); WORK.mkdir(); (HOME / 'floor').write_text(str(FLOOR if NIGHT else FLOOR + 1))      # by day a grown Studio still leaves the 6 GB free
 LEAST, LONG = (1.5 if NIGHT else 6), 5; NICE = 0x08004000; lock = threading.Lock(); did, said, hits = collections.Counter(), collections.Counter(), collections.Counter()
-jobs, theirs, kills, live, bad, times, stops = [], [], [], {}, [], [], set(); halt = ''; T0 = until = 0; low = 99.
+jobs, theirs, kills, live, bad, times, stops = [], [], [], {}, [], [], set(); halt = ''; T0 = until = 0; low = 99.; go = threading.Event(); go.set()
 def tick(what):
     with lock: did[what] += 1
 def say(*a): print(f'{time.time() - T0:6.1f}s', *a, flush=True)
@@ -81,6 +81,7 @@ def somebody(place, name):
 def agent(me):
     dice, n, place = random.Random(SEED * 100 + me), 0, WORK / f'a{me}.rbxl'; shutil.copy(HERE.parent / 'saved.rbxl', place)
     while time.time() < until:
+        if not go.wait(.5): continue
         n += 1; uid = f'{me}x{n}'; kind = dice.choices(list(KINDS), KINDS.values())[0]; J = {'uid': uid, 'kind': kind, 'place': place}; t = time.time()
         event = dice.choices(('', 'his', 'stop'), (82, 12, 6))[0]
         if event: threading.Timer(dice.uniform(0, 4), stop if event == 'stop' else somebody, [me, J] if event == 'stop' else [place, 'H_' + uid]).start(); J[event] = True
@@ -123,7 +124,7 @@ def attacker():
         if pid and end(pid): tick('killed ' + what); kills.append((time.time(), what, pid))
 
 def guard():
-    "the PC is signed out, Roblox does not answer twice in a row, or too little memory is free for too long (under 6 GB for 5 s, at night 1.5): nobody starts anything more"
+    "the PC is signed out, Roblox does not answer twice in a row, or too little memory is free for too long (at night under 1.5 GB for 5 s): nobody starts anything more. By day, under 6 GB for 5 s, the agents wait until 7.5 are free: others' programs take and give"
     global halt, until, low
     sys.path.insert(0, str(HERE.parent.parent / 'proof')); from adapter import detect_signout
     def away():
@@ -133,7 +134,9 @@ def guard():
     while True:
         why = k % 15 == 0 and away() and (time.sleep(10) or away()) and 'Roblox does not answer' or k % 60 == 0 and (f := detect_signout(T0)) and f'the PC may be SIGNED OUT, see {f}'
         gb = free()[0]; low = min(low, gb); short = short + 1 if gb < LEAST else 0
-        if short >= LONG: why = f'only {gb:.1f} GB of memory free'
+        if short >= LONG and NIGHT: why = f'only {gb:.1f} GB of memory free'
+        elif short >= LONG and go.is_set(): go.clear(); tick('paused for memory'); say(f'the agents wait, {gb:.1f} GB free')
+        elif not go.is_set() and gb >= LEAST + 1.5: go.set(); say(f'they go on, {gb:.1f} GB free')
         if why: halt = why; until = time.time(); (HOME / 'pause').write_text(''); say('HALT:', why); return
         k += 1; time.sleep(1)
 
