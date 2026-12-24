@@ -646,15 +646,15 @@ impl<'a> Play<'a> {
         if let Some(got) = self.next(limit)? {
             return Ok(got);
         }
-        // A loop burns a processor. Who gets less than half of one has no turn on a full PC, and is asked again (F346)
+        // A loop burns a processor in these 5 s. Who gets less than half of one has no turn on a full PC, and is asked again (F346)
         let (mut sound, mut loops) = (false, false);
         for _ in 0..6 {
-            let (asked, cpu) = (Instant::now(), self.studio.program.cpu());
+            let cpu = self.studio.program.cpu();
             sound = match self.studio.luau("Edit", "return 42", secs(5)) {
                 Err(e) if e.contains(link::ENDED) => return Err(Stop::Dead(e)), // that says nothing about Studio
                 said => said.is_ok(),
             };
-            loops = self.studio.program.cpu() - cpu > asked.elapsed().as_secs_f64() / 2.0;
+            loops = self.studio.program.cpu() - cpu > 2.5;
             if sound || loops {
                 break;
             }
