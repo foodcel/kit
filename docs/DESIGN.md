@@ -118,12 +118,12 @@ A slip in the Luau itself is found by Studio, in the first trip of step 9: also 
 | `play.rs`, `play.luau` | plays one job in one Studio | 876 + 362 |
 | `save.rs` | the new file goes to its place, never over somebody else's work | 116 |
 | `shot.rs`, `shot.luau` | pictures: aim, wait until drawn; `picture` in `win.rs` cuts and shrinks | 105 + 229 |
-| `input.luau` | clicks, keys, typing: how a player finds and uses what is on the screen | 351 |
+| `input.luau` | clicks, keys, typing: how a player finds and uses what is on the screen | 368 |
 | `window.rs` | the few jobs that need a window: a phone's screen, more players | 303 |
 | `place.rs`, `pull.rs`, `tree.rs`, `surfaces.rs` | place files and projects, without Studio | 662 + 488 + 298 + 362 |
 | `cloud.rs` | publish, code on Roblox's servers | 468 |
 | `win.rs` | every call to Windows | 561 |
-| **all** | | **9,651**, tests 3,101 more (the old tool: 33,364) |
+| **all** | | **9,668**, tests 3,101 more (the old tool: 33,364) |
 
 ## What decides the speed
 
