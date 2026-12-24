@@ -135,16 +135,27 @@ pub const ROOF: usize = 12;
 /// By day so many of them may be ours: the owner's own Studio, and a test of his with two players, always find a place.
 pub const OURS: usize = 8;
 
+fn limit(day: bool) -> (&'static str, usize) {
+    if day { ("by day kit opens", OURS) } else { ("Studio lets this PC open", ROOF) }
+}
+
+/// Why a job that takes so many Studios would wait for ever by the rule of this hour. Only a game with many players does.
+pub fn never(studios: usize, day: bool) -> Option<String> {
+    let (who, most) = limit(day);
+    let (players, fit) = (studios.saturating_sub(2), most - 2);
+    let why = format!(
+        "{players} players need {studios} Studios, {who} {most} at most. Right: players={fit} or fewer"
+    );
+    (studios > most).then_some(why)
+}
+
 /// Do so many `more` Studios find a place, beside the `others` on this PC and `ours`? The answer for the waiting agent when not.
 pub fn roof(others: usize, ours: usize, more: usize, day: bool) -> Result<(), String> {
     let (all, too_many) = (others + ours, day && ours + more > OURS);
     if !too_many && all + more <= ROOF {
         return Ok(());
     }
-    let (who, most, open) = match too_many {
-        true => ("by day kit opens", OURS, ours),
-        false => ("Studio lets this PC open", ROOF, all),
-    };
+    let ((who, most), open) = (limit(too_many), if too_many { ours } else { all });
     let (s, left) = (if more == 1 { "" } else { "s" }, most.saturating_sub(open));
     Err(format!(
         "needs {more} more Studio{s}, {left} to give: {who} {most} at most, {open} are open"
@@ -275,6 +286,14 @@ mod tests {
             why(3, 9, 1, false),
             "needs 1 more Studio, 0 to give: Studio lets this PC open 12 at most, 12 are open"
         );
+    }
+
+    #[test]
+    fn a_game_that_never_finds_its_places_hears_so() {
+        let why =
+            "8 players need 10 Studios, by day kit opens 8 at most. Right: players=6 or fewer";
+        assert_eq!(never(10, true).as_deref(), Some(why));
+        assert_eq!([never(8, true), never(10, false), never(1, true)], [None, None, None]);
     }
 
     #[test]
