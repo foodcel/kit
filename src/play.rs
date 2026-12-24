@@ -13,13 +13,12 @@ use crate::folder::Folder;
 use crate::input;
 use crate::job::{Kind, Part, starts};
 use crate::link::{SILENT, Trip};
-use crate::log::{Line, PLAYER};
+use crate::log::Line;
 use crate::studio::{Heard, Studio, secs};
 use crate::window::{self, Players};
 use serde_json::{Value, json};
 use std::fs;
 use std::hash::{BuildHasher, Hasher, RandomState};
-use std::io::Write;
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -69,11 +68,13 @@ struct Ear {
     pieces: String,
     /// How the next piece of the word that is being said must begin.
     open: String,
-    said: Vec<u8>,
+    said: String,
     errors: Vec<String>,
     /// The next line may belong to the last of them.
     open_error: bool,
     warnings: u32,
+    /// The name of the one player: the account's.
+    player: String,
     /// Studio has just said that a script runs on and on, or that Roblox has ended it (F327). Next it says which.
     warned: bool,
     /// Where it stands: `line 4`, or the game's own script and its line. Since the last part began.
@@ -108,7 +109,7 @@ impl Studio {
         let mut play = Play { studio, job, parts, text, ear, alone, asked, ended, saved, players };
         let end = play.run();
         play.studio.program.part.lock().unwrap_or_else(|e| e.into_inner()).clear();
-        let _ = fs::write(job.path("prints.txt"), &play.ear.said);
+        let _ = fs::write(job.path("prints.txt"), play.ear.nameless(&play.ear.said));
         let (verdict, why) = match end {
             Ok(()) => (Verdict::Ok, String::new()),
             Err(Stop::Over(verdict, why)) => (verdict, why),
@@ -122,8 +123,18 @@ impl Studio {
         if let Some(e) = play.ear.errors.iter().find(|e| e.contains(OURS)) {
             return End::Dead(format!("kit's own code failed: {e}"));
         }
-        let Ear { errors, warnings, .. } = play.ear;
-        let answer = Answer { verdict, why, ms: ms(began), parts: play.ended, errors, warnings };
+        let (ear, mut parts_ended) = (play.ear, play.ended);
+        for text in parts_ended.iter_mut().flat_map(|p| [&mut p.value, &mut p.error]).flatten() {
+            *text = ear.nameless(text);
+        }
+        let answer = Answer {
+            verdict,
+            why: ear.nameless(&why),
+            ms: ms(began),
+            parts: parts_ended,
+            errors: ear.errors.iter().map(|e| ear.nameless(e)).collect(),
+            warnings: ear.warnings,
+        };
         let good = verdict == Verdict::Ok;
         let held = good && parts.iter().any(|p| p.kind == Kind::Keep);
         End::Done { answer, saved: play.saved.filter(|_| good), held }
@@ -675,14 +686,11 @@ impl Ear {
         match line {
             Line::Print(t) => match t.strip_prefix(&self.name).and_then(|t| t.strip_prefix('|')) {
                 Some(ours) => {
-                    let (n, word, text) = self.word(ours)?;
-                    if word == "player" {
-                        if text != "LocalPlayer" {
-                            *PLAYER.lock().unwrap() = text; // else it is known already, and `log.rs` has put that in its place
-                        }
-                        return None;
+                    let said = self.word(ours)?;
+                    if said.1 != "player" {
+                        return Some(said);
                     }
-                    return Some((n, word, text));
+                    self.player = said.2;
                 }
                 None => self.write("", &t),
             },
@@ -727,6 +735,11 @@ impl Ear {
         None
     }
 
+    /// In a game the one player has the account's name. In what the job says he is `LocalPlayer`.
+    fn nameless(&self, text: &str) -> String {
+        if self.player.is_empty() { text.into() } else { text.replace(&self.player, "LocalPlayer") }
+    }
+
     /// Roblox has ended code of the part that runs: a script of the game, if the log has named one.
     fn ended_by(&self) -> String {
         let place = self.runs_on.as_ref().map_or(String::new(), |place| format!(" ({place})"));
@@ -765,7 +778,7 @@ impl Ear {
 
     fn write(&mut self, kind: &str, text: &str) {
         let text = self.words(text).0;
-        let _ = writeln!(self.said, "{kind}{text}");
+        self.said += &format!("{kind}{text}\n");
     }
 
     /// `3|good|1|2|text`: piece 1 of 2. They come in order, or it is no answer: part 0 does not exist, so the job is played again.
@@ -871,10 +884,7 @@ mod tests {
         assert_eq!(say("KITab|5|good|1|3|a"), None);
         broken(say("KITab|5|good|3|3|c")); // piece 2 is missing
         broken(say("KITab|5|good|3|3|c"));
-        assert_eq!(
-            String::from_utf8(ear.said).unwrap(),
-            "the game says something\nKITzz|3|good|2|3|of another try\n"
-        );
+        assert_eq!(ear.said, "the game says something\nKITzz|3|good|2|3|of another try\n");
     }
 
     #[test]
@@ -939,6 +949,16 @@ mod tests {
         assert_eq!(hear(&ours).0, Some(TOO_LONG.into()));
         assert_eq!(ear.errors, [format!("Script timeout: {TOO_LONG}\nServerScriptService.Spin:7")]);
         assert_eq!(ear.ended_by(), format!("{ENDED} (ServerScriptService.Turn:7)"));
+    }
+
+    /// Red when the account's name gets into an answer, also with what the game says before we know it.
+    #[test]
+    fn the_player_has_no_name() {
+        let mut ear = ear();
+        for line in ["Somebody_9 is here", "KITab|0|player|1|1|Somebody_9"] {
+            assert_eq!(ear.hear(Line::Print(line.into())), None);
+        }
+        assert_eq!(ear.nameless(&ear.said), "LocalPlayer is here\n");
     }
 
     /// Red when the second line of an error is lost, or when the lines of a later print are taken for it.
