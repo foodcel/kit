@@ -460,17 +460,10 @@ impl Call {
         self.copy.replacen("place", "saved", 1)
     }
 
-    /// Names the promise in `same/`. FNV-1a over all that makes two calls the same one.
+    /// Names the promise in `same/`, by all that makes two calls the same one.
     fn key(&self) -> String {
-        let nth = format!("{} {}", self.nth_place, self.nth_job);
-        let cwd = self.cwd.to_string_lossy();
-        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-        for part in [self.chat.as_str(), &cwd, &self.what, &nth, &self.text] {
-            for b in part.bytes().chain([0xff]) {
-                h = (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
-            }
-        }
-        format!("{h:016x}")
+        let all = (&self.chat, &self.cwd, &self.what, self.nth_place, self.nth_job, &self.text);
+        format!("{:016x}", crate::place::hash(all))
     }
 }
 

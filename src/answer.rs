@@ -78,9 +78,7 @@ impl Answer {
     pub fn short(verdict: Verdict, why: impl Into<String>) -> Answer {
         Answer { verdict, why: why.into(), ..Answer::default() }
     }
-}
 
-impl Answer {
     /// Says it once, at the first picture: else an agent "repairs" a map that is right. `bare` of `all` surfaces show no image.
     pub fn bare(&mut self, bare: usize, all: usize) {
         let picture = self.parts.iter_mut().find(|p| !p.files.is_empty());

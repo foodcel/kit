@@ -9,9 +9,8 @@
 
 use crate::answer::{Answer, Ended, Verdict};
 use crate::finish::takes_time;
-use crate::folder::Folder;
-use crate::input;
-use crate::job::{Kind, Part, starts};
+use crate::folder::{Folder, at};
+use crate::job::{Kind, Part, Target, starts};
 use crate::link::{SILENT, Trip};
 use crate::log::Line;
 use crate::studio::{Heard, Studio, secs};
@@ -262,18 +261,14 @@ impl<'a> Play<'a> {
     /// The edited place goes into its private file, and from there into the job's folder. `Saved` alone proves nothing (F115).
     fn save(&mut self) -> Result<(), Stop> {
         let file = self.studio.file().ok_or("no place is open".to_string())?.to_path_buf();
-        let stamp = || {
-            fs::metadata(&file)
-                .and_then(|m| m.modified())
-                .map_err(|e| format!("{}: {e}", file.display()))
-        };
+        let stamp = || fs::metadata(&file).and_then(|m| m.modified()).map_err(at(&file));
         let before = stamp()?;
         let said = crate::link::text(&self.studio.tool("save_place", json!({}))?);
         if !said.contains("\"Saved\"") || stamp()? == before {
             return Err(Stop::Dead(format!("Studio did not save the place: {said}")));
         }
         let to = self.job.path("saved").with_extension(file.extension().unwrap_or_default());
-        fs::copy(&file, &to).map_err(|e| format!("{}: {e}", to.display()))?;
+        fs::copy(&file, &to).map_err(at(&to))?;
         self.saved = Some(to);
         Ok(())
     }
@@ -422,7 +417,7 @@ impl<'a> Play<'a> {
             }
             // Studio itself says when `max` is over; the server gives the player's side 10 s more. A loop without a wait holds all of Studio: on the
             // server of a game Roblox ends it after 10 s, elsewhere the log names it after 15 (F327). `comes` asks for 5 s more
-            let client = input::code(part).is_some() || matches!(part.kind, Kind::Client { .. });
+            let client = as_player(part).is_some() || matches!(part.kind, Kind::Client { .. });
             let max = part.max + secs(if client { 15 } else { 12 });
             let (word, text) = self.word(*n, Some(part), edit, max)?;
             if word == "good" && matches!(part.kind, Kind::Shot { .. }) {
@@ -525,8 +520,7 @@ impl<'a> Play<'a> {
             Some(to) => self.job.call().unwrap_or_default().cwd.join(to),
             None => self.job.path(&format!("{n}-{name}.jpg")),
         };
-        let said = file.parent().map_or(Ok(()), fs::create_dir_all);
-        said.map_err(|e| format!("{}: {e}", file.display()))?;
+        file.parent().map_or(Ok(()), fs::create_dir_all).map_err(at(&file))?;
         let raw = self.job.path("picture.raw");
         let wide = if to.is_some() { f64::MAX } else { crate::shot::WIDE };
         let said = match &self.players {
@@ -568,7 +562,7 @@ impl<'a> Play<'a> {
             .filter(|l| !l.is_empty() && !l.contains(OURS));
         let mut frames: Vec<String> = frames.collect();
         frames.dedup();
-        if input::code(part).is_some() {
+        if as_player(part).is_some() {
             frames.clear(); // there is no code of his to point at
         }
         let error = match (line, frames.as_slice()) {
@@ -580,7 +574,7 @@ impl<'a> Play<'a> {
             return Err(Stop::Dead(format!("kit's own code failed in part {n}: {error}")));
         }
         // What did the screen show when a click or an `until` came to nothing?
-        let looks = input::code(part).is_some() || error.starts_with("not true within");
+        let looks = as_player(part).is_some() || error.starts_with("not true within");
         let picture = (looks && self.studio.plays() && !self.studio.hangs)
             .then(|| self.picture(n, true).ok());
         let files = picture.flatten().map_or(vec![], |(_, files)| files);
@@ -849,6 +843,28 @@ fn join(all: impl Iterator<Item = String>) -> String {
     all.collect::<Vec<_>>().join(",")
 }
 
+/// The Luau of a part that acts like a player; `input.luau` holds what it calls. `None`: it is not one of these. There is no trip: the player's own
+/// script finds the button, clicks it and sees what has changed, in about 8 frames. Studio's tools need two trips and 0.57 s for that.
+pub fn as_player(part: &Part) -> Option<String> {
+    let call = match &part.kind {
+        Kind::Key { key, hold } => format!("key({}, {})", quoted(key), hold.as_secs_f64()),
+        Kind::Type { text } => format!("type({})", quoted(text)),
+        Kind::Click { target, hover } => {
+            let (how, what) = match target {
+                Target::Words(w) => ("words", w),
+                Target::Path(p) => ("path", p),
+            };
+            format!("click(\"{how}\", {}, {hover}, {})", quoted(what), part.max.as_secs_f64())
+        }
+        // The player's frames, not the server's
+        Kind::Wait { time } if part.measure => {
+            return Some(format!("task.wait({})", time.as_secs_f64()));
+        }
+        _ => return None,
+    };
+    Some(format!("return KIT.INPUT.{call}"))
+}
+
 /// A text as Luau writes it: the same as Rust does, down to `\u{7f}`.
 pub fn quoted(text: &str) -> String {
     format!("{text:?}")
@@ -860,6 +876,31 @@ mod tests {
 
     fn ear() -> Ear {
         Ear { name: "KITab".into(), lines: 9, ..Ear::default() }
+    }
+
+    /// Red when words could end the text they stand in, and when a part that needs no player is taken for one of these.
+    #[test]
+    fn each_part_calls_its_own() {
+        let job = r#"--@ click Say "hi" \n now
+--@ hover PlayerGui.Shop.Buy max=9s
+--@ type a "b"
+--@ key W 2s
+--@ wait 3s measure
+--@ wait 3s
+--@ client
+return 1"#;
+        let parts = &crate::job::read(job).unwrap()[0].parts;
+        let calls: Vec<_> = parts.iter().map(|p| as_player(p).unwrap_or_default()).collect();
+        let right = [
+            r#"return KIT.INPUT.click("words", "Say \"hi\" \\n now", false, 30)"#,
+            r#"return KIT.INPUT.click("path", "PlayerGui.Shop.Buy", true, 9)"#,
+            r#"return KIT.INPUT.type("a \"b\"")"#,
+            r#"return KIT.INPUT.key("W", 2)"#,
+            "task.wait(3)",
+            "",
+            "",
+        ];
+        assert_eq!(calls, right);
     }
 
     /// Red when a word is taken before its last piece, or when an escaped sign is not put back.

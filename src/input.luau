@@ -1,5 +1,5 @@
 -- What a player does: finds a button by its words, brings it into view, clicks, points, types, holds a key; and what he sees.
--- It stands in front of play.luau and runs on the player's side, inside a part like any other. `input.rs` writes the calls. It stands in
+-- It stands in front of play.luau and runs on the player's side, inside a part like any other. `play.rs` writes the calls. It stands in
 -- front of shot.luau, too: that finds things by `at_path` and names them by `named`, there also in Edit and on the server.
 -- The one idea: Studio gives a script of the game a mouse and a keyboard of its own (`CreateVirtualInput`). So nothing comes from
 -- outside, no trip of 80 ms and no tool of 570, and the part's answer reaches the server behind all that the click has sent there.
