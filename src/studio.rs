@@ -311,6 +311,7 @@ impl Studio {
         let Some(id) = self.place.as_ref().map(|p| p.id.clone()) else { return Ok(()) };
         // Studio saves what was changed as it closes (F112), here into a copy that goes the next moment: 5.6 s of 7 for a town of 53.5 MB (F338)
         if self.mb() >= BIG_MB {
+            self.changed(); // no job gets it, should it not close
             let _ = self.luau("Edit", LEFT_OUT, secs(10));
         }
         // A game that still runs is not stopped first: Studio takes no stop for a second after the game is up, but it closes at once (F306)
