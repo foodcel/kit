@@ -21,17 +21,23 @@ local function named(x)
 end
 
 -- The clock of all that waits. A frame counts for a quarter of a second at most, the rest is `stood`: other programs can take the whole processor
--- for 15 s, and what the game had set going has had no turn in them (F346).
-local passed, stood, seen = 0, 0, os.clock()
+-- for 15 s, and what the game had set going has had no turn in them (F346). Who listens outside takes a silent Studio for a dead one: so each
+-- 5 s of `stood` say that it is `alive`.
+local passed, stood, told, seen, alive = 0, 0, 0, os.clock(), nil
 local function clock()
 	local took = os.clock() - seen
 	passed, stood, seen = passed + math.min(took, 0.25), stood + math.max(took - 0.25, 0), seen + took
+	if alive and stood - told > 5 then
+		told = stood
+		alive()
+	end
 	return passed
 end
 
-local function wait_for(seconds, f)
-	local began = clock()
-	while not f() and clock() - began < seconds do task.wait(1 / 60) end -- not in each of 240 frames: `f` may read a whole screen
+-- A minute of `stood` is the most: code that takes 5 s in each frame would be waited for 20 times too long.
+local function wait_for(seconds, f, pause)
+	local began, before = clock(), stood
+	while not f() and clock() - began < seconds and stood - before < 60 do task.wait(pause or 1 / 60) end -- not in each of 240 frames: `f` may read a whole screen
 	return f()
 end
 

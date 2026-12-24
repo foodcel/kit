@@ -443,7 +443,7 @@ impl<'a> Play<'a> {
                     self.answered(&v, edit)?;
                     continue;
                 }
-                Got::Word(_, word, _) if word == "late" => continue, // it lives, but the PC is full
+                Got::Word(_, word, _) if word == "alive" => continue, // but the PC is full (F346)
                 Got::Word(_, word, _) if word == "nobody" => {
                     format!("no player came into the game within {} s", self.start())
                 }
@@ -548,8 +548,14 @@ impl<'a> Play<'a> {
         let mut cut = text.splitn(3, '\0');
         let mut field = |or| cut.next().unwrap_or(or);
         let (prints, error, way) = (field(""), field(text), field(""));
-        // Code of the job runs for ever over there, so this Studio is good for nothing any more
-        self.studio.hangs |= error.starts_with("the player's side does not answer");
+        if error.starts_with("the player's side does not answer") {
+            // Code of the job runs for ever over there, so this Studio is good for nothing any more. Studio's log names it after 15 s; if not,
+            // his side may have had no turn on a full PC, and a second Studio shows which (F346)
+            self.studio.hangs = true;
+            if self.ear.runs_on.is_none() && self.job.tries() < 2 {
+                return Err(Stop::Dead(format!("line {}: {error}", part.line)));
+            }
+        }
         let prints = &self.ear.words(prints).0;
         let (mut error, line) = self.ear.words(error);
         // `error(why, 2)` at the top of a part blames who called the part, and that is us. Whose error it is, says where it was raised
@@ -637,14 +643,22 @@ impl<'a> Play<'a> {
     /// word of it came before the answer. If not, code runs for ever in it: the job's or the game's, if Studio has said so, or the job's when it
     /// happens a second time, in another Studio. Else it may be something of Studio itself.
     fn comes(&mut self, limit: Duration, runs: Option<&Part>) -> Result<Got, Stop> {
-        let (asked, cpu) = (Instant::now(), self.studio.program.cpu());
         if let Some(got) = self.next(limit)? {
             return Ok(got);
         }
-        let sound = match self.studio.luau("Edit", "return 42", secs(5)) {
-            Err(e) if e.contains(link::ENDED) => return Err(Stop::Dead(e)), // that says nothing about Studio
-            said => said.is_ok(),
-        };
+        // A loop burns a processor. Who gets less than half of one has no turn on a full PC, and is asked again (F346)
+        let (mut sound, mut loops) = (false, false);
+        for _ in 0..6 {
+            let (asked, cpu) = (Instant::now(), self.studio.program.cpu());
+            sound = match self.studio.luau("Edit", "return 42", secs(5)) {
+                Err(e) if e.contains(link::ENDED) => return Err(Stop::Dead(e)), // that says nothing about Studio
+                said => said.is_ok(),
+            };
+            loops = self.studio.program.cpu() - cpu > asked.elapsed().as_secs_f64() / 2.0;
+            if sound || loops {
+                break;
+            }
+        }
         if let Some(got) = self.next(Duration::from_millis(if sound { 2000 } else { 1 }))? {
             return Ok(got);
         }
@@ -653,8 +667,6 @@ impl<'a> Play<'a> {
         }
         self.studio.hangs = true;
         let twice = runs.filter(|_| self.job.tries() > 1).map(|p| format!("line {}", p.line));
-        // A loop burns a processor. Who got less than half of one had no turn on a full PC (F346)
-        let loops = self.studio.program.cpu() - cpu > asked.elapsed().as_secs_f64() / 2.0;
         Err(match self.ear.runs_on.take().or(twice).filter(|_| loops) {
             Some(place) => Stop::Over(Verdict::Fail, format!("{place}: {ENDLESS}")),
             None => Stop::Dead("Studio hangs".into()),

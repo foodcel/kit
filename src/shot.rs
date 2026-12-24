@@ -20,7 +20,7 @@ const BACK: &str = "if _G.kit_back then _G.kit_back() end";
 pub const WIDE: f64 = 1280.0;
 
 /// Studio waits up to 10 s for what is still loading, then it draws what is there (F337). One more would wait as long again.
-const LOADING: Duration = Duration::from_millis(if cfg!(test) { 40 } else { 9000 });
+const LOADING: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 9000 });
 
 /// Under this mean brightness there is nothing to see: not drawn yet, or the game fades in (F109, F231).
 const DARK: u32 = 4;
@@ -171,7 +171,7 @@ mod tests {
         assert_eq!(count.get().1, 2);
 
         // One for which Studio has waited as long as it ever does is the answer: the town of 53.5 MB paid 10 s more for the second.
-        for (waits, pictures) in [(0, 2), (60, 1)] {
+        for (waits, pictures) in [(0, 2), (600, 1)] {
             count.set((0, 0));
             let slow = studio(&count, true, 0, |_| {
                 std::thread::sleep(Duration::from_millis(waits));
