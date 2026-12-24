@@ -3,7 +3,8 @@ web server, and in what the agents' calls printed. Never from what the hub says 
 
     python -I -X utf8 lab/lost/night.py <kit.exe> <minutes> <agents> <seconds between two kills> [GB to book, less when less is free] [seed]
 
-Killed at random: a Studio that has signed in, the hub, an agent's call, our link helper (only while no Studio of others can hang on it).
+Killed at random: a Studio that has signed in, the hub, an agent's call, our link helper (only while no Studio of others can hang on it: all of
+the PC hang on the one that listens, F254).
 One line for each run goes to C:/tmp/kit-new/lost/ledger.txt; the last line of the output is the result. It ends by itself after <minutes> + 4;
 is NIGHT_END set (seconds since 1970), a long wait at the desk makes the run shorter and never its slot longer,
 and the tool leaves as many GB free as the desk does: 6 by day, at night what the lead has written down."""
@@ -45,8 +46,9 @@ def text(uid, kind):
         'endless': one + '--@ edit max=4s\n' + P(uid, 2, 'while true do end') + '--@ save\n',
         'web': one + '--@ game web\n' + server(3, f'return game:GetService("HttpService"):RequestAsync({{Url="http://localhost:{web.server_port}/{uid}",Method="POST",Body="x"}}).Body') + '--@ save\n',
         'on': one + server(2, f'return workspace:FindFirstChild("m_{uid}")~=nil') + '--@ keep\n',
+        'shot': one + server(2, f'return workspace:FindFirstChild("m_{uid}")~=nil') + '--@ shot\n--@ studio get_studio_state\n--@ save\n',      # the helper may end under a picture or a tool
     }[kind]
-KINDS = {'save': 40, 'attr': 12, 'game': 16, 'long': 4, 'error': 8, 'endless': 2, 'web': 10, 'on': 8}
+KINDS = {'save': 40, 'attr': 12, 'game': 16, 'long': 4, 'error': 8, 'endless': 2, 'web': 10, 'on': 8, 'shot': 16}
 
 def call(agent, args):
     "one call of an agent; None: it was killed before it had printed"
@@ -115,7 +117,7 @@ def attacker():
                 with lock: pid = dice.choice(list(live) or [0])
             if what == 'helper':
                 pid = next((p.pid for p in ours('StudioMCP.exe')), 0)
-                if pid and strangers(): tick('helper not killed, others may hang on it'); continue
+                if pid and strangers() and pid in {c.pid for c in psutil.net_connections('tcp') if c.status == 'LISTEN'}: tick('helper not killed, others may hang on it'); continue
             if what == 'Studio' and pid and pid not in [p.pid for p in ours('RobloxStudioBeta.exe')]: continue
         except psutil.Error: continue
         if pid and end(pid): tick('killed ' + what)
@@ -155,9 +157,10 @@ def judge():
         if why == ' stopped' and not stops & set(re.findall(r'\bj\d+\b', out)) or why == ' changed' and not J.get('his'): bad.append(f'{uid} {kind}:{why}, but nobody did: {out[:300]!r}')
         if kind == 'error' and v == 'FAIL' and not why and not re.search(r'line \d+: .*oh', out): bad.append(f'{uid}: wrong error: {out[:200]!r}')
         if v == 'OK':
-            values = J.get('first', '') + out; right = {'game': values.count('true') == 2, 'long': 'slept' in values, 'web': 'yes' in values, 'on': 'true' in values}.get(kind, True)
+            values = J.get('first', '') + out; right = {'game': values.count('true') == 2, 'long': 'slept' in values, 'web': 'yes' in values, 'on': 'true' in values, 'shot': 'true' in values}.get(kind, True)
             if not right or kind != 'attr' and uid not in values: bad.append(f'{uid} {kind}: wrong values {values[:200]!r}')
             if not any(u == uid for u, _, _ in runs): bad.append(f'{uid} {kind}: OK, but no log says that it ran')
+        if v == 'FAIL' and 'link helper has ended' in out: bad.append(f'{uid} {kind}: FAIL for the end of the helper: {out[:300]!r}')
         if kind == 'web' and (hits[uid] > 1 or v == 'OK' and hits[uid] != 1): bad.append(f'{uid}: the web was asked {hits[uid]} times, answer {v}')
     # Three deaths for each BROKEN, and nobody dies but by our hand; a job that had reached the web needs only one
     if (c := sum(J['verdict'] == 'BROKEN' and J['kind'] != 'web' for J in jobs)) * 3 > did['killed Studio'] + did['killed hub'] + 21 * did['killed helper']:        # a dead helper takes up to 7 Studios with it, and may cost a job two tries
