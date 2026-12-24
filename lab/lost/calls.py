@@ -71,18 +71,18 @@ def agent(me):
         if dice.random() < 0.2:
             looked = dice.choice([place, "p0.rbxl", "p3.rbxl"])
             was = words(looked)
-            out = ask(me, ["do", looked, f"--@ game size={dice.choice(['800x600', '390x844'] * 10 + ['1x1'])}\n--@ client\n-- fake: slow {dice.choice([1, 400])}\nreturn {n}"]) or ""
+            out = ask(me, ["do", looked, f"--@ game size={dice.choice(['800x600', '390x844'] * 10 + ['1x1', '13x13'])}\n--@ client\n-- fake: slow {dice.choice([1, 400])}\nreturn {n}"]) or ""
             v = next((v for v in ("OK", "FAIL", "BROKEN") if v in out.split("\n")[0].split()), "NONE")
             shown = out.split()
             if v == "NONE" or v == "OK" and not (set(was[-3:]) <= set(shown) and {w for w in shown if re.fullmatch(r"w\d+x\d+[ab]?", w)} <= set(words(looked))):
                 with lock:
                     wrong.append(f"a window at {looked}, whose end was {was[-3:]}: {out[-300:]!r}")
             tick(f"window {v}")
-        word, kind = f"w{me}x{n}", dice.choice(["", "", "", "slow 300", "slow 40", "die", "stays", "error", "keep", "stop", "on", "on", "pair"])
+        word, kind = f"w{me}x{n}", dice.choice(["", "", "", "slow 300", "slow 40", "die", "stays", "helper 4", "error", "keep", "stop", "on", "on", "pair"])
         code = f"--@ edit\nadd {word}\n"
         if kind.startswith("slow") or kind == "stop":
             code += f"-- fake: {kind if kind != 'stop' else 'slow 700'}\n"
-        elif kind in ("die", "stays"):
+        elif kind in ("die", "stays", "helper 4"):
             code += f"-- fake: {kind}\n"
         elif kind == "error":
             code += "error\n"

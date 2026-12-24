@@ -7,6 +7,8 @@ use std::io::Read;
 use std::path::Path;
 
 pub const SIGNED_IN: &str = "Login ready to enter User scope";
+/// So many Studios may run at once on one PC, the owner's among them.
+const ROOF: u32 = 12;
 
 pub struct Log {
     file: File,
@@ -35,6 +37,8 @@ pub enum Line {
     More(String),
     /// Where a script stood when Studio warned of it or ended it: `TestService.Shop', Line 4`. The innermost comes first.
     Stack(String),
+    /// This Studio was one too many for Roblox at its start, and ends itself within the second, before any login.
+    TooMany,
     /// Studio about itself, in the middle of what games say.
     Noise,
     /// Studio tries to send something to the owner's account by itself (F271). An alarm, not the guard: that is the copy it opens.
@@ -82,6 +86,10 @@ fn line(l: &str) -> Option<Line> {
     match kind {
         "FLog::LoginController" => text.contains(SIGNED_IN).then_some(Line::SignedIn),
         "FLog::AssetsUploadApiFlow" => Some(Line::Upload),
+        "FLog::SystemCheck" => {
+            let count = text.strip_prefix("Running instance count at launch ")?.trim();
+            count.parse().is_ok_and(|n: u32| n > ROOF).then_some(Line::TooMany)
+        }
         "DFLog::WebSocketTrace" => text.contains("received").then_some(Line::Message),
         "FLog::HeadlessMcp" => {
             if let Some(id) = text.strip_prefix("Closed headless session ") {
@@ -158,6 +166,8 @@ mod tests {
         );
         let opened = Line::Opened { file: "C:\\a b\\1.rbxl".into(), id: "1D-2".into() };
         assert_eq!(say(open), vec![opened]);
+        let count = |n| format!("{head},6,Info [FLog::SystemCheck] Running instance count at launch {n}\r\n");
+        assert_eq!(say(count(12) + &count(13)), vec![Line::TooMany]);
         let message = format!("{head},7 [DFLog::WebSocketTrace] ws: 1 received type: 2\n");
         assert_eq!(say(message.repeat(2)), vec![Line::Message, Line::Message]);
         let pack = format!(
