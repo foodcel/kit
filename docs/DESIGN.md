@@ -142,7 +142,7 @@ A slip in the Luau itself is found by Studio, in the first trip of step 9: also 
 
 | | |
 |---|---|
-| A full PC gives Studio no turn for 15 s, and a wait is over before the game had a second frame: a wrong FAIL (F346) | every wait in the game goes by the game's own clock (`clock` in `input.luau`): a frame counts for a quarter of a second at most, and no wait gets more than a minute longer by that |
+| A full PC gives Studio no turn for 15 s, and a wait is over before the game had a second frame: a wrong FAIL (F346) | every wait in the game goes by the game's own clock (`clock` in `input.luau`): a frame counts for a quarter of a second at most, and no wait gets more than a minute longer by that. A FAIL from a Studio that had no turn is not believed the first time (`starved` in `play.rs`) |
 | Two Studios renew the shared login at once and the whole PC is signed out | one start at a time on the PC, the next only when every young Studio has signed in; nobody is ended in the middle of a sign-in, so a Studio gets "end with the hub" only after it (F20 to F24) |
 | Somebody else's Studio is used or ended | ours run from our own folder. Which number on the link is ours nothing says (F250), so each new one gets twenty harmless questions at once, and again if they were heard: only the asked Studio's own log counts twenty twice (F300) |
 | Everybody's link is cut | the link helper is not in the job object, and is ended only when no Studio hangs on it (F254, F266) |

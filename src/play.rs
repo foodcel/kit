@@ -78,6 +78,10 @@ struct Ear {
     warned: bool,
     /// Where it stands: `line 4`, or the game's own script and its line. Since the last part began.
     runs_on: Option<String>,
+    /// Since when we listen for the next word, and how much processor Studio had used by then.
+    since: Option<(Instant, f64)>,
+    /// Studio has stood still for seconds and did not compute in them: others had filled the PC (F346).
+    starved: bool,
 }
 
 enum Got {
@@ -114,11 +118,18 @@ impl Studio {
             Err(Stop::Over(verdict, why)) => (verdict, why),
             Err(Stop::Dead(why)) => return End::Dead(why),
         };
-        let why = match &why[..] {
+        let mut why = match &why[..] {
             "" if alone => "the server alone".into(),
             _ if alone && !why.contains("server alone") => format!("the server alone: {why}"),
             _ => why,
         };
+        // What should have happened may not have had its turn: the first time such a FAIL is not believed, and the job is played again
+        if verdict == Verdict::Fail && play.ear.starved && !job.has("stop") {
+            if job.tries() < 2 {
+                return End::Dead(format!("the PC was full: {why}"));
+            }
+            why += " (the PC was so full that Studio stood still for seconds: this may be wrong)";
+        }
         if let Some(e) = play.ear.errors.iter().find(|e| e.contains(OURS)) {
             return End::Dead(format!("kit's own code failed: {e}"));
         }
@@ -443,11 +454,15 @@ impl<'a> Play<'a> {
                     self.answered(&v, edit)?;
                     continue;
                 }
-                Got::Word(_, word, _) if word == "alive" => continue, // but the PC is full (F346)
+                Got::Word(_, word, _) if word == "alive" => {
+                    self.ear.starved |= self.idle(); // it had stood still for 5 s
+                    continue;
+                }
                 Got::Word(_, word, _) if word == "nobody" => {
                     format!("no player came into the game within {} s", self.start())
                 }
                 Got::Word(_, word, _) if word == TOO_LONG => {
+                    self.ear.starved |= self.idle();
                     let why = format!("line {}: {}", self.part(n).line, self.ear.ended_by());
                     return Err(Stop::Over(Verdict::Fail, why));
                 }
@@ -549,12 +564,9 @@ impl<'a> Play<'a> {
         let mut field = |or| cut.next().unwrap_or(or);
         let (prints, error, way) = (field(""), field(text), field(""));
         if error.starts_with("the player's side does not answer") {
-            // Code of the job runs for ever over there, so this Studio is good for nothing any more. Studio's log names it after 15 s; if not,
-            // his side may have had no turn on a full PC, and a second Studio shows which (F346)
+            // Code of the job runs for ever over there, so this Studio is good for nothing any more
             self.studio.hangs = true;
-            if self.ear.runs_on.is_none() && self.job.tries() < 2 {
-                return Err(Stop::Dead(format!("line {}: {error}", part.line)));
-            }
+            self.ear.starved |= self.idle();
         }
         let prints = &self.ear.words(prints).0;
         let (mut error, line) = self.ear.words(error);
@@ -639,10 +651,17 @@ impl<'a> Play<'a> {
         Ok(None)
     }
 
+    /// Code that runs without a wait burns a whole processor. Has Studio had less than that since we listen?
+    fn idle(&self) -> bool {
+        let burnt = |cpu| self.studio.program.cpu() - cpu;
+        self.ear.since.is_some_and(|(at, cpu)| burnt(cpu) < 0.8 * at.elapsed().as_secs_f64())
+    }
+
     /// The next thing that comes. Nothing for `limit`: does Studio still answer? If it does, work without a wait has held it for so long, and the
     /// word of it came before the answer. If not, code runs for ever in it: the job's or the game's, if Studio has said so, or the job's when it
     /// happens a second time, in another Studio. Else it may be something of Studio itself.
     fn comes(&mut self, limit: Duration, runs: Option<&Part>) -> Result<Got, Stop> {
+        self.ear.since = Some((Instant::now(), self.studio.program.cpu()));
         if let Some(got) = self.next(limit)? {
             return Ok(got);
         }

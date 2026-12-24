@@ -1,8 +1,9 @@
 """A PC so full that Studio gets no turn for many seconds (F346): does each job still get its one right answer?
-python -I -X utf8 freeze.py <exe> <empty folder> [twice]      about 45 s, 3 GB. Stops only the Studios of its own home, and wakes them again.
-Red when a wait in the game goes by the clock on the wall: the gate, the player's side and the walk then come back as FAIL.
+python -I -X utf8 freeze.py <exe> <empty folder> [twice]      about 60 s, 3 GB. Stops only the Studios of its own home, and wakes them again.
+Red when a wait in the game goes by the clock on the wall: the gate, the player's side and the walk then come back as FAIL. Red when a FAIL from a
+Studio that had no turn is believed the first time: Roblox ends `counts` after 10 s on the wall, though it computes for 3.
 `twice`, 3 min: the gate, frozen in two Studios one after the other for longer than kit waits: red when it calls that a loop. And code that takes
-6 s in each frame, for ever: red when that is waited for much longer than a minute."""
+3 s in each frame, for ever: red when that has no end."""
 import ctypes, json, os, shutil, subprocess, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from turn import turn
@@ -10,13 +11,14 @@ exe, here, twice = sys.argv[1], os.path.abspath(sys.argv[2]), 'twice' in sys.arg
 # its text, the part in which Studio stands still, for how many seconds, how often, and what the answer must hold
 GATE = '--@ job gate\n--@ server\ntask.delay(3, function() workspace:SetAttribute("Gate", true) end) return "armed"\n--@ server until workspace:GetAttribute("Gate") max=15s\nreturn "open"\n'
 JOBS = [(GATE, 2, 70, 2, ['OK', 'open']),
-    ('--@ job slow\n--@ server max=3s\nwhile true do local t = os.clock() repeat until os.clock() - t > 6 task.wait() end\n', 1, 0, 0,
-     ['FAIL', 'not over after 3 s, and Studio stood still for 6'])] if twice else [
+    ('--@ job slow\n--@ server max=3s\nwhile true do local t = os.clock() repeat until os.clock() - t > 3 task.wait() end\n', 1, 0, 0,
+     ['FAIL', 'not over after 3 s, and Studio stood still for'])] if twice else [
     (GATE, 2, 16, 1, ['OK', 'open']),
     ('--@ job side\n--@ client max=4s\ntask.wait(3) return "back"\n', 1, 16, 1, ['OK', 'back']),
     ('--@ job walk\n--@ server\nlocal n = 0 task.spawn(function() while task.wait(0.1) do n += 1 workspace:SetAttribute("n", n) end end)\n--@ wait 5s\n'
      '--@ server\nlocal n = workspace:GetAttribute("n") assert(n > 30, n) return "walked"\n', 2, 16, 1, ['OK', 'walked']),
-    ('--@ job never\n--@ server until false max=3s\n', 1, 9, 1, ['FAIL', 'not true within 3 s, and Studio stood still for'])]
+    ('--@ job counts\n--@ server\nlocal n = 0 for i = 1, 1e9 do n += i % 7 end return "counted"\n', 1, 14, 1, ['OK', 'counted']),
+    ('--@ job never\n--@ server until false max=3s\n', 1, 9, 1, ['FAIL', 'not true within 3 s'])]
 nt = ctypes.WinDLL('ntdll'); K = ctypes.WinDLL('kernel32'); K.OpenProcess.restype = ctypes.c_void_p
 def stands(pid, still):
     h = ctypes.c_void_p(K.OpenProcess(0x0800, False, pid))
@@ -27,9 +29,10 @@ def read(path):
 
 assert not os.path.exists(here + '/home'), 'an empty folder, please'
 os.makedirs(here + '/home'); shutil.copy2(exe, here + '/kit.exe'); shutil.copy2(os.path.dirname(os.path.abspath(__file__)) + '/saved.rbxl', here + '/P.rbxl')
-env = {**os.environ, 'KIT_HOME': here + '/home', 'ROOM_THREAD_ID': 'freeze'}; still = {}; frozen = {}; t0 = time.time()
+env = {**os.environ, 'KIT_HOME': here + '/home', 'ROOM_THREAD_ID': 'freeze'}; still = {}; frozen = {}
 def kit(*a, **k): return subprocess.Popen([here + '/kit.exe', *a], cwd=here, env=env, stdout=subprocess.PIPE, text=True, encoding='utf-8', **k)
 with turn(gb=2.6, minutes=5, who='freeze', core=True):
+    t0 = time.time()
     try:
         ask = kit('do', 'P.rbxl', stdin=subprocess.PIPE); ask.stdin.write(''.join(j[0] for j in JOBS)); ask.stdin.close()
         while not all(os.path.exists(f'{here}/home/jobs/{n + 1}/answer.json') for n in range(len(JOBS))) and time.time() - t0 < 280:
