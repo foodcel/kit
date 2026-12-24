@@ -189,7 +189,7 @@ Windowless, build 0.752.400, 22 Dec, measured once each. The whole game runs ins
 
 ## 9. Memory and CPU of Studio
 - F131 Free RAM and commit are two walls. Emptying a Studio gives RAM back, never commit; when commit is gone, Windows refuses memory to EVERY program. Check both before a start. (22 Dec: limit 95.1 GB, 58.7 used) [M win 1f; mid-2 E3; S code-memory 1]
-- F132 Never suspend a Studio. The others send it small messages; after 8 unread ones each further message blocks its sender for 5 s. 107 blocks in an hour made first commands hang 22 to 76 s; none after it was switched off. (windowed; windowless probably the same) [M mid-2 C1]
+- F132 Never suspend a Studio. The others send it small messages; after 8 unread ones each further message blocks its sender for 5 s. 107 blocks in an hour made first commands hang 22 to 76 s; none after it was switched off. (Windowless the same: 24 Dec, 16:57, beside `lab/freeze.py`, which stops Studios for 16 and 70 s, a job of 8 s in another Studio took 48, and the link refused calls with "Request timeout", with 9 of 16 processors free.) [M mid-2 C1]
 - F133 Memory pushed out with `EmptyWorkingSet` is lent: an idle Edit went 813 -> 60 -> 830 MB in 120 s. Only half shows as free: 1.5 GB given, 0.75 gained, 0.4 went into compressed memory. Count it as still in use. (windowed) [M rules-1 A8; new-1 B2]
 - F134 Commit per Studio: windowless 1.6 GB (one), 1.7 in Play after a picture; windowed 2.7 to 3.0 idle, 3.4 to 3.7 in Play, 5.1 in heavy use (one). Nothing we tried lowered it. [M win 1f; code-memory 11; mid-2 B; new-1 B2]
 - F135 Windowed on a hidden desktop, private: small place 0.9 GB in Edit, 1.75 in Play; real maps 2.3 to 4.3 GB in Play. The start itself takes 2.0 to 2.4 only with a hard working-set limit of 896 MB on it (about 1 s slower; lift it before Play); without the limit it took 8.8 GB of free RAM. Windowless is the reverse: cheap to open, dear in Play. [M new-2 B, E8; new-1 B2; lab 2; mid-2 B, E2; code-memory 10]
@@ -399,7 +399,7 @@ Counted in 387 chats, 16 Oct to 22 Dec.
 - N4. Windowless: how often does Play never load, how often is a stop lost (F85, F86)? 500 Play and stop pairs.
 - N5. The cause of F67. 1,000 stops after a picture, 1,000 without one.
 - N7. Where does one `StudioMCP.exe` slow down? Six Studios were fine (F236). Add 5 at a time up to 40, time one small call.
-- N8. Does suspending a windowless Studio, or pushing its memory out, hurt the same way (F132, F133)? One of three for 60 s; time calls to the other two.
+- N8. Suspending a windowless Studio hurts the same way: F132. Does pushing its memory out (F133)? One of three for 60 s; time calls to the other two.
 - N9. Does Script Analysis eat memory windowless (F140)? The map with the biggest modules, 10 min idle.
 - N10. Does an old windowless Studio still start after an update, or does it update itself (F13)? A copy of today's folder is kept in `C:/tmp/kit-final/lab/rs/studio-0.752.400.7521760`: start it after the next update.
 - N11. Does a windowless Studio make any sound? Studio mutes the game itself (F246); nobody has listened. Play one sound, read the Windows mixer.
