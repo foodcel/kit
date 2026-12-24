@@ -38,7 +38,7 @@ In this order; each file says in its first lines what it does and the one idea b
 | `hub.rs`, `line.rs` | who gets the next Studio, and is there room for one more |
 | `studio.rs`, `link.rs`, `log.rs` | one Studio: start, open, close, end; how kit talks to it and reads its log |
 | `play.rs`, `play.luau` | one job in one Studio |
-| `shot.rs`, `input.rs` with their `.luau` | pictures; clicks, keys, text |
+| `shot.rs`, `shot.luau`, `input.luau` | pictures; clicks, keys, text |
 | `finish.rs`, `save.rs` | the end of a job: files go to their places, all or nothing |
 | `place.rs`, `pull.rs`, `tree.rs`, `surfaces.rs` | place files and projects, without Studio |
 | `window.rs` | the few jobs that need a window: a phone's screen, more players |
