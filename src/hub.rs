@@ -547,6 +547,8 @@ impl Hub {
             let _ = append(&self.home.dir.join("hub.log"), &say);
         }
         seat.is("ends");
+        studio.begin(); // what its log has said since its last job
+        self.state().uploads += studio.uploads;
         studio.end();
     }
 
