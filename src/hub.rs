@@ -158,6 +158,12 @@ impl State {
         };
         self.sizes.need(place, *size, world, *players, *picture)
     }
+    fn unseen(&self, w: &Wait) -> bool {
+        let key = self.jobs.get(&w.n).and_then(|(_, key)| key.as_ref());
+        key.is_some_and(|(place, world, n, shot, size)| {
+            self.sizes.unseen(place, *size, world, *n, *shot)
+        })
+    }
     fn floor(&self) -> f64 {
         self.given.unwrap_or(line::FLOOR)
     }
@@ -238,6 +244,11 @@ impl State {
             && let Some(i) = line::next(&open, me, &others, served)
         {
             let w = open.remove(i);
+            let guessed = |s: &&Seat| s.job.as_ref().is_some_and(|j| self.unseen(j));
+            if me.held.is_none() && self.unseen(&w) && others.iter().any(guessed) {
+                full = if full.is_empty() { line::FIRST.into() } else { full };
+                continue; // it is passed for as long as that takes: others need not wait for it
+            }
             let needs = self.needs(&w);
             let not_here = id.is_some() && at_window.is_none() && self.has_window(&w);
             let holds = if not_here { 0.0 } else { me.gb };
@@ -1306,8 +1317,8 @@ mod tests {
         );
     }
 
-    /// Red when agents with a copy each of one big place are let in as if it were a small one, when the first of them teaches the others
-    /// nothing, or when what each will keep counts by half.
+    /// Red when more than one agent with a copy of a big place is let in before anybody has seen it, when the first of them teaches the others
+    /// nothing, when what each will keep counts by half, or when a small place has to wait like that.
     #[test]
     fn six_copies_of_a_big_place_are_not_let_in_as_small_ones() {
         let mut st = waiting(&["game"; 6]);
@@ -1328,7 +1339,13 @@ mod tests {
             }
             st.seats.values().filter(|s| s.job.is_some()).count()
         };
-        assert!(take(&mut st) < 6, "nobody has seen it yet");
+        assert_eq!((take(&mut st), &*st.full), (1, line::FIRST), "nobody has seen it yet");
+        let sizes = |st: &mut State, size| {
+            st.jobs.values_mut().for_each(|(_, key)| key.as_mut().unwrap().4 = size);
+        };
+        sizes(&mut st, 19_000_000);
+        assert_eq!(take(&mut st), 6, "a small one, side by side from the first job on");
+        sizes(&mut st, SIZE);
         st.sizes.learn(
             &json!({"place": "C:/agent7/Big.rbxl", "size": SIZE, "world": "game", "gb": 4.65}),
         );
