@@ -41,6 +41,9 @@ const SHOWS: u64 = 60_000;
 const IN_A_ROW: u64 = 60;
 /// Is memory short, a free Studio waits so long before it goes. Mostly some comes back, and a new Studio takes more of it, and longer.
 const SHORT: Duration = Duration::from_secs(10);
+/// Jobs wait, but an idle Studio finds room for none: so long it waits for one of the others to end. Then it goes, if that makes the room.
+/// In a model of the line 3 s brought as much as 6, and a third more starts.
+const IDLE: Duration = Duration::from_secs(6);
 /// The reason in the answer of `kit stop`.
 pub const STOPPED: &str = "stopped";
 const NEW_KIT: &str = "a new kit takes over";
@@ -194,20 +197,30 @@ impl State {
         let place = me.is_some() || self.roof(1, 0).is_ok();
         (self.open().next().is_none() && none && all && place && room()).then_some(needs)
     }
-    /// A job with a window can not use an idle Studio. Does it find room, in memory and under the roof, only when the idle ones go?
-    fn in_the_way(&self, (free, promise): (f64, f64)) -> bool {
-        let idle: Vec<f64> = self.seats.values().filter(|s| s.idle()).map(|s| s.gb).collect();
-        let ends = || self.seats.values().filter(|s| s.state == "ends");
-        let (back, ends) = (ends().map(|s| s.gb).sum(), ends().map(Seat::studios).sum());
-        let at_work = self.at_work(None);
-        self.open().filter(|w| self.has_window(w) && !self.soon(w)).any(|w| {
-            let (floor, needs) = (self.floor(), self.needs(w));
-            let with = |gb: f64, gone: usize| {
-                line::room(free + gb, promise + gb, floor, &at_work, 0.0, needs)
-                    .and_then(|()| self.roof(1 + self.copies(w), gone))
+    /// GB that come back from those of ours that end just now.
+    fn back(&self) -> f64 {
+        self.seats.values().filter(|s| s.state == "ends").map(|s| s.gb).sum()
+    }
+    /// Does a job wait that finds room, in memory and under the roof, only when idle Studios go? This one goes then, and no more than must:
+    /// what those hold that end already counts. A job with a window can use no idle one. Any other goes to one that stays, and that is worth
+    /// a Studio only when this one has stood idle for a while (`late`): on 24 Dec two of ten worked beside 90 jobs, and the rest held the memory.
+    fn in_the_way(&self, id: usize, late: bool, (free, promise): (f64, f64)) -> bool {
+        let idle = || self.seats.iter().filter(|(_, s)| s.idle());
+        let stays = idle().filter(|(k, _)| late && **k != id).map(|(_, s)| s.gb).reduce(f64::max);
+        let ends = self.seats.values().filter(|s| s.state == "ends").map(Seat::studios).sum();
+        let (back, all) = (self.back(), idle().map(|(_, s)| s.gb).sum::<f64>());
+        let (floor, at_work) = (self.floor(), self.at_work(None));
+        self.open().filter(|w| !self.soon(w)).any(|w| {
+            let (holds, new) = match (self.has_window(w), stays) {
+                (true, _) => (0.0, 1 + self.copies(w)),
+                (false, Some(gb)) => (gb, 0),
+                (false, None) => return false,
             };
-            let all = back + idle.iter().sum::<f64>();
-            with(back, ends).is_err() && with(all, ends + idle.len()).is_ok()
+            let with = |gb: f64, gone: usize| {
+                line::room(free + gb, promise + gb, floor, &at_work, holds, self.needs(w))
+                    .and_then(|()| self.roof(new, gone))
+            };
+            with(back, ends).is_err() && with(back + all - holds, ends + idle().count()).is_ok()
         })
     }
     /// The job for this Studio, or for a new one: that is for those who find no empty one, and for a window. One with a window takes only
@@ -835,10 +848,10 @@ impl Chair<'_> {
             }
             let mut st = self.hub.state();
             let need = st.open().next().is_some();
-            // An empty Studio is a guess at the next call. The PC gets short of memory: all of them go but one, then the last. But not at once:
+            // An empty Studio is a guess at the next call. The PC gets short of memory: they go one by one, the last one last. But not at once:
             // it dips for 1 to 6 s when anybody's program starts, and a new Studio was there only after 30.
             let spare = held.is_none() && st.seats.values().filter(|s| s.idle()).count() > 1;
-            let (memory, least) = (win::memory().0, line::FLOOR_OF_ONE.min(st.floor()));
+            let (memory, least) = (win::memory().0 + st.back(), line::FLOOR_OF_ONE.min(st.floor()));
             let short = memory < if spare { st.floor() } else { least };
             let patience = if short { SHORT } else { EMPTY };
             let goes = st.closed.is_some() || memory < least / 2.0 || free.elapsed() > patience;
@@ -854,7 +867,7 @@ impl Chair<'_> {
                 if goes || free.elapsed() > patience {
                     held = None;
                 }
-            } else if goes || st.in_the_way(win::memory()) {
+            } else if goes || st.in_the_way(self.id, free.elapsed() > IDLE, win::memory()) {
                 st.seats.entry(self.id).and_modify(|s| s.state = "ends"); // at once, so that the next one counts one less
                 return Ok(());
             } else if let Some((file, place)) = last.take() {
@@ -1229,10 +1242,11 @@ mod tests {
         );
         // A window needs 4 GB more than the 3 that stay free, and the idle one holds 0.8.
         st.jobs = waiting(&["window"]).jobs;
-        let goes = [6.0, 6.5, 7.5].map(|free| st.in_the_way((free, 40.0)));
+        let goes = [6.0, 6.5, 7.5].map(|free| st.in_the_way(1, false, (free, 40.0)));
         assert_eq!(goes, [false, true, false], "only when that makes the room");
         st.seats.insert(2, Seat { state: "ends", gb: 0.8, ..Seat::default() });
-        assert!(!st.in_the_way((6.5, 40.0)), "what the first one held is enough, and comes back");
+        let goes = st.in_the_way(1, false, (6.5, 40.0));
+        assert!(!goes, "what the first one held is enough, and comes back");
     }
 
     #[test]
@@ -1269,6 +1283,31 @@ mod tests {
             [false, true],
             "0.4 more for the idle one, 0.8 for the new one, 6 stay free"
         );
+    }
+
+    /// Red when idle Studios keep the memory that the waiting jobs need, when more go than must, or when the last one goes, too.
+    #[test]
+    fn idle_studios_go_when_they_hold_the_room_of_a_job() {
+        let mut st = waiting(&["game"; 12]);
+        st.given = Some(3.5);
+        st.jobs.values_mut().for_each(|(_, key)| key.as_mut().unwrap().3 = true); // a picture: 1.8 GB
+        for id in 1..=10 {
+            let job = (id < 3).then(|| st.jobs[&(id as u32)].0.clone());
+            let (state, gb) = if id < 3 { ("plays", 1.2) } else { ("empty", 0.47) };
+            st.seats.insert(id, Seat { state, gb, job, needs: 1.8, ..Seat::default() });
+        }
+        let memory = (5.2, 40.0);
+        assert_eq!(st.pick(Some(3), memory), None, "1.3 GB more, 0.5 to give");
+        assert!(!st.in_the_way(3, false, memory), "one of the two may end in a moment");
+        let mut gone = 0;
+        while st.in_the_way(3 + gone, true, memory) {
+            st.seats.get_mut(&(3 + gone)).unwrap().state = "ends";
+            gone += 1;
+        }
+        assert_eq!(gone, 2);
+        assert!(st.pick(Some(5), (5.2 + st.back(), 40.0)).is_some());
+        st.seats.retain(|id, _| [1, 2, 10].contains(id));
+        assert!(!st.in_the_way(10, true, memory), "nobody would be left to take it");
     }
 
     /// Red when a Studio picks the job once more that it has just played: it closed its place then, though the next job wanted the same.
@@ -1437,7 +1476,7 @@ mod tests {
         let why = "needs 4 more Studios, 0 to give: by day kit opens 8 at most, 8 are open";
         assert_eq!(st.full, why);
         let mut gone = 0;
-        while st.in_the_way(memory) {
+        while st.in_the_way(gone + 1, false, memory) {
             gone += 1;
             st.seats.get_mut(&gone).unwrap().state = "ends"; // as `work` does
         }
