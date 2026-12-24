@@ -7,6 +7,7 @@ Every agent adds one new word after the other to its own place, some agents shar
   its answer is OK        the word is in the file, once
   its answer is not OK    the word is not in the file
   no answer               may not happen: a call that dies is sent again, as an agent does it
+Jobs with a window change nothing, and a Studio plays several of them in a row: each must show the place as it lay on the disk.
 And nobody's word may go again: a file only grows, except where another agent's save was refused."""
 import json, os, random, re, socketserver, subprocess, sys, threading, time
 from pathlib import Path
@@ -49,6 +50,15 @@ def ask(me, args):
         tick("same call sent again")
 
 
+def words(place):
+    for _ in range(50):
+        try:
+            return (WORK / place).read_text().split()
+        except OSError:  # a save is just going in
+            time.sleep(0.02)
+    raise OSError(place)
+
+
 def agent(me):
     dice, n = random.Random(SEED * 1000 + me), 0
     place = f"p{me - me % 4 if me % 4 < 2 else me}.rbxl"  # two of four share one
@@ -58,12 +68,22 @@ def agent(me):
             out = ask(me, ["do", dice.choice([place, "p0.rbxl", "p3.rbxl"]), f"--@ save look{me}x{n}.rbxl"])
             tick("look OK" if out and out.startswith("1 OK") else f"look: {(out or '')[:200]!r}")
             time.sleep(dice.choice([0, 0.2]))
-        word, kind = f"w{me}x{n}", dice.choice(["", "", "", "slow 300", "slow 40", "die", "error", "keep", "stop", "on", "on", "pair"])
+        if dice.random() < 0.2:
+            looked = dice.choice([place, "p0.rbxl", "p3.rbxl"])
+            was = words(looked)
+            out = ask(me, ["do", looked, f"--@ game size={dice.choice(['800x600', '390x844'] * 10 + ['1x1'])}\n--@ client\n-- fake: slow {dice.choice([1, 400])}\nreturn {n}"]) or ""
+            v = next((v for v in ("OK", "FAIL", "BROKEN") if v in out.split("\n")[0].split()), "NONE")
+            shown = out.split()
+            if v == "NONE" or v == "OK" and not (set(was[-3:]) <= set(shown) and {w for w in shown if re.fullmatch(r"w\d+x\d+[ab]?", w)} <= set(words(looked))):
+                with lock:
+                    wrong.append(f"a window at {looked}, whose end was {was[-3:]}: {out[-300:]!r}")
+            tick(f"window {v}")
+        word, kind = f"w{me}x{n}", dice.choice(["", "", "", "slow 300", "slow 40", "die", "stays", "error", "keep", "stop", "on", "on", "pair"])
         code = f"--@ edit\nadd {word}\n"
         if kind.startswith("slow") or kind == "stop":
             code += f"-- fake: {kind if kind != 'stop' else 'slow 700'}\n"
-        elif kind == "die":
-            code += "-- fake: die\n"
+        elif kind in ("die", "stays"):
+            code += f"-- fake: {kind}\n"
         elif kind == "error":
             code += "error\n"
         code += "--@ save\n" + ("--@ server\nreturn 1\n--@ keep\n" if kind == "keep" else "")

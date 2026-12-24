@@ -1,12 +1,15 @@
 //! STAND-IN for studio.rs and play.rs, only for `lab/lost/calls.py`: the real hub and the real calls, but a Studio made of text files.
-//! `add w` in an edit part puts the word w into the place. `-- fake: die`, `-- fake: slow 300`, a line `error` make trouble.
+//! `add w` in an edit part puts the word w into the place. `-- fake: die`, `-- fake: slow 300`, a line `error` make trouble, and after
+//! `-- fake: stays` the game does not end, so that the next job loses this Studio.
 //! Built by `lab/lost/stub.sh`: the sources of kit with this file in the place of those two.
 use crate::{answer::*, folder::*, job::*, win::Program};
 use std::{fs, path::*, sync::Arc, time::Duration};
+pub const BEFORE: &str = "after the job before: ";
 pub struct Studio {
     file: Option<PathBuf>,
     home: PathBuf,
     plays: bool,
+    stays: bool,
     pub uploads: u32,
     pub program: Arc<Program>,
 }
@@ -36,10 +39,10 @@ impl Studio {
         let program = Program::start(ping, &["-n", "900", "127.0.0.1"], &home.dir, 1.0).map_err(|e| e.to_string())?;
         sleep(std::env::var("KIT_SLOW").ok().and_then(|t| t.parse().ok()).unwrap_or(80)); // Roblox is slow to answer
         program.ends_with_us().map_err(|e| e.to_string())?;
-        Ok(Studio { file: None, home: home.dir.clone(), plays: false, uploads: 0, program: program.into() })
+        Ok(Studio { file: None, home: home.dir.clone(), plays: false, stays: false, uploads: 0, program: program.into() })
     }
     pub fn open(&mut self, from: &Path) -> Result<(), String> {
-        self.close()?;
+        self.close().map_err(|e| format!("{BEFORE}{e}"))?;
         sleep(30);
         let to = self.home.join("open").join(format!("{}-{}.rbxl", self.program.pid, now_ms()));
         fs::copy(from, &to).map_err(|e| format!("open {}: {e}", from.display()))?;
@@ -71,6 +74,7 @@ impl Studio {
                 self.program.end();
                 return End::Dead("fake: died".into());
             }
+            self.stays |= p.code.contains("-- fake: stays");
             self.plays |= starts(&p.kind);
             if of_the_hub(&p.kind) {
                 continue;
@@ -103,6 +107,9 @@ impl Studio {
         End::Done { answer: a, saved: save.then_some(to), held }
     }
     pub fn close(&mut self) -> Result<(), String> {
+        if self.stays {
+            return Err("fake: its game does not end".into());
+        }
         self.plays = false;
         if let Some(f) = self.file.take() {
             sleep(20);
@@ -112,6 +119,7 @@ impl Studio {
     }
     pub fn end(&mut self) {
         self.program.end();
+        self.stays = false;
         let _ = self.close();
     }
 }

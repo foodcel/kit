@@ -6,7 +6,7 @@ web server, and in what the agents' calls printed. Never from what the hub says 
 Killed at random: a Studio that has signed in, the hub, an agent's call, our link helper (only while no Studio of others can hang on it).
 One line for each run goes to C:/tmp/kit-new/lost/ledger.txt; the last line of the output is the result. It ends by itself after <minutes> + 4;
 is NIGHT_END set (seconds since 1970), a long wait at the desk makes the run shorter and never its slot longer,
-and as many GB stay free as FLOOR_TXT says (3.5 without that file), not 6: the tool, the desk and the alarm go by it."""
+and the tool leaves as many GB free as the desk does: 6 by day, at night what the lead has written down."""
 import collections, glob, http.server, json, os, random, re, shutil, socket, subprocess, sys, threading, time
 from pathlib import Path
 HERE = Path(__file__).resolve().parent; sys.path.insert(0, str(HERE.parent)); sys.path.insert(0, str(HERE))
@@ -15,8 +15,7 @@ import turn as desk; from turn import turn, free
 import psutil
 EXE, MINUTES, AGENTS, GAP = Path(sys.argv[1]).resolve(), float(sys.argv[2]), int(sys.argv[3]), float(sys.argv[4])
 SEED = int(sys.argv[6]) if len(sys.argv) > 6 else int(time.time()); END = float(os.environ.get('NIGHT_END', 'inf'))
-NIGHT, said_so = END < float('inf'), Path(os.environ.get('FLOOR_TXT', 'C:/tmp/kit-new/exe/floor.txt'))
-FLOOR = desk.FLOOR = (float(said_so.read_text()) if said_so.exists() else 3.5) if NIGHT else 6.0
+NIGHT, FLOOR = desk.night(), desk.floor_now()
 BOOK = min(float(sys.argv[5]) if len(sys.argv) > 5 else 2.6, max(2.6, free()[0] - FLOOR - 1))
 HOME = Path(f'C:/tmp/kit-new/lost/n{SEED}'); WORK = Path(f'{HOME}-work'); HOME.mkdir(); WORK.mkdir(); (HOME / 'floor').write_text(str(FLOOR))
 LEAST, LONG = (1.5, 5) if NIGHT else (2.5, 2); NICE = 0x08004000; lock = threading.Lock(); did, said, hits = collections.Counter(), collections.Counter(), collections.Counter()
@@ -168,7 +167,9 @@ def judge():
         for x in marks:
             if x[:2] != 'H_' and not halt and not any(J['uid'] == x[2:] for J in jobs): bad.append(f'a mark of nobody: {x}')
     if (left := [j.name for j in (HOME / 'line').glob('*')]) and not halt: bad.append(f'still in the line: {left}')
-    if (log := HOME / 'hub.log').exists(): bad.append(f"kit's own fault: {log.read_text('utf8')[:400]}")
+    log = (HOME / 'hub.log').read_text('utf8') if (HOME / 'hub.log').exists() else ''        # each lost Studio has a line there, and a thread of the hub that fell
+    if 'panicked at' in log: bad.append(f"kit's own fault: {log[log.index('panicked at'):][:400]}")
+    for why, c in collections.Counter(re.findall(r'^.*?Studio \d+ is of no more use: (.{0,150})', log, re.M)).most_common(12): print(f'   {c} Studios lost: {why}')
 
 with turn(gb=BOOK, minutes=MINUTES + 5, who='hub', wait_minutes=min(60, (END - time.time()) / 60)):
     T0 = time.time(); until = min(T0 + MINUTES * 60, END); crew = [threading.Thread(target=agent, args=(k,), daemon=True) for k in range(AGENTS)]
