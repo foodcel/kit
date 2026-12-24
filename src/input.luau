@@ -34,8 +34,8 @@ local function pile(at) return ME.PlayerGui:GetGuiObjectsAtPosition(at.X - inset
 -- Does a click end here? Studio's own rule, measured: also glass takes it, but nothing in a frame that is not Interactable does (F333).
 local function takes(o)
 	if not (o:IsA("GuiButton") or o:IsA("TextBox") or o.Active and not (o:IsA("ScrollingFrame") and not o.ScrollingEnabled)) then return false end
-	while o and o:IsA("GuiObject") and o.Interactable do o = o.Parent end
-	return not (o and o:IsA("GuiObject"))
+	while o and not (o:IsA("GuiObject") and not o.Interactable) do o = o.Parent end
+	return o == nil
 end
 
 -- What lies over this point; over x, if there is one. A picture alone does not count: nobody can tell a wall from a shine.

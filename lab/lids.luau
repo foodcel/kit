@@ -20,13 +20,16 @@ assert(click(), "the button works without a lid")
 local lines, wrong, looks = {}, 0, 0
 for _, kind in { "Frame", "ScrollingFrame", "TextLabel", "ImageLabel", "CanvasGroup", "ViewportFrame", "TextButton", "ImageButton", "TextBox" } do
 	for _, active in { true, false } do
-		for _, how in { "glass", "solid", "itself not Interactable", "its frame not Interactable", "scrolling off" } do
+		for _, how in { "glass", "solid", "itself not Interactable", "its frame not Interactable", "that frame above a folder", "scrolling off" } do
 			if how == "scrolling off" and kind ~= "ScrollingFrame" then continue end
 			local above = Instance.new("ScreenGui") above.Name, above.DisplayOrder, above.ResetOnSpawn = "Above", 10, false
 			local mid = Instance.new("Frame") mid.Name, mid.Size, mid.BackgroundTransparency, mid.Parent = "Mid", UDim2.fromScale(1, 1), 1, above
 			local lid = Instance.new(kind) lid.Name, lid.Size, lid.Active, lid.BackgroundTransparency = "Lid", UDim2.fromScale(1, 1), active, if how == "solid" then 0 else 1
 			if lid:IsA("TextLabel") or lid:IsA("TextButton") or lid:IsA("TextBox") then lid.Text = "" end
-			if how == "itself not Interactable" then lid.Interactable = false elseif how == "its frame not Interactable" then mid.Interactable = false elseif how == "scrolling off" then lid.ScrollingEnabled = false end
+			if how == "itself not Interactable" then lid.Interactable = false elseif string.find(how, "frame") then mid.Interactable = false elseif how == "scrolling off" then lid.ScrollingEnabled = false end
+			if how == "that frame above a folder" then
+				mid = Instance.new("Folder", mid)
+			end
 			lid.Parent = mid above.Parent = gui
 			task.wait(0.05)
 			local fine = KIT.INPUT.onscreen(button)
