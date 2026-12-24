@@ -19,6 +19,8 @@ const BACK: &str = "if _G.kit_back then _G.kit_back() end";
 /// so does a picture with a file name of its own: that one is for others, a thumbnail say. Studio's are 1920 x 1080 (F230).
 pub const WIDE: f64 = 1280.0;
 
+const STUDIO_WAITS: Duration = Duration::from_millis(if cfg!(test) { 40 } else { 9000 });
+
 /// Under this mean brightness there is nothing to see: not drawn yet, or the game fades in (F109, F231).
 const DARK: u32 = 4;
 
@@ -34,7 +36,10 @@ pub fn take(
 ) -> Result<String, String> {
     let (mut began, mut long) = (None, 0);
     loop {
+        let asked = Instant::now();
         let (plan, sent, still) = look(ask, game, of)?;
+        // Studio waits up to 10 s for what is still loading, then it draws what is there (F337): one more would wait as long again.
+        let waited = asked.elapsed() > STUDIO_WAITS;
         // The first one of a place or a game takes 1.0 to 2.8 s, the renderer starts (F230), and can be black or half drawn; later ones are
         // right at once. So the first is taken anew until two files are nearly as long, because a clock or a menu that moves may differ:
         // for 1 s once there is something to see, 3 while there is nothing. The same when a menu moved while Studio took it.
@@ -44,7 +49,7 @@ pub fn take(
         let _ = std::fs::remove_file(raw);
         let (wide, high, bright) = made?;
         let dark = bright < DARK;
-        let drawn = !first || !dark && sent.len().abs_diff(long) < long / 50;
+        let drawn = !first || !dark && (waited || sent.len().abs_diff(long) < long / 50);
         let patience = Duration::from_secs(if first && dark { 3 } else { 1 });
         if still && drawn || since.elapsed() > patience {
             let mut said = format!("{wide} x {high}{}", plan["say"].as_str().unwrap_or_default());
@@ -53,6 +58,9 @@ pub fn take(
             }
             if !still {
                 said += "; it moves, so this may be cut beside it";
+            }
+            if waited {
+                said += "; Studio waited 10 s and was still loading, so things may be missing";
             }
             return Ok(said);
         }
@@ -160,6 +168,21 @@ mod tests {
         let later = studio(&count, false, 1, |n| Ok(SENT.to_string() + &"AAAA".repeat(9 * n)));
         assert_eq!(take(&later, true, &[], &sent, 2.0, &png).as_deref(), Ok("4 x 2; so"));
         assert_eq!(count.get().1, 2);
+
+        // A first one for which Studio has waited as long as it ever does is the answer: the town of 53.5 MB paid 10 s more for the second.
+        for (waits, pictures) in [(0, 2), (60, 1)] {
+            count.set((0, 0));
+            let slow = studio(&count, true, 0, |_| {
+                std::thread::sleep(Duration::from_millis(waits));
+                Ok(SENT.into())
+            });
+            let said = take(&slow, true, &[], &sent, WIDE, &png).unwrap();
+            assert_eq!(
+                (count.get().1, said.contains("still loading")),
+                (pictures, waits > 0),
+                "{waits} ms"
+            );
+        }
 
         std::fs::write(&sent, bytes(SENT).unwrap()).unwrap();
         assert_eq!(win::picture(&sent, Some([0.5, 0.5, 0.5, 0.5]), 2.0, &png), Ok((4, 1, 255)));

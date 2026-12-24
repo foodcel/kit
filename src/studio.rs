@@ -45,6 +45,14 @@ for _, s in was.ours do s:Destroy() end
 was.ours, was.n = {}, nil
 game:GetService("HttpService").HttpEnabled = was.web
 return #was.all() == was.before"#;
+/// What is not Archivable stays out of the file that Studio writes as it closes.
+const LEFT_OUT: &str = r#"
+for _, s in { "Workspace", "ServerStorage", "ReplicatedStorage", "ServerScriptService", "StarterGui", "Lighting" } do
+	for _, c in game:GetService(s):GetChildren() do
+		pcall(function() c.Archivable = false end)
+	end
+end"#;
+const BIG_MB: u64 = 4;
 const STUDIO: &str = "RobloxStudioBeta.exe";
 /// Stands before the reason when a Studio is lost to what the job before has left in it: the new one has no part in that.
 pub const BEFORE: &str = "after the job before: ";
@@ -301,6 +309,10 @@ impl Studio {
             return Err("Studio hangs".into());
         }
         let Some(id) = self.place.as_ref().map(|p| p.id.clone()) else { return Ok(()) };
+        // Studio saves what was changed as it closes (F112), here into a copy that goes the next moment: 5.6 s of 7 for a town of 53.5 MB (F338)
+        if self.mb() >= BIG_MB {
+            let _ = self.luau("Edit", LEFT_OUT, secs(10));
+        }
         // A game that still runs is not stopped first: Studio takes no stop for a second after the game is up, but it closes at once (F306)
         self.ends("close_place", json!({}), Line::Closed(id))
             .map_err(|e| format!("the place does not close: {e}"))?;
@@ -453,7 +465,7 @@ fn whose(
     window: bool,
     others: &[String],
 ) -> Result<Option<String>, String> {
-    const MANY: usize = 20;
+    const MANY: usize = 20; // it answers one in each frame, so they hold up the first place by 0.7 s; fewer could be lists of others (F339)
     let new: Vec<_> =
         numbers(link, window)?.into_iter().filter(|id| !others.contains(id)).collect();
     // Another kit that asks for our number at this moment would be counted, too
