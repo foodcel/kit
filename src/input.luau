@@ -366,7 +366,7 @@ function INPUT.click(find, text, hover, max)
 		for s in before do if fresh[s] then fresh[s], gone[s] = nil, nil end end
 		return next(fresh) or next(gone)
 	end)
-	return `clicked {named(x)}. ` .. if next(fresh) then `New on the screen: {some(fresh, "")}`
+	return `clicked {named(x)}, and it reacted. ` .. if next(fresh) then `New on the screen: {some(fresh, "")}`
 		elseif next(gone) then `Gone from the screen: {some(gone, "")}`
 		else "No word on the screen has changed"
 end

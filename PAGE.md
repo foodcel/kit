@@ -15,13 +15,13 @@ EOF
 
 <what>: a place file, a project (folder or *.project.json, built first), `blank`, or j812 to go on with that job. Several (maps/*.rbxl): every job in each.
 Jobs come from standard input, a file, or the call: kit do Town.rbxl '--@ tree'. In PowerShell use a file.
-**Ask all you want to know in one call, each question as a job of its own:** they run side by side, each in a fresh copy.
+**Ask all you want to know in one call, each question as its own job:** they run side by side, each in a fresh copy.
 
---@ lines cut a job into parts. They run in order; the first error ends the job. Luau runs at once: what comes later (a map loads, a gui appears) needs `until`. `return` and `print` go into the answer. A failed `assert` or a returned { ok = false } fails the job, a returned false does not. R[1] is what the job's first part returned (a click or shot counts, too); locals do not cross parts.
+--@ lines cut a job into parts. They run in order; the first error ends the job. Luau runs at once: what comes later (a map loads, a gui appears) needs `until`. `return`, `print` and every error of the game go into the answer. A failed `assert` or a returned { ok = false } fails the job, `false` does not. R[1] is what the job's first part returned (a click or shot counts, too); locals do not cross parts.
 
 --@ job title
 --@ tree  begin with it: all names, classes, values and texts, and the scripts as files
---@ edit  changes the place before the game runs
+--@ edit  reads or changes the place before the game runs
 --@ server, --@ client  code in the running game; tests go here. No part needs a player? --@ game players=0 above them is 3 times faster. In client, onscreen(x) returns true if the player sees x, or false and why
 --@ server until <Luau>  waits until this is true (an error is a not yet), then runs the code under it. client too
 --@ key W 2s  holds a key. --@ type hello world  writes into the focused box. --@ wait 3s
@@ -32,13 +32,13 @@ Jobs come from standard input, a file, or the call: kit do Town.rbxl '--@ tree'.
 --@ keep  a game of one player stays 2 minutes for a call that must look first: kit do j812 '--@ click "Next"'. Later, j812 is played again first
 --@ diff other.rbxl  what differs
 --@ pull edited.rbxl [dry]  takes Studio edits back into the project; dry only names them
---@ publish 123456 [draft]  sends the place live to that place id (draft: only saves it there). --@ cloud 123456  code on a server of Roblox, with its real saved data. Both wait for the owner's yes
+--@ publish 123456 [draft]  sends the place live to that place id (draft: only saves it there). --@ cloud 123456  code on a server of Roblox, with real saved data. Both wait for the owner's yes
 --@ studio insert_asset {"assetId": 123}  a tool of Studio's own MCP; a wrong name lists them
 --@ game [players=2] [size=844x390] [web]  more players, a screen of another size (a phone, with touch), or the web (a copy reaches neither web nor saved data)
 
 The first line that needs the game starts it and waits for its players. edit stands above it, save and publish last: they need every part to pass.
-Any line takes at its end: max=60s (default 30s, up to 30m), try (its error ends nothing), measure (frame times meanwhile), player=2 (the second player).
+Any line takes at its end: max=60s (default 30s, up to 30m), try (its error ends nothing), measure (frame times meanwhile), player=2.
 
 kit wait j812 j813 | kit stop j812 | kit list
 
-Answers: OK | FAIL your code or test | BAD the call, nothing ran | WAIT not done after 50 s, or it needs the owner's yes | BROKEN Studio failed for good, your files are as before.
+Answers: OK | FAIL your code or test | BAD the call, nothing ran | WAIT not done after 50 s, or it needs the owner's yes | BROKEN Studio failed for good, your files are untouched.
