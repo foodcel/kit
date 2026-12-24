@@ -6,6 +6,7 @@
 use crate::hub::Seat;
 use serde_json::Value;
 use std::collections::HashMap;
+use std::path::Path;
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Wait {
@@ -55,17 +56,27 @@ pub const FLOOR_OF_ONE: f64 = 3.0;
 /// The part of all processors that our Studios may burn together: above it one more only makes the others slower.
 pub const BUSY: f64 = 0.9;
 
-/// The most a Studio held in the last jobs of each sort, out of the lines in `days/`. A sort: the place, `world`, players, with a picture or not.
+/// The place's name and the power of two of its size, `world`, players, with a picture or not. Not its path: of one big place 82 agents had a
+/// copy each, and none of them would have learned from the others.
+type Sort = (String, u32, String, u64, bool);
+
+fn sort(place: &str, size: u64, world: &str, players: u64, picture: bool) -> Sort {
+    let name = Path::new(place).file_name().unwrap_or_default().to_string_lossy();
+    (name.into(), size.checked_ilog2().unwrap_or(0), world.into(), players, picture)
+}
+
+/// The most a Studio held in the last jobs of each sort, out of the lines in `days/`.
 #[derive(Default)]
-pub struct Sizes(HashMap<(String, String, u64, bool), Vec<f64>>);
+pub struct Sizes(HashMap<Sort, Vec<f64>>);
 
 impl Sizes {
     /// One line of `days/`, oldest first. A job that never had a Studio has no `gb` and teaches nothing.
     pub fn learn(&mut self, line: &Value) {
-        let word = |k: &str| line[k].as_str().unwrap_or("").to_string();
+        let word = |k: &str| line[k].as_str().unwrap_or("");
         let Some(gb) = line["gb"].as_f64().filter(|gb| *gb > 0.0) else { return };
         let players = line["players"].as_u64().unwrap_or(1);
-        let sort = (word("place"), word("world"), players, !word("picture").is_empty());
+        let (size, picture) = (line["size"].as_u64().unwrap_or(0), !word("picture").is_empty());
+        let sort = sort(word("place"), size, word("world"), players, picture);
         let last = self.0.entry(sort).or_default();
         last.push(gb);
         if last.len() > 5 {
@@ -74,17 +85,21 @@ impl Sizes {
     }
 
     /// GB to have ready for a job: the most of the last five of its sort. Never seen: what a 19 MB map needs (F62). A game with several
-    /// players is one Studio for each, one for the server and the one that asked: 1.8 at most on a small map (F256), a big one is a guess.
-    pub fn need(&self, place: &str, world: &str, players: u64, picture: bool) -> f64 {
-        let sort = (place.to_string(), world.to_string(), players, picture);
-        match self.0.get(&sort) {
-            Some(last) => last.iter().copied().fold(0.0, f64::max),
-            None if players > 1 => 2.1 * (players + 2) as f64,
-            None if world == "window" => 4.0, // F262
-            None if picture => 1.8,           // the big map with the better light (F307)
-            None if world == "game" && players > 0 => 1.3,
-            None => 0.8,
+    /// players is one Studio for each, one for the server and the one that asked: 1.8 at most on a small map (F256).
+    /// Of a bigger file (`size` in bytes) the part that the place itself takes grows with it, the window and the picture do not. A guess.
+    pub fn need(&self, place: &str, size: u64, world: &str, players: u64, picture: bool) -> f64 {
+        if let Some(last) = self.0.get(&sort(place, size, world, players, picture)) {
+            return last.iter().copied().fold(0.0, f64::max);
         }
+        let studios = (players + 2) as f64;
+        let (all, places) = match () {
+            () if players > 1 => (2.1 * studios, 0.8 * studios),
+            () if world == "window" => (4.0, 1.3), // F262
+            () if picture => (1.8, 1.3),           // the 19 MB map with the better light (F307)
+            () if world == "game" && players > 0 => (1.3, 1.3),
+            () => (0.8, 0.8),
+        };
+        all + places * (size as f64 / 19e6 - 1.0).max(0.0)
     }
 }
 
@@ -101,12 +116,14 @@ pub fn room(
     needs: f64,
 ) -> Result<(), String> {
     let more = (needs - holds).max(0.0);
-    // Not all hold their most at the same moment (0.5 GB on average, 1.1 at most): the two biggest steps count in full, the others by half.
+    // Not all hold their most at the same moment (0.5 GB on average, 1.1 at most): the two biggest steps count in full, the others by half,
+    // but no more than 0.5 GB less: what a big place takes above that it keeps, it is no short peak.
     let steps = at_work.iter().map(|(holds, needs)| (needs - holds).max(0.0));
     let mut steps: Vec<f64> = steps.chain([more]).collect();
     steps.sort_by(|a, b| b.total_cmp(a));
     let (two, others) = steps.split_at(steps.len().min(2));
-    let grow = two.iter().sum::<f64>() + others.iter().sum::<f64>() / 2.0 - more;
+    let others = others.iter().map(|step| step - (step / 2.0).min(0.5));
+    let grow = two.iter().sum::<f64>() + others.sum::<f64>() - more;
     let floor = if at_work.is_empty() { FLOOR_OF_ONE.min(floor) } else { floor };
     let left = free.min(promise) - grow - floor;
     if left >= more {
@@ -253,18 +270,31 @@ mod tests {
     #[test]
     fn a_place_teaches_what_its_jobs_need() {
         let mut sizes = Sizes::default();
-        let need =
-            |s: &Sizes, world, players, picture| s.need("Town.rbxl", world, players, picture);
+        const MB: u64 = 1_000_000;
+        let need = |s: &Sizes, world, players, picture| {
+            s.need("C:/a/Town.rbxl", 5 * MB, world, players, picture)
+        };
         assert_eq!(need(&sizes, "game", 1, false), 1.3);
         for gb in [9.0, 1.0, 1.2, 1.1, 1.0, 0.9] {
-            sizes.learn(&json!({"place": "Town.rbxl", "world": "game", "gb": gb}));
+            let line =
+                json!({"place": "C:/b/Town.rbxl", "size": 6 * MB, "world": "game", "gb": gb});
+            sizes.learn(&line);
         }
-        sizes.learn(&json!({"place": "Town.rbxl", "world": "game"}));
-        sizes.learn(&json!({"place": "Town.rbxl", "world": "window", "gb": 3.6}));
+        sizes.learn(&json!({"place": "Town.rbxl", "size": 5 * MB, "world": "game"}));
+        let line = json!({"place": "Town.rbxl", "size": 5 * MB, "world": "window", "gb": 3.6});
+        sizes.learn(&line);
         assert_eq!(need(&sizes, "game", 1, false), 1.2, "9 GB is long ago");
         assert_eq!(need(&sizes, "game", 1, true), 1.8, "a picture is another sort");
         assert_eq!(need(&sizes, "window", 1, false), 3.6);
         assert_eq!(need(&sizes, "window", 2, true), 8.4, "one player says nothing about two");
+        // The same name, but ten times the file: what the small one took says nothing
+        let big = |world, players, picture| {
+            let gb = sizes.need("Town.rbxl", 57 * MB, world, players, picture);
+            (gb * 10.0).round() / 10.0
+        };
+        let all = [big("edit", 1, false), big("game", 1, false), big("game", 1, true)];
+        assert_eq!(all, [2.4, 3.9, 4.4]);
+        assert_eq!([big("window", 1, false), big("window", 2, false)], [6.6, 14.8]);
     }
 
     /// Red when a 13th Studio could start, or by day a ninth of ours.
