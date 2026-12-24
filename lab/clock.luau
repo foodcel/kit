@@ -1,0 +1,27 @@
+-- The clock of src/input.luau without Studio, in 0.1 s: lune run lab/clock.luau
+-- Red when a wait ends before its time on the wall, when a freeze eats it up, or when slow frames make it more than a minute longer.
+local fs, luau = require("@lune/fs"), require("@lune/luau")
+local text = fs.readFile("src/input.luau")
+local from, to = string.find(text, "local passed, stood", 1, true), select(2, string.find(text, "return f()\nend\n", 1, true))
+assert(from and to, "the clock is not where it was")
+-- how long a wait of so many seconds takes on the wall when the frames take what `frame(n)` says, and how often it says `alive`
+local function wall(seconds, frame)
+	local now, n, said = 100, 0, 0
+	local env = { math = math, os = { clock = function() return now end }, task = { wait = function(s) n += 1 now += math.max(frame(n), s or 0) end }, says = function() said += 1 end }
+	local code = string.gsub(string.sub(text, from, to), "%f[%w]alive = 0, 0, 0, os.clock%(%), nil", "alive = 0, 0, 0, os.clock(), says")
+	local wait_for = luau.load(luau.compile(code .. "\nreturn wait_for"), { environment = env })()
+	wait_for(seconds, function() end, 0)
+	return now - 100, n, said
+end
+for _, c in {
+	{ "60 frames a second", 5, function() return 1 / 60 end, 5, 5.1 },
+	{ "one freeze of 15 s", 15, function(n) return if n == 1 then 15 else 1 / 60 end, 29.7, 29.9 },
+	{ "3 frames a second, 10 minutes", 600, function() return 0.3 end, 600, 660.3 },
+	{ "2 frames a second, 5 s", 5, function() return 0.5 end, 9.9, 10.1 },
+	{ "6 s in each frame", 3, function() return 6 end, 63, 69 },
+} do
+	local took, frames, said = wall(c[2], c[3])
+	print(string.format("%-32s asked %3d s, took %6.1f s, %5d frames, said alive %d times", c[1], c[2], took, frames, said))
+	assert(took >= c[4] and took <= c[5], c[1])
+end
+print("ALL RIGHT")

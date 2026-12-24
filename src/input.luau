@@ -34,10 +34,12 @@ local function clock()
 	return passed
 end
 
--- A minute of `stood` is the most: code that takes 5 s in each frame would be waited for 20 times too long.
+-- A minute longer than on the wall is the most: code that takes 5 s in each frame would be waited for 20 times too long.
 local function wait_for(seconds, f, pause)
 	local began, before = clock(), stood
-	while not f() and clock() - began < seconds and stood - before < 60 do task.wait(pause or 1 / 60) end -- not in each of 240 frames: `f` may read a whole screen
+	while not f() and clock() - began + math.max(stood - before - 60, 0) < seconds do
+		task.wait(pause or 1 / 60) -- not in each of 240 frames: `f` may read a whole screen
+	end
 	return f()
 end
 
