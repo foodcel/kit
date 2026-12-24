@@ -75,7 +75,8 @@ a Studio: it belongs to nobody; one with a window plays its job and those at the
 the end                                                                                      hub.rs, finish.rs, save.rs
  11  finish           diff, pull, cloud, publish need no Studio: such a job goes on in a thread of its own (without_studio), its Studio is free
  12  save::commit     the saved files and answer.json in one move of Windows; nothing to save: Folder::end. The line goes at the next look
- 13  Chair::work      only now the place goes. Nobody waits: a fresh copy of it is opened ahead, for the next call
+ 13  Chair::work      only now the game goes, and the place with it if the next job wants another one. Nobody waits: the place is opened
+                      ahead, for the next call
 ```
 A slip in the Luau itself is found by Studio, in the first trip of step 9: also `BAD`, and nothing of the job has run.
 
@@ -133,7 +134,7 @@ A slip in the Luau itself is found by Studio, in the first trip of step 9: also 
 | edit and read | 0.02 to 0.05 s | one trip for all parts |
 | start a game, first value | 2.2 s through the log (3.0 through the link, 3.9 when Studio says "started") | parts lie in the place before the game starts |
 | wait for a character | 0.3 to 1 s, for ever on a map that spawns nobody | only when a part needs one (a click, a key, text, a picture, or code that names the character or the screen: `scripts` in `play.rs`) and the place spawns them by itself, 5 s at most |
-| close | 0.5 to 1.2 s; the big map took 5 to 13 until its surfaces stayed out of Studio (F289) | after the answer, over the running game (F306) |
+| close | 0.5 to 1.2 s; the big map took 5 to 13 until its surfaces stayed out of Studio (F289) | after the answer, over the running game (F306). Not at all when the next job wants the same place: 10.1 s from job to job on the big map, not 14.6 (F324) |
 | an open place, an idle game | 9 % of a core at 60 frames a second, 18 % at 240 | our own copy of Studio's folder with Roblox's own switch file |
 
 ## What must never happen, and what stops it
@@ -174,7 +175,7 @@ Found by the reviews, judged, and left on purpose: rare, harmless or not worth t
 - A Studio with a window writes our copy into the owner's list of recent files, one without never. kit deletes the copy, and Studio drops the line when it writes that list again.
 - `size=390x844` stands upright only if the game allows it (`StarterGui.ScreenOrientation`); else Roblox turns the screen, and the picture's own size in the answer says so.
 - A game that asks `GetGuiObjectsAtPosition` by itself gets Studio's list, and without a window that forgets what has moved (F315). Only kit's own looks and clicks make it true first.
-- For the few seconds in which kit gives a phone its screen, Studio remembers for all Studios of this user that a phone lies on its side. A kill in just that moment leaves it so, and what the owner sets in it is put back (F314).
+- For the few seconds in which kit gives a phone its screen, Studio remembers for all Studios of this user that a phone lies on its side. A kill in just that moment leaves it so, and what the owner sets in it is put back (F314). The first of them in a hub looks for the density of the screen: here at once, on a PC with another screen for up to a minute. Is that PC full, it may miss it, and the job is tried again.
 - An aimed picture holds all menus off, for a second at most. One that the game closes in just that moment (a loading screen, say) is on again afterwards: a menu that is off already says nothing when it is switched off.
 - The owner's yes is a file in the job's folder. It stops a mistake, not an agent that wants to cheat: all of them run as the same Windows user.
 - The same call sent again while its answer is unread copies the place (or builds the project) before it finds its old job.
@@ -182,7 +183,7 @@ Found by the reviews, judged, and left on purpose: rare, harmless or not worth t
 - After a refused save kit looks for the job that wrote the file among the last 1,000 numbers only.
 - The link helper could end in the millisecond in which the owner's own Studio connects to it.
 - When Roblox's own limit is reached (429), each job waits for itself.
-- A surface with maps that an agent's own edit part makes is shown to Studio. Whether Studio uploads a pack of it at once nobody has measured: that would make assets on the owner's account.
+- A surface with maps that an agent's own edit part makes is shown to Studio. Whether Studio uploads a pack of it at once nobody has measured. The owner allows one pack for each new image (23 Dec); kit asks for none by itself yet.
 - An `.rbxlx` (XML) with such surfaces can be played, not saved: the answer says "save it as .rbxl once".
 - `pull`: a map somebody cleared on purpose comes back; a package that updates itself on opening can bring its maps along; a stale copy of a place looks fresh, so the answer names every file it changed, and the old texts stay in the job's folder.
 - 16 damaged bytes in the plain numbers of a property open with wrong numbers, in Studio and here (F302).

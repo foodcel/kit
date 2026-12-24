@@ -32,7 +32,7 @@ fn play(name: &str, job: &str) -> (Answer, Folder) {
     if game(&parts).1.is_some() {
         for (w, h) in [(390, 844), (1920, 1080), (2796, 1290), (844, 390)] {
             let t = Instant::now();
-            let said = phone(&studio, w, h);
+            let said = phone(&mut studio, w, h);
             println!("a screen of {w}x{h}: {said:?}, {:.1} s", t.elapsed().as_secs_f64());
             said.unwrap();
         }

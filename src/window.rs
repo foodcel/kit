@@ -36,7 +36,7 @@ pub fn start(home: &Home, from: &Path, parts: &[Part]) -> Result<Studio, String>
     let mut studio = Studio::launch(home, true, gb)?;
     std::thread::sleep(Duration::from_millis(300)); // it refuses right after our questions, and each refusal brings the next one (F294)
     let ready = studio.open(from).and_then(|()| silent(&mut studio));
-    let ready = ready.and_then(|()| screen(&studio, parts));
+    let ready = ready.and_then(|()| screen(&mut studio, parts));
     ready.inspect_err(|_| studio.end()).map(|()| studio)
 }
 
@@ -46,7 +46,7 @@ pub fn again(studio: &mut Studio, from: &Path, parts: &[Part]) -> Result<(), Str
     screen(studio, parts)
 }
 
-fn screen(studio: &Studio, parts: &[Part]) -> Result<(), String> {
+fn screen(studio: &mut Studio, parts: &[Part]) -> Result<(), String> {
     game(parts).1.map_or(Ok(()), |(w, h)| phone(studio, w, h))
 }
 
@@ -70,7 +70,7 @@ fn silent(studio: &mut Studio) -> Result<(), String> {
 /// Gone with this Studio. Studio draws a phone in its real inches on this PC's screen and rounds, 844 x 390 became 843 x 388.
 /// Only at the density of the screen itself a point stays a point, in the game and in the picture (F263). Nothing names that density, so it is
 /// looked for once: 110 first, as on the PC where this was made.
-fn phone(studio: &Studio, w: u32, h: u32) -> Result<(), String> {
+fn phone(studio: &mut Studio, w: u32, h: u32) -> Result<(), String> {
     static DENSITY: AtomicU32 = AtomicU32::new(0);
     // Without a device the game sees no touch. The window follows each order a moment later, on a full PC a second later (F322)
     const SET: &str = r#"
@@ -103,7 +103,9 @@ return if becomes(W, H, 10) then `42 {DENSITY}` else `the screen is {workspace.C
         let args = json!({"datamodel_type": "Edit", "code": code, "timeout": 900});
         // On another screen the search takes a minute and burns nothing, and `Studio::luau` calls that hung
         let limit = Duration::from_secs(if known == 0 { 120 } else { 30 });
-        let said = link::text(&studio.send("execute_luau", args)?.wait(limit)?);
+        let mut trip = studio.send("execute_luau", args)?;
+        let answer = |heard| if let Heard::Link(said) = heard { Some(said) } else { None };
+        let said = link::text(&studio.wait(limit, Some(&mut trip), answer)?.ok_or(SILENT)?);
         let density = said.trim().strip_prefix("42 ").and_then(|density| density.parse().ok());
         DENSITY.store(density.ok_or(said)?, Ordering::Relaxed);
         Ok(())
