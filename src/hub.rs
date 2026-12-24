@@ -459,6 +459,7 @@ impl Hub {
         // Behind the first jobs, unless there is no room for them.
         let mut sweep = Instant::now() + Duration::from_secs(if self.full() { 0 } else { 30 });
         let all = std::thread::available_parallelism().map_or(4, |n| n.get()) as f64;
+        let (mut idle, mut beside) = (win::idle(), false);
         loop {
             let line = self.home.line();
             let mut new = line.clone();
@@ -488,11 +489,11 @@ impl Hub {
                 st.guess.take_if(|g| now_ms().saturating_sub(g.since) > 60_000); // he has gone, or his job has been here
                 let paused = || self.home.dir.join("pause").exists();
                 st.given = self.given();
-                let all = studio::programs("RobloxStudioBeta");
+                let studios = studio::programs("RobloxStudioBeta");
                 let ours: Vec<u32> = (st.seats.values().filter_map(|s| s.studio.as_ref()))
                     .flat_map(|p| p.pids())
                     .collect();
-                st.others = all.iter().filter(|(pid, _)| !ours.contains(pid)).count();
+                st.others = studios.iter().filter(|(pid, _)| !ours.contains(pid)).count();
                 for w in st.open().cloned().collect::<Vec<_>>() {
                     let never = line::never(1 + st.copies(&w), st.given.is_none());
                     if never.is_some() {
@@ -510,6 +511,10 @@ impl Hub {
                     (s.gb, s.burns, s.cpu) = (p.gb(), (cpu - s.cpu) / second.unwrap_or(1.0), cpu);
                     s.most = s.most.max(s.gb);
                 }
+                let was = std::mem::replace(&mut idle, win::idle());
+                let ours = st.seats.values().map(|s| s.burns).sum();
+                beside = line::beside(beside, all, (idle - was) / second.unwrap_or(1.0), ours);
+                st.seats.values().filter_map(|s| s.studio.as_ref()).for_each(|p| p.rank(beside));
                 self.tell(&st);
             }
             if Instant::now() > sweep && st.closed != Some(NEW_KIT) {

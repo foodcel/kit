@@ -172,6 +172,13 @@ pub fn memory() -> (f64, f64) {
     (m.ullAvailPhys as f64 / GB, m.ullAvailPageFile as f64 / GB)
 }
 
+/// Seconds that the processors have had nothing to do, all of them together, since the PC was started.
+pub fn idle() -> f64 {
+    let mut t = FILETIME::default();
+    unsafe { GetSystemTimes(&mut t, null_mut(), null_mut()) };
+    (u64::from(t.dwHighDateTime) << 32 | u64::from(t.dwLowDateTime)) as f64 / 1e7
+}
+
 /// Like `2026-12-23`.
 pub fn today() -> String {
     let mut t = SYSTEMTIME::default();
@@ -223,7 +230,7 @@ fn create(exe: &Path, args: &[&str], cwd: &Path, desktop: *mut u16, how: u32) ->
             null(),
             null(),
             studio.into(),
-            how | CREATE_NO_WINDOW | NORMAL_PRIORITY_CLASS | EXTENDED_STARTUPINFO_PRESENT,
+            how | CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS | EXTENDED_STARTUPINFO_PRESENT,
             null(),
             wide(cwd).as_ptr(),
             (&raw const start).cast(),
@@ -285,6 +292,14 @@ impl Program {
         let mut list = [0usize; 65]; // how many, then each
         self.ask(JobObjectBasicProcessIdList, &mut list);
         list[1..].iter().map(|pid| *pid as u32).take_while(|pid| *pid != 0).collect()
+    }
+
+    /// Beside everybody's programs, or behind them, as at its start. What it starts later stands where it stands.
+    pub fn rank(&self, beside: bool) {
+        let class = if beside { NORMAL_PRIORITY_CLASS } else { BELOW_NORMAL_PRIORITY_CLASS };
+        for h in self.pids().into_iter().filter_map(|pid| process(pid, PROCESS_SET_INFORMATION)) {
+            unsafe { SetPriorityClass(h.as_raw_handle(), class) };
+        }
     }
 
     /// Seconds of one core it has used since it was started.
