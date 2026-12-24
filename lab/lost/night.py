@@ -160,7 +160,8 @@ def judge():
             if not any(u == uid for u, _, _ in runs): bad.append(f'{uid} {kind}: OK, but no log says that it ran')
         if kind == 'web' and (hits[uid] > 1 or v == 'OK' and hits[uid] != 1): bad.append(f'{uid}: the web was asked {hits[uid]} times, answer {v}')
     # Three deaths for each BROKEN, and nobody dies but by our hand; a job that had reached the web needs only one
-    if (c := sum(J['verdict'] == 'BROKEN' and J['kind'] != 'web' for J in jobs)) * 3 > did['killed Studio'] + did['killed hub']: bad.append(f'{c} BROKEN, but only {did["killed Studio"]} Studios and {did["killed hub"]} hubs were killed')
+    if (c := sum(J['verdict'] == 'BROKEN' and J['kind'] != 'web' for J in jobs)) * 3 > did['killed Studio'] + did['killed hub'] + 21 * did['killed helper']:        # a dead helper takes up to 7 Studios with it, and may cost a job two tries
+        bad.append(f'{c} BROKEN, but only {did["killed Studio"]} Studios and {did["killed hub"]} hubs were killed')
     for place, name in theirs:
         if (c := has[str(place)].count(name)) != 1: bad.append(f"somebody's save {name}: {c} times in the file")
     for place, marks in has.items():
