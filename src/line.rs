@@ -19,6 +19,10 @@ pub struct Wait {
     pub place: String,
 }
 
+/// Of one chat's jobs none is passed by one that was sent so much later (ms), though that one's place lies open. Counted from job to job, not
+/// from now: a call with 200 jobs on two maps is older than this soon, and shall still open each map once.
+const LATER: u64 = 60_000;
+
 /// Where in `waiting` (oldest first) stands the job that `me` takes? `served`: when a chat's job was taken last, 0 for never.
 pub fn next(
     waiting: &[Wait],
@@ -40,7 +44,8 @@ pub fn next(
     // Of its jobs the one whose place lies open here costs no opening; one that lies open in another Studio is better off there.
     let far = |w: &Wait| (w.place != me.place, others.iter().any(|o| o.place == w.place), w.n);
     let his = waiting.iter().enumerate().filter(|(_, w)| free(w) && w.chat == *chat);
-    his.min_by_key(|(_, w)| far(w)).map(|(at, _)| at)
+    let last = his.clone().next()?.1.sent + LATER;
+    his.filter(|(_, w)| w.sent <= last).min_by_key(|(_, w)| far(w)).map(|(at, _)| at)
 }
 
 /// GB that stay free for everybody else on the PC.
