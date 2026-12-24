@@ -561,7 +561,7 @@ def run_row_proof(
     stop_after: int | None = None, seed: int = 1, minutes: float = 480.0, out_path: str | None = None,
     callers: int | None = None, max_callers: int | None = None, no_scale: bool = False,
     until_str: str | None = None, offline_ok: bool = False, floor_file: str | None = None,
-    notify_thread: str | None = None, day_mode: bool = False,
+    notify_thread: str | None = None, day_mode: bool = False, max_lies: int = 10,
 ) -> tuple[bool, str]:
     t0, start_ts = time.monotonic(), time.time()
     cpu0 = _proc_cpu_s(os.getpid())
@@ -793,8 +793,9 @@ def run_row_proof(
             state["lies"].append(entry)
             print(f"FAULT #{idx} kind={kind} job={jref} row=0 longest={state['longest_row']} folder={fdir} | {detail}", flush=True)
             if halt_msg is None:
-                if len(state["lies"]) >= 10:
-                    halt_msg = f"HALT_10_LIES: {len(state['lies'])} faults recorded (last: {kind} on {jref})"
+                if len(state["lies"]) >= max(1, max_lies):
+                    tag_h = "HALT_FIRST_FAULT" if max_lies <= 1 else f"HALT_{max_lies}_LIES"
+                    halt_msg = f"{tag_h}: {len(state['lies'])} faults recorded (last: {kind} on {jref})"
                     state["halt"] = halt_msg; stop_claim_ev.set()
                 else:
                     same = [x for x in state["lies"] if x["kind"] == kind]
@@ -1296,9 +1297,10 @@ if __name__ == "__main__":
     ap.add_argument("--floor-file", default=None, help="override floor file to write <home>/floor")
     ap.add_argument("--notify-thread", default=None, help="thread id to immediately notify on fault/halt via room-cli thread tell")
     ap.add_argument("--day-mode", action="store_true", help="daytime mode: <home>/floor=7.5 GB, pause new claims <6 GB for 5s, resume >=7.5 GB for 10s, notify >20m")
+    ap.add_argument("--max-lies", type=int, default=10, help="halt once this many wrong/lost faults occur (use 1 to stop on first fault)")
     a = ap.parse_args()
     ok, msg = run_row_proof(
         a.adapter, a.count, a.state, a.resume, a.stop_after, a.seed, a.minutes, a.out,
-        a.callers, a.max_callers, a.no_scale, a.until, a.offline_ok, a.floor_file, a.notify_thread, a.day_mode,
+        a.callers, a.max_callers, a.no_scale, a.until, a.offline_ok, a.floor_file, a.notify_thread, a.day_mode, a.max_lies,
     )
     print(msg, flush=True); sys.exit(0 if ok else 1)
