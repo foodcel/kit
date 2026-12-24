@@ -13,6 +13,7 @@ local function try(name, want, words, build)
 		for k, v in set or {} do o[k] = v end
 		o.Parent = screen
 		if o:IsA("GuiButton") then o.MouseButton1Click:Connect(function() got = called end) end
+		return o
 	end
 	build(put) screen.Parent = gui
 	task.wait(0.1)
@@ -33,6 +34,40 @@ try("the exact one is parked beside the screen", "Now", "Play", function(put) pu
 try("the exact one lies under a wall", nil, "Play", function(put) put("TextButton", "Play1", "Play", 700) put("Frame", "Wall", nil, 700, { ZIndex = 5 }) put("TextButton", "Now", "Play now", 1000) end)
 try("a dot on its middle", nil, "Delete", function(put) put("TextLabel", "Words", "Delete", 700) put("ImageButton", "Hit", nil, 700, CLEAR) put("Frame", "Dot", nil, 772, { ZIndex = 6, Size = UDim2.fromOffset(6, 60) }) put("TextButton", "All", "Delete all", 1000) end)
 try("label over its button", "Under", "Go", function(put) put("TextButton", "Under", "", 700) put("TextLabel", "Words", "Go", 700, CLEAR) end)
+try("a heading says it, a button says more", "Claim", "Daily Rewards", function(put) put("TextLabel", "Title", "Daily Rewards", 700) put("TextButton", "Claim", "Claim Daily Rewards", 1000) end)
+try("the same, a wall over the heading", "Claim", "Daily Rewards", function(put) put("TextLabel", "Title", "Daily Rewards", 700) put("Frame", "Wall", nil, 700, { ZIndex = 5 }) put("TextButton", "Claim", "Claim Daily Rewards", 1000) end)
+try("two dialogs, the upper one is free", "Upper", "OK", function(put)
+	put("TextButton", "Lower", "OK", 700) put("Frame", "Dialog", nil, 700, { ZIndex = 5 })
+	put("ImageButton", "Upper", nil, 1000, { ZIndex = 6 }) put("TextLabel", "Words", "OK", 1000, { ZIndex = 7, BackgroundTransparency = 1 })
+end)
+try("two dialogs, labels on their buttons", "Upper", "OK", function(put)
+	put("ImageButton", "Lower", nil, 700) put("TextLabel", "Words1", "OK", 700, { ZIndex = 2, BackgroundTransparency = 1 }) put("Frame", "Dialog", nil, 700, { ZIndex = 5 })
+	put("ImageButton", "Upper", nil, 1000, { ZIndex = 6 }) put("TextLabel", "Words2", "OK", 1000, { ZIndex = 7, BackgroundTransparency = 1 })
+end)
+try("a button and the shadow of its words", "Go", "Go", function(put) put("TextButton", "Go", "Go", 700) put("TextLabel", "Shadow", "Go", 700, { BackgroundTransparency = 1, ZIndex = 5 }) end)
+try("the words inside an image button", "Buy", "Buy", function(put) put("TextLabel", "Words", "Buy", 0, { BackgroundTransparency = 1 }).Parent = put("ImageButton", "Buy", nil, 700) put("TextButton", "More", "Buy more", 1000) end)
+try("the exact words beat the longer ones", "Short", "Buy", function(put) put("TextButton", "Long", "Buy 100", 700) put("TextButton", "Short", "Buy", 1000) end)
+try("two buttons say the same", nil, "Buy", function(put) put("TextButton", "One", "Buy", 700) put("TextButton", "Two", "Buy", 1000) end)
+try("words without a button", nil, "Level 5", function(put) put("TextLabel", "Words", "Level 5", 700) end)
+try("a heading on a dialog over a button that closes it", "Claim", "Daily Rewards", function(put)
+	put("ImageButton", "Dismiss", nil, 0, { Position = UDim2.new(), Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1 }) put("Frame", "Dialog", nil, 600, { Size = UDim2.fromOffset(700, 60), ZIndex = 2 })
+	put("TextLabel", "Title", "Daily Rewards", 700, { ZIndex = 3, BackgroundTransparency = 1 }) put("TextButton", "Claim", "Claim Daily Rewards", 1000, { ZIndex = 3 })
+end)
+try("the same, the dialog is a picture", "Claim", "Daily Rewards", function(put)
+	put("ImageButton", "Dismiss", nil, 0, { Position = UDim2.new(), Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1 })
+	put("ImageLabel", "Dialog", nil, 600, { Size = UDim2.fromOffset(700, 60), ZIndex = 2, BackgroundTransparency = 1, Image = "rbxasset://textures/ui/GuiImagePlaceholder.png" })
+	put("TextLabel", "Title", "Daily Rewards", 700, { ZIndex = 3, BackgroundTransparency = 1 }) put("TextButton", "Claim", "Claim Daily Rewards", 1000, { ZIndex = 3 })
+end)
+try("a word on a picture that has it as its name", "Buy", "Buy", function(put) put("ImageButton", "Buy", nil, 700) put("TextLabel", "Words", "Buy", 700, { ZIndex = 2, BackgroundTransparency = 1 }) end)
+try("tap anywhere", "Start", "Tap to start", function(put) put("TextButton", "Start", "", 0, { Position = UDim2.new(), Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1 }) put("TextLabel", "Words", "Tap to start", 700, { ZIndex = 2, BackgroundTransparency = 1 }) end)
+try("a picture named Buy, and the word Buy on another button", nil, "Buy", function(put) put("ImageButton", "Buy", nil, 700) put("ImageButton", "Real", nil, 1000) put("TextLabel", "Words", "Buy", 1000, { ZIndex = 2, BackgroundTransparency = 1 }) end)
+try("a picture named Close, and a button that says more", "Close", "Close", function(put) put("ImageButton", "Close", nil, 700) put("TextButton", "Other", "Close shop", 1000) end)
+try("a heading scrolled out of a list, and a tab", "Tab", "Shop", function(put)
+	local list = put("ScrollingFrame", "List", nil, 700, { Size = UDim2.fromOffset(200, 200), CanvasSize = UDim2.fromOffset(0, 900) })
+	put("TextLabel", "Title", "Shop", 0, { Position = UDim2.fromOffset(0, 600) }).Parent = list
+	put("TextButton", "Tab", "Shop", 1000)
+end)
+try("the exact pair under a wall", nil, "Play", function(put) put("ImageButton", "Lower", nil, 700) put("TextLabel", "Words", "Play", 700, { ZIndex = 2, BackgroundTransparency = 1 }) put("Frame", "Wall", nil, 700, { ZIndex = 5 }) put("TextButton", "Now", "Play now", 1000) end)
 local all = `{#lines} screens, {wrong} wrong\n` .. table.concat(lines, "\n")
 assert(wrong == 0, all)
 return all

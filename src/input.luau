@@ -152,41 +152,58 @@ local function some(set, want)
 	return if #all == 0 then "nothing" else `"{table.concat(all, '", "', 1, math.min(8, #all))}"`
 end
 
+-- The button a label belongs to: the one it lies on, not one behind the wall or the picture it stands on; or a clear one over it.
+local function on_button(label, at)
+	local under = false
+	for _, o in pile(at) do
+		if o:IsA("GuiButton") and (under or takes(o)) then return o end
+		if under and (o.BackgroundTransparency < 0.5 or o:IsA("ImageLabel")) then return nil end
+		under = under or o == label
+	end
+	return nil
+end
+
 -- The thing with these words and the button that must react; else nil, what is wrong, and whether the screen has no button at all yet.
--- A label counts when a button lies under it: many games build theirs so.
+-- Exact words are 3, words inside longer ones 2, a mere Name 1; a label, and a button without words that has them as its Name, half less.
+-- A button that has the words and something over it does not give way to a lesser one: `click "Delete"` had pressed "Delete all" (F334).
 local function by_words(text)
-	local want, best, hits, there, wrong = plain(text), 0, {}, {}, nil
+	local want, best, hits, press, there, wrong, covered = plain(text), 0, {}, {}, {}, nil, 0
 	for _, o in ME.PlayerGui:GetDescendants() do
 		local button = (o:IsA("GuiButton") or o:IsA("TextBox")) and o
 		if not button and (not o:IsA("TextLabel") or o:FindFirstAncestorWhichIsA("GuiButton")) then continue end
 		local has, why, at = own(o), unseen(o)
 		if button then
 			for _, l in o:GetDescendants() do has ..= " " .. own(l) end
-			has = string.match(if string.find(has, "%S") then has else o.Name, "^%s*(.-)%s*$")
 		end
+		local silent = not string.find(has, "%S")
+		has = string.match(if silent then o.Name else has, "^%s*(.-)%s*$")
 		local scrolls = why == CUT and o:FindFirstAncestorWhichIsA("ScrollingFrame")
 		if button and (scrolls or not why) then there[has] = true end
 		has = ` {plain(has)} `
-		local rank = if has == ` {want} ` then 6 elseif string.find(has, ` {want} `, 1, true) then 4 elseif plain(o.Name) == want then 2 else 0
-		if rank == 0 then continue end
-		if not button and not why then
-			rank -= 1
-			for _, b in pile(at) do button = button or b:IsA("GuiButton") and b end
-			why = not button and `no button is under it. To click there all the same: --@ click {named(o)}`
+		local rank = if has == ` {want} ` then 3 elseif string.find(has, ` {want} `, 1, true) then 2 elseif plain(o.Name) == want then 1 else 0
+		if rank == 0 or silent and not button then continue end
+		if silent or not button then rank -= 0.5 end
+		local over = at and why and why ~= CUT
+		if not button and (over or not why) then
+			button = on_button(o, at)
+			why = why or not button and `no button is under it. To click there all the same: --@ click {named(o)}`
 		end
 		if why and not scrolls then
 			local says = `"{text}" is there, but {why}`
-			-- it is on the screen, with something over it: then a looser match, "Delete all" for "Delete", is not what he meant (F334)
-			if at and why ~= CUT and rank > best then best, hits, wrong = rank, {}, says end
+			if over and button and math.ceil(rank) > covered then covered, wrong = math.ceil(rank), says end
 			wrong = wrong or says
 		elseif rank >= best then
-			if rank > best then best, hits = rank, {} end
-			table.insert(hits, { o, button or o })
+			if rank > best then best, hits, press = rank, {}, {} end
+			if not table.find(press, button or o) then -- a label and the button under it may both say it
+				table.insert(hits, o)
+				table.insert(press, button or o)
+			end
 		end
 	end
-	if #hits == 1 then return hits[1][1], hits[1][2] end
+	if covered > math.ceil(best) then hits = {} end
+	if #hits == 1 then return hits[1], press[1] end
 	if #hits == 0 then return nil, wrong or `no button says "{text}". On the screen: {some(there, want)}`, next(there) == nil end
-	local first, second = named(hits[1][1]), named(hits[2][1])
+	local first, second = named(hits[1]), named(hits[2])
 	return nil, `{#hits} buttons say "{text}". ` .. if first ~= second then `Name one by its path: --@ click {first}, or {second}`
 		else `All are {first}: give yours a Name of its own in a client part, then click it by its path`
 end
