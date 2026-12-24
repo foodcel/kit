@@ -1004,8 +1004,9 @@ impl Chair<'_> {
             self.set(|s| s.place.clear());
             if let Err(why) = studio.open(&quiet) {
                 // Is it the file and not Studio? Then our own reader stumbles over it, too, and no other Studio needs to try.
+                // Not when the job before or the link helper is to blame: then Studio has not even looked at this file.
                 return match place::ask("read", &[&place]) {
-                    Err(e) if studio.program.lives() => fail(format!(
+                    Err(e) if studio.program.lives() && !outside("", &why) => fail(format!(
                         "{} does not open. Studio: {why}. kit's own reader: {e}",
                         call.what
                     )),
