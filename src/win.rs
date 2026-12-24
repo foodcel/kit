@@ -223,7 +223,7 @@ fn create(exe: &Path, args: &[&str], cwd: &Path, desktop: *mut u16, how: u32) ->
             null(),
             null(),
             studio.into(),
-            how | CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS | EXTENDED_STARTUPINFO_PRESENT,
+            how | CREATE_NO_WINDOW | NORMAL_PRIORITY_CLASS | EXTENDED_STARTUPINFO_PRESENT,
             null(),
             wide(cwd).as_ptr(),
             (&raw const start).cast(),
