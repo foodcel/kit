@@ -171,7 +171,7 @@ def judge():
     if 'panicked at' in log: bad.append(f"kit's own fault: {log[log.index('panicked at'):][:400]}")
     for why, c in collections.Counter(re.findall(r'^.*?Studio \d+ is of no more use: (.{0,150})', log, re.M)).most_common(12): print(f'   {c} Studios lost: {why}')
 
-with turn(gb=BOOK, minutes=MINUTES + 5, who='hub', wait_minutes=min(60, (END - time.time()) / 60)):
+with turn(gb=BOOK, minutes=5 if os.environ.get('ONE') else MINUTES + 5, who='hub', wait_minutes=min(60, (END - time.time()) / 60)):
     T0 = time.time(); until = min(T0 + MINUTES * 60, END); crew = [threading.Thread(target=agent, args=(k,), daemon=True) for k in range(AGENTS)]
     [t.start() for t in crew]; [threading.Thread(target=f, daemon=True).start() for f in (attacker, guard)]; most = 0
     while any(t.is_alive() for t in crew) and time.time() < until + (60 if halt else 240):

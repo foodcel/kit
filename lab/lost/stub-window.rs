@@ -12,7 +12,10 @@ pub fn again(studio: &mut Studio, from: &Path, parts: &[Part]) -> Result<(), Str
     studio.open(from)?;
     if game(parts).1 == Some((1, 1)) { Err("no screen of 1x1".into()) } else { Ok(()) }
 }
-pub fn game(parts: &[Part]) -> (u8, Option<(u32, u32)>) {
+pub fn game<'a>(parts: impl IntoIterator<Item = &'a Part>) -> (u8, Option<(u32, u32)>) {
     let of = |p: &Part| if let Kind::Game { players, size, .. } = p.kind { Some((players, size)) } else { None };
-    parts.iter().find_map(of).unwrap_or((1, None))
+    parts.into_iter().find_map(of).unwrap_or((1, None))
+}
+pub fn needed(parts: &[Part]) -> bool {
+    matches!(game(parts), (2.., _) | (_, Some(_)))
 }
