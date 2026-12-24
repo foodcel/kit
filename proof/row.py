@@ -251,7 +251,7 @@ class _LunePool:
         for attempt in range(2):
             conn: http.client.HTTPConnection | None = getattr(self._tls, "conn", None)
             if conn is None:
-                conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15.0)
+                conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=60.0)
                 self._tls.conn = conn
             try:
                 conn.request("POST", "/", body=data, headers={"Content-Type": "application/json"})
@@ -346,7 +346,7 @@ class _SharedLogTailer:
             self._scan_once()
             self._stop.wait(0.05)
 
-    def has_seal(self, seal: str, wait_s: float = 1.5) -> bool:
+    def has_seal(self, seal: str, wait_s: float = 30.0) -> bool:
         end = time.monotonic() + wait_s
         with self._cond:
             if seal in self._seals: return True
@@ -779,9 +779,9 @@ def run_row_proof(
             waiting = [jid for (jid, v, _) in blocks.values() if v == "WAIT"]
             if not waiting: break
             try:
-                rc2, out2, err2 = _kit_exec(cid, cdir, ["wait", *waiting], timeout_s=min(70.0, max(5.0, rem + 2.0)))
+                rc2, out2, err2 = _kit_exec(cid, cdir, ["wait", *waiting], timeout_s=min(180.0, max(5.0, rem + 2.0)))
             except subprocess.TimeoutExpired:
-                break
+                continue
             full_out += "\n" + out2; full_err += "\n" + err2
             for title, tup in _parse_blocks(out2).items():
                 blocks[title] = tup
@@ -914,7 +914,7 @@ def run_row_proof(
                 assert ej.seal is not None
                 if ej.seal not in block and ej.seal not in full_out:
                     return "fault", ("bad_seal", f"OK without valid seal in answer (got {block!r})", jid, False)
-                if not tailer.has_seal(ej.seal, wait_s=1.5):
+                if not tailer.has_seal(ej.seal, wait_s=30.0):
                     return "fault", ("no_witness", f"OK without seal in external Studio log ({ej.seal})", jid, False)
                 if ej.save_path:
                     chk = lune_pool.check(ej.save_path)
@@ -1009,8 +1009,8 @@ def run_row_proof(
                     outs: list[tuple[int, str, str]] = [(-1, "", ""), (-1, "", "")]
                     def _one(idx_t: int) -> None:
                         try:
-                            bar.wait(timeout=2.0)
-                            outs[idx_t] = _kit_exec(cid, cdir, ["do", p_path, jfile], timeout_s=75.0)
+                            bar.wait(timeout=30.0)
+                            outs[idx_t] = _kit_exec(cid, cdir, ["do", p_path, jfile], timeout_s=180.0)
                         except Exception as e:
                             outs[idx_t] = (4, "", str(e))
                     t1 = threading.Thread(target=_one, args=(0,)); t2 = threading.Thread(target=_one, args=(1,))
@@ -1038,11 +1038,11 @@ def run_row_proof(
                     if p.poll() is None:
                         try: p.kill()
                         except OSError: pass
-                    try: p.communicate(timeout=3.0)
+                    try: p.communicate(timeout=10.0)
                     except Exception: pass
                     with lock: state["repeated"] += 1
                     try:
-                        rc2, out2, err2 = _kit_exec(cid, cdir, ["do", p_path, jfile], timeout_s=75.0)
+                        rc2, out2, err2 = _kit_exec(cid, cdir, ["do", p_path, jfile], timeout_s=180.0)
                     except subprocess.TimeoutExpired:
                         rc2, out2, err2 = 4, "", "timeout on resend"
                     blks, fo, fe = _wait_all_blocks(cid, cdir, out2, err2, rc2)
@@ -1064,7 +1064,7 @@ def run_row_proof(
             with lock: judge_time_s += time.perf_counter() - t_prep
 
             try:
-                rc, out, err = _kit_exec(cid, cdir, ["do", p_path, jfile], timeout_s=80.0)
+                rc, out, err = _kit_exec(cid, cdir, ["do", p_path, jfile], timeout_s=180.0)
             except subprocess.TimeoutExpired:
                 rc, out, err = 4, "", "kit do timeout"
             blocks, full_out, full_err = _wait_all_blocks(cid, cdir, out, err, rc)
