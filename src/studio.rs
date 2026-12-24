@@ -19,14 +19,15 @@ use std::time::{Duration, Instant, SystemTime};
 /// Roblox's own switches, in our copy of Studio's folder only. 60 frames a second, as players have them; else the owner's own Studio
 /// setting counts, and an open place burns 18 % of a core instead of 9 (F272). And when Roblox refuses the web call that Studio's assistant
 /// makes in each new place, Studio's web client does not rest for 5 s before the place answers (F278): one rule more behind Roblox's own.
-/// The log tells of each message from the link, for `whose`.
+/// The log tells of each message from the link, for `whose`. And no surface sends a second file of its own for a trial of Roblox's (F319).
 fn switches() -> String {
     // Studio keeps what Roblox sends it in this file, so a new version brings its own rules (F286)
     let file = local().join("Roblox").join("ClientSettings").join("StudioAppSettings.json");
     let theirs: Value =
         fs::read(file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     // The picture's level: this Windows user's Studios stand on 1, where glow and smooth edges are missing, with a window too
-    let mut all = json!({"DFIntDebugFRMQualityLevelOverride": "21", "DFIntTaskSchedulerTargetFps": "60", "FFlagGameBasicSettingsFramerateCap5": "False", "DFLogWebSocketTrace": "7"});
+    let mut all = json!({"DFIntDebugFRMQualityLevelOverride": "21", "DFIntTaskSchedulerTargetFps": "60", "FFlagGameBasicSettingsFramerateCap5": "False", "DFLogWebSocketTrace": "7",
+        "FFlagTexturePackShadowUploadPropertySets": "False", "FIntTexturePackShadowUploadPropertySetsHundredthPercent": "0"});
     for name in ["DFStringHttpRetryOverridesDsv2", "FStringHttpRetryOverridesDsv2Static"] {
         let theirs = theirs["applicationSettings"][name].as_str().or(theirs[name].as_str());
         let rules = theirs.filter(|t| !t.is_empty()).into_iter().chain([NO_REST]);
@@ -44,6 +45,8 @@ was.ours, was.n = {}, nil
 game:GetService("HttpService").HttpEnabled = was.web
 return #was.all() == was.before"#;
 const STUDIO: &str = "RobloxStudioBeta.exe";
+/// Stands before the reason when a Studio is lost to what the job before has left in it: the new one has no part in that.
+pub const BEFORE: &str = "after the job before: ";
 /// What one Studio may take at most, so that a job that eats memory ends itself and not the PC.
 pub const MOST_GB: f64 = 8.0;
 
@@ -160,7 +163,7 @@ impl Studio {
         if same && (self.place.as_ref().is_some_and(|p| !p.used) || self.tidy() == Ok(true)) {
             return Ok(());
         }
-        self.close()?;
+        self.close().map_err(|e| format!("{BEFORE}{e}"))?;
         self.opened += 1;
         let name = format!("{}-{}", self.program.pid, self.opened);
         let file = self.dir.join(name).with_extension(from.extension().unwrap_or("rbxl".as_ref()));
@@ -245,8 +248,10 @@ impl Studio {
             Heard::Link(v) if v["isError"] == true => Some(Err(link::text(&v))),
             Heard::Link(_) => Some(Ok(())),
         };
-        // Mostly a second. Rarely it hangs for good behind a picture (F309), and a new Studio is there in five
-        self.wait(secs(10), Some(&mut trip), over)?.ok_or("Studio does not say that it is done")?
+        // Mostly a second, 13 when others keep the whole PC busy (F326): a new Studio is not there sooner then. Rarely it hangs for good (F309)
+        let done = self.wait(secs(25), Some(&mut trip), over)?;
+        self.hangs |= done.is_none();
+        done.ok_or("Studio does not say that it is done")?
     }
 
     pub fn plays(&self) -> bool {

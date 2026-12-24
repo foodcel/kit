@@ -33,6 +33,8 @@ pub enum Line {
     Error(String),
     /// The print, warning or error before goes on: it has more than one line.
     More(String),
+    /// Where a script stood when Studio warned of it or ended it: `TestService.Shop', Line 4`. The innermost comes first.
+    Stack(String),
     /// Studio about itself, in the middle of what games say.
     Noise,
     /// Studio tries to send something to the owner's account by itself (F271). An alarm, not the guard: that is the copy it opens.
@@ -97,17 +99,20 @@ fn line(l: &str) -> Option<Line> {
 
 /// `text` begins with a word for its kind, except what `print` says.
 fn said(kind: &str, text: &str) -> Line {
-    const OF_STUDIO: [&str; 6] = [
+    const OF_STUDIO: [&str; 5] = [
         "Info: Stack ",
-        "Info: Script '",
         "Error: [Roblox][",
         "Warning: [Roblox][",
         "Disconnect from 127.0.0.1|",
         "Loading Lua Ribbon",
     ];
     let bare = |word: &str| text.strip_prefix(word).unwrap_or(text).to_string();
-    if kind != "FLog::CreatorOutput" && text.contains("Failed to upload TexturePack") {
+    let packs = ["Failed to upload TexturePack", "TexturePack property set failed to upload"];
+    if kind != "FLog::CreatorOutput" && packs.iter().any(|p| text.contains(p)) {
         return Line::Upload;
+    }
+    if let Some(place) = text.strip_prefix("Info: Script '") {
+        return Line::Stack(place.into());
     }
     match kind {
         _ if OF_STUDIO.iter().any(|s| text.starts_with(s)) => Line::Noise,
@@ -139,10 +144,14 @@ mod tests {
         assert_eq!(say("k|\r\n".into()), vec![Line::Print("KIT7|1|ok|".into())]);
         assert_eq!(say("and more\r\n".into()), vec![Line::More("and more".into())]);
         let error = format!("{head},Error [FLog::CreatorError] Error: Workspace.Shop:4: nil\r\n");
-        let stack = format!("{head},Info [FLog::CreatorOutput] Info: Stack Begin\r\n");
+        let stack = format!(
+            "{head},Info [FLog::CreatorOutput] Info: Stack Begin\r\n\
+            {head},Info [FLog::CreatorOutput] Info: Script 'Workspace.Shop', Line 4\r\n"
+        );
+        let at = Line::Stack("Workspace.Shop', Line 4".into());
         assert_eq!(
             say(error + &stack),
-            vec![Line::Error("Workspace.Shop:4: nil".into()), Line::Noise]
+            vec![Line::Error("Workspace.Shop:4: nil".into()), Line::Noise, at]
         );
         let open = format!(
             "{head},Info [FLog::HeadlessMcp] Opened C:\\a b\\1.rbxl in headless session 1D-2\r\n"
@@ -152,9 +161,10 @@ mod tests {
         let message = format!("{head},7 [DFLog::WebSocketTrace] ws: 1 received type: 2\n");
         assert_eq!(say(message.repeat(2)), vec![Line::Message, Line::Message]);
         let pack = format!(
-            "{head},Warning [FLog::CreatorWarning] Warning: Failed to upload TexturePack\r\n"
+            "{head},Warning [FLog::CreatorWarning] Warning: Failed to upload TexturePack\r\n\
+            {head},Warning [FLog::CreatorWarning] Warning: TexturePack property set failed to upload: 429\r\n"
         );
-        assert_eq!(say(pack), vec![Line::Upload]);
+        assert_eq!(say(pack), vec![Line::Upload, Line::Upload]);
         std::fs::remove_file(path).unwrap();
     }
 }

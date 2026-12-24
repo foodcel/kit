@@ -91,7 +91,7 @@ A slip in the Luau itself is found by Studio, in the first trip of step 9: also 
 | a file that is there but can not be read | counts as there: never played again, the answer names the file |
 | nothing of these | plays it |
 
-- **Studio dead, hung or talking nonsense:** end it, take another, play again, three times at most.
+- **Studio dead, hung or talking nonsense:** end it, take another, play again, three times at most. Is it lost while it puts away the game of the job before (F301, F325), that costs the new job no try. Code that runs on and on without a wait is no such case: Studio's log says which line it is (F327), so the job fails at its first try, on the server of a game after 10 s and with a sound Studio.
 - **`kit do j812`** while that game is still held: the new parts go to that Studio. Later: it is a new job, made of j812's place and text (without its `save`, `publish`, `cloud`) and the new parts behind them.
 - **The same call sent again** (F198: a shell dies, the agent repeats itself) finds its job through `same/` and prints that answer, until somebody has read it; also when it had begun before that and came late. Else an edit would go in twice: the second copy already holds the first one's save. Has the place changed since, and not by that job, line 1 says so. `BAD` leaves nothing behind.
 - **A new kit:** the hub runs from a copy of the exe, so installing never meets a file in use. The hub looks at that exe once a second: is it another one, it ends its jobs, goes, and starts the new one itself if jobs still wait.
@@ -183,7 +183,7 @@ Found by the reviews, judged, and left on purpose: rare, harmless or not worth t
 - After a refused save kit looks for the job that wrote the file among the last 1,000 numbers only.
 - The link helper could end in the millisecond in which the owner's own Studio connects to it.
 - When Roblox's own limit is reached (429), each job waits for itself.
-- A surface with maps that an agent's own edit part makes is shown to Studio. Whether Studio uploads a pack of it at once nobody has measured. The owner allows one pack for each new image (23 Dec); kit asks for none by itself yet.
+- A surface with maps that an agent's own edit part makes is shown to Studio. Whether Studio uploads a pack of it at once nobody has measured, and nobody tries it before the owner has said on which account a new pack may land. Perhaps Roblox's own switch `FFlagTexturePackUploadUnpublished` stops it: every place here is an unpublished file.
 - An `.rbxlx` (XML) with such surfaces can be played, not saved: the answer says "save it as .rbxl once".
 - `pull`: a map somebody cleared on purpose comes back; a package that updates itself on opening can bring its maps along; a stale copy of a place looks fresh, so the answer names every file it changed, and the old texts stay in the job's folder.
 - 16 damaged bytes in the plain numbers of a property open with wrong numbers, in Studio and here (F302).

@@ -392,7 +392,8 @@ impl Hub {
             let mut new = line.clone();
             {
                 let known = &mut self.state().jobs;
-                known.retain(|n, _| line.binary_search(n).is_ok());
+                // One without a Studio leaves with its thread: found anew it would get a second one, and that would say what it does not know
+                known.retain(|n, (_, key)| key.is_none() || line.binary_search(n).is_ok());
                 new.retain(|n| !known.contains_key(n));
             }
             let new: Vec<_> = new.into_iter().filter_map(|n| self.look(n)).collect();
@@ -581,6 +582,7 @@ impl Hub {
             }
             sleep(Duration::from_millis(200));
         }
+        self.state().jobs.remove(&n);
     }
 
     /// `false`: it waits for the owner's yes.
@@ -754,12 +756,13 @@ impl Chair<'_> {
             }
             let mut st = self.hub.state();
             let need = !st.open().is_empty();
-            // An empty Studio is a guess at the next call. The PC gets short of memory: all of them go but one, then the last.
+            // An empty Studio is a guess at the next call. The PC gets short of memory: all of them go but one, then the last. But not at once:
+            // it dips for 1 to 6 s when anybody's program starts, and a new Studio was there only after 30.
             let spare = held.is_none() && st.seats.values().filter(|s| s.idle()).count() > 1;
             let (memory, least) = (win::memory().0, line::FLOOR_OF_ONE.min(st.floor()));
-            let short = spare && memory < st.floor();
+            let short = memory < if spare { st.floor() } else { least };
             let patience = if short { SHORT } else { EMPTY };
-            let goes = st.closed.is_some() || memory < least || free.elapsed() > patience;
+            let goes = st.closed.is_some() || memory < least / 2.0 || free.elapsed() > patience;
             if held.is_none()
                 && last.is_none()
                 && st.ahead(Some(self.id), win::memory()).is_some()
@@ -974,9 +977,8 @@ impl Chair<'_> {
         } else if saves && edits && saved.is_none() {
             return Err("all parts passed, but Studio gave no file to save".into());
         } else if own.iter().any(is(takes_time)) {
-            // The first thread finds it anew, now as one that needs no Studio, and this Studio takes the next job.
+            // Behind `State::over` the first thread finds it anew, as one that needs no Studio, and this Studio takes the next job.
             note(job, &answer)?;
-            self.hub.state().jobs.remove(&job.n);
         } else {
             finish(&self.hub.home, job, call, &own, answer, edits)?;
             self.log(job);
@@ -1008,9 +1010,10 @@ fn roblox_answers() -> bool {
     })
 }
 
-/// Written down for the answer of a job that fails three times. While Roblox is away it is no fault of the job, and costs it no try.
+/// Written down for the answer of a job that fails three times. While Roblox is away it is no fault of the job, nor is a game of the job
+/// before that does not end (F301): that costs it no try.
 fn died(job: &Folder, why: String) -> String {
-    if !roblox_answers() {
+    if why.starts_with(studio::BEFORE) || !roblox_answers() {
         let _ = fs::write(job.path("tries"), "x".repeat(job.tries().saturating_sub(1)));
     }
     let _ = append(&job.path("died"), &format!("{why}\n"));
