@@ -332,8 +332,11 @@ mod tests {
     fn a_game_that_never_finds_its_places_hears_so() {
         let why =
             "8 players need 10 Studios, by day kit opens 8 at most. Right: players=6 or fewer";
-        assert_eq!(never(10, true).as_deref(), Some(why));
-        assert_eq!([never(8, true), never(10, false), never(1, true)], [None, None, None]);
+        assert_eq!(super::never(10, true).as_deref(), Some(why));
+        assert_eq!(
+            [super::never(8, true), super::never(10, false), super::never(1, true)],
+            [None, None, None]
+        );
     }
 
     #[test]
