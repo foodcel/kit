@@ -763,8 +763,6 @@ def run_row_proof(
             if ej.title not in blocks:
                 if time.monotonic() >= deadline or hard_stop_ev.is_set():
                     return "stopped", None
-                if not online_ev.is_set() or (not offline_ok and not _roblox_all_online(deadline, 2.0)[0]):
-                    return "roblox", (_first_err_line("", full_out, full_err),)
                 if _ROBLOX_ERR_RE.search(full_out + full_err):
                     return "roblox", (_first_err_line("", full_out, full_err),)
                 return "fault", ("lost_job", f"lost job: missing block for {ej.title}", "", True)
@@ -776,7 +774,7 @@ def run_row_proof(
             if ej.kind == "expect_fail":
                 if verdict == "FAIL" and ej.expect_fail_text and ej.expect_fail_text in block and f"line {ej.expect_fail_line}" in block:
                     return "right", None
-                if verdict in ("BROKEN", "WAIT") and (_ROBLOX_ERR_RE.search(block) or not online_ev.is_set()):
+                if verdict in ("BROKEN", "WAIT") and _ROBLOX_ERR_RE.search(block):
                     return "roblox", (_first_err_line(block, full_out, full_err),)
                 return "fault", ("expect_fail_mismatch", f"expect_fail mismatch (verdict={verdict}, want FAIL + {ej.expect_fail_text} + line {ej.expect_fail_line}): {block!r}", jid, False)
             if verdict == "OK":
@@ -795,7 +793,7 @@ def run_row_proof(
                 chk = lune_pool.check(ej.save_path)
                 if not chk.get("ok") or chk.get("secret") not in (ej.orig_sec, ej.secret):
                     return "fault", ("target_corrupt", f"target corrupted after {verdict} ({chk})", jid, False)
-            if _ROBLOX_ERR_RE.search(block) or not online_ev.is_set() or (not offline_ok and not _roblox_all_online(deadline, 2.0)[0]):
+            if _ROBLOX_ERR_RE.search(block):
                 return "roblox", (_first_err_line(block, full_out, full_err),)
             return "fault", (f"wrong_{verdict.lower()}", f"unexpected {verdict} on valid {ej.kind} job: {block!r}", jid, False)
         finally:
