@@ -15,7 +15,11 @@ _RBXL_LUAU = os.path.join(_HERE, "rbxl.luau")
 NIGHT_FLOOR_FILE = r"C:\tmp\kit-new\exe\floor.txt"
 NIGHT_FLOOR_DEFAULT = 3.5
 NIGHT_ALARM_GB = 1.5
+DAY_FLOOR_GB = 7.5
 DAY_ALARM_GB = 6.0
+DAY_RESUME_GB = 7.5
+DAY_RESUME_HOLD_S = 10.0
+DAY_PAUSE_NOTIFY_S = 1200.0
 ALARM_HOLD_S = 5.0
 
 
@@ -34,13 +38,18 @@ def read_floor_gb(path: str = NIGHT_FLOOR_FILE, default: float = NIGHT_FLOOR_DEF
     return default
 
 
-def configure_home_floor(home: str, floor_file: str | None = None) -> tuple[float | None, float]:
+def configure_home_floor(home: str, floor_file: str | None = None, day_mode: bool = False) -> tuple[float | None, float]:
     """Write `<home>/floor` before kit's first call; returns (written_floor_or_None, alarm_gb).
+    Day mode (`day_mode=True`): writes `7.5` GB (or `floor_file`), pause threshold = 6.0 GB for 5 s, resume >= 7.5 GB for 10 s.
     Night (2026-12-24+ 00:00..08:00): reads `floor_file` or `NIGHT_FLOOR_FILE` (default 3.5), alarm = 1.5 GB for 5 s.
-    Day: leaves `<home>/floor` absent unless `floor_file` is explicitly passed (e.g. daytime test with 6), alarm = 6.0 GB for 5 s.
+    Default day: leaves `<home>/floor` absent unless `floor_file` is explicitly passed, alarm = 6.0 GB for 5 s.
     """
-    night = is_night_window()
     f_path = os.path.join(home, "floor")
+    if day_mode:
+        val = read_floor_gb(floor_file, DAY_FLOOR_GB) if floor_file else DAY_FLOOR_GB
+        with open(f_path, "w", encoding="utf-8") as f: f.write(f"{val:g}\n")
+        return val, DAY_ALARM_GB
+    night = is_night_window()
     if night:
         val = read_floor_gb(floor_file or NIGHT_FLOOR_FILE, NIGHT_FLOOR_DEFAULT)
         with open(f_path, "w", encoding="utf-8") as f: f.write(f"{val:g}\n")
