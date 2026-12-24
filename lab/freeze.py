@@ -3,7 +3,7 @@ python -I -X utf8 freeze.py <exe> <empty folder> [twice]      about 60 s, 3 GB. 
 Red when a wait in the game goes by the clock on the wall: the gate, the player's side and the walk then come back as FAIL. Red when a FAIL from a
 Studio that had no turn is believed the first time: Roblox ends `counts` after 10 s on the wall, though it computes for 3.
 `twice`, 3 min: the gate, frozen in two Studios one after the other for longer than kit waits: red when it calls that a loop. And code that takes
-3 s in each frame, for ever: red when that has no end."""
+3 s in each frame, for ever: red when that has no end. And a loop that starts after a pause: on a PC that is not full it has to take one try, not two."""
 import ctypes, json, os, shutil, subprocess, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from turn import turn
@@ -12,7 +12,8 @@ exe, here, twice = sys.argv[1], os.path.abspath(sys.argv[2]), 'twice' in sys.arg
 GATE = '--@ job gate\n--@ server\ntask.delay(3, function() workspace:SetAttribute("Gate", true) end) return "armed"\n--@ server until workspace:GetAttribute("Gate") max=15s\nreturn "open"\n'
 JOBS = [(GATE, 2, 70, 2, ['OK', 'open']),
     ('--@ job slow\n--@ server max=3s\nwhile true do local t = os.clock() repeat until os.clock() - t > 3 task.wait() end\n', 1, 0, 0,
-     ['FAIL', 'not over after 3 s, and Studio stood still for'])] if twice else [
+     ['FAIL', 'not over after 3 s, and Studio stood still for']),
+    ('--@ job loop\n--@ server\ntask.wait(4) while true do end\n', 1, 0, 0, ['FAIL', 'Roblox ended this code after 10 s'])] if twice else [
     (GATE, 2, 16, 1, ['OK', 'open']),
     ('--@ job side\n--@ client max=4s\ntask.wait(3) return "back"\n', 1, 16, 1, ['OK', 'back']),
     ('--@ job walk\n--@ server\nlocal n = 0 task.spawn(function() while task.wait(0.1) do n += 1 workspace:SetAttribute("n", n) end end)\n--@ wait 5s\n'

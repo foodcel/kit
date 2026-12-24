@@ -78,8 +78,8 @@ struct Ear {
     warned: bool,
     /// Where it stands: `line 4`, or the game's own script and its line. Since the last part began.
     runs_on: Option<String>,
-    /// Since when we listen for the next word, and how much processor Studio had used by then.
-    since: Option<(Instant, f64)>,
+    /// The last 5 s: how much processor Studio had used at each moment.
+    burnt: Vec<(Instant, f64)>,
     /// Studio has stood still for seconds and did not compute in them: others had filled the PC (F346).
     starved: bool,
 }
@@ -638,6 +638,8 @@ impl<'a> Play<'a> {
                 return Err(Stop::Over(Verdict::Fail, "stopped by `kit stop`".into()));
             }
             let ear = &mut self.ear;
+            ear.burnt.push((Instant::now(), self.studio.program.cpu()));
+            ear.burnt.retain(|(at, _)| at.elapsed() < secs(5));
             let hear = |h: Heard| match h {
                 Heard::Log(line) => ear.hear(line).map(|(n, word, text)| Got::Word(n, word, text)),
                 Heard::Link(v) => Some(Got::Answer(v)),
@@ -651,17 +653,17 @@ impl<'a> Play<'a> {
         Ok(None)
     }
 
-    /// Code that runs without a wait burns a whole processor. Has Studio had less than that since we listen?
+    /// Code that runs without a wait burns a whole processor. Has Studio had less than that in the last 5 s?
     fn idle(&self) -> bool {
         let burnt = |cpu| self.studio.program.cpu() - cpu;
-        self.ear.since.is_some_and(|(at, cpu)| burnt(cpu) < 0.8 * at.elapsed().as_secs_f64())
+        let since = self.ear.burnt.first().map(|(at, cpu)| (at.elapsed().as_secs_f64(), *cpu));
+        since.is_some_and(|(s, cpu)| s > 3.0 && burnt(cpu) < 0.8 * s)
     }
 
     /// The next thing that comes. Nothing for `limit`: does Studio still answer? If it does, work without a wait has held it for so long, and the
     /// word of it came before the answer. If not, code runs for ever in it: the job's or the game's, if Studio has said so, or the job's when it
     /// happens a second time, in another Studio. Else it may be something of Studio itself.
     fn comes(&mut self, limit: Duration, runs: Option<&Part>) -> Result<Got, Stop> {
-        self.ear.since = Some((Instant::now(), self.studio.program.cpu()));
         if let Some(got) = self.next(limit)? {
             return Ok(got);
         }
