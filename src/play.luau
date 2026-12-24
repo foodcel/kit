@@ -150,7 +150,7 @@ function alive() say(0, "alive", "") end
 -- Runs one part with its time limit: is it right, what it says. Its value is then R[n].
 local function run(p)
 	local over, good, text, met, why = false, false, "", not KIT.UNTIL[p.n], nil
-	clock()
+	seen = os.clock() -- while the other side had its part nobody looked at the clock here: that was no standstill
 	local before = stood
 	table.clear(said)
 	now, size = p.n, 0
@@ -310,6 +310,7 @@ if SIDE == "Client" then
 		local ask = HOME:WaitForChild(N .. "ask")
 		function alive() task.spawn(pcall, ask.InvokeServer, ask) end
 		if not game:IsLoaded() then game.Loaded:Wait() end
+		seen = os.clock() -- a big game takes its time to load
 		-- A window is 1 x 1 until Studio has drawn it (F257), and a menu game has no character to wait for
 		wait_for(10, function() return workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize.X > 1 end)
 		ask.OnClientInvoke = function(p, values)
@@ -365,6 +366,7 @@ function KIT.go()
 			end
 		else -- a picture, a tool of Studio: kit does it from outside, and says when it is over
 			while script:GetAttribute("over") ~= p.n do script:GetAttributeChangedSignal("over"):Wait() end
+			seen = os.clock()
 			continue
 		end
 		say(p.n, if good then "good" else "bad", text)
