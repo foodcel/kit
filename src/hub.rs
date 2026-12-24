@@ -261,17 +261,18 @@ impl State {
                 open.retain(|o| !self.unseen(o)); // they are passed meanwhile: others need not wait for them
                 continue;
             }
-            let needs = self.needs(&w);
-            let not_here = id.is_some() && at_window.is_none() && self.has_window(&w);
+            let (needs, window, copies) = (self.needs(&w), self.has_window(&w), self.copies(&w));
+            let not_here = id.is_some() && at_window.is_none() && window;
             let holds = if not_here { 0.0 } else { me.gb };
-            let idle = idle.iter().filter(|_| !self.has_window(&w)).map(|gb| (*gb, needs));
+            let idle = idle.iter().filter(|_| !window).map(|gb| (*gb, needs));
             let beside: Vec<_> = at_work.iter().copied().chain(idle).collect();
             // Only a new Studio asks for a place under the roof; none of ours counts when it is asked whether the job would fit beside nobody
             let new = id.is_none() || not_here;
-            let place = |gone| if new { self.roof(1 + self.copies(&w), gone) } else { Ok(()) };
+            let place = |gone| if new { self.roof(1 + copies, gone) } else { Ok(()) };
+            // What one look says holds for all that need no less, or no more: 1,000 jobs do not cost 1,000 looks at the whole line
             match line::room(free, promise, floor, &beside, holds, needs).and_then(|()| place(0)) {
                 Err(why) if me.held.is_none() => {
-                    let gone = if self.has_window(&w) { all_ours } else { theirs };
+                    let gone = if window { all_ours } else { theirs };
                     let (free, promise) = (free + gone, promise + gone);
                     let beside_nobody = line::room(free, promise, floor, &[], holds, needs)
                         .and_then(|()| place(usize::MAX));
@@ -284,12 +285,14 @@ impl State {
                     if last(&w) {
                         break;
                     }
-                    // Nor is there room for those that need no less. So 1,000 jobs in the line do not cost 1,000 looks at the whole line
-                    let (window, copies) = (self.has_window(&w), self.copies(&w));
-                    let no_less = |o: &Wait| self.needs(o) >= needs && self.copies(o) >= copies;
-                    open.retain(|o| self.has_window(o) != window || last(o) || !no_less(o));
+                    let less = |o: &Wait| self.needs(o) < needs || self.copies(o) < copies;
+                    open.retain(|o| self.has_window(o) != window || last(o) || less(o));
                 }
-                _ if not_here => {}   // the first thread starts one for it
+                // The first thread starts one for it
+                _ if not_here => {
+                    let more = |o: &Wait| self.needs(o) > needs || self.copies(o) > copies;
+                    open.retain(|o| !self.has_window(o) || more(o));
+                }
                 _ => found = Some(w), // a held game has its memory already
             }
         }
@@ -1292,6 +1295,15 @@ mod tests {
         waits_long(&mut st, 2);
         assert_eq!(new(&mut st, memory), None, "beside nobody it fits, so now it waits for that");
         assert!(st.full.starts_with("needs 4.0 GB"), "{}", st.full);
+        let (mut young, key) = st.jobs[&2].clone();
+        (young.n, young.chat, young.sent) = (4, "another".into(), now_ms());
+        st.jobs.insert(4, (young, key));
+        assert_eq!(
+            new(&mut st, memory),
+            None,
+            "a young one that is looked at first does not hide it"
+        );
+        st.jobs.remove(&4);
         st.seats.clear();
         st.jobs.remove(&1);
         assert_eq!(new(&mut st, memory), Some(2));
