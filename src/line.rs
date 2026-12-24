@@ -104,7 +104,7 @@ impl Sizes {
         let studios = (players + 2) as f64;
         let (all, places) = match () {
             () if players > 1 => (2.1 * studios, 0.8 * studios),
-            () if world == "window" => (4.0, 1.3), // F262
+            () if world == "window" => (4.0, 2.2), // F262; one of 53.5 MB on a phone's screen took 7.7 (F331)
             // The 19 MB map with the better light (F307); one of 53.5 MB took 5.9, and 5.1 without a picture (F331)
             () if picture => (1.8, 2.3),
             () if world == "game" && players > 0 => (1.3, 2.1),
@@ -317,7 +317,7 @@ mod tests {
         };
         let all = [big("edit", 1, false), big("game", 1, false), big("game", 1, true)];
         assert_eq!(all, [2.4, 5.5, 6.4]);
-        assert_eq!([big("window", 1, false), big("window", 2, false)], [6.6, 14.8]);
+        assert_eq!([big("window", 1, false), big("window", 2, false)], [8.4, 14.8]);
     }
 
     /// Red when a 13th Studio could start, or by day a ninth of ours.

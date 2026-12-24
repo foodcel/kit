@@ -216,10 +216,17 @@ local function by_path(text)
 		else `{named(x)} takes a key: --@ key {x.KeyboardKeyCode.Name} {x.HoldDuration + 0.2}s, within {x.MaxActivationDistance} studs of it`
 end
 
+-- On a busy PC a game runs some frames before its input is connected. Nothing is sent then, and Studio says so: once more with a new hand (F332).
 local function send(what, ...)
-	INPUT.hand = INPUT.hand or UIS:CreateVirtualInput()
-	local fine, e = pcall(INPUT.hand[what], INPUT.hand, ...)
-	if not fine then fail(`Studio does not do this in a game: {e}`) end
+	local began = os.clock()
+	while true do
+		INPUT.hand = INPUT.hand or UIS:CreateVirtualInput()
+		local fine, e = pcall(INPUT.hand[what], INPUT.hand, ...)
+		if fine then return end
+		if os.clock() - began > 10 or not string.find(tostring(e), "input pipeline", 1, true) then fail(`Studio does not do this in a game: {e}`) end
+		INPUT.hand = nil
+		task.wait()
+	end
 end
 
 -- Scrolls the frames around x so far that its middle comes into them.
