@@ -19,7 +19,8 @@ const BACK: &str = "if _G.kit_back then _G.kit_back() end";
 /// so does a picture with a file name of its own: that one is for others, a thumbnail say. Studio's are 1920 x 1080 (F230).
 pub const WIDE: f64 = 1280.0;
 
-const STUDIO_WAITS: Duration = Duration::from_millis(if cfg!(test) { 40 } else { 9000 });
+/// Studio waits up to 10 s for what is still loading, then it draws what is there (F337). One more would wait as long again.
+const LOADING: Duration = Duration::from_millis(if cfg!(test) { 40 } else { 9000 });
 
 /// Under this mean brightness there is nothing to see: not drawn yet, or the game fades in (F109, F231).
 const DARK: u32 = 4;
@@ -36,10 +37,8 @@ pub fn take(
 ) -> Result<String, String> {
     let (mut began, mut long) = (None, 0);
     loop {
-        let asked = Instant::now();
-        let (plan, sent, still) = look(ask, game, of)?;
-        // Studio waits up to 10 s for what is still loading, then it draws what is there (F337): one more would wait as long again.
-        let waited = asked.elapsed() > STUDIO_WAITS;
+        let (plan, sent, still, took) = look(ask, game, of)?;
+        let loading = took > LOADING;
         // The first one of a place or a game takes 1.0 to 2.8 s, the renderer starts (F230), and can be black or half drawn; later ones are
         // right at once. So the first is taken anew until two files are nearly as long, because a clock or a menu that moves may differ:
         // for 1 s once there is something to see, 3 while there is nothing. The same when a menu moved while Studio took it.
@@ -49,9 +48,9 @@ pub fn take(
         let _ = std::fs::remove_file(raw);
         let (wide, high, bright) = made?;
         let dark = bright < DARK;
-        let drawn = !first || !dark && (waited || sent.len().abs_diff(long) < long / 50);
+        let drawn = !first || !dark && sent.len().abs_diff(long) < long / 50;
         let patience = Duration::from_secs(if first && dark { 3 } else { 1 });
-        if still && drawn || since.elapsed() > patience {
+        if still && drawn || loading || since.elapsed() > patience {
             let mut said = format!("{wide} x {high}{}", plan["say"].as_str().unwrap_or_default());
             if dark {
                 said += &format!("; nearly black (brightness {bright} of 255)");
@@ -59,7 +58,7 @@ pub fn take(
             if !still {
                 said += "; it moves, so this may be cut beside it";
             }
-            if waited {
+            if loading {
                 said += "; Studio waited 10 s and was still loading, so things may be missing";
             }
             return Ok(said);
@@ -69,8 +68,8 @@ pub fn take(
 }
 
 /// Aims and takes one, whether it is drawn or not. Aims anew each time, because things in a game move. `true`: a piece of the screen still
-/// stands where it was cut (the first picture alone takes a second or two).
-fn look(ask: Ask, game: bool, of: &[String]) -> Result<(Value, Vec<u8>, bool), String> {
+/// stands where it was cut (the first picture alone takes a second or two). And how long Studio took for the picture.
+fn look(ask: Ask, game: bool, of: &[String]) -> Result<(Value, Vec<u8>, bool, Duration), String> {
     let world = if game { "Client" } else { "Edit" };
     let plan = aim(ask, world, of)?;
     if let Some(wrong) = plan["error"].as_str() {
@@ -79,7 +78,9 @@ fn look(ask: Ask, game: bool, of: &[String]) -> Result<(Value, Vec<u8>, bool), S
         let more = " The server has it: this player has not loaded it yet. Move him nearer first.";
         return Err(format!("{wrong}{}", if there { more } else { "" }));
     }
+    let asked = Instant::now();
     let answer = ask("screen_capture", json!({ "datamodel_type": world, "capture_id": "kit" }));
+    let took = asked.elapsed();
     let back = json!({ "datamodel_type": world, "code": BACK });
     let back = if plan["held"] == true { ask("execute_luau", back) } else { Ok(Value::Null) };
     let answer = answer?; // the first thing that went wrong is the one to tell
@@ -89,7 +90,7 @@ fn look(ask: Ask, game: bool, of: &[String]) -> Result<(Value, Vec<u8>, bool), S
     let sent = sent.ok_or_else(|| format!("Studio sent no picture: {answer}"))?;
     let sent = bytes(sent)?;
     let still = plan["piece"].is_null() || aim(ask, world, of)?["piece"] == plan["piece"];
-    Ok((plan, sent, still))
+    Ok((plan, sent, still, took))
 }
 
 fn aim(ask: Ask, world: &str, of: &[String]) -> Result<Value, String> {
@@ -169,7 +170,7 @@ mod tests {
         assert_eq!(take(&later, true, &[], &sent, 2.0, &png).as_deref(), Ok("4 x 2; so"));
         assert_eq!(count.get().1, 2);
 
-        // A first one for which Studio has waited as long as it ever does is the answer: the town of 53.5 MB paid 10 s more for the second.
+        // One for which Studio has waited as long as it ever does is the answer: the town of 53.5 MB paid 10 s more for the second.
         for (waits, pictures) in [(0, 2), (60, 1)] {
             count.set((0, 0));
             let slow = studio(&count, true, 0, |_| {
