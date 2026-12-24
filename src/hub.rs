@@ -90,8 +90,8 @@ struct Guess {
     since: u64,
 }
 
-/// Place, world, players, with a picture: what the line learns sizes by.
-type MemoryKey = (String, &'static str, u64, bool);
+/// Place, world, players, with a picture, bytes of the place: what the line learns sizes by.
+type MemoryKey = (String, &'static str, u64, bool, u64);
 
 impl State {
     fn waiting(&self) -> impl Iterator<Item = &Wait> {
@@ -118,7 +118,7 @@ impl State {
     }
     /// More players are copies of Studio, and all of them go with their job.
     fn one_player(&self, w: &Wait) -> bool {
-        matches!(self.jobs.get(&w.n), Some((_, Some((_, "window", 1, _)))))
+        matches!(self.jobs.get(&w.n), Some((_, Some((_, "window", 1, ..)))))
     }
     /// A Studio with a window plays a job at the same place, and takes this one next. Each keeps one waiting; for more, another may start.
     fn soon(&self, w: &Wait) -> bool {
@@ -145,7 +145,7 @@ impl State {
     /// Studios that come beside its own: a game with more players is one for each, and one for the server.
     fn copies(&self, w: &Wait) -> usize {
         let key = self.jobs.get(&w.n).and_then(|(_, key)| key.as_ref());
-        key.map_or(0, |(_, _, players, _)| if *players > 1 { *players as usize + 1 } else { 0 })
+        key.map_or(0, |(_, _, players, ..)| if *players > 1 { *players as usize + 1 } else { 0 })
     }
     /// Do so many more Studios find a place once `gone` of ours have left? Players count from the start of their job, before they are there.
     fn roof(&self, more: usize, gone: usize) -> Result<(), String> {
@@ -153,10 +153,10 @@ impl State {
         line::roof(self.others, ours.saturating_sub(gone), more, self.given.is_none())
     }
     fn needs(&self, w: &Wait) -> f64 {
-        let Some((_, Some((place, world, players, picture)))) = self.jobs.get(&w.n) else {
+        let Some((_, Some((place, world, players, picture, size)))) = self.jobs.get(&w.n) else {
             return 0.0;
         };
-        self.sizes.need(place, world, *players, *picture)
+        self.sizes.need(place, *size, world, *players, *picture)
     }
     fn floor(&self) -> f64 {
         self.given.unwrap_or(line::FLOOR)
@@ -530,8 +530,9 @@ impl Hub {
         let file = !own.is_empty() && world(&own) == "file";
         let file = file && (c.after.is_none() || own[0].kind == Kind::Tree);
         let needs_none = job.has("played.json") || file;
-        let key = (!needs_none).then(|| memory_key(&c, &[before, own].concat()));
-        let place = lies(&c, &job.path(&c.copy));
+        let file = job.path(&c.copy);
+        let key = (!needs_none).then(|| memory_key(&c, &file, &[before, own].concat()));
+        let place = lies(&c, &file);
         // A Studio that holds a game has no window: such a job plays all from the start.
         let after = c.after.filter(|_| key.as_ref().is_none_or(|k| k.1 != "window"));
         Some((Wait { n, chat: c.chat, after, sent: c.sent, place }, key))
@@ -647,7 +648,8 @@ impl Hub {
             let file = job.path(&c.copy);
             let (place, mut st) = (lies(&c, &file), self.state());
             if !st.seats.values().any(|s| s.idle() && s.place == place) {
-                let needs = st.sizes.need(&memory_key(&c, &[]).0, "edit", 1, false);
+                let (name, .., size) = memory_key(&c, &file, &[]);
+                let needs = st.sizes.need(&name, size, "edit", 1, false);
                 st.guess = Some(Guess { file, place, needs, since: now_ms() });
                 self.bell.notify_all();
             }
@@ -700,7 +702,8 @@ impl Hub {
         self.home.off_the_line(job.n);
         let Ok(c) = job.call() else { return };
         let (before, own) = self.parts(&c);
-        let (place, world, players, picture) = memory_key(&c, &[&before[..], &own].concat());
+        let parts = [&before[..], &own].concat();
+        let (place, world, players, picture, size) = memory_key(&c, &job.path(&c.copy), &parts);
         let ok = a.verdict == Verdict::Ok;
         let verdict = if a.why.starts_with(STOPPED) { "STOPPED" } else { a.verdict.word() };
         let published = (1..).zip(&own).find_map(|(n, p)| {
@@ -716,7 +719,7 @@ impl Hub {
             s.most = s.most.max(s.gb);
             s.most
         });
-        let line = json!({"job": job.n, "chat": c.chat, "cwd": c.cwd, "title": c.title, "place": place, "verdict": verdict, "why": a.why, "sent": c.sent,
+        let line = json!({"job": job.n, "chat": c.chat, "cwd": c.cwd, "title": c.title, "place": place, "size": size, "verdict": verdict, "why": a.why, "sent": c.sent,
                           "began": began, "ended": now_ms(), "tries": job.tries(), "gb": most, "world": world, "players": players, "picture": picture,
                           "saved": c.saves.first().filter(|_| ok).map(|s| &s.to), "published": published.map(|p| p.0),
                           "draft": published.map(|p| p.1), "version": published.and_then(|p| p.2)});
@@ -1096,16 +1099,19 @@ pub fn levels(home: &Home, call: &Call) -> Result<Vec<Vec<Part>>, String> {
     Ok(all)
 }
 
-fn memory_key(call: &Call, parts: &[Part]) -> MemoryKey {
+fn memory_key(call: &Call, file: &Path, parts: &[Part]) -> MemoryKey {
     let place = call.place.as_ref().map_or(call.what.clone(), |p| p.display().to_string());
     let picture = parts.iter().any(|p| matches!(p.kind, Kind::Shot { .. }));
-    (place, world(parts), window::game(parts).0.into(), picture)
+    (place, world(parts), window::game(parts).0.into(), picture, bytes(file))
 }
 
 /// The words by which the line knows what lies open: the place's path and its size. A wrong guess costs one opening, `Studio::open` compares.
 fn lies(call: &Call, file: &Path) -> String {
-    let size = fs::metadata(file).map_or(0, |m| m.len());
-    format!("{} {size}", call.place.clone().unwrap_or(call.cwd.join(&call.what)).display())
+    format!("{} {}", call.place.clone().unwrap_or(call.cwd.join(&call.what)).display(), bytes(file))
+}
+
+fn bytes(file: &Path) -> u64 {
+    fs::metadata(file).map_or(0, |m| m.len())
 }
 
 /// What a job needs at least: no Studio, a place, its game, a window.
@@ -1134,7 +1140,7 @@ mod tests {
         let mut st = State::default();
         for (n, world) in (1..).zip(worlds) {
             let wait = Wait { n, sent: now_ms(), ..Wait::default() };
-            st.jobs.insert(n, (wait, Some((String::new(), world, 1, false))));
+            st.jobs.insert(n, (wait, Some((String::new(), world, 1, false, 0))));
         }
         st
     }
@@ -1298,6 +1304,35 @@ mod tests {
             Some(2),
             "for this one another starts"
         );
+    }
+
+    /// Red when agents with a copy each of one big place are let in as if it were a small one, when the first of them teaches the others
+    /// nothing, or when what each will keep counts by half.
+    #[test]
+    fn six_copies_of_a_big_place_are_not_let_in_as_small_ones() {
+        let mut st = waiting(&["game"; 6]);
+        const SIZE: u64 = 53_500_000;
+        for (n, (_, key)) in &mut st.jobs {
+            let key = key.as_mut().unwrap();
+            (key.0, key.4) = (format!("C:/agent{n}/Big.rbxl"), SIZE);
+        }
+        // Six warm Studios and 20 GB: how many take a job?
+        let take = |st: &mut State| {
+            let warm = || Seat { state: "empty", gb: 0.65, ..Seat::default() };
+            st.seats = (1..=6).map(|id| (id, warm())).collect();
+            for id in 1..=6 {
+                let job = st.pick(Some(id), (20.0, 40.0));
+                let needs = job.as_ref().map_or(0.0, |w| st.needs(w));
+                let s = st.seats.get_mut(&id).unwrap();
+                (s.job, s.needs) = (job, needs);
+            }
+            st.seats.values().filter(|s| s.job.is_some()).count()
+        };
+        assert!(take(&mut st) < 6, "nobody has seen it yet");
+        st.sizes.learn(
+            &json!({"place": "C:/agent7/Big.rbxl", "size": SIZE, "world": "game", "gb": 4.65}),
+        );
+        assert_eq!(take(&mut st), 3, "4 GB more for each, and 6 stay free");
     }
 
     /// Red when a game with two players begins where its last player would be one Studio too many, when more or fewer idle ones go for it than
