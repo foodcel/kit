@@ -170,6 +170,7 @@ The board is a Cloudroom plugin (`board/`). It never talks to the hub: it reads 
 Found by the reviews, judged, and left on purpose: rare, harmless or not worth their lines. Each may come back when it hurts.
 
 - Something the game prints can look like a line of Studio's log, and a job's code can destroy or imitate our scripts. The job harms only its own answer.
+- A loop without a wait at the very start of a server part ends with the whole chain of calls, kit's own included (F327): the job fails there with the reason, also behind `try`. Starting each part in a chain of its own (`task.defer`) would cost every part a frame.
 - `settings()` and `UserSettings()` are the owner's own (F227), so the agent's code does not get them. A game's own scripts still can change what a player's settings hold, as when the owner plays the game himself.
 - Every start of a Studio with a window leaves one handle open; while a Studio starts, the folder of logs is read ten times a second.
 - A Studio with a window writes our copy into the owner's list of recent files, one without never. kit deletes the copy, and Studio drops the line when it writes that list again.
@@ -183,7 +184,7 @@ Found by the reviews, judged, and left on purpose: rare, harmless or not worth t
 - After a refused save kit looks for the job that wrote the file among the last 1,000 numbers only.
 - The link helper could end in the millisecond in which the owner's own Studio connects to it.
 - When Roblox's own limit is reached (429), each job waits for itself.
-- A surface with maps that an agent's own edit part makes is shown to Studio. Whether Studio uploads a pack of it at once nobody has measured, and nobody tries it before the owner has said on which account a new pack may land. Perhaps Roblox's own switch `FFlagTexturePackUploadUnpublished` stops it: every place here is an unpublished file.
+- A surface with maps that an agent's own edit part makes is shown to Studio. Whether Studio uploads a pack of it at once nobody has measured, and nobody tries it before the owner has said on which account a new pack may land. No switch of Roblox's stops it: `FFlagTexturePackUploadUnpublished` speaks of the uploaded file (a draft), not of the place.
 - An `.rbxlx` (XML) with such surfaces can be played, not saved: the answer says "save it as .rbxl once".
 - `pull`: a map somebody cleared on purpose comes back; a package that updates itself on opening can bring its maps along; a stale copy of a place looks fresh, so the answer names every file it changed, and the old texts stay in the job's folder.
 - 16 damaged bytes in the plain numbers of a property open with wrong numbers, in Studio and here (F302).

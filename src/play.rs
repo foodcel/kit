@@ -74,10 +74,10 @@ struct Ear {
     /// The next line may belong to the last of them.
     open_error: bool,
     warnings: u32,
-    /// Studio has just warned that a script runs on and on (F327). Next it says which.
+    /// Studio has just said that a script runs on and on, or that Roblox has ended it (F327). Next it says which.
     warned: bool,
-    /// It is the agent's, at this line.
-    runs_on: Option<usize>,
+    /// Where the one that runs on and on stands: `line 4`, or the game's own script and its line.
+    runs_on: Option<String>,
 }
 
 enum Got {
@@ -410,11 +410,10 @@ impl<'a> Play<'a> {
                 }
                 continue;
             }
-            // Studio itself says when `max` is over; the server gives the player's side 10 s more. A loop without a wait holds all of Studio, but on
-            // the server of a game Roblox ends it after 10 s (F327)
+            // Studio itself says when `max` is over; the server gives the player's side 10 s more. A loop without a wait holds all of Studio: on the
+            // server of a game Roblox ends it after 10 s, elsewhere the log names it after 15 (F327). Below, `alive` asks for 5 s more
             let client = input::code(part).is_some() || matches!(part.kind, Kind::Client { .. });
-            let late = if edit { 5 } else { 12 };
-            let max = part.max + secs(if client { 15 } else { late });
+            let max = part.max + secs(if client { 15 } else { 12 });
             let (word, text) = self.word(*n, Some(part), edit, max)?;
             if word == "good" && matches!(part.kind, Kind::Shot { .. }) {
                 self.outside(*n, false, began)?; // the player has taken it, now we fetch it
@@ -431,8 +430,9 @@ impl<'a> Play<'a> {
         n: usize,
         runs: Option<&Part>,
         edit: bool,
-        limit: Duration,
+        mut limit: Duration,
     ) -> Result<(String, String), Stop> {
+        let mut sound = false;
         loop {
             let why = match self.next(limit)? {
                 Some(Got::Answer(v)) => {
@@ -443,7 +443,7 @@ impl<'a> Play<'a> {
                     format!("no player came into the game within {} s", self.start())
                 }
                 Some(Got::Word(_, word, _)) if word == TOO_LONG => {
-                    let why = format!("line {}: {ENDED}", self.part(n).line);
+                    let why = format!("line {}: {}", self.part(n).line, self.ear.ended_by());
                     return Err(Stop::Over(Verdict::Fail, why));
                 }
                 Some(Got::Word(m, word, text))
@@ -454,7 +454,13 @@ impl<'a> Play<'a> {
                 Some(Got::Word(m, word, _)) => {
                     format!("Studio speaks of part {m} ({word}) in the middle of part {n}")
                 }
-                None => return Err(self.silent(runs)),
+                None if sound => return Err(self.silent(runs)),
+                None => {
+                    self.alive(runs)?;
+                    // Honest work without a wait has held Studio for so long. It is done, and its word came before the answer
+                    (limit, sound) = (secs(2), true);
+                    continue;
+                }
             };
             return Err(Stop::Dead(why));
         }
@@ -537,9 +543,9 @@ impl<'a> Play<'a> {
             return self.note(n, &self.ear.words(text).0, None, vec![], ms);
         }
         // Roblox has ended the part, and what `run` does with an error at once, too
-        let ended = self.ear.errors.iter().any(|e| e.ends_with(TOO_LONG));
+        let ended = self.ear.errors.iter().any(|e| e.contains(TOO_LONG));
         let ended = ended && text == "error in error handling";
-        let text = if ended { &format!("\0{ENDED}\0") } else { text };
+        let text = if ended { &format!("\0{}\0", self.ear.ended_by()) } else { text };
         let mut cut = text.splitn(3, '\0');
         let mut field = |or| cut.next().unwrap_or(or);
         let (prints, error, way) = (field(""), field(text), field(""));
@@ -628,19 +634,25 @@ impl<'a> Play<'a> {
         Ok(None)
     }
 
-    /// Nothing comes any more. Does Studio still answer? If not, code runs for ever in it: the job's, if Studio has said so or when it happens
-    /// a second time, in another Studio. Else it may be something of Studio itself.
+    /// Nothing comes any more.
     fn silent(&mut self, part: Option<&Part>) -> Stop {
+        let more = || Stop::Dead("the game has not said a word more".into());
+        self.alive(part).err().unwrap_or_else(more)
+    }
+
+    /// Does Studio still answer? If not, code runs for ever in it: the job's or the game's, if Studio has said so, or the job's when it happens
+    /// a second time, in another Studio. Else it may be something of Studio itself.
+    fn alive(&mut self, part: Option<&Part>) -> Result<(), Stop> {
         if self.studio.luau("Edit", "return 42", secs(5)).is_ok() {
-            return Stop::Dead("the game has not said a word more".into());
+            return Ok(());
         }
         self.studio.hangs = true;
         let _ = self.next(Duration::from_millis(1)); // what the log has said meanwhile
-        let twice = part.filter(|_| self.job.tries() > 1).map(|p| p.line);
-        match self.ear.runs_on.or(twice) {
-            Some(line) => Stop::Over(Verdict::Fail, format!("line {line}: {ENDLESS}")),
+        let twice = part.filter(|_| self.job.tries() > 1).map(|p| format!("line {}", p.line));
+        Err(match self.ear.runs_on.take().or(twice) {
+            Some(place) => Stop::Over(Verdict::Fail, format!("{place}: {ENDLESS}")),
             None => Stop::Dead("Studio hangs".into()),
-        }
+        })
     }
 }
 
@@ -688,8 +700,12 @@ impl Ear {
                 self.write("warning: ", &t);
             }
             Line::Stack(t) if warned => {
-                self.runs_on = self.words(&t.replace("', Line ", ":")).1;
-                self.warned = self.runs_on.is_none();
+                let place = self.words(&t.replace("', Line ", ":")).0;
+                match self.errors.last_mut() {
+                    _ if place.contains(OURS) => self.warned = true,
+                    Some(e) if e.ends_with(TOO_LONG) => *e += &format!("\n{place}"),
+                    _ => self.runs_on = Some(place),
+                }
             }
             Line::Noise => self.warned = warned,
             Line::Error(t) => {
@@ -700,6 +716,7 @@ impl Ear {
                 }
                 let new = !self.errors.iter().any(|e| e.lines().next() == t.lines().next());
                 if new && self.errors.len() < 50 {
+                    self.warned = t.ends_with(TOO_LONG);
                     self.errors.push(t);
                     self.open_error = true;
                 }
@@ -707,6 +724,13 @@ impl Ear {
             _ => {}
         }
         None
+    }
+
+    /// Roblox has ended code of this job; the log may name a script of the game.
+    fn ended_by(&self) -> String {
+        let loops = self.errors.iter().rev().filter_map(|e| e.split_once(TOO_LONG));
+        let place = loops.map(|(_, place)| place.trim()).find(|place| !place.is_empty());
+        ENDED.to_string() + &place.map_or(String::new(), |place| format!(" ({place})"))
     }
 
     /// A text of the game in the agent's own words: `line 12` for our names of his code, wherever it stands. Gives the first such line, too.
@@ -891,27 +915,31 @@ mod tests {
                 Some(("print", t)) => Line::Print(t.into()),
                 _ => Line::Noise,
             };
-            (ear.hear(line).map(|(_, word, _)| word), ear.runs_on)
+            (ear.hear(line).map(|(_, word, _)| word), ear.runs_on.clone().unwrap_or_default())
         };
         let warning = "warning Script has run for over 15.018 seconds and may timeout";
-        hear("stack TestService.KITabClient', Line 2");
+        let (no, at) = (|| (None, String::new()), |place: &str| (None, place.to_string()));
+        assert_eq!(hear("stack TestService.KITabClient', Line 2"), no(), "nobody has warned");
         hear(warning);
         hear("begin");
-        assert_eq!(hear("stack ReplicatedStorage.Shop', Line 5"), (None, None));
-        assert_eq!(hear("stack [string \"KITab\"]', Line 3"), (None, Some(3)));
-        assert_eq!(hear("stack TestService.KITabClient', Line 4"), (None, Some(3)));
-        assert_eq!(hear("print KITab|1|good|1|1|"), (Some("good".into()), None), "it goes on");
+        assert_eq!(hear("stack TestService.KITabClient.Ours', Line 5"), no(), "kit's own");
+        assert_eq!(hear("stack [string \"KITab\"]', Line 3"), at("line 3"));
+        assert_eq!(hear("stack ReplicatedStorage.Shop', Line 4"), at("line 3"), "the first is it");
+        assert_eq!(hear("print KITab|1|good|1|1|"), (Some("good".into()), String::new()), "over");
         hear(warning);
-        hear("stack TestService.KITabServer.Ours', Line 6");
-        hear("error of the game");
-        assert_eq!(hear("stack TestService.KITabServer', Line 7"), (None, None));
-        assert_eq!(
-            hear(&format!("error KITabServer:4: {TOO_LONG}")),
-            (None, None),
-            "his own thread"
-        );
+        assert_eq!(hear("stack ReplicatedStorage.Shop', Line 4"), at("ReplicatedStorage.Shop:4"));
+        hear("print KITab|1|good|1|1|");
+        // What Roblox itself has ended after 10 s: its own error and place first, then ours, when we can say no word any more
+        let timeout = format!("error Script timeout: {TOO_LONG}");
+        assert_eq!(hear(&timeout), no());
+        hear("begin");
+        assert_eq!(hear("stack ServerScriptService.Spin', Line 7"), no(), "it runs no more");
+        hear(&timeout);
+        assert_eq!(hear("stack TestService.KITabServer.Ours', Line 478"), no());
         let ours = format!("error TestService.KITabServer.Ours:633: Script timeout: {TOO_LONG}");
-        assert_eq!(hear(&ours).0, Some(TOO_LONG.into()), "it can say no word any more");
+        assert_eq!(hear(&ours).0, Some(TOO_LONG.into()));
+        assert_eq!(ear.errors, [format!("Script timeout: {TOO_LONG}\nServerScriptService.Spin:7")]);
+        assert_eq!(ear.ended_by(), format!("{ENDED} (ServerScriptService.Spin:7)"));
     }
 
     /// Red when the second line of an error is lost, or when the lines of a later print are taken for it.

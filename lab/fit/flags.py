@@ -9,9 +9,8 @@ SETS={
  'norest':{k:'503:POST:gamejoin.roblox.com:/v1/{join-endpoint}:linear:10:6|429:POST:gamejoin.roblox.com:/v1/{join-endpoint}:linear:10:6|429:GET:apis.roblox.com:/studio-assistant/v1/skills/assets:none::' for k in ('DFStringHttpRetryOverridesDsv2','FStringHttpRetryOverridesDsv2Static')},   # Roblox's own value and one rule more: no 5 s rest after a refused call of the assistant (F286)
  'fps30':{'DFIntTaskSchedulerTargetFps':'30','FFlagGameBasicSettingsFramerateCap5':'False'},
  'nopack':{'FFlagEnableTexturePackGeneratorOnClient2':'False'},           # does NOT stop the uploads: 302 lines of tries on the 19 MB map with it on
- 'noup':{'FFlagTexturePackUploadUnpublished':'False'},
  # never tried, and not to be tried on a map with surfaces: if it fails, assets are made on the owner's account. Use nopbr.py
- 'quiet':{'FFlagEnableTexturePackGeneratorOnClient2':'False','FFlagTexturePackUploadUnpublished':'False','FFlagTexturePackShadowUploadPropertySets':'False','FIntTexturePackShadowUploadPropertySetsHundredthPercent':'0','DFIntPropsetCreationAttempts':'0'},
+ 'quiet':{'FFlagEnableTexturePackGeneratorOnClient2':'False','FFlagTexturePackShadowUploadPropertySets':'False','FIntTexturePackShadowUploadPropertySetsHundredthPercent':'0','DFIntPropsetCreationAttempts':'0'},
  'noskills':{'FFlagAssistantSkillsCloudSync':'False','FFlagAssistantUserSkills2':'False'},      # at every open the Assistant asks Roblox for the account's skills; refused (429) it retries 5 s before the place joins the link (late.py) ; no gain on top of norest
  'packlog':{'FLogTexturePackGenerator':'7','FLogTexturePackPropsetUploader':'7'},
  'tear':{'DFIntMiddleTeardownTimeoutSeconds':'1'},
