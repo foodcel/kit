@@ -20,7 +20,7 @@ assert(click(), "the button works without a lid")
 local lines, wrong, looks = {}, 0, 0
 for _, kind in { "Frame", "ScrollingFrame", "TextLabel", "ImageLabel", "CanvasGroup", "ViewportFrame", "TextButton", "ImageButton", "TextBox" } do
 	for _, active in { true, false } do
-		for _, how in { "glass", "solid", "itself not Interactable", "its frame not Interactable", "that frame above a folder", "scrolling off" } do
+		for _, how in { "glass", "solid", "itself not Interactable", "its frame not Interactable", "that frame above a folder", "scrolling off", "in a group that has faded" } do
 			if how == "scrolling off" and kind ~= "ScrollingFrame" then continue end
 			local above = Instance.new("ScreenGui") above.Name, above.DisplayOrder, above.ResetOnSpawn = "Above", 10, false
 			local mid = Instance.new("Frame") mid.Name, mid.Size, mid.BackgroundTransparency, mid.Parent = "Mid", UDim2.fromScale(1, 1), 1, above
@@ -29,6 +29,9 @@ for _, kind in { "Frame", "ScrollingFrame", "TextLabel", "ImageLabel", "CanvasGr
 			if how == "itself not Interactable" then lid.Interactable = false elseif string.find(how, "frame") then mid.Interactable = false elseif how == "scrolling off" then lid.ScrollingEnabled = false end
 			if how == "that frame above a folder" then
 				mid = Instance.new("Folder", mid)
+			end
+			if how == "in a group that has faded" then
+				mid = Instance.new("CanvasGroup", mid) mid.Size, mid.BackgroundTransparency, mid.GroupTransparency, lid.BackgroundTransparency = UDim2.fromScale(1, 1), 1, 1, 0
 			end
 			lid.Parent = mid above.Parent = gui
 			task.wait(0.05)

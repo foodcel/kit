@@ -68,6 +68,42 @@ try("a heading scrolled out of a list, and a tab", "Tab", "Shop", function(put)
 	put("TextButton", "Tab", "Shop", 1000)
 end)
 try("the exact pair under a wall", nil, "Play", function(put) put("ImageButton", "Lower", nil, 700) put("TextLabel", "Words", "Play", 700, { ZIndex = 2, BackgroundTransparency = 1 }) put("Frame", "Wall", nil, 700, { ZIndex = 5 }) put("TextButton", "Now", "Play now", 1000) end)
+local function toggle(put)
+	local b = put("ImageButton", "Toggle", nil, 700)
+	put("TextLabel", "On", "Equip", 0, { Position = UDim2.new() }).Parent = b
+	put("TextLabel", "Off", "Unequip", 0, { Position = UDim2.new(), Visible = false }).Parent = b
+end
+try("a hidden label in a button", nil, "Unequip", toggle)
+try("the label that shows in it", "Toggle", "Equip", toggle)
+try("a wall over Delete with a hidden Soon in it", nil, "Delete", function(put)
+	put("TextLabel", "Soon", "Soon", 0, { Visible = false }).Parent = put("TextButton", "Delete", "Delete", 700)
+	put("Frame", "Wall", nil, 700, { ZIndex = 5 }) put("TextButton", "All", "Delete all", 1000)
+end)
+try("a hidden frame with words in a button", nil, "Owned", function(put)
+	local b = put("TextButton", "Card", "Sword", 700)
+	local f = put("Frame", "Badge", nil, 0, { Visible = false }) f.Parent = b
+	put("TextLabel", "Words", "Owned", 0).Parent = f
+end)
+local function shop(put, faded)
+	local s = put("CanvasGroup", "Shop", nil, 600, { Size = UDim2.fromOffset(300, 200), BackgroundTransparency = 1, GroupTransparency = faded })
+	put("TextButton", "Buy", "Buy", 0, { Position = UDim2.fromOffset(20, 20) }).Parent = s
+	return s
+end
+try("a shop that has faded away", nil, "Buy", function(put) shop(put, 1) end)
+try("a shop that fades in", "Buy", "Buy", function(put)
+	local s = shop(put, 1)
+	task.delay(0.5, function() for i = 9, 0, -1 do s.GroupTransparency = i / 10 task.wait(0.05) end end)
+end)
+try("a label that has faded away in a button", nil, "Unequip", function(put)
+	local b = put("ImageButton", "Toggle", nil, 700)
+	put("TextLabel", "On", "Equip", 0, { Position = UDim2.new(), BackgroundTransparency = 1 }).Parent = b
+	put("TextLabel", "Off", "Unequip", 0, { Position = UDim2.new(), BackgroundTransparency = 1, TextTransparency = 1 }).Parent = b
+end)
+try("a heading on a dialog with a gradient", "Claim", "Daily Rewards", function(put)
+	put("ImageButton", "Dismiss", nil, 0, { Position = UDim2.new(), Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1 })
+	Instance.new("UIGradient", put("Frame", "Dialog", nil, 600, { Size = UDim2.fromOffset(700, 60), ZIndex = 2 })).Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.5, 0), NumberSequenceKeypoint.new(1, 1) })
+	put("TextLabel", "Title", "Daily Rewards", 700, { ZIndex = 3, BackgroundTransparency = 1 }) put("TextButton", "Claim", "Claim Daily Rewards", 1000, { ZIndex = 3 })
+end)
 local all = `{#lines} screens, {wrong} wrong\n` .. table.concat(lines, "\n")
 assert(wrong == 0, all)
 return all

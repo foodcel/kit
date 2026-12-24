@@ -38,11 +38,21 @@ local function takes(o)
 	return o == nil
 end
 
+-- Can he not see through it? What stands in a group that has faded away is no wall (F336).
+local function wall(o)
+	local left = 1 - o.BackgroundTransparency
+	while o do
+		if o:IsA("CanvasGroup") then left *= 1 - o.GroupTransparency end
+		o = o.Parent
+	end
+	return left > 0.5
+end
+
 -- What lies over this point; over x, if there is one. A picture alone does not count: nobody can tell a wall from a shine.
 local function lid(at, x)
 	for _, o in pile(at) do
 		if x and (o == x or o:IsDescendantOf(x)) then return nil end
-		if o.BackgroundTransparency < 0.5 or takes(o) then return `{named(o)} covers it` end
+		if wall(o) or takes(o) then return `{named(o)} covers it` end
 	end
 	return x and CUT
 end
@@ -57,6 +67,7 @@ local function unseen(x)
 				local p = middle - o.AbsolutePosition -- scrolled out: what lies there now, its own panel perhaps, does not cover it (F335)
 				cut = cut or o.ClipsDescendants and (p.X < 0 or p.Y < 0 or p.X > o.AbsoluteSize.X or p.Y > o.AbsoluteSize.Y)
 			end
+			if o:IsA("CanvasGroup") and o.GroupTransparency > 0.9 then return `{named(o)} has faded away: its GroupTransparency is {o.GroupTransparency}` end
 			if o:IsA("LayerCollector") and not o.Enabled then return `{named(o)}.Enabled is false` end
 			if o:IsA("LayerCollector") and not o:IsA("ScreenGui") then return `{named(o)} hangs in the world, not on the screen` end
 			o = o.Parent
@@ -126,14 +137,28 @@ end
 local function plain(s) return string.lower(string.match((string.gsub(s, "%s+", " ")), "^ ?(.-) ?$")) end
 
 local function own(o)
-	if o:IsA("TextBox") and o.Text == "" then return o.PlaceholderText end
-	return if o:IsA("TextLabel") or o:IsA("TextButton") or o:IsA("TextBox") then o.ContentText else ""
+	if not (o:IsA("TextLabel") or o:IsA("TextButton") or o:IsA("TextBox")) or o.TextTransparency > 0.9 then return "" end
+	return if o:IsA("TextBox") and o.Text == "" then o.PlaceholderText else o.ContentText
+end
+
+-- Hidden, switched off or faded away, with all that is in it?
+local function gone(o)
+	return o:IsA("GuiObject") and not o.Visible or o:IsA("LayerCollector") and not o.Enabled or o:IsA("CanvasGroup") and o.GroupTransparency > 0.9
+end
+
+-- The words that show on a thing: a hidden "Unequip" beside "Equip" is not on the button (F336).
+local function words(o)
+	local all = own(o)
+	for _, c in o:GetChildren() do
+		if not gone(c) then all ..= " " .. words(c) end
+	end
+	return all
 end
 
 -- All words that stand on the screen, or are scrolled out of it.
 local function read(from, out)
 	for _, o in from:GetChildren() do
-		if o:IsA("GuiObject") and not o.Visible or o:IsA("LayerCollector") and not o.Enabled then continue end
+		if gone(o) then continue end
 		if string.find(own(o), "%S") then out[own(o)] = true end
 		read(o, out)
 	end
@@ -157,7 +182,7 @@ local function on_button(label, at)
 	local under = false
 	for _, o in pile(at) do
 		if o:IsA("GuiButton") and (under or takes(o)) then return o end
-		if under and (o.BackgroundTransparency < 0.5 or o:IsA("ImageLabel")) then return nil end
+		if under and (wall(o) or o:IsA("ImageLabel")) then return nil end
 		under = under or o == label
 	end
 	return nil
@@ -171,10 +196,7 @@ local function by_words(text)
 	for _, o in ME.PlayerGui:GetDescendants() do
 		local button = (o:IsA("GuiButton") or o:IsA("TextBox")) and o
 		if not button and (not o:IsA("TextLabel") or o:FindFirstAncestorWhichIsA("GuiButton")) then continue end
-		local has, why, at = own(o), unseen(o)
-		if button then
-			for _, l in o:GetDescendants() do has ..= " " .. own(l) end
-		end
+		local has, why, at = if button then words(o) else own(o), unseen(o)
 		local silent = not string.find(has, "%S")
 		has = string.match(if silent then o.Name else has, "^%s*(.-)%s*$")
 		local scrolls = why == CUT and o:FindFirstAncestorWhichIsA("ScrollingFrame")
