@@ -149,13 +149,13 @@ function alive() say(0, "alive", "") end
 
 -- Runs one part with its time limit: is it right, what it says. Its value is then R[n].
 local function run(p)
-	local over, good, text, met, why = false, false, "", not KIT.UNTIL[p.n], nil
+	local over, good, text, met, why, thread = false, false, "", not KIT.UNTIL[p.n], nil, nil
 	seen = os.clock() -- while the other side had its part nobody looked at the clock here: that was no standstill
 	local before = stood
 	table.clear(said)
 	now, size = p.n, 0
 	local frames = p.measure and INPUT.frames()
-	local thread = task.spawn(function()
+	local function code()
 		while not met do
 			local fine, v, more = pcall(KIT.UNTIL[p.n]) -- an error in it counts as not yet, and `onscreen` says why not
 			met, why = fine and v, if fine then more else v
@@ -177,8 +177,11 @@ local function run(p)
 			if lost > 0 then text = `(in other worlds R[{p.n}] lacks {lost} of its things: {if probe then "a kind that no attribute can hold" else "a function"}, a table inside itself or 100 deep, or more than 20,000 things)\n{text}` end
 		end
 		over = true
-	end)
-	wait_for(p.max, function() return over end, 0)
+	end
+	wait_for(p.max, function() -- what it does before its first wait counts, too
+		thread = thread or task.spawn(code)
+		return over
+	end, 0)
 	local measured = frames and frames() -- also of a part that failed, or it would go on
 	if over and good and measured then text ..= (if text == "" then "" else "\n") .. measured end
 	if over then return good, text end
@@ -347,7 +350,7 @@ function KIT.go()
 		if p.kind == "server" then
 			good, text = run(p)
 		elseif p.kind == "wait" then
-			wait_for(p.seconds, function() end)
+			wait_for(p.seconds, function() end, 0)
 		elseif p.kind == "client" then
 			local got
 			task.spawn(function()

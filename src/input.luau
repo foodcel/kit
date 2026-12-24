@@ -34,10 +34,13 @@ local function clock()
 	return passed
 end
 
--- A minute longer than on the wall is the most: code that takes 5 s in each frame would be waited for 20 times too long.
+-- By the clock on the wall, as the game's own timers go. But from the first full second on what was lost in long frames does not count: a minute
+-- of it at most, or code that takes 5 s in each frame would be waited for 20 times too long.
 local function wait_for(seconds, f, pause)
 	local began, before = clock(), stood
-	while not f() and clock() - began + math.max(stood - before - 60, 0) < seconds do
+	while not f() do
+		local gone, lost = clock() - began, stood - before
+		if gone + (if lost < 1 then lost else math.max(lost - 60, 0)) >= seconds then break end
 		task.wait(pause or 1 / 60) -- not in each of 240 frames: `f` may read a whole screen
 	end
 	return f()
@@ -393,8 +396,7 @@ function INPUT.key(name, seconds)
 	local hook = UIS.InputBegan:Connect(function(i) came = came or i.KeyCode == key end)
 	local function got() return came end
 	send(got, "SendKey", true, key)
-	local down = clock()
-	repeat task.wait() until clock() - down >= seconds
+	wait_for(seconds, function() end, 0)
 	send(nil, "SendKey", false, key)
 	wait_for(1, got)
 	hook:Disconnect()
