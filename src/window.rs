@@ -75,6 +75,8 @@ local function becomes(w, h, patience)
     return right
 end
 for _, d in s:GetDeviceListAsync() do pick = pick or string.find(string.lower(d), "iphone") and d end
+local render = settings().Rendering
+local level = render.EditQualityLevel
 s:SetDeviceAsync(pick or error("it knows no iPhone", 0))
 if DENSITY == 0 then
     s:SetOrientationAsync(Enum.ScreenOrientation.LandscapeRight)
@@ -88,7 +90,10 @@ end
 s:SetPixelDensityAsync(DENSITY)
 s:SetOrientationAsync(if W < H then Enum.ScreenOrientation.Portrait else Enum.ScreenOrientation.LandscapeRight)
 s:SetResolutionAsync(math.max(W, H), math.min(W, H)) -- as it lies on its side, also when it stands upright
-return if becomes(W, H, 10) then `42 {DENSITY}` else `the screen is {workspace.CurrentCamera.ViewportSize}`"#;
+local fits = becomes(W, H, 10)
+-- Should Roblox take our switch away (studio.rs), this Studio ends here, before it writes the phone's weak picture into the owner's settings
+if render.EditQualityLevel ~= level then error("it changes the picture settings of every Studio on this PC (F342): kit needs a new switch", 0) end
+return if fits then `42 {DENSITY}` else `the screen is {workspace.CurrentCamera.ViewportSize}`"#;
     // How it is held Studio writes down at once, for all Studios of this user, and reads only at its start (F314)
     let (key, held) = (r"Software\Roblox\RobloxStudio", "rbxEmulationDeviceOrientationMode");
     let done = win::keeps(key, held, || {

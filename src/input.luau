@@ -304,16 +304,20 @@ end
 
 -- What the picture leaves for the gui. A new game's picture shrinks once, and its gui moves one drawn frame later: a click whose place is
 -- from before that goes past the button (F341).
-local function room() return workspace.CurrentCamera.ViewportSize - inset() end
+local function room()
+	local camera = workspace.CurrentCamera -- a game may be without one for a moment
+	return camera and camera.ViewportSize - inset()
+end
 
--- `find` is "words" or "path". What still slides in or lies under a lid gets 3 s; a screen without any button is still loading: `max`.
+-- `find` is "words" or "path". What still slides in or lies under a lid gets 3 s from when it is there, a screen without it 3 s, one without
+-- any button is still loading: `max`.
 function INPUT.click(find, text, hover, max)
-	local began, last, size, x, button, at = os.clock(), nil, nil, nil, nil, nil
+	local began, since, last, size, x, button, at = os.clock(), os.clock(), nil, nil, nil, nil, nil
 	while true do -- until it stands still where he sees it
 		look()
-		local why, none
-		local now = room()
+		local had, now, why, none = x, room(), nil, nil
 		x, button, none = (if find == "words" then by_words else by_path)(text)
+		if none or x and not had then since = os.clock() end
 		if x then
 			why, at = unseen(x)
 			if why == CUT then bring(x) end
@@ -321,12 +325,12 @@ function INPUT.click(find, text, hover, max)
 		else
 			why = button
 		end
-		local since = os.clock() - began
-		if why and since > math.min(if none then max else 3, max * 0.9) then fail(why) end
-		if not why and last and ((at - last).Magnitude < 1 and now == size or since > 3) then
+		local late = os.clock() - since > 3
+		if why and (late or os.clock() - began > max * 0.9) then fail(why) end
+		if not why and last and ((at - last).Magnitude < 1 and now == size or late) then
 			send(function() return (UIS:GetMouseLocation() - at).Magnitude < 1 end, "SendMousePosition", at)
 			task.wait()
-			if room() == now or since > 3 then break end
+			if room() == now or late then break end
 		end
 		last, size = not why and at, now
 	end
