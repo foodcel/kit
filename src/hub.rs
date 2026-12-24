@@ -68,6 +68,8 @@ struct State {
     sizes: Sizes,
     /// GB that stay free in hours when the owner gives us the PC: see `Hub::given`.
     given: Option<f64>,
+    /// Studios on this PC that are not in our seats, a second ago.
+    others: usize,
     /// No new jobs: a newer kit is installed, or the owner said `pause`.
     closed: Option<&'static str>,
     /// Why no job more begins, for those who wait.
@@ -140,6 +142,16 @@ impl State {
         }
         self.pick(Some(id), memory).ok_or(true)
     }
+    /// Studios that come beside its own: a game with more players is one for each, and one for the server.
+    fn copies(&self, w: &Wait) -> usize {
+        let key = self.jobs.get(&w.n).and_then(|(_, key)| key.as_ref());
+        key.map_or(0, |(_, _, players, _)| if *players > 1 { *players as usize + 1 } else { 0 })
+    }
+    /// Do so many more Studios find a place once `gone` of ours have left? Players count from the start of their job, before they are there.
+    fn roof(&self, more: usize, gone: usize) -> Result<(), String> {
+        let ours: usize = self.seats.values().map(Seat::studios).sum();
+        line::roof(self.others, ours.saturating_sub(gone), more, self.given.is_none())
+    }
     fn needs(&self, w: &Wait) -> f64 {
         let Some((_, Some((place, world, players, picture)))) = self.jobs.get(&w.n) else {
             return 0.0;
@@ -164,16 +176,22 @@ impl State {
         let all = free.min(promise) >= needs - holds + self.floor();
         let at_work = self.at_work(id);
         let room = || line::room(free, promise, self.floor(), &at_work, holds, needs).is_ok();
-        (self.open().is_empty() && none && all && room()).then_some(needs)
+        let place = me.is_some() || self.roof(1, 0).is_ok();
+        (self.open().is_empty() && none && all && place && room()).then_some(needs)
     }
-    /// A job with a window can not use an idle Studio. Does it find room only when the idle ones go?
+    /// A job with a window can not use an idle Studio. Does it find room, in memory and under the roof, only when the idle ones go?
     fn in_the_way(&self, (free, promise): (f64, f64)) -> bool {
-        let idle: f64 = self.seats.values().filter(|s| s.idle()).map(|s| s.gb).sum();
+        let idle: Vec<f64> = self.seats.values().filter(|s| s.idle()).map(|s| s.gb).collect();
+        let ends: usize =
+            self.seats.values().filter(|s| s.state == "ends").map(Seat::studios).sum();
         let at_work = self.at_work(None);
         self.open().iter().filter(|w| self.has_window(w) && !self.soon(w)).any(|w| {
             let (floor, needs) = (self.floor(), self.needs(w));
-            let with = |gb| line::room(free + gb, promise + gb, floor, &at_work, 0.0, needs);
-            with(0.0).is_err() && with(idle).is_ok()
+            let with = |gb: f64, gone: usize| {
+                line::room(free + gb, promise + gb, floor, &at_work, 0.0, needs)
+                    .and_then(|()| self.roof(1 + self.copies(w), gone))
+            };
+            with(0.0, ends).is_err() && with(idle.iter().sum(), ends + idle.len()).is_ok()
         })
     }
     /// The job for this Studio, or for a new one: that is for those who find no empty one, and for a window. One with a window takes only
@@ -225,11 +243,15 @@ impl State {
             let holds = if not_here { 0.0 } else { me.gb };
             let idle = idle.iter().filter(|_| !self.has_window(&w)).map(|gb| (*gb, needs));
             let beside: Vec<_> = at_work.iter().copied().chain(idle).collect();
-            match line::room(free, promise, floor, &beside, holds, needs) {
+            // Only a new Studio asks for a place under the roof; none of ours counts when it is asked whether the job would fit beside nobody
+            let new = id.is_none() || not_here;
+            let place = |gone| if new { self.roof(1 + self.copies(&w), gone) } else { Ok(()) };
+            match line::room(free, promise, floor, &beside, holds, needs).and_then(|()| place(0)) {
                 Err(why) if me.held.is_none() => {
                     let gone = if self.has_window(&w) { all_ours } else { theirs };
                     let (free, promise) = (free + gone, promise + gone);
-                    let beside_nobody = line::room(free, promise, floor, &[], holds, needs);
+                    let beside_nobody = line::room(free, promise, floor, &[], holds, needs)
+                        .and_then(|()| place(usize::MAX));
                     let last = beside_nobody.is_ok() && now_ms().saturating_sub(w.sent) > PASSED;
                     if full.is_empty() || last {
                         full = why;
@@ -261,6 +283,8 @@ pub struct Seat {
     /// It has a window, and its job will leave the place as it is, for the next one.
     pub again: bool,
     pub studio: Option<Arc<Program>>,
+    /// See `State::copies`. They stay until this Studio has gone.
+    pub copies: usize,
     pub needs: f64,
     pub gb: f64,
     /// The most it held in this job.
@@ -271,6 +295,10 @@ pub struct Seat {
 }
 
 impl Seat {
+    /// All of its own that run, or will run.
+    fn studios(&self) -> usize {
+        1 + self.copies
+    }
     /// It could take any job now. One with a window can not.
     fn idle(&self) -> bool {
         let busy = self.job.is_some() || self.held.is_some() || self.again;
@@ -416,6 +444,11 @@ impl Hub {
                 st.guess.take_if(|g| now_ms().saturating_sub(g.since) > 60_000); // he has gone, or his job has been here
                 let paused = || self.home.dir.join("pause").exists();
                 st.given = self.given();
+                let all = studio::programs("RobloxStudioBeta");
+                let ours: Vec<u32> = (st.seats.values().filter_map(|s| s.studio.as_ref()))
+                    .flat_map(|p| p.pids())
+                    .collect();
+                st.others = all.iter().filter(|(pid, _)| !ours.contains(pid)).count();
                 st.closed = (made() != mine)
                     .then_some(NEW_KIT)
                     .or_else(|| self.full().then_some(DISK))
@@ -453,6 +486,7 @@ impl Hub {
                             Seat { state: "starts", since: now_ms(), needs, ..Seat::default() };
                         if let Some(w) = w.filter(|w| st.has_window(w)) {
                             st.served.insert(w.chat.clone(), now_ms());
+                            seat.copies = st.copies(&w);
                             seat.job = Some(w);
                         }
                         st.seats.insert(next, seat);
@@ -1256,6 +1290,54 @@ mod tests {
             Some(2),
             "for this one another starts"
         );
+    }
+
+    /// Red when a game with two players begins where its last player would be one Studio too many, when more or fewer idle ones go for it than
+    /// must, when others take its places before the players are there, or when it is passed for ever.
+    #[test]
+    fn a_game_with_two_players_finds_four_places() {
+        let mut st = waiting(&["window", "edit"]);
+        st.jobs.get_mut(&1).unwrap().1.as_mut().unwrap().2 = 2;
+        let memory = (90.0, 90.0);
+        let ready = || Seat { state: "ready", ..Seat::default() };
+        st.seats.extend((1..=8).map(|id| (id, ready())));
+        assert_eq!(st.pick(None, memory), None);
+        let why = "needs 4 more Studios, 0 to give: by day kit opens 8 at most, 8 are open";
+        assert_eq!(st.full, why);
+        let mut gone = 0;
+        while st.in_the_way(memory) {
+            gone += 1;
+            st.seats.get_mut(&gone).unwrap().state = "ends"; // as `work` does
+        }
+        assert_eq!(gone, 4);
+        assert_eq!(st.pick(None, memory), None, "they are still there");
+        st.seats.retain(|id, _| *id > 4);
+        st.others = 5;
+        assert_eq!(st.pick(None, memory), None, "with those of others its last player is the 13th");
+        st.others = 4;
+        let job = st.pick(None, memory);
+        assert_eq!(job.as_ref().map(|w| w.n), Some(1));
+
+        let copies = st.copies(job.as_ref().unwrap());
+        st.seats.insert(9, Seat { state: "plays", job, copies, ..Seat::default() });
+        st.seats.values_mut().for_each(|s| s.state = "plays"); // nobody is idle
+        st.seats.values_mut().for_each(|s| s.job = s.job.take().or(Some(Wait::default())));
+        assert_eq!(st.pick(None, memory), None, "its players come in a moment");
+        (st.given, st.others) = (Some(3.5), 3);
+        assert_eq!(st.pick(None, memory).map(|w| w.n), Some(2), "the owner gives us the PC");
+        st.others = 4;
+        assert_eq!(st.pick(None, memory), None, "Studio lets no 13th run");
+
+        // Eight work, and one of them asks for its next job
+        (st.given, st.others) = (None, 0);
+        st.seats = (1..=8).map(|id| (id, ready())).collect();
+        st.seats.values_mut().skip(1).for_each(|s| s.job = Some(Wait::default()));
+        let warm = |st: &mut State| st.pick(Some(1), memory).map(|w| w.n);
+        assert_eq!(warm(&mut st), Some(2), "it is passed");
+        waits_long(&mut st, 1);
+        assert_eq!(warm(&mut st), None, "not for ever");
+        st.others = 9;
+        assert_eq!(warm(&mut st), Some(2), "it fits not even alone: it stops nobody");
     }
 
     #[test]

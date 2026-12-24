@@ -130,6 +130,27 @@ pub fn pays(all: f64, burnt: f64, studios: usize) -> Result<(), String> {
     Err(format!("the processor is full: {studios} Studios burn {burnt:.1} of {all:.0}"))
 }
 
+/// Studio itself lets no more run on one PC, whoever started them: the 13th ends by itself after a second (F328).
+pub const ROOF: usize = 12;
+/// By day so many of them may be ours: the owner's own Studio, and a test of his with two players, always find a place.
+pub const OURS: usize = 8;
+
+/// Do so many `more` Studios find a place, beside the `others` on this PC and `ours`? The answer for the waiting agent when not.
+pub fn roof(others: usize, ours: usize, more: usize, day: bool) -> Result<(), String> {
+    let (all, too_many) = (others + ours, day && ours + more > OURS);
+    if !too_many && all + more <= ROOF {
+        return Ok(());
+    }
+    let (who, most, open) = match too_many {
+        true => ("by day kit opens", OURS, ours),
+        false => ("Studio lets this PC open", ROOF, all),
+    };
+    let (s, left) = (if more == 1 { "" } else { "s" }, most.saturating_sub(open));
+    Err(format!(
+        "needs {more} more Studio{s}, {left} to give: {who} {most} at most, {open} are open"
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -233,6 +254,27 @@ mod tests {
         assert_eq!(need(&sizes, "game", 1, true), 1.8, "a picture is another sort");
         assert_eq!(need(&sizes, "window", 1, false), 3.6);
         assert_eq!(need(&sizes, "window", 2, true), 8.4, "one player says nothing about two");
+    }
+
+    /// Red when a 13th Studio could start, or by day a ninth of ours.
+    #[test]
+    fn twelve_studios_and_by_day_eight_of_ours() {
+        let fits = |others, ours, more| {
+            [true, false].map(|day| roof(others, ours, more, day).is_ok()) // by day, at night
+        };
+        assert_eq!([fits(0, 7, 1), fits(4, 7, 1)], [[true, true]; 2]);
+        assert_eq!([fits(0, 8, 1), fits(0, 11, 1), fits(0, 8, 4)], [[false, true]; 3]);
+        assert_eq!([fits(5, 7, 1), fits(0, 12, 1), fits(0, 9, 4)], [[false, false]; 3]);
+        assert_eq!(fits(0, 4, 4), [true, true], "a game with two players");
+        let why = |others, ours, more, day| roof(others, ours, more, day).unwrap_err();
+        assert_eq!(
+            why(3, 6, 4, true),
+            "needs 4 more Studios, 2 to give: by day kit opens 8 at most, 6 are open"
+        );
+        assert_eq!(
+            why(3, 9, 1, false),
+            "needs 1 more Studio, 0 to give: Studio lets this PC open 12 at most, 12 are open"
+        );
     }
 
     #[test]
