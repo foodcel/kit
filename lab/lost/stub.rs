@@ -41,7 +41,7 @@ impl Studio {
         let ping = Path::new("C:/Windows/System32/PING.EXE");
         let program = Program::start(ping, &["-n", "900", "127.0.0.1"], &home.dir, 1.0).map_err(|e| e.to_string())?;
         sleep(std::env::var("KIT_SLOW").ok().and_then(|t| t.parse().ok()).unwrap_or(80)); // Roblox is slow to answer
-        program.ends_with_us().map_err(|e| e.to_string())?;
+        program.holds(1.0, true).map_err(|e| e.to_string())?;
         Ok(Studio { file: None, home: home.dir.clone(), plays: false, stays: false, uploads: 0, program: program.into() })
     }
     pub fn open(&mut self, from: &Path) -> Result<(), String> {
