@@ -5,7 +5,6 @@
 use crate::{answer::*, folder::*, job::*, win::Program};
 use std::{fs, path::*, sync::Arc, time::Duration};
 pub const BEFORE: &str = "after the job before: ";
-pub const TOO_MANY: &str = "fake: one Studio too many";
 pub struct Studio {
     file: Option<PathBuf>,
     home: PathBuf,

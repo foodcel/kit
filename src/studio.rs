@@ -47,9 +47,6 @@ return #was.all() == was.before"#;
 const STUDIO: &str = "RobloxStudioBeta.exe";
 /// Stands before the reason when a Studio is lost to what the job before has left in it: the new one has no part in that.
 pub const BEFORE: &str = "after the job before: ";
-/// Stands in the reason when Roblox has turned a new Studio away (`Line::TooMany`).
-pub const TOO_MANY: &str =
-    "12 Studios ran on this PC already, and Roblox lets no more run at once: one more ended itself";
 /// What one Studio may take at most, so that a job that eats memory ends itself and not the PC.
 pub const MOST_GB: f64 = 8.0;
 
@@ -69,7 +66,6 @@ pub struct Studio {
     lines: VecDeque<Line>,
     /// How often this Studio has tried to send something to the owner's account by itself (F271).
     pub uploads: u32,
-    turned_away: bool,
     /// Code of a job never gives Studio back: nothing helps but to end it.
     pub hangs: bool,
 }
@@ -139,7 +135,6 @@ impl Studio {
             place: None,
             lines: VecDeque::new(),
             uploads: 0,
-            turned_away: false,
             hangs: false,
         };
         let line = |h| matches!(h, Heard::Log(Line::SignedIn)).then_some(());
@@ -348,7 +343,6 @@ impl Studio {
         loop {
             while let Some(line) = self.lines.pop_front() {
                 self.uploads += u32::from(line == Line::Upload);
-                self.turned_away |= line == Line::TooMany;
                 if let Some(t) = f(Heard::Log(line)) {
                     return Ok(Some(t));
                 }
@@ -364,14 +358,10 @@ impl Studio {
             answered = trip.as_mut().map_or(Ok(false), |t| t.is_there())?;
             self.lines.extend(self.logs.iter_mut().flat_map(Log::more));
             if self.lines.is_empty() && !answered {
-                if self.program.lives() {
-                    std::thread::sleep(Duration::from_millis(5));
-                    continue;
+                if !self.program.lives() {
+                    return Err("Studio has ended".into());
                 }
-                self.lines.extend(self.logs.iter_mut().flat_map(Log::more)); // its last words
-                if self.lines.is_empty() {
-                    return Err(if self.turned_away { TOO_MANY } else { "Studio has ended" }.into());
-                }
+                std::thread::sleep(Duration::from_millis(5));
             }
         }
     }
@@ -529,14 +519,13 @@ pub fn is_of(log: &str, pid: u32) -> bool {
 /// The log of the Studio that we have just started. When Roblox is slow, it names itself only after 64 s and signs in the second after.
 fn our_log(program: &Program, born: SystemTime) -> Option<PathBuf> {
     let end = Instant::now() + secs(80);
-    loop {
-        let over = Instant::now() > end || !program.lives(); // one that has ended is looked for once more: its log says why
-        let log = logs_since(born - secs(1)).find(|l| is_of(&head(l), program.pid));
-        if log.is_some() || over {
-            return log;
+    while Instant::now() < end && program.lives() {
+        if let Some(log) = logs_since(born - secs(1)).find(|l| is_of(&head(l), program.pid)) {
+            return Some(log);
         }
         std::thread::sleep(Duration::from_millis(50));
     }
+    None
 }
 
 fn age(born: SystemTime) -> Duration {
@@ -708,34 +697,6 @@ pub fn clean(home: &Home) {
 mod tests {
     use super::*;
     use std::io::Write;
-
-    /// Red when one that Roblox has turned away is taken for one that a job has ended: that would cost the job a try.
-    #[test]
-    fn a_studio_too_many_says_so() {
-        let path = std::env::temp_dir().join(format!("kit-test-roof-{}", std::process::id()));
-        let count = |n| format!("2026-12-24T05:22:03.343Z,1.343480,2f60,6,Info [FLog::SystemCheck] Running instance count at launch {n}\r\n");
-        for (n, why) in [(12, "Studio has ended"), (13, TOO_MANY)] {
-            fs::write(&path, count(n)).unwrap();
-            let short = Path::new("C:/Windows/System32/where.exe");
-            let program = Program::start(short, &["/?"], &std::env::temp_dir(), 1.0).unwrap();
-            let mut studio = Studio {
-                link: Arc::new(Link::stand_in(|_, _| String::new())),
-                logs: vec![Log::follow(&path).unwrap()],
-                program: program.into(),
-                host: String::new(),
-                dir: std::env::temp_dir(),
-                opened: 0,
-                window: false,
-                place: None,
-                lines: VecDeque::new(),
-                uploads: 0,
-                turned_away: false,
-                hangs: false,
-            };
-            assert_eq!(studio.wait(secs(20), None, |_| None::<()>), Err(why.into()));
-        }
-        let _ = fs::remove_file(path);
-    }
 
     /// Red when a stranger's Studio gets more than the harmless question, or when a message that goes to all is taken for ours.
     #[test]
