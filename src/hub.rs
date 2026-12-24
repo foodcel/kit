@@ -1091,11 +1091,13 @@ impl Chair<'_> {
 }
 
 /// Does Roblox take connections? All three have to: `apis` answered while a Studio waited 21 s for each of the other two, and could not start.
+/// Each is asked twice: on 24 Dec one connection of some hundred got lost, and the next one was there after 70 ms.
 fn roblox_answers() -> bool {
     let names = "apis.roblox.com:443 www.roblox.com:443 auth.roblox.com:443";
     let names = std::env::var("KIT_ROBLOX").unwrap_or(names.into());
     let takes = |a| TcpStream::connect_timeout(&a, Duration::from_secs(3)).is_ok();
-    let one = |n: &str| n.to_socket_addrs().is_ok_and(|all| all.take(2).any(takes));
+    let once = |n: &str| n.to_socket_addrs().is_ok_and(|all| all.take(2).any(takes));
+    let one = |n: &str| once(n) || once(n);
     std::thread::scope(|threads| {
         let all: Vec<_> = names.split(' ').map(|n| threads.spawn(move || one(n))).collect();
         all.into_iter().all(|t| t.join().unwrap_or(false))
