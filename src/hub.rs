@@ -35,6 +35,9 @@ const PASSED: u64 = 120_000;
 /// Two jobs may want a window at the same place, a phone's screen and a tablet's. While the first is younger than this (ms), the second waits
 /// for its Studio: a new one is not there sooner. So long (s) that Studio goes on while others wait for a window.
 const SOON: u64 = 30_000;
+/// So long (ms) the first job on a big place nobody has seen keeps others of the kind waiting. Then its Studio shows what it takes, though it
+/// may go on for half an hour.
+const SHOWS: u64 = 60_000;
 const IN_A_ROW: u64 = 60;
 /// Is memory short, a free Studio waits so long before it goes. Mostly some comes back, and a new Studio takes more of it, and longer.
 const SHORT: Duration = Duration::from_secs(10);
@@ -153,10 +156,15 @@ impl State {
         line::roof(self.others, ours.saturating_sub(gone), more, self.given.is_none())
     }
     fn needs(&self, w: &Wait) -> f64 {
-        let Some((_, Some((place, world, players, picture, size)))) = self.jobs.get(&w.n) else {
-            return 0.0;
+        let key = |w: &Wait| self.jobs.get(&w.n).and_then(|(_, key)| key.as_ref());
+        let Some(its @ (place, world, players, picture, size)) = key(w) else { return 0.0 };
+        let need = self.sizes.need(place, *size, world, *players, *picture);
+        // While it is a guess, it is no less than what those of the kind hold that play already
+        let alike = |j: &Wait| {
+            key(j).is_some_and(|k| self.unseen(w) && (k.1, k.2, k.3) == (its.1, its.2, its.3))
         };
-        self.sizes.need(place, *size, world, *players, *picture)
+        let like = self.seats.values().filter(|s| s.job.as_ref().is_some_and(alike));
+        like.map(|s| s.most).fold(need, f64::max)
     }
     fn unseen(&self, w: &Wait) -> bool {
         let key = self.jobs.get(&w.n).and_then(|(_, key)| key.as_ref());
@@ -244,10 +252,11 @@ impl State {
             && let Some(i) = line::next(&open, me, &others, served)
         {
             let w = open.remove(i);
-            let guessed = |s: &&Seat| s.job.as_ref().is_some_and(|j| self.unseen(j));
+            let young = |s: &Seat| s.state == "starts" || now_ms().saturating_sub(s.since) < SHOWS;
+            let guessed = |s: &&Seat| young(s) && s.job.as_ref().is_some_and(|j| self.unseen(j));
             if me.held.is_none() && self.unseen(&w) && others.iter().any(guessed) {
                 full = if full.is_empty() { line::FIRST.into() } else { full };
-                continue; // it is passed for as long as that takes: others need not wait for it
+                continue; // it is passed meanwhile: others need not wait for it
             }
             let needs = self.needs(&w);
             let not_here = id.is_some() && at_window.is_none() && self.has_window(&w);
@@ -1346,7 +1355,7 @@ mod tests {
     }
 
     /// Red when more than one agent with a copy of a big place is let in before anybody has seen it, when the first of them teaches the others
-    /// nothing, when what each will keep counts by half, or when a small place has to wait like that.
+    /// nothing, when what each will keep counts by half, when a small place has to wait like that, or when all wait for a first job that is long.
     #[test]
     fn six_copies_of_a_big_place_are_not_let_in_as_small_ones() {
         let mut st = waiting(&["game"; 6]);
@@ -1363,11 +1372,15 @@ mod tests {
                 let job = st.pick(Some(id), (20.0, 40.0));
                 let needs = job.as_ref().map_or(0.0, |w| st.needs(w));
                 let s = st.seats.get_mut(&id).unwrap();
-                (s.job, s.needs) = (job, needs);
+                (s.job, s.needs, s.since) = (job, needs, now_ms());
             }
             st.seats.values().filter(|s| s.job.is_some()).count()
         };
         assert_eq!((take(&mut st), &*st.full), (1, line::FIRST), "nobody has seen it yet");
+        let first = st.seats.get_mut(&1).unwrap();
+        (first.since, first.most) = (first.since - SHOWS, 5.0);
+        let second = st.pick(Some(2), (20.0, 40.0)).map(|w| st.needs(&w));
+        assert_eq!(second, Some(5.0), "after a minute the next one, by what the first one holds");
         let sizes = |st: &mut State, size| {
             st.jobs.values_mut().for_each(|(_, key)| key.as_mut().unwrap().4 = size);
         };
