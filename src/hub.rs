@@ -259,8 +259,7 @@ impl State {
         // Beside a new one the idle ones take a job each, and at once: the memory for that is spoken for
         let idle: Vec<f64> =
             others.iter().filter(|s| id.is_none() && s.idle()).map(|s| s.gb).collect();
-        let theirs: f64 = at_work.iter().map(|(holds, _)| holds).sum();
-        let all_ours: f64 = self.seats.values().map(|s| s.gb).sum(); // for a window the empty ones go, too: `in_the_way`
+        let ours: f64 = self.seats.values().map(|s| s.gb).sum();
         let served = |chat: &str| self.served.get(chat).copied().unwrap_or(0);
         let (mut full, mut found, floor) = (String::new(), None, self.floor());
         while found.is_none()
@@ -285,7 +284,7 @@ impl State {
             // What one look says holds for all that need no less, or no more: 1,000 jobs do not cost 1,000 looks at the whole line
             match line::room(free, promise, floor, &beside, holds, needs).and_then(|()| place(0)) {
                 Err(why) if me.held.is_none() => {
-                    let gone = if window { all_ours } else { theirs };
+                    let gone = ours - holds; // the idle ones go, too: `in_the_way`
                     let (free, promise) = (free + gone, promise + gone);
                     let beside_nobody = line::room(free, promise, floor, &[], holds, needs)
                         .and_then(|()| place(usize::MAX));
@@ -1038,10 +1037,10 @@ impl Chair<'_> {
             // A line of its own, as `Cloud::once` writes them
             let say = format!("line {}: the game may have changed something on the web\n", p.line);
             job.mark("once", &say).map_err(at(&job.dir))?;
-            if job.has("stop") {
-                // `kit stop` marks first and looks for `once` then, we the other way round: so one of us sees the other.
-                return fail(STOPPED.into());
-            }
+        }
+        if job.has("stop") {
+            // `kit stop` marks first and looks for `once` then, we the other way round: so one of us sees the other.
+            return fail(STOPPED.into());
         }
         let (mut answer, saved, held) = match studio.play(job, &own) {
             End::Dead(why) => return Err(why),
@@ -1349,6 +1348,17 @@ mod tests {
         st.jobs.remove(&1);
         assert_eq!(new(&mut st, memory), Some(2));
         assert_eq!(new(&mut st, (4.5, 40.0)), Some(3), "it fits not even alone: it stops nobody");
+        // One asks, one works, one is idle and holds what the big game lacks: small ones passed it for ever
+        let warm = || Seat { state: "empty", gb: 0.8, ..Seat::default() };
+        st.seats = (1..=3).map(|id| (id, warm())).collect();
+        st.seats.get_mut(&2).unwrap().job = Some(Wait::default());
+        st.jobs.get_mut(&2).unwrap().1.as_mut().unwrap().1 = "game";
+        let needs = |st: &mut State, gb: f64| {
+            st.sizes.learn(&json!({"world": "game", "gb": gb}));
+            st.pick(Some(1), (6.2, 40.0)).map(|w| w.n)
+        };
+        assert_eq!(needs(&mut st, 5.2), None, "alone it has 6.2 + 1.6 - 3, and 0.8 of its own");
+        assert_eq!(needs(&mut st, 5.7), Some(3), "it lacks 0.1 even alone");
     }
 
     /// Red when each screen starts a Studio of its own, when one that plays a changed place is waited for, or when others never get their turn.
