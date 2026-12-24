@@ -351,8 +351,7 @@ function KIT.go()
 		if p.kind == "server" then
 			good, text = run(p)
 		elseif p.kind == "wait" then
-			task.wait() -- `--@ game` alone waits 0 s
-			wait_for(p.seconds, function() end, 0)
+			wait_for(math.max(p.seconds, 0.001), function() end, 0) -- one frame at least: `--@ game` alone waits 0 s
 		elseif p.kind == "client" then
 			local got
 			task.spawn(function()
