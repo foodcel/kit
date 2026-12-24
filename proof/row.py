@@ -12,7 +12,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path: sys.path.insert(0, _HERE)
 
 from adapter import (
-    ALARM_HOLD_S, CREATE_NO_WINDOW, DAY_ALARM_GB, DAY_PAUSE_NOTIFY_S, DAY_RESUME_GB, DAY_RESUME_HOLD_S,
+    ALARM_HOLD_S, CREATE_NO_WINDOW, DAY_ALARM_GB, DAY_ALARM_HOLD_S, DAY_PAUSE_NOTIFY_S, DAY_RESUME_GB, DAY_RESUME_HOLD_S,
     JobSpec, KitCliAdapter, SealSpec, WitnessLogReader, build_job_text, check_rbxl, compute_seal,
     configure_home_floor, detect_signout, fresh_seal_spec, load_adapter, make_rbxl, safe_kill_pid,
     seal_luau, studio_signing_in,
@@ -102,6 +102,65 @@ def _free_ram_gb() -> float:
     if not ctypes.WinDLL("kernel32", use_last_error=True).GlobalMemoryStatusEx(ctypes.byref(m)):
         return 99.0
     return m.ap / (1024.0 ** 3)
+
+
+class _PE_MEM(ctypes.Structure):
+    _fields_ = [
+        ("sz", ctypes.c_uint32), ("use", ctypes.c_uint32), ("pid", ctypes.c_uint32),
+        ("heap", ctypes.c_size_t), ("mid", ctypes.c_uint32), ("thr", ctypes.c_uint32),
+        ("ppid", ctypes.c_uint32), ("pri", ctypes.c_long), ("flags", ctypes.c_uint32),
+        ("exe", ctypes.c_wchar * 260),
+    ]
+
+
+class _PMC(ctypes.Structure):
+    _fields_ = [
+        ("cb", ctypes.c_uint32), ("pf", ctypes.c_uint32), ("pws", ctypes.c_size_t),
+        ("ws", ctypes.c_size_t), ("qpp", ctypes.c_size_t), ("qpu", ctypes.c_size_t),
+        ("qnp", ctypes.c_size_t), ("qnu", ctypes.c_size_t), ("pfu", ctypes.c_size_t),
+        ("ppfu", ctypes.c_size_t),
+    ]
+
+
+def _top_mem_procs(n: int = 5) -> str:
+    """Top `n` programs on the PC by total WorkingSetSize (name and GB only, no command lines)."""
+    if os.name != "nt": return ""
+    try:
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
+        k32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+        k32.OpenProcess.restype = ctypes.c_void_p
+        k32.CloseHandle.argtypes = [ctypes.c_void_p]
+        k32.Process32FirstW.argtypes = [ctypes.c_void_p, ctypes.POINTER(_PE_MEM)]
+        k32.Process32NextW.argtypes = [ctypes.c_void_p, ctypes.POINTER(_PE_MEM)]
+        k32.K32GetProcessMemoryInfo.argtypes = [ctypes.c_void_p, ctypes.POINTER(_PMC), ctypes.c_uint32]
+        k32.K32GetProcessMemoryInfo.restype = ctypes.c_int
+        snap = k32.CreateToolhelp32Snapshot(0x00000002, 0)
+        if not snap or snap == ctypes.c_void_p(-1).value: return ""
+        by_key: dict[str, list] = {}
+        try:
+            e = _PE_MEM(); e.sz = ctypes.sizeof(e)
+            ok = k32.Process32FirstW(snap, ctypes.byref(e))
+            while ok:
+                h = k32.OpenProcess(0x1000, 0, int(e.pid))
+                if h:
+                    try:
+                        pmc = _PMC(); pmc.cb = ctypes.sizeof(pmc)
+                        if k32.K32GetProcessMemoryInfo(h, ctypes.byref(pmc), pmc.cb):
+                            nm = e.exe
+                            k = nm.lower()
+                            rec = by_key.get(k)
+                            if rec is None: by_key[k] = [nm, int(pmc.ws), 1]
+                            else: rec[1] += int(pmc.ws); rec[2] += 1
+                    finally:
+                        k32.CloseHandle(h)
+                ok = k32.Process32NextW(snap, ctypes.byref(e))
+        finally:
+            k32.CloseHandle(snap)
+        top = sorted(by_key.values(), key=lambda r: r[1], reverse=True)[:n]
+        return ", ".join(f"{nm}({c})={b/(1024.0**3):.2f}GB" if c > 1 else f"{nm}={b/(1024.0**3):.2f}GB" for nm, b, c in top)
+    except Exception:
+        return ""
 
 
 def _proc_cpu_s(pid: int) -> float:
@@ -496,6 +555,7 @@ def _run_simple_mode(
         nonlocal stop_flag; stop_flag = True
     old_int = signal.signal(signal.SIGINT, _on_sig)
     old_term = signal.signal(signal.SIGTERM, _on_sig) if hasattr(signal, "SIGTERM") else None
+    old_break = signal.signal(signal.SIGBREAK, _on_sig) if hasattr(signal, "SIGBREAK") else None
     kinds, rng = ("server_read", "client_read", "edit_save", "server_save"), random.Random(int(state["seed"]))
     for _ in range(state["done"]): rng.choice(kinds)
     witness, lie_msg, ran = WitnessLogReader(), None, 0
@@ -527,6 +587,7 @@ def _run_simple_mode(
     finally:
         signal.signal(signal.SIGINT, old_int)
         if old_term is not None: signal.signal(signal.SIGTERM, old_term)
+        if old_break is not None: signal.signal(signal.SIGBREAK, old_break)
         try: adapter.stop(home)
         except Exception: pass
         for pid, ct, role in adapter.pids(home): safe_kill_pid(pid, ct)
@@ -690,6 +751,7 @@ def run_row_proof(
         stop_claim_ev.set()
     old_int = signal.signal(signal.SIGINT, _on_sig)
     old_term = signal.signal(signal.SIGTERM, _on_sig) if hasattr(signal, "SIGTERM") else None
+    old_break = signal.signal(signal.SIGBREAK, _on_sig) if hasattr(signal, "SIGBREAK") else None
 
     def _log_paths() -> list[str]:
         if offline_ok:
@@ -1049,6 +1111,11 @@ def run_row_proof(
         pause_notify_s = float(os.environ.get("ROW_TEST_PAUSE_NOTIFY_S") or DAY_PAUSE_NOTIFY_S)
         try:
             while not stop_claim_ev.is_set() and not hard_stop_ev.is_set() and time.monotonic() < soft_deadline:
+                if state_path and os.path.exists(state_path + ".stop"):
+                    try: os.remove(state_path + ".stop")
+                    except OSError: pass
+                    print(f"STOP_SIGNAL {time.strftime('%H:%M:%S')} stop file detected -> draining in-flight jobs", flush=True)
+                    stop_claim_ev.set(); return
                 # 1. Incremental sign-out & upload guards (zero full-file re-reads!)
                 so = tailer.signout_log
                 if so:
@@ -1065,7 +1132,7 @@ def run_row_proof(
                     print(f"HALT_UPLOAD {up}", flush=True)
                     _notify_lead(f"ROW HALT_UPLOAD done={d_u} right={r_u} | {up}")
                     stop_claim_ev.set(); hard_stop_ev.set(); return
-                # 1b. RAM guard (day_mode: <6 GB for 5s => PAUSE new claims, resume >=7.5 GB for 10s; night: <1.5 GB for 5s => HALT) + Disk guard (<15 GB)
+                # 1b. RAM guard (day_mode: <7 GB for 2s => PAUSE new claims, resume >=10 GB for 10s; night: <1.5 GB for 5s => HALT) + Disk guard (<15 GB)
                 if check_ram:
                     now_m = time.monotonic()
                     fg = _free_ram_gb()
@@ -1074,10 +1141,12 @@ def run_row_proof(
                         if not day_paused:
                             if fg < alarm_gb:
                                 if low_ram_since is None: low_ram_since = now_m
-                                elif now_m - low_ram_since >= ALARM_HOLD_S:
+                                elif now_m - low_ram_since >= DAY_ALARM_HOLD_S:
                                     day_paused = True; day_pause_t0 = now_m; day_pause_notified = False; high_ram_since = None
                                     ram_ok_ev.clear()
-                                    print(f"DAY_RAM_PAUSE free={fg:.2f} GB < {alarm_gb:g} GB for {ALARM_HOLD_S:g}s -> pausing new claims (in-flight finish); resume at >= {DAY_RESUME_GB:g} GB for {DAY_RESUME_HOLD_S:g}s", flush=True)
+                                    top5 = _top_mem_procs(5)
+                                    top_s = f" | top5: {top5}" if top5 else ""
+                                    print(f"DAY_RAM_PAUSE {time.strftime('%H:%M:%S')} free={fg:.2f} GB < {alarm_gb:g} GB for {DAY_ALARM_HOLD_S:g}s -> pausing new claims (in-flight finish); resume at >= {DAY_RESUME_GB:g} GB for {DAY_RESUME_HOLD_S:g}s{top_s}", flush=True)
                             else:
                                 low_ram_since = None
                         else:
@@ -1085,7 +1154,7 @@ def run_row_proof(
                             if not day_pause_notified and (now_m - day_pause_t0) >= pause_notify_s:
                                 day_pause_notified = True
                                 with lock: d_p, r_p, row_p = state["done"], state["right"], state["row"]
-                                pmsg = f"ROW DAY_RAM_PAUSE >{pause_notify_s/60:.0f}m ({(now_m - day_pause_t0)/60:.1f}m) free={fg:.2f} GB done={d_p} right={r_p} row={row_p}; still waiting for >={DAY_RESUME_GB:g} GB for {DAY_RESUME_HOLD_S:g}s"
+                                pmsg = f"ROW DAY_RAM_PAUSE {time.strftime('%H:%M:%S')} >{pause_notify_s/60:.0f}m ({(now_m - day_pause_t0)/60:.1f}m) free={fg:.2f} GB done={d_p} right={r_p} row={row_p}; still waiting for >={DAY_RESUME_GB:g} GB for {DAY_RESUME_HOLD_S:g}s"
                                 print(pmsg, flush=True)
                                 _notify_lead(pmsg)
                             if fg >= DAY_RESUME_GB:
@@ -1097,14 +1166,14 @@ def run_row_proof(
                                         state["paused_s"] = state.get("paused_s", 0.0) + dur
                                     day_paused = False; day_pause_t0 = None; low_ram_since = None; high_ram_since = None
                                     ram_ok_ev.set()
-                                    print(f"DAY_RAM_RESUME free={fg:.2f} GB >= {DAY_RESUME_GB:g} GB for {DAY_RESUME_HOLD_S:g}s after {dur:.1f}s pause -> resuming", flush=True)
+                                    print(f"DAY_RAM_RESUME {time.strftime('%H:%M:%S')} free={fg:.2f} GB >= {DAY_RESUME_GB:g} GB for {DAY_RESUME_HOLD_S:g}s after {dur:.1f}s pause -> resuming", flush=True)
                             else:
                                 high_ram_since = None
                     else:
                         if fg < alarm_gb:
                             if low_ram_since is None: low_ram_since = now_m
                             elif now_m - low_ram_since >= ALARM_HOLD_S:
-                                print(f"HALT_LOW_RAM free={fg:.2f} GB < {alarm_gb:g} GB for {ALARM_HOLD_S:g}s -> stopping", flush=True)
+                                print(f"HALT_LOW_RAM {time.strftime('%H:%M:%S')} free={fg:.2f} GB < {alarm_gb:g} GB for {ALARM_HOLD_S:g}s -> stopping", flush=True)
                                 low_ram_stop = True; stop_claim_ev.set(); hard_stop_ev.set(); return
                         else:
                             low_ram_since = None
@@ -1186,7 +1255,7 @@ def run_row_proof(
             if not offline_ok or floor_file or day_mode:
                 floor_gb, alarm_gb = configure_home_floor(home, floor_file, day_mode=day_mode)
                 if floor_gb is not None:
-                    mode_desc = f"day_mode pause < {alarm_gb:g} GB for {ALARM_HOLD_S:g}s, resume >= {DAY_RESUME_GB:g} GB for {DAY_RESUME_HOLD_S:g}s" if day_mode else f"alarm < {alarm_gb:g} GB for {ALARM_HOLD_S:g}s"
+                    mode_desc = f"day_mode pause < {alarm_gb:g} GB for {DAY_ALARM_HOLD_S:g}s, resume >= {DAY_RESUME_GB:g} GB for {DAY_RESUME_HOLD_S:g}s" if day_mode else f"alarm < {alarm_gb:g} GB for {ALARM_HOLD_S:g}s"
                     print(f"HOME_FLOOR {floor_gb:g} GB -> {os.path.join(home, 'floor')} ({mode_desc})", flush=True)
             kit_cli.start(home)
             run_t0 = time.monotonic()
@@ -1217,6 +1286,7 @@ def run_row_proof(
     finally:
         signal.signal(signal.SIGINT, old_int)
         if old_term is not None: signal.signal(signal.SIGTERM, old_term)
+        if old_break is not None: signal.signal(signal.SIGBREAK, old_break)
         own_cpu_s = max(0.0, _proc_cpu_s(os.getpid()) - cpu0) + lune_pool.cpu_s()
         tailer.stop(); lune_pool.close()
         try: kit_cli.stop(home)
@@ -1296,7 +1366,7 @@ if __name__ == "__main__":
     ap.add_argument("--offline-ok", action="store_true", help="skip roblox.com TCP probes (for offline stand-in tests)")
     ap.add_argument("--floor-file", default=None, help="override floor file to write <home>/floor")
     ap.add_argument("--notify-thread", default=None, help="thread id to immediately notify on fault/halt via room-cli thread tell")
-    ap.add_argument("--day-mode", action="store_true", help="daytime mode: <home>/floor=7.5 GB, pause new claims <6 GB for 5s, resume >=7.5 GB for 10s, notify >20m")
+    ap.add_argument("--day-mode", action="store_true", help="daytime mode: <home>/floor=10 GB, pause new claims <7 GB for 2s, resume >=10 GB for 10s, notify >20m")
     ap.add_argument("--max-lies", type=int, default=10, help="halt once this many wrong/lost faults occur (use 1 to stop on first fault)")
     a = ap.parse_args()
     ok, msg = run_row_proof(
