@@ -79,13 +79,13 @@ impl Answer {
         Answer { verdict, why: why.into(), ..Answer::default() }
     }
 
-    /// Says it once, at the first picture: else an agent "repairs" a map that is right. `bare` of `all` surfaces show no image.
+    /// Says it once, at the first picture: else an agent "repairs" a map that is right. `bare` of `all` surfaces are empty in Studio.
     pub fn bare(&mut self, bare: usize, all: usize) {
         let picture = self.parts.iter_mut().find(|p| !p.files.is_empty());
         if let Some(p) = picture.filter(|_| bare > 0) {
             let said = format!(
-                "{bare} of {all} surfaces show plain colour in pictures, and the place is not at fault: \
-                kit hides every image of which Studio would upload a texture pack"
+                "{bare} of {all} surfaces show only their colour image in Edit's pictures and plain colour in a game's, and the place \
+                is not at fault: kit hides every image of which Studio would upload a texture pack"
             );
             p.value = Some(p.value.take().into_iter().chain([said]).collect::<Vec<_>>().join("; "));
         }

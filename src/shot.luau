@@ -1,5 +1,5 @@
 -- Turns the camera to the things, or finds the piece of the screen that is meant. `shot.rs` sends it into the world that is looked at, with `OF`, a
--- list of paths, and input.luau before it. It answers with JSON: { error } or { piece, say, first, held }; piece = x, y, wide, high as shares of the
+-- list of paths, `NOTE`, and input.luau before it. It answers with JSON: { error } or { piece, say, first, held }; piece = x, y, wide, high as shares of the
 -- view.
 if _G.kit_back then _G.kit_back() end -- the last picture's, should its own trip have got lost
 local GRID = 7 -- 7 x 7 rays for each thing and view, 1.3 us each
@@ -211,6 +211,40 @@ local function hold(eye, middle)
 	end
 end
 
+-- kit keeps the maps of surfaces from Studio (surfaces.rs), and an empty surface hides the image of its mesh. So a bare twin of each mesh in view
+-- wears the colour image: that needs no texture pack, and the mesh itself is only hidden, in a way no file holds. Edit alone: a game may listen
+-- for new things in Workspace, and throw at a twin.
+local function lend()
+	local eye, twins, hidden, urls = camera.CFrame, Instance.new("Folder"), {}, {}
+	twins.Archivable = false -- one that is left behind: kit refuses to save beside it
+	for _, s in workspace:GetDescendants() do
+		local note, mesh = s:IsA("SurfaceAppearance") and s:GetAttribute(NOTE), s.Parent
+		if not note or not mesh:IsA("MeshPart") or hidden[mesh] or mesh.LocalTransparencyModifier == 1 then continue end
+		local q, r = eye:PointToObjectSpace(mesh.Position), mesh.Size.Magnitude
+		if q.Z > r or math.abs(q.X) > r - q.Z * FLAT or math.abs(q.Y) > r - q.Z * TALL then continue end
+		local maps = game:GetService("HttpService"):JSONDecode(note)
+		local map, twin = maps.ColorMapContent or maps.ColorMap, mesh:Clone()
+		if not map or not twin then continue end
+		twin:ClearAllChildren()
+		twin.TextureID, twin.Parent, hidden[mesh] = map, twins, mesh.LocalTransparencyModifier
+		if not table.find(urls, map) then table.insert(urls, map) end
+	end
+	if not urls[1] then return end
+	local all, till = false, os.clock() + 10
+	task.spawn(function() game:GetService("ContentProvider"):PreloadAsync(urls); all = true end)
+	while not all and os.clock() < till do task.wait() end
+	if not all then say("not all images of its surfaces have loaded in 10 s") end
+	local back = _G.kit_back
+	_G.kit_back = function()
+		_G.kit_back = back
+		twins:Destroy()
+		for m, old in hidden do m.LocalTransparencyModifier = old end
+		if back then back() end
+	end
+	for m in hidden do m.LocalTransparencyModifier = 1 end
+	twins.Parent = camera
+end
+
 local ok, wrong = pcall(function()
 	local first = OF[1] and thing(OF[1])
 	if first and (first == gui or first:IsA("GuiBase2d") and not first:FindFirstAncestorWhichIsA("BasePart")) then
@@ -224,6 +258,8 @@ local ok, wrong = pcall(function()
 	end
 end)
 for _, p in asleep do p.CanQuery = false end
+if ok and not out.piece and game:GetService("RunService"):IsEdit() then ok, wrong = pcall(lend) end
+if not ok and _G.kit_back then _G.kit_back() end -- no picture follows
 if not ok then out.error = type(wrong) == "table" and wrong[1] or tostring(wrong) end
 out.held = _G.kit_back ~= nil
 return game:GetService("HttpService"):JSONEncode(out)

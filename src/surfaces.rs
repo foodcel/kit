@@ -19,7 +19,7 @@ const PACK: &str = "TexturePack";
 const TRUSTED: &str = "SurfaceAppearance";
 const PACK_NOW: &str = "TexturePackContent";
 /// The attribute. Nobody else calls one like that: a place that holds it is a copy kit made for Studio.
-const NOTE: &str = "kit_maps_5e1b0c7d9a42";
+pub const NOTE: &str = "kit_maps_5e1b0c7d9a42";
 const ATTRIBUTES: &str = "AttributesSerialize";
 
 /// Maps -> pack, from every place that went through here. `<home>/packs.json`.

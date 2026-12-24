@@ -3,6 +3,7 @@
 //! The one idea: `shot.luau` looks around, aims, and holds the camera; Studio takes its picture; one more trip gives the
 //! game's camera and menus back, before the next part of the job or its saved file could meet them so.
 
+use crate::link::SILENT;
 use crate::win;
 use rbx_dom_weak::types::BinaryString;
 use serde_json::{Value, json};
@@ -74,8 +75,9 @@ fn look(ask: Ask, game: bool, of: &[String]) -> Result<(Value, Vec<u8>, bool), S
     let answer = ask("screen_capture", json!({ "datamodel_type": world, "capture_id": "kit" }));
     let back = json!({ "datamodel_type": world, "code": BACK });
     let back = if plan["held"] == true { ask("execute_luau", back) } else { Ok(Value::Null) };
-    let answer = answer?; // the first thing that went wrong is the one to tell
-    back?;
+    // Nobody knows then how the place stands: so begins an error after which `play.rs` ends this try, and nothing is saved.
+    back.map_err(|e| format!("{SILENT} that the camera is back: {e}"))?;
+    let answer = answer?;
     let parts = answer["content"].as_array().into_iter().flatten();
     let sent = parts.filter_map(|c| c["data"].as_str()).next();
     let sent = sent.ok_or_else(|| format!("Studio sent no picture: {answer}"))?;
@@ -87,8 +89,9 @@ fn look(ask: Ask, game: bool, of: &[String]) -> Result<(Value, Vec<u8>, bool), S
 fn aim(ask: Ask, world: &str, of: &[String]) -> Result<Value, String> {
     // JSON writes a text the way Luau reads it, but for control signs, and no name holds those.
     let code = format!(
-        "local OF = {{{}}}\n{}",
+        "local OF, NOTE = {{{}}}, \"{}\"\n{}",
         json!(of).to_string().trim_matches(['[', ']']),
+        crate::surfaces::NOTE,
         concat!(include_str!("input.luau"), include_str!("shot.luau"))
     );
     let answer = ask("execute_luau", json!({ "datamodel_type": world, "code": code }))?;
@@ -176,5 +179,16 @@ mod tests {
         let gone = studio(&count, false, 9, |_| Err("Studio is gone".into()));
         let said = take(&gone, true, &[], Path::new("no"), WIDE, Path::new("no"));
         assert_eq!((said, count.get()), (Err("Studio is gone".into()), (1, 1)));
+    }
+
+    /// Red when the job goes on, to a save perhaps, although the picture's own changes may still stand in the place.
+    #[test]
+    fn a_camera_that_is_not_back_ends_the_try() {
+        let studio = |_: &str, args: Value| match args["code"] == BACK {
+            true => Err("Twin is locked".into()),
+            false => Ok(json!({ "content": [{ "text": "{\"held\":true}", "data": SENT }] })),
+        };
+        let said = take(&studio, false, &[], Path::new("no"), WIDE, Path::new("no"));
+        assert!(said.unwrap_err().starts_with(SILENT));
     }
 }
