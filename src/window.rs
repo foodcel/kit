@@ -10,7 +10,7 @@ use crate::play::as_player;
 use crate::studio::{self, Heard, MOST_GB, Studio};
 use crate::win;
 use serde_json::json;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -233,16 +233,11 @@ end) return 42"#
     }
     let end = Instant::now() + Duration::from_secs(90); // 22 to 32 s is usual (F101)
     let (mut seen, mut logs, mut lines, mut here) = (vec![], vec![], vec![], HashMap::new());
-    let (mut ours, mut too_many) = (HashSet::new(), None);
     while here.len() <= count.into() {
-        let live = studio.program.pids();
-        ours.extend(live.iter().copied()); // one that Roblox turns away lives for a second only
-        if too_many.is_some_and(|pid| !live.contains(&pid)) {
-            return Err(studio::TOO_MANY.into());
-        }
         for path in studio::logs_since(since).filter(|l| !seen.contains(l)).collect::<Vec<_>>() {
             let head = studio::head(&path); // up to 2 MB: read again only until it names its program, a second after its birth
-            if let Some(pid) = ours.iter().copied().find(|p| studio::is_of(&head, *p)) {
+            if let Some(pid) = studio.program.pids().into_iter().find(|p| studio::is_of(&head, *p))
+            {
                 logs.push((pid, Log::follow(&path)?));
             }
             if head.contains("for process '") {
@@ -254,7 +249,6 @@ end) return 42"#
                 match greets(&line) {
                     Some((whose, who)) if whose == name => drop(here.insert(who.into(), *pid)),
                     Some(_) => return Err("the test has loaded the place of another one".into()),
-                    None if line == Line::TooMany => too_many = Some(*pid),
                     None => lines.push(line),
                 }
             }

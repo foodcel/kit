@@ -927,10 +927,7 @@ impl Chair<'_> {
             _ if job.tries() >= 3 => {
                 let died = fs::read_to_string(job.path("died"));
                 let died = died.unwrap_or("kit's own fault, see hub.log in kit's folder".into());
-                let mut all: Vec<_> = died.lines().collect();
-                let times = all.len().max(3);
-                all.dedup();
-                format!("Studio failed {times} times: {}. {files}", all.join("; "))
+                format!("Studio failed too often: {}. {files}", died.trim().replace('\n', "; "))
             }
             _ => {
                 job.begin().map_err(at(&job.dir))?;
@@ -1075,13 +1072,10 @@ fn roblox_answers() -> bool {
 /// that ends the link helper, and with it all Studios of the hub.
 const FREE: usize = 5;
 
-/// A game of the job before that does not end (F301), the link helper that has ended under all Studios (F266), or one Studio too many on
-/// this PC: no fault of the job. `died`: its deaths so far, a line each.
+/// A game of the job before that does not end (F301), or the link helper that has ended under all Studios (F266): no fault of the job.
+/// `died`: its deaths so far, a line each.
 fn outside(died: &str, why: &str) -> bool {
-    let is = |why: &str| {
-        why.starts_with(studio::BEFORE)
-            || [crate::link::ENDED, studio::TOO_MANY].iter().any(|o| why.contains(o))
-    };
+    let is = |why: &str| why.starts_with(studio::BEFORE) || why.contains(crate::link::ENDED);
     is(why) && died.lines().filter(|l| is(l)).count() < FREE
 }
 
@@ -1165,13 +1159,15 @@ mod tests {
         assert_eq!(version("yes"), None);
     }
 
-    /// Red when a job pays for the end of the link helper or for one Studio too many, or when that goes on for ever.
+    /// Red when a job pays for the end of the link helper, or when that goes on for ever.
     #[test]
     fn what_is_no_fault_of_the_job_costs_no_try() {
         let helper = format!("the open place does not answer: {}", crate::link::ENDED);
-        for why in [&*helper, studio::TOO_MANY, "after the job before: Studio hangs"] {
+        for why in [&*helper, "after the job before: Studio hangs"] {
             let line = format!("{why}\n");
-            assert!(outside("", why) && outside(&("Studio hangs\n".repeat(2) + &line.repeat(4)), why));
+            assert!(
+                outside("", why) && outside(&("Studio hangs\n".repeat(2) + &line.repeat(4)), why)
+            );
             assert!(!outside(&line.repeat(5), why));
         }
         for own in ["Studio has ended", "Studio hangs", "the game has not said a word more"] {
