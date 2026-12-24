@@ -155,7 +155,7 @@ local function run(p)
 		while not met do
 			local fine, v, more = pcall(KIT.UNTIL[p.n]) -- an error in it counts as not yet, and `onscreen` says why not
 			met, why = fine and v, if fine then more else v
-			if not met then task.wait() end
+			if not met then task.wait(1 / 60) end -- in each of 240 frames a second a heavy look would hold up what it waits for
 		end
 		local v
 		good, text = xpcall(function()
@@ -175,7 +175,8 @@ local function run(p)
 		over = true
 	end)
 	while not over and os.clock() - began < p.max do task.wait() end
-	if over and good and frames then text ..= (if text == "" then "" else "\n") .. frames() end
+	local measured = frames and frames() -- also of a part that failed, or it would go on
+	if over and good and measured then text ..= (if text == "" then "" else "\n") .. measured end
 	if over then return good, text end
 	pcall(task.cancel, thread)
 	why = if why == nil then "" else ": " .. string.gsub(words(why), "^[^:]*:%d+: ", "")

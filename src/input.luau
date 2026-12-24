@@ -22,7 +22,7 @@ end
 
 local function wait_for(seconds, f)
 	local began = os.clock()
-	while not f() and os.clock() - began < seconds do task.wait() end
+	while not f() and os.clock() - began < seconds do task.wait(1 / 60) end -- not in each of 240 frames: `f` may read a whole screen
 	return f()
 end
 
@@ -121,7 +121,7 @@ function INPUT.onscreen(x)
 	return why == nil, why and `{named(x)}: {why}`
 end
 
--- Frame times until the function it gives back is called. 60 a second is the most our Studio makes (F272).
+-- Frame times until the function it gives back is called. 240 a second is the most our Studio makes (F344).
 function INPUT.frames()
 	local Run, all, began = game:GetService("RunService"), {}, os.clock()
 	local hook = Run[if ME then "PreRender" else "Heartbeat"]:Connect(function(dt) table.insert(all, dt * 1000) end)
@@ -277,9 +277,9 @@ local function send(got, what, ...)
 		local hand = INPUT.hand or UIS:CreateVirtualInput()
 		local fine, e = pcall(hand[what], hand, ...)
 		if fine and not sure then
-			local frames = 0 -- drawn ones: only they bring input
+			local sent, frames = os.clock(), 0 -- drawn ones: only they bring input
 			local hook = game:GetService("RunService").RenderStepped:Connect(function() frames += 1 end)
-			wait_for(10, function() return got() or frames > 3 end)
+			wait_for(10, function() return got() or frames > 3 and os.clock() - sent > 0.05 end)
 			hook:Disconnect()
 			sure = true -- by now it is connected
 			if not got() then continue end
@@ -348,7 +348,7 @@ function INPUT.click(find, text, hover, max)
 		else { UIS.InputBegan }
 	for i, sign in signs do signs[i] = sign:Connect(function() done = true end) end
 	send(nil, "SendMouseButton", at, LEFT, true)
-	task.wait()
+	task.wait(1 / 60)
 	send(nil, "SendMouseButton", at, LEFT, false)
 	local came = wait_for(1, function() return done or UIS:GetFocusedTextBox() == button or not button:IsDescendantOf(game) end)
 	for _, hook in signs do hook:Disconnect() end
