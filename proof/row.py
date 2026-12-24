@@ -357,13 +357,20 @@ def _build_job_snippet(
             f'assert(workspace.Gate.Value == true, "until missed") {sl}',
         ]
     elif kind == "key":
-        lines += [
-            "--@ client",
-            'game:GetService("UserInputService").InputBegan:Connect(function(i) if i.KeyCode == Enum.KeyCode.W then workspace:SetAttribute("RowKeyW", true) end end) return "hk"',
-            "--@ key W 100ms",
-            "--@ client",
-            f'assert(workspace:GetAttribute("RowKeyW") == true, "key W missed") {sl}',
-        ]
+        if seq % 2 == 1:
+            lines += [
+                "--@ key W 100ms",
+                "--@ client",
+                sl,
+            ]
+        else:
+            lines += [
+                "--@ client",
+                'workspace:SetAttribute("RowKeyW", 0) game:GetService("UserInputService").InputBegan:Connect(function(i) if i.KeyCode == Enum.KeyCode.W then workspace:SetAttribute("RowKeyW", (workspace:GetAttribute("RowKeyW") or 0) + 1) end end) return "hk"',
+                "--@ key W 100ms",
+                "--@ client",
+                f'assert(workspace:GetAttribute("RowKeyW") == 1, "key W count=" .. tostring(workspace:GetAttribute("RowKeyW"))) {sl}',
+            ]
     elif kind == "click":
         lines += [
             "--@ client",
@@ -547,6 +554,7 @@ def run_row_proof(
     stop_after: int | None = None, seed: int = 1, minutes: float = 480.0, out_path: str | None = None,
     callers: int | None = None, max_callers: int | None = None, no_scale: bool = False,
     until_str: str | None = None, offline_ok: bool = False, floor_file: str | None = None,
+    notify_thread: str | None = None,
 ) -> tuple[bool, str]:
     t0, start_ts = time.monotonic(), time.time()
     cpu0 = _proc_cpu_s(os.getpid())
@@ -622,6 +630,38 @@ def run_row_proof(
     ran_this_session = 0; in_flight = 0; seq_counter = int(state.get("seq", state["done"]))
     judge_time_s = 0.0; judged_jobs = 0; active_callers = 0
     seen_roblox_lines: set[str] = set(state.get("roblox_error_lines", []))
+    notify_threads: list[threading.Thread] = []
+    notify_seq = 0
+
+    def _notify_lead(text: str, msg_dir: str | None = None) -> None:
+        nonlocal notify_seq
+        if not notify_thread or offline_ok: return
+        cli = os.environ.get("ROOM_CLI_CMD") or "room-cli"
+        with lock:
+            notify_seq += 1
+            n_id = notify_seq
+        d = msg_dir or os.path.join(root, "forensics")
+        os.makedirs(d, exist_ok=True)
+        mf = os.path.join(d, f"notify_{n_id}.txt")
+        try:
+            with open(mf, "w", encoding="utf-8") as f: f.write(text.strip()[:900] + "\n")
+        except OSError:
+            return
+        def _send() -> None:
+            try:
+                cp = subprocess.run(
+                    [cli, "thread", "tell", notify_thread, "--message-file", mf],
+                    stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
+                    timeout=20.0, creationflags=_CF,
+                )
+                if cp.returncode != 0:
+                    print(f"NOTIFY_ERR rc={cp.returncode} err={(cp.stderr or cp.stdout).strip()[:160]}", flush=True)
+            except Exception as e:
+                print(f"NOTIFY_ERR {e}", flush=True)
+        t = threading.Thread(target=_send, daemon=True)
+        t.start()
+        with lock:
+            notify_threads.append(t)
 
     def _on_sig(s, f):
         stop_claim_ev.set()
@@ -695,6 +735,7 @@ def run_row_proof(
 
     def _record_signout(log_name: str) -> None:
         nonlocal halt_msg
+        note: tuple[str, str] | None = None
         with lock:
             if halt_msg and halt_msg.startswith("HALT_SIGNOUT"): return
             idx = len(state["lies"]) + 1
@@ -706,11 +747,14 @@ def run_row_proof(
             state["halt"] = halt_msg
             _save_state(state_path, state)
             stop_claim_ev.set(); hard_stop_ev.set()
+            note = (f"ROW HALT_SIGNOUT done={state['done']} right={state['right']} | {detail} | folder={fdir}", fdir)
+        if note: _notify_lead(note[0], note[1])
 
     def _record_fault(kind: str, label: str, detail: str, stdout: str, stderr: str,
                       job_file: str | None, place_path: str | None, save_path: str | None,
                       job_id: str, is_lost: bool = False) -> None:
         nonlocal halt_msg, ran_this_session, in_flight
+        note: tuple[str, str] | None = None
         with lock:
             idx = len(state["lies"]) + 1
             fdir = _preserve_forensics(root, home, f"{idx}_{kind}_{label}", detail, stdout, stderr, job_file, place_path, save_path, job_id, _log_paths())
@@ -735,6 +779,9 @@ def run_row_proof(
                         halt_msg = f"HALT_REPEAT_KIND: 3 '{kind}' faults within 100 jobs (jobs {same[-3]['at_total']}..{same[-1]['at_total']})"
                         state["halt"] = halt_msg; stop_claim_ev.set()
             _save_state(state_path, state)
+            tail = f" | {halt_msg}" if halt_msg else ""
+            note = (f"ROW FAULT #{idx} kind={kind} job={jref} done={state['done']} right={state['right']} wrong={state['wrong']} lost={state['lost']} | {detail[:350]} | folder={fdir}{tail}", fdir)
+        if note: _notify_lead(note[0], note[1])
 
     def _finish_right() -> None:
         nonlocal ran_this_session, in_flight
@@ -979,7 +1026,9 @@ def run_row_proof(
                         halt_msg = f"HALT_UPLOAD: {up}"
                         state["halt"] = halt_msg
                         _save_state(state_path, state)
+                    d_u, r_u = state["done"], state["right"]
                 print(f"HALT_UPLOAD {up}", flush=True)
+                _notify_lead(f"ROW HALT_UPLOAD done={d_u} right={r_u} | {up}")
                 stop_claim_ev.set(); hard_stop_ev.set(); return
             # 1b. Sustained RAM alarm (< 1.5 GB for 5 s at night / < 6.0 GB by day) + Disk alarm (< 15 GB free)
             if not offline_ok:
@@ -1103,6 +1152,8 @@ def run_row_proof(
         active_s = max(0.001, sec - run_outage_s)
         state["active_s"] = state.get("active_s", 0.0) + active_s
         _save_state(state_path, state)
+        for nt in list(notify_threads):
+            nt.join(timeout=15.0)
         if temp_root and not state["lies"] and not halt_msg:
             shutil.rmtree(temp_root, ignore_errors=True)
 
@@ -1165,9 +1216,10 @@ if __name__ == "__main__":
     ap.add_argument("--out", default=None)
     ap.add_argument("--offline-ok", action="store_true", help="skip roblox.com TCP probes (for offline stand-in tests)")
     ap.add_argument("--floor-file", default=None, help="override floor file to write <home>/floor")
+    ap.add_argument("--notify-thread", default=None, help="thread id to immediately notify on fault/halt via room-cli thread tell")
     a = ap.parse_args()
     ok, msg = run_row_proof(
         a.adapter, a.count, a.state, a.resume, a.stop_after, a.seed, a.minutes, a.out,
-        a.callers, a.max_callers, a.no_scale, a.until, a.offline_ok, a.floor_file,
+        a.callers, a.max_callers, a.no_scale, a.until, a.offline_ok, a.floor_file, a.notify_thread,
     )
     print(msg, flush=True); sys.exit(0 if ok else 1)
