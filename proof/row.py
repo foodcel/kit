@@ -12,9 +12,10 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path: sys.path.insert(0, _HERE)
 
 from adapter import (
-    ALARM_HOLD_S, CREATE_NO_WINDOW, DAY_ALARM_GB, JobSpec, KitCliAdapter, SealSpec, WitnessLogReader,
-    build_job_text, check_rbxl, compute_seal, configure_home_floor, detect_signout, fresh_seal_spec,
-    load_adapter, make_rbxl, safe_kill_pid, seal_luau, studio_signing_in,
+    ALARM_HOLD_S, CREATE_NO_WINDOW, DAY_ALARM_GB, DAY_PAUSE_NOTIFY_S, DAY_RESUME_GB, DAY_RESUME_HOLD_S,
+    JobSpec, KitCliAdapter, SealSpec, WitnessLogReader, build_job_text, check_rbxl, compute_seal,
+    configure_home_floor, detect_signout, fresh_seal_spec, load_adapter, make_rbxl, safe_kill_pid,
+    seal_luau, studio_signing_in,
 )
 
 _BELOW_NORMAL = 0x00004000
@@ -90,6 +91,12 @@ class _MEMSTAT(ctypes.Structure):
 
 
 def _free_ram_gb() -> float:
+    tf = os.environ.get("ROW_TEST_RAM_FILE")
+    if tf:
+        try:
+            return float(open(tf, encoding="utf-8").read().strip().split()[0])
+        except Exception:
+            pass
     if os.name != "nt": return 99.0
     m = _MEMSTAT(); m.len = ctypes.sizeof(m)
     if not ctypes.WinDLL("kernel32", use_last_error=True).GlobalMemoryStatusEx(ctypes.byref(m)):
@@ -554,7 +561,7 @@ def run_row_proof(
     stop_after: int | None = None, seed: int = 1, minutes: float = 480.0, out_path: str | None = None,
     callers: int | None = None, max_callers: int | None = None, no_scale: bool = False,
     until_str: str | None = None, offline_ok: bool = False, floor_file: str | None = None,
-    notify_thread: str | None = None,
+    notify_thread: str | None = None, day_mode: bool = False,
 ) -> tuple[bool, str]:
     t0, start_ts = time.monotonic(), time.time()
     cpu0 = _proc_cpu_s(os.getpid())
@@ -576,18 +583,26 @@ def run_row_proof(
             "done": 0, "right": 0, "wrong": 0, "lost": 0, "repeated": 0,
             "row": 0, "longest_row": 0,
             "errors": 0, "roblox_errors": 0, "roblox_error_lines": [],
-            "outage_s": 0.0, "active_s": 0.0,
+            "outage_s": 0.0, "paused_s": 0.0, "active_s": 0.0,
             "peak_studios": 0, "clusters": [], "seed": seed, "root": r,
             "lie": None, "lies": [], "halt": None, "forensics": None, "exe_sha256": exe_sha, "seq": 0,
         }
 
+    def _refuse_mismatch(prev: dict) -> tuple[bool, str]:
+        msg = (
+            f"REFUSED_EXE_MISMATCH adapter={adapter.name} state_sha={prev['exe_sha256'][:12]} "
+            f"given_sha={exe_sha[:12]} row={prev.get('row',0)}/{count} done={prev.get('done',0)} | "
+            f"state.json belongs to another program; refusing to overwrite or reset"
+        )
+        if out_path:
+            os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+            open(out_path, "w", encoding="utf-8").write(msg + "\n")
+        return False, msg
+
     if resume and state_path and os.path.exists(state_path):
         with open(state_path, "r", encoding="utf-8") as f: state = json.load(f)
         if state.get("exe_sha256") and exe_sha and state["exe_sha256"] != exe_sha:
-            print(f"EXE_CHANGED old={state['exe_sha256'][:12]} new={exe_sha[:12]} -> resetting 30,000 count to 0", flush=True)
-            root = os.path.abspath(state_path) + ".work"
-            shutil.rmtree(root, ignore_errors=True); os.makedirs(root, exist_ok=True)
-            state = _fresh_state(root); _save_state(state_path, state)
+            return _refuse_mismatch(state)
         elif not is_kit and state.get("lie"):
             msg = f"FAIL adapter={adapter.name} done={state['done']}/{count} errors={state.get('errors',0)} | prior lie locked state: {state['lie']}"
             if out_path:
@@ -606,6 +621,13 @@ def run_row_proof(
             if state["row"] == 0 and state["right"] > 0 and not state["lies"] and state["wrong"] == 0 and state["lost"] == 0:
                 state["row"] = state["right"]; state["longest_row"] = max(state["longest_row"], state["row"])
     else:
+        if state_path and os.path.exists(state_path) and exe_sha:
+            try:
+                with open(state_path, "r", encoding="utf-8") as f: prev = json.load(f)
+                if prev.get("exe_sha256") and prev["exe_sha256"] != exe_sha:
+                    return _refuse_mismatch(prev)
+            except Exception:
+                pass
         if state_path:
             root = os.path.abspath(state_path) + ".work"
             shutil.rmtree(root, ignore_errors=True); os.makedirs(root, exist_ok=True)
@@ -625,8 +647,9 @@ def run_row_proof(
     stop_claim_ev = threading.Event()
     hard_stop_ev = threading.Event()
     online_ev = threading.Event(); online_ev.set()
+    ram_ok_ev = threading.Event(); ram_ok_ev.set()
     lock = threading.Lock()
-    run_outage_s = 0.0; offline_stop = False; low_ram_stop = False; low_disk_stop = False; halt_msg: str | None = None
+    run_outage_s = 0.0; run_paused_s = 0.0; offline_stop = False; low_ram_stop = False; low_disk_stop = False; halt_msg: str | None = None
     ran_this_session = 0; in_flight = 0; seq_counter = int(state.get("seq", state["done"]))
     judge_time_s = 0.0; judged_jobs = 0; active_callers = 0
     seen_roblox_lines: set[str] = set(state.get("roblox_error_lines", []))
@@ -862,7 +885,7 @@ def run_row_proof(
     def _claim(n_want: int) -> list[int]:
         nonlocal in_flight, seq_counter
         with lock:
-            if stop_claim_ev.is_set() or hard_stop_ev.is_set() or time.monotonic() >= soft_deadline: return []
+            if stop_claim_ev.is_set() or hard_stop_ev.is_set() or not ram_ok_ev.is_set() or time.monotonic() >= soft_deadline: return []
             rem_row = count - (state["row"] + in_flight)
             rem_sess = (stop_after - (ran_this_session + in_flight)) if stop_after is not None else rem_row
             take = min(n_want, rem_row, rem_sess)
@@ -880,12 +903,16 @@ def run_row_proof(
         call_n = 0
         while not stop_claim_ev.is_set() and not hard_stop_ev.is_set() and time.monotonic() < soft_deadline:
             if not online_ev.wait(timeout=0.5): continue
+            if not ram_ok_ev.wait(timeout=0.5): continue
             if stop_claim_ev.is_set() or hard_stop_ev.is_set() or time.monotonic() >= soft_deadline: break
             roll = rng.random(); call_n += 1
             mode = "dup" if roll < 0.08 else ("kill_resend" if roll < 0.16 else "batch")
             want_k = 1 if mode != "batch" else rng.randint(1, 6)
             seqs = _claim(want_k)
-            if not seqs: break
+            if not seqs:
+                if not ram_ok_ev.is_set() and not stop_claim_ev.is_set() and not hard_stop_ev.is_set() and time.monotonic() < soft_deadline:
+                    continue
+                break
 
             t_prep = time.perf_counter()
             p_path = os.path.join(cdir, f"p_{call_n % 4}.rbxl")
@@ -1010,92 +1037,142 @@ def run_row_proof(
     start_disk_gb = shutil.disk_usage(home).free / (1024.0 ** 3)
 
     def _monitor_loop() -> None:
-        nonlocal run_outage_s, offline_stop, low_ram_stop, low_disk_stop, zero_saved, floor_gb, halt_msg, min_free_ram
+        nonlocal run_outage_s, run_paused_s, offline_stop, low_ram_stop, low_disk_stop, zero_saved, floor_gb, halt_msg, min_free_ram
         last_net = time.monotonic(); last_scale = time.monotonic(); last_floor_touch = time.monotonic(); last_prog = time.monotonic()
         low_ram_since: float | None = None
-        while not stop_claim_ev.is_set() and not hard_stop_ev.is_set() and time.monotonic() < soft_deadline:
-            # 1. Incremental sign-out & upload guards (zero full-file re-reads!)
-            so = tailer.signout_log
-            if so:
-                _record_signout(so)
-                return
-            up = tailer.upload_line
-            if up:
-                with lock:
-                    if halt_msg is None:
-                        halt_msg = f"HALT_UPLOAD: {up}"
-                        state["halt"] = halt_msg
-                        _save_state(state_path, state)
-                    d_u, r_u = state["done"], state["right"]
-                print(f"HALT_UPLOAD {up}", flush=True)
-                _notify_lead(f"ROW HALT_UPLOAD done={d_u} right={r_u} | {up}")
-                stop_claim_ev.set(); hard_stop_ev.set(); return
-            # 1b. Sustained RAM alarm (< 1.5 GB for 5 s at night / < 6.0 GB by day) + Disk alarm (< 15 GB free)
-            if not offline_ok:
-                fg = _free_ram_gb()
-                if fg < min_free_ram: min_free_ram = fg
-                if fg < alarm_gb:
-                    if low_ram_since is None: low_ram_since = time.monotonic()
-                    elif time.monotonic() - low_ram_since >= ALARM_HOLD_S:
-                        print(f"HALT_LOW_RAM free={fg:.2f} GB < {alarm_gb:g} GB for {ALARM_HOLD_S:g}s -> stopping", flush=True)
-                        low_ram_stop = True; stop_claim_ev.set(); hard_stop_ev.set(); return
-                else:
-                    low_ram_since = None
-                try:
-                    fd_gb = shutil.disk_usage(home).free / (1024.0 ** 3)
-                    if fd_gb < 15.0:
-                        print(f"HALT_LOW_DISK free={fd_gb:.2f} GB < 15.0 GB -> stopping", flush=True)
-                        low_disk_stop = True; stop_claim_ev.set(); hard_stop_ev.set(); return
-                except OSError: pass
-            # 1c. Refresh <home>/floor TTL every 30 min on long slots (90 min TTL in hub.rs)
-            if floor_gb is not None and time.monotonic() - last_floor_touch >= 1800.0:
-                last_floor_touch = time.monotonic()
-                try:
-                    fg_new, _ = configure_home_floor(home, floor_file)
-                    if fg_new is not None: floor_gb = fg_new
-                except OSError: pass
-            # 2. Roblox www/auth/apis connectivity check every 30 s
-            if not offline_ok and time.monotonic() - last_net >= 30.0:
-                last_net = time.monotonic()
-                ok, _ = _roblox_all_online(deadline, 4.0)
-                if not ok:
-                    online_ev.clear()
-                    ok2, lost = _wait_roblox_all(deadline, 30.0)
+        high_ram_since: float | None = None
+        day_paused = False
+        day_pause_t0: float | None = None
+        day_pause_notified = False
+        check_ram = (not offline_ok) or bool(os.environ.get("ROW_TEST_RAM_FILE"))
+        pause_notify_s = float(os.environ.get("ROW_TEST_PAUSE_NOTIFY_S") or DAY_PAUSE_NOTIFY_S)
+        try:
+            while not stop_claim_ev.is_set() and not hard_stop_ev.is_set() and time.monotonic() < soft_deadline:
+                # 1. Incremental sign-out & upload guards (zero full-file re-reads!)
+                so = tailer.signout_log
+                if so:
+                    _record_signout(so)
+                    return
+                up = tailer.upload_line
+                if up:
                     with lock:
-                        run_outage_s += lost; state["outage_s"] = state.get("outage_s", 0.0) + lost
-                    if not ok2:
-                        offline_stop = True; stop_claim_ev.set(); hard_stop_ev.set(); return
-                    online_ev.set(); last_net = time.monotonic()
-            # 3. Track peak Studios & keep >= 3 jobs waiting per Studio
-            if time.monotonic() - last_scale >= 5.0:
-                last_scale = time.monotonic()
-                try:
-                    with open(os.path.join(home, "now.json"), encoding="utf-8") as f: nj = json.load(f)
-                    sts = nj.get("studios") or []
-                    ns = len(sts)
-                    nw = len(nj.get("waiting") or [])
-                    with lock:
-                        if ns > state["peak_studios"]: state["peak_studios"] = ns
-                        need_more = (state["row"] + in_flight) < count
-                    if not no_scale and ns > 0 and nw < 3 * ns and active_callers < max_c and need_more:
-                        add = min(4, max_c - active_callers)
-                        _spawn_callers(add)
-                    if time.monotonic() - last_prog >= 300.0:
-                        last_prog = time.monotonic()
-                        el_h = max(1e-4, (time.monotonic() - run_t0 - run_outage_s) / 3600.0)
-                        busy = sum(1 for s in sts if s.get("state") in ("plays", "opens", "starts", "closes"))
-                        idle = ns - busy
-                        fd_now = shutil.disk_usage(home).free / (1024.0 ** 3)
+                        if halt_msg is None:
+                            halt_msg = f"HALT_UPLOAD: {up}"
+                            state["halt"] = halt_msg
+                            _save_state(state_path, state)
+                        d_u, r_u = state["done"], state["right"]
+                    print(f"HALT_UPLOAD {up}", flush=True)
+                    _notify_lead(f"ROW HALT_UPLOAD done={d_u} right={r_u} | {up}")
+                    stop_claim_ev.set(); hard_stop_ev.set(); return
+                # 1b. RAM guard (day_mode: <6 GB for 5s => PAUSE new claims, resume >=7.5 GB for 10s; night: <1.5 GB for 5s => HALT) + Disk guard (<15 GB)
+                if check_ram:
+                    now_m = time.monotonic()
+                    fg = _free_ram_gb()
+                    if fg < min_free_ram: min_free_ram = fg
+                    if day_mode:
+                        if not day_paused:
+                            if fg < alarm_gb:
+                                if low_ram_since is None: low_ram_since = now_m
+                                elif now_m - low_ram_since >= ALARM_HOLD_S:
+                                    day_paused = True; day_pause_t0 = now_m; day_pause_notified = False; high_ram_since = None
+                                    ram_ok_ev.clear()
+                                    print(f"DAY_RAM_PAUSE free={fg:.2f} GB < {alarm_gb:g} GB for {ALARM_HOLD_S:g}s -> pausing new claims (in-flight finish); resume at >= {DAY_RESUME_GB:g} GB for {DAY_RESUME_HOLD_S:g}s", flush=True)
+                            else:
+                                low_ram_since = None
+                        else:
+                            assert day_pause_t0 is not None
+                            if not day_pause_notified and (now_m - day_pause_t0) >= pause_notify_s:
+                                day_pause_notified = True
+                                with lock: d_p, r_p, row_p = state["done"], state["right"], state["row"]
+                                pmsg = f"ROW DAY_RAM_PAUSE >{pause_notify_s/60:.0f}m ({(now_m - day_pause_t0)/60:.1f}m) free={fg:.2f} GB done={d_p} right={r_p} row={row_p}; still waiting for >={DAY_RESUME_GB:g} GB for {DAY_RESUME_HOLD_S:g}s"
+                                print(pmsg, flush=True)
+                                _notify_lead(pmsg)
+                            if fg >= DAY_RESUME_GB:
+                                if high_ram_since is None: high_ram_since = now_m
+                                elif now_m - high_ram_since >= DAY_RESUME_HOLD_S:
+                                    dur = now_m - day_pause_t0
+                                    with lock:
+                                        run_paused_s += dur
+                                        state["paused_s"] = state.get("paused_s", 0.0) + dur
+                                    day_paused = False; day_pause_t0 = None; low_ram_since = None; high_ram_since = None
+                                    ram_ok_ev.set()
+                                    print(f"DAY_RAM_RESUME free={fg:.2f} GB >= {DAY_RESUME_GB:g} GB for {DAY_RESUME_HOLD_S:g}s after {dur:.1f}s pause -> resuming", flush=True)
+                            else:
+                                high_ram_since = None
+                    else:
+                        if fg < alarm_gb:
+                            if low_ram_since is None: low_ram_since = now_m
+                            elif now_m - low_ram_since >= ALARM_HOLD_S:
+                                print(f"HALT_LOW_RAM free={fg:.2f} GB < {alarm_gb:g} GB for {ALARM_HOLD_S:g}s -> stopping", flush=True)
+                                low_ram_stop = True; stop_claim_ev.set(); hard_stop_ev.set(); return
+                        else:
+                            low_ram_since = None
+                if not offline_ok:
+                    try:
+                        fd_gb = shutil.disk_usage(home).free / (1024.0 ** 3)
+                        if fd_gb < 15.0:
+                            print(f"HALT_LOW_DISK free={fd_gb:.2f} GB < 15.0 GB -> stopping", flush=True)
+                            low_disk_stop = True; stop_claim_ev.set(); hard_stop_ev.set(); return
+                    except OSError: pass
+                # 1c. Refresh <home>/floor TTL every 30 min on long slots
+                if floor_gb is not None and time.monotonic() - last_floor_touch >= 1800.0:
+                    last_floor_touch = time.monotonic()
+                    try:
+                        fg_new, _ = configure_home_floor(home, floor_file, day_mode=day_mode)
+                        if fg_new is not None: floor_gb = fg_new
+                    except OSError: pass
+                # 2. Roblox www/auth/apis connectivity check every 30 s
+                if not offline_ok and time.monotonic() - last_net >= 30.0:
+                    last_net = time.monotonic()
+                    ok, _ = _roblox_all_online(deadline, 4.0)
+                    if not ok:
+                        online_ev.clear()
+                        ok2, lost = _wait_roblox_all(deadline, 30.0)
                         with lock:
-                            d_n, r_n, row_cur, l_n = state["done"], state["right"], state["row"], len(state["lies"])
-                        print(f"PROG {time.strftime('%H:%M:%S')} done={d_n} right={r_n} row={row_cur} lies={l_n} jph={ran_this_session/el_h:.0f} callers={active_callers} studios={busy}busy/{idle}idle wait={nw} min_ram={min_free_ram:.2f}GB disk={fd_now:.1f}GB(delta={start_disk_gb-fd_now:+.2f}GB)", flush=True)
-                except Exception: pass
-            # 4. If session stays at 0 new jobs for 60 s, preserve full home (minus studio hardlinks) before anything cleans it
-            if not offline_ok and zero_saved is None and (time.monotonic() - run_t0) >= 60.0:
-                with lock: still_zero = (ran_this_session == 0)
-                if still_zero:
-                    zero_saved = _snapshot_zero_home("60s")
-            stop_claim_ev.wait(0.5 if low_ram_since is not None else 1.0)
+                            run_outage_s += lost; state["outage_s"] = state.get("outage_s", 0.0) + lost
+                        if not ok2:
+                            offline_stop = True; stop_claim_ev.set(); hard_stop_ev.set(); return
+                        online_ev.set(); last_net = time.monotonic()
+                # 3. Track peak Studios & keep >= 3 jobs waiting per Studio
+                if time.monotonic() - last_scale >= 5.0:
+                    last_scale = time.monotonic()
+                    try:
+                        with open(os.path.join(home, "now.json"), encoding="utf-8") as f: nj = json.load(f)
+                        sts = nj.get("studios") or []
+                        ns = len(sts)
+                        nw = len(nj.get("waiting") or [])
+                        with lock:
+                            if ns > state["peak_studios"]: state["peak_studios"] = ns
+                            need_more = (state["row"] + in_flight) < count
+                        if not no_scale and not day_paused and ns > 0 and nw < 3 * ns and active_callers < max_c and need_more:
+                            add = min(4, max_c - active_callers)
+                            _spawn_callers(add)
+                        if time.monotonic() - last_prog >= 300.0:
+                            last_prog = time.monotonic()
+                            cur_p = run_paused_s + ((time.monotonic() - day_pause_t0) if (day_paused and day_pause_t0 is not None) else 0.0)
+                            el_h = max(1e-4, (time.monotonic() - run_t0 - run_outage_s - cur_p) / 3600.0)
+                            busy = sum(1 for s in sts if s.get("state") in ("plays", "opens", "starts", "closes"))
+                            idle = ns - busy
+                            fd_now = shutil.disk_usage(home).free / (1024.0 ** 3)
+                            with lock:
+                                d_n, r_n, row_cur, l_n = state["done"], state["right"], state["row"], len(state["lies"])
+                            print(f"PROG {time.strftime('%H:%M:%S')} done={d_n} right={r_n} row={row_cur} lies={l_n} jph={ran_this_session/el_h:.0f} callers={active_callers} studios={busy}busy/{idle}idle wait={nw} paused={cur_p:.0f}s({'ON' if day_paused else 'off'}) min_ram={min_free_ram:.2f}GB disk={fd_now:.1f}GB(delta={start_disk_gb-fd_now:+.2f}GB)", flush=True)
+                    except Exception: pass
+                # 4. If session stays at 0 new jobs for 60 active seconds, preserve full home (minus studio hardlinks)
+                cur_p2 = run_paused_s + ((time.monotonic() - day_pause_t0) if (day_paused and day_pause_t0 is not None) else 0.0)
+                if not offline_ok and zero_saved is None and (time.monotonic() - run_t0 - run_outage_s - cur_p2) >= 60.0:
+                    with lock: still_zero = (ran_this_session == 0)
+                    if still_zero:
+                        zero_saved = _snapshot_zero_home("60s")
+                stop_claim_ev.wait(0.5 if (low_ram_since is not None or high_ram_since is not None or day_paused) else 1.0)
+        finally:
+            if day_paused and day_pause_t0 is not None:
+                dur = time.monotonic() - day_pause_t0
+                with lock:
+                    run_paused_s += dur
+                    state["paused_s"] = state.get("paused_s", 0.0) + dur
+                day_paused = False; day_pause_t0 = None
+            ram_ok_ev.set()
 
     try:
         # Initial Roblox check BEFORE starting any Studio
@@ -1105,10 +1182,11 @@ def run_row_proof(
             if not ok:
                 offline_stop = True
         if not offline_stop:
-            if not offline_ok or floor_file:
-                floor_gb, alarm_gb = configure_home_floor(home, floor_file)
+            if not offline_ok or floor_file or day_mode:
+                floor_gb, alarm_gb = configure_home_floor(home, floor_file, day_mode=day_mode)
                 if floor_gb is not None:
-                    print(f"HOME_FLOOR {floor_gb:g} GB -> {os.path.join(home, 'floor')} (alarm < {alarm_gb:g} GB for {ALARM_HOLD_S:g}s)", flush=True)
+                    mode_desc = f"day_mode pause < {alarm_gb:g} GB for {ALARM_HOLD_S:g}s, resume >= {DAY_RESUME_GB:g} GB for {DAY_RESUME_HOLD_S:g}s" if day_mode else f"alarm < {alarm_gb:g} GB for {ALARM_HOLD_S:g}s"
+                    print(f"HOME_FLOOR {floor_gb:g} GB -> {os.path.join(home, 'floor')} ({mode_desc})", flush=True)
             kit_cli.start(home)
             run_t0 = time.monotonic()
             mon = threading.Thread(target=_monitor_loop, daemon=True)
@@ -1149,7 +1227,7 @@ def run_row_proof(
                 aexe = (kit_cli._src_exe or kit_cli.cmd_prefix[0]) if role == "hub" else None
                 safe_kill_pid(pid, ct, allowed_prefix=pref, allowed_exe=aexe)
         sec = time.monotonic() - t0
-        active_s = max(0.001, sec - run_outage_s)
+        active_s = max(0.001, sec - run_outage_s - run_paused_s)
         state["active_s"] = state.get("active_s", 0.0) + active_s
         _save_state(state_path, state)
         for nt in list(notify_threads):
@@ -1168,7 +1246,7 @@ def run_row_proof(
             if tr: trouble_note = " trouble=" + "; ".join(str(x.get("say", "")) for x in tr)
         except Exception: pass
         if zero_saved: trouble_note += f" zero_home={zero_saved}"
-    tot_out, tot_act = state["outage_s"], max(0.001, state["active_s"])
+    tot_out, tot_pause, tot_act = state["outage_s"], state.get("paused_s", 0.0), max(0.001, state["active_s"])
     jph = (done / tot_act) * 3600.0 if done > 0 else 0.0
     own_ms = (judge_time_s / max(1, judged_jobs)) * 1000.0
     own_cpu_ms = (own_cpu_s / max(1, judged_jobs)) * 1000.0
@@ -1176,7 +1254,7 @@ def run_row_proof(
     stats = (
         f"row={row_n}/{count} longest_row={best_row} done={done} right={right} wrong={wrong} lost={lost_n} "
         f"lies={len(lies)} repeated={rep_n} roblox_err={r_err} jobs/h={jph:.0f} peak_studios={peak_s} "
-        f"own={own_ms:.1f}ms/job(cpu={own_cpu_ms:.1f}ms,{own_cores:.2f}core) outage={tot_out:.1f}s active={tot_act:.1f}s elapsed={sec:.1f}s{trouble_note}"
+        f"own={own_ms:.1f}ms/job(cpu={own_cpu_ms:.1f}ms,{own_cores:.2f}core) paused={tot_pause:.1f}s outage={tot_out:.1f}s active={tot_act:.1f}s elapsed={sec:.1f}s{trouble_note}"
     )
     if halt_msg:
         ok, head = False, f"FAIL adapter={adapter.name} {stats} | {halt_msg}"
@@ -1217,9 +1295,10 @@ if __name__ == "__main__":
     ap.add_argument("--offline-ok", action="store_true", help="skip roblox.com TCP probes (for offline stand-in tests)")
     ap.add_argument("--floor-file", default=None, help="override floor file to write <home>/floor")
     ap.add_argument("--notify-thread", default=None, help="thread id to immediately notify on fault/halt via room-cli thread tell")
+    ap.add_argument("--day-mode", action="store_true", help="daytime mode: <home>/floor=7.5 GB, pause new claims <6 GB for 5s, resume >=7.5 GB for 10s, notify >20m")
     a = ap.parse_args()
     ok, msg = run_row_proof(
         a.adapter, a.count, a.state, a.resume, a.stop_after, a.seed, a.minutes, a.out,
-        a.callers, a.max_callers, a.no_scale, a.until, a.offline_ok, a.floor_file, a.notify_thread,
+        a.callers, a.max_callers, a.no_scale, a.until, a.offline_ok, a.floor_file, a.notify_thread, a.day_mode,
     )
     print(msg, flush=True); sys.exit(0 if ok else 1)
