@@ -10,7 +10,11 @@ pub fn start(home: &Home, from: &Path, parts: &[Part]) -> Result<Studio, String>
 }
 pub fn again(studio: &mut Studio, from: &Path, parts: &[Part]) -> Result<(), String> {
     studio.open(from)?;
-    if game(parts).1 == Some((1, 1)) { Err("no screen of 1x1".into()) } else { Ok(()) }
+    match game(parts).1 {
+        Some((1, 1)) => Err("no screen of 1x1".into()),
+        Some((13, 13)) => Err(crate::studio::TOO_MANY.into()), // as if it were the 13th on this PC, each time
+        _ => Ok(()),
+    }
 }
 pub fn game<'a>(parts: impl IntoIterator<Item = &'a Part>) -> (u8, Option<(u32, u32)>) {
     let of = |p: &Part| if let Kind::Game { players, size, .. } = p.kind { Some((players, size)) } else { None };

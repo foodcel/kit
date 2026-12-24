@@ -1,10 +1,11 @@
 //! STAND-IN for studio.rs and play.rs, only for `lab/lost/calls.py`: the real hub and the real calls, but a Studio made of text files.
 //! `add w` in an edit part puts the word w into the place. `-- fake: die`, `-- fake: slow 300`, a line `error` make trouble, and after
-//! `-- fake: stays` the game does not end, so that the next job loses this Studio.
+//! `-- fake: stays` the game does not end, so that the next job loses this Studio. `-- fake: helper 4`: the link helper ends under it 4 times.
 //! Built by `lab/lost/stub.sh`: the sources of kit with this file in the place of those two.
 use crate::{answer::*, folder::*, job::*, win::Program};
 use std::{fs, path::*, sync::Arc, time::Duration};
 pub const BEFORE: &str = "after the job before: ";
+pub const TOO_MANY: &str = "fake: one Studio too many";
 pub struct Studio {
     file: Option<PathBuf>,
     home: PathBuf,
@@ -69,6 +70,11 @@ impl Studio {
             let word = |k: &str| Some(p.code.split_once(k)?.1.split_whitespace().next()?.to_string());
             if let Some(ms) = word("-- fake: slow ") {
                 sleep(ms.parse().unwrap())
+            }
+            let deaths = fs::read_to_string(job.path("died")).map_or(0, |d| d.lines().count());
+            if word("-- fake: helper ").is_some_and(|n| deaths < n.parse().unwrap()) {
+                self.program.end();
+                return End::Dead("fake: Studio's link helper has ended".into());
             }
             if p.code.contains("-- fake: die") {
                 self.program.end();

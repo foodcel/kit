@@ -871,7 +871,10 @@ impl Chair<'_> {
             _ if job.tries() >= 3 => {
                 let died = fs::read_to_string(job.path("died"));
                 let died = died.unwrap_or("kit's own fault, see hub.log in kit's folder".into());
-                format!("Studio failed three times: {}. {files}", died.trim().replace('\n', "; "))
+                let mut all: Vec<_> = died.lines().collect();
+                let times = all.len().max(3);
+                all.dedup();
+                format!("Studio failed {times} times: {}. {files}", all.join("; "))
             }
             _ => {
                 job.begin().map_err(at(&job.dir))?;
@@ -1012,10 +1015,25 @@ fn roblox_answers() -> bool {
     })
 }
 
-/// Written down for the answer of a job that fails three times. While Roblox is away it is no fault of the job, nor is a game of the job
-/// before that does not end (F301): that costs it no try.
+/// So many deaths for a reason outside of the job are free. Then they count, too: nothing turns for ever, and it may be the job after all
+/// that ends the link helper, and with it all Studios of the hub.
+const FREE: usize = 5;
+
+/// A game of the job before that does not end (F301), the link helper that has ended under all Studios (F266), or one Studio too many on
+/// this PC: no fault of the job. `died`: its deaths so far, a line each.
+fn outside(died: &str, why: &str) -> bool {
+    let is = |why: &str| {
+        why.starts_with(studio::BEFORE)
+            || [crate::link::ENDED, studio::TOO_MANY].iter().any(|o| why.contains(o))
+    };
+    is(why) && died.lines().filter(|l| is(l)).count() < FREE
+}
+
+/// Written down for the answer of a job that fails three times. What is no fault of the job, also while Roblox is away, costs it no try.
 fn died(job: &Folder, why: String) -> String {
-    if why.starts_with(studio::BEFORE) || !roblox_answers() {
+    let why = why.replace('\n', " ");
+    let before = fs::read_to_string(job.path("died")).unwrap_or_default();
+    if outside(&before, &why) || !roblox_answers() {
         let _ = fs::write(job.path("tries"), "x".repeat(job.tries().saturating_sub(1)));
     }
     let _ = append(&job.path("died"), &format!("{why}\n"));
@@ -1086,6 +1104,20 @@ mod tests {
         assert_eq!(version("version 41 is live (was 40)"), Some(41));
         assert_eq!(version("saved as version 41, not live (newest before: 40)"), Some(41));
         assert_eq!(version("yes"), None);
+    }
+
+    /// Red when a job pays for the end of the link helper or for one Studio too many, or when that goes on for ever.
+    #[test]
+    fn what_is_no_fault_of_the_job_costs_no_try() {
+        let helper = format!("the open place does not answer: {}", crate::link::ENDED);
+        for why in [&*helper, studio::TOO_MANY, "after the job before: Studio hangs"] {
+            let line = format!("{why}\n");
+            assert!(outside("", why) && outside(&("Studio hangs\n".repeat(2) + &line.repeat(4)), why));
+            assert!(!outside(&line.repeat(5), why));
+        }
+        for own in ["Studio has ended", "Studio hangs", "the game has not said a word more"] {
+            assert!(!outside("", own));
+        }
     }
 
     fn waiting(worlds: &[&'static str]) -> State {
