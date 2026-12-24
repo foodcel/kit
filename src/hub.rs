@@ -429,7 +429,7 @@ impl Hub {
             for job in new {
                 let n = job.0.n;
                 if job.1.is_none() {
-                    threads.spawn(move || self.without_studio(n));
+                    threads.spawn(move || self.without_studio(n, None));
                 }
                 st.jobs.insert(n, job);
                 self.bell.notify_all();
@@ -449,6 +449,13 @@ impl Hub {
                     .flat_map(|p| p.pids())
                     .collect();
                 st.others = all.iter().filter(|(pid, _)| !ours.contains(pid)).count();
+                for w in st.open() {
+                    let never = line::never(1 + st.copies(&w), st.given.is_none());
+                    if never.is_some() {
+                        st.jobs.entry(w.n).and_modify(|(_, key)| *key = None);
+                        threads.spawn(move || self.without_studio(w.n, never));
+                    }
+                }
                 st.closed = (made() != mine)
                     .then_some(NEW_KIT)
                     .or_else(|| self.full().then_some(DISK))
@@ -597,8 +604,8 @@ impl Hub {
         st.trouble = Some((why, known.unwrap_or_else(now_ms)));
     }
 
-    /// The thread of a job that needs no Studio (any more). It may wait for the owner's yes for days.
-    fn without_studio(&self, n: u32) {
+    /// The thread of a job that needs no Studio (any more). It may wait for the owner's yes for days. `never`: why it gets none.
+    fn without_studio(&self, n: u32, never: Option<String>) {
         while let Some(job) = self.home.waits(n) {
             let closed = self.state().closed;
             if closed == Some(NEW_KIT) {
@@ -606,7 +613,8 @@ impl Hub {
             }
             if closed.is_none() && !asks(&job.dir) {
                 let began = now_ms();
-                let over = self.last_parts(&job).unwrap_or_else(|why| {
+                let over = never.clone().map_or_else(|| self.last_parts(&job), Err);
+                let over = over.unwrap_or_else(|why| {
                     if job.end(&Answer::short(Verdict::Fail, why)).is_err() {
                         sleep(Duration::from_secs(5)); // the disk may be full: it stays in the line until its answer lies there
                     }
