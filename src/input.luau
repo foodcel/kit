@@ -38,16 +38,18 @@ local function takes(o)
 	return o == nil
 end
 
--- What lies over this point; over x, if there is one. A picture alone does not count: nobody can tell a wall from a shine.
+-- What lies over this point; over x, if there is one; and whether he sees through it. A picture alone does not count: nobody can tell a wall
+-- from a shine.
 local function lid(at, x)
 	for _, o in pile(at) do
 		if x and (o == x or o:IsDescendantOf(x)) then return nil end
-		if o.BackgroundTransparency < 0.5 or takes(o) then return `{named(o)} covers it` end
+		local clear = o.BackgroundTransparency >= 0.5
+		if not clear or takes(o) then return `{named(o)} covers it`, clear end
 	end
 	return x and CUT
 end
 
--- Why he does not see the middle of x, or nil; and where that is.
+-- Why he does not see the middle of x, or nil; where that is; and whether only something clear lies over it.
 local function unseen(x)
 	if x:IsA("GuiObject") then
 		local o = x
@@ -58,7 +60,8 @@ local function unseen(x)
 			o = o.Parent
 		end
 		local at = x.AbsolutePosition + x.AbsoluteSize / 2 + inset()
-		return lid(at, x), at
+		local why, clear = lid(at, x)
+		return why, at, clear
 	end
 	local eye, middle = workspace.CurrentCamera, if x:IsA("Model") then x:GetBoundingBox().Position else x.Position
 	local p, inside = eye:WorldToViewportPoint(middle)
@@ -155,7 +158,7 @@ local function by_words(text)
 	for _, o in ME.PlayerGui:GetDescendants() do
 		local button = (o:IsA("GuiButton") or o:IsA("TextBox")) and o
 		if not button and (not o:IsA("TextLabel") or o:FindFirstAncestorWhichIsA("GuiButton")) then continue end
-		local has, why, at = own(o), unseen(o)
+		local has, why, at, clear = own(o), unseen(o)
 		if button then
 			for _, l in o:GetDescendants() do has ..= " " .. own(l) end
 			has = string.match(if string.find(has, "%S") then has else o.Name, "^%s*(.-)%s*$")
@@ -171,7 +174,10 @@ local function by_words(text)
 			why = not button and `no button is under it. To click there all the same: --@ click {named(o)}`
 		end
 		if why and not scrolls then
-			wrong = wrong or `"{text}" is there, but {why}`
+			local says = `"{text}" is there, but {why}`
+			-- he sees "Delete" through the clear thing that takes its clicks: then "Delete all" beside it is not what he meant
+			if clear and rank > best then best, hits, wrong = rank, {}, says end
+			wrong = wrong or says
 		elseif rank >= best then
 			if rank > best then best, hits = rank, {} end
 			table.insert(hits, { o, button or o })
