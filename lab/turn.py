@@ -68,7 +68,7 @@ def desk(change):
 @contextlib.contextmanager
 def turn(gb, minutes, who, alone=False, wait_minutes=60, quiet=False, core=False, one=False):
     "alone: no other program of this build has a Studio meanwhile, for a run that measures time; 5 minutes at most. core: the tool's own runs go ahead of all measuring"
-    alone = alone or one
+    one = one or bool(os.environ.get('ONE')); alone = alone or one   # ONE=1 python check.py: a whole check as one job at a time
     assert not alone or minutes <= 5, 'alone for 5 minutes at most'
     assert gb <= 2.6 or minutes <= 15 or night(), 'several Studios open for more than 15 minutes need the owner\'s word'
     me = os.getpid(); row = {'pid': me, 'born': born(me), 'who': who, 'gb': gb, 'since': time.time() - 7200 * core, 'until': 0, 'in': False, 'alone': alone}; t0 = said = time.time()
