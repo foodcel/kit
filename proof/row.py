@@ -52,7 +52,7 @@ net.serve(port, function(req)
 		local btn = rbx.Instance.new("TextButton")
 		btn.Name = "Go"; btn.Text = "Go"; btn.Visible = true; btn.Active = true
 		pcall(function() btn.Interactable = true end)
-		btn.Size = rbx.UDim2.fromOffset(200, 80); btn.Position = rbx.UDim2.fromOffset(100, 100)
+		btn.Size = rbx.UDim2.fromOffset(200, 80); btn.Position = rbx.UDim2.fromScale(0.6, 0.5)
 		btn.Parent = gui
 		fs.writeFile(body.path, rbx.serializePlace(g))
 		return { status = 200, body = '{"ok":true}' }
