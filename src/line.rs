@@ -164,9 +164,11 @@ pub fn pays(all: f64, burnt: f64, studios: usize) -> Result<(), String> {
 }
 
 /// Our Studios stand behind everybody's programs, so that the owner does not feel them. When others take nearly every processor there is
-/// nothing left for them there: then they stand beside, until the PC has room again (F347). `spare`: processors that nobody used just now.
+/// nothing left for them there: then they stand beside (F347). There the others keep more than half, and with less they left room for ours
+/// behind them, too. `spare`: processors that nobody used just now.
 pub fn beside(now: bool, all: f64, spare: f64, ours: f64) -> bool {
-    spare < 0.05 * all && (now || all - spare - ours > 0.85 * all)
+    let most = if now { 0.5 } else { 0.85 };
+    spare < 0.05 * all && all - spare - ours > most * all
 }
 
 /// Studio itself lets no more run on one PC, whoever started them: the 13th ends by itself after a second (F328).
@@ -242,6 +244,7 @@ mod tests {
         assert!(beside(false, 16.0, 0.1, 0.5));
         assert!(beside(true, 16.0, 0.1, 6.0), "now ours have their share, and stay");
         assert!(!beside(true, 16.0, 1.0, 6.0), "there is room again");
+        assert!(!beside(true, 16.0, 0.1, 15.0), "the others have gone, and we alone fill it");
     }
 
     #[test]

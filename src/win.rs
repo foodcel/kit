@@ -197,8 +197,9 @@ pub fn start_alone(exe: &Path, args: &[&str], cwd: &Path) -> io::Result<()> {
 /// Itself, its first thread, its number.
 type New = (OwnedHandle, OwnedHandle, u32);
 
-/// A program without a window, behind everything else on the processor, that gets none of our handles: one of them can be the output of
-/// some other call, and whoever reads that would wait for this program, too (F147; 59 of 72 calls sent at once hung).
+/// A program without a window that gets none of our handles: one of them can be the output of some other call, and whoever reads that would wait
+/// for this program, too (F147; 59 of 72 calls sent at once hung). Only a Studio stands behind everything else on the processor: the hub, and the
+/// link that it starts, need next to nothing, and need it at once (F347).
 fn create(exe: &Path, args: &[&str], cwd: &Path, desktop: *mut u16, how: u32) -> io::Result<New> {
     let args: String = args.iter().map(|a| format!(" \"{a}\"")).collect();
     let mut line = wide(format!("\"{}\"{args}", exe.display()).as_ref());
@@ -210,6 +211,7 @@ fn create(exe: &Path, args: &[&str], cwd: &Path, desktop: *mut u16, how: u32) ->
         // alone: our window station without the right to change it (0x10). It takes it because the name of its desktop has no station in front.
         let (us, mut station) = (GetCurrentProcess(), null_mut());
         let (rights, studio) = (0xF037F & !0x10, !desktop.is_null());
+        let rank = if studio { BELOW_NORMAL_PRIORITY_CLASS } else { NORMAL_PRIORITY_CLASS };
         let (mut room, mut size) = ([0usize; 16], size_of::<[usize; 16]>());
         if studio {
             check(DuplicateHandle(us, GetProcessWindowStation(), us, &mut station, rights, 1, 0))?;
@@ -230,7 +232,7 @@ fn create(exe: &Path, args: &[&str], cwd: &Path, desktop: *mut u16, how: u32) ->
             null(),
             null(),
             studio.into(),
-            how | CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS | EXTENDED_STARTUPINFO_PRESENT,
+            how | rank | CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT,
             null(),
             wide(cwd).as_ptr(),
             (&raw const start).cast(),
