@@ -1460,9 +1460,9 @@ mod tests {
         };
         assert_eq!((take(&mut st), &*st.full), (1, line::FIRST), "nobody has seen it yet");
         let first = st.seats.get_mut(&1).unwrap();
-        (first.since, first.most) = (first.since - SHOWS, 5.0);
+        (first.since, first.most) = (first.since - SHOWS, 5.5);
         let second = st.pick(Some(2), (20.0, 40.0)).map(|w| st.needs(&w));
-        assert_eq!(second, Some(5.0), "after a minute the next one, by what the first one holds");
+        assert_eq!(second, Some(5.5), "after a minute the next one, by what the first one holds");
         let sizes = |st: &mut State, size| {
             st.jobs.values_mut().for_each(|(_, key)| key.as_mut().unwrap().4 = size);
         };

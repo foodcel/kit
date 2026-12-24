@@ -151,7 +151,7 @@ impl Players {
         }
         give_back(&file); // what a killed run of ours has left (F261)
         let no = |e| format!("Windows does not keep the players alive: {e}");
-        studio.program.outlives_us().map_err(no)?;
+        studio.program.holds(studio.most, false).map_err(no)?;
         // The owner's own file, from his last test, goes aside, with the second in its name. Nothing returns before it is back
         let (since, had) = (SystemTime::now(), file.exists());
         let second = since.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
@@ -163,7 +163,7 @@ impl Players {
         if pids.is_err() {
             let _ = studio::all_signed_in(Duration::from_secs(90)); // the caller ends them now
         }
-        let ends = studio.program.ends_with_us().map_err(no);
+        let ends = studio.program.holds(studio.most, true).map_err(no);
         if had {
             give_back(&file);
         } else if pids.is_ok() {

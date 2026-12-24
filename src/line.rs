@@ -105,12 +105,18 @@ impl Sizes {
         let (all, places) = match () {
             () if players > 1 => (2.1 * studios, 0.8 * studios),
             () if world == "window" => (4.0, 1.3), // F262
-            () if picture => (1.8, 1.3),           // the 19 MB map with the better light (F307)
-            () if world == "game" && players > 0 => (1.3, 1.3),
+            // The 19 MB map with the better light (F307); one of 53.5 MB took 5.9, and 5.1 without a picture (F331)
+            () if picture => (1.8, 2.3),
+            () if world == "game" && players > 0 => (1.3, 2.1),
             () => (0.8, 0.8),
         };
-        all + places * (size as f64 / KNOWN as f64 - 1.0).max(0.0)
+        all + places * bigger(size)
     }
+}
+
+/// How much bigger a place is than what our numbers come from: 0 up to 19 MB, 1 at twice that.
+pub fn bigger(size: u64) -> f64 {
+    (size as f64 / KNOWN as f64 - 1.0).max(0.0)
 }
 
 /// Is there memory for a job that needs `needs` GB, in a Studio that `holds` so much already (0: a new one)?
@@ -310,7 +316,7 @@ mod tests {
             (gb * 10.0).round() / 10.0
         };
         let all = [big("edit", 1, false), big("game", 1, false), big("game", 1, true)];
-        assert_eq!(all, [2.4, 3.9, 4.4]);
+        assert_eq!(all, [2.4, 5.5, 6.4]);
         assert_eq!([big("window", 1, false), big("window", 2, false)], [6.6, 14.8]);
     }
 

@@ -237,7 +237,6 @@ fn create(exe: &Path, args: &[&str], cwd: &Path, desktop: *mut u16, how: u32) ->
 pub struct Program {
     process: OwnedHandle,
     group: OwnedHandle,
-    gb: f64,
     pub pid: u32,
     /// What it plays now, for the board: `play.rs` says it, the hub reads it once a second.
     pub part: Mutex<String>,
@@ -245,7 +244,7 @@ pub struct Program {
 
 impl Program {
     /// On a desktop nobody sees, so not even a crash window reaches the owner's screen; behind everything else on the processor;
-    /// with `gb` of memory at most. It outlives us until `ends_with_us`: nobody may be killed while it signs in (F24).
+    /// with `gb` of memory at most. It outlives us until `holds` says otherwise: nobody may be killed while it signs in (F24).
     pub fn start(exe: &Path, args: &[&str], cwd: &Path, gb: f64) -> io::Result<Program> {
         let mut desktop = wide("kit".as_ref());
         unsafe {
@@ -261,18 +260,14 @@ impl Program {
                 TerminateProcess(its, 1);
                 return Err(grouped.err().unwrap_or_else(io::Error::last_os_error));
             }
-            Ok(Program { process, group, gb, pid, part: Mutex::default() })
+            Ok(Program { process, group, pid, part: Mutex::default() })
         }
     }
 
-    /// From now on Windows ends it when we end, however we end.
-    pub fn ends_with_us(&self) -> io::Result<()> {
-        limit(&self.group, self.gb, true)
-    }
-
-    /// And now it does not, while programs it has started sign in: nobody may be killed then (F24).
-    pub fn outlives_us(&self) -> io::Result<()> {
-        limit(&self.group, self.gb, false)
+    /// From now on it may take so much, and `with_us`: Windows ends it when we end, however we end. Not while it or programs it has
+    /// started sign in: nobody may be killed then (F24).
+    pub fn holds(&self, gb: f64, with_us: bool) -> io::Result<()> {
+        limit(&self.group, gb, with_us)
     }
 
     pub fn lives(&self) -> bool {
