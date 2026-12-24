@@ -31,11 +31,18 @@ end
 local function inset() return (game:GetService("GuiService"):GetGuiInset()) end
 local function pile(at) return ME.PlayerGui:GetGuiObjectsAtPosition(at.X - inset().X, at.Y - inset().Y) end
 
+-- Does a click end here? Studio's own rule, measured: also glass takes it, but nothing in a frame that is not Interactable does (F333).
+local function takes(o)
+	if not (o:IsA("GuiButton") or o:IsA("TextBox") or o.Active and not (o:IsA("ScrollingFrame") and not o.ScrollingEnabled)) then return false end
+	while o and o:IsA("GuiObject") and o.Interactable do o = o.Parent end
+	return not (o and o:IsA("GuiObject"))
+end
+
 -- What lies over this point; over x, if there is one. A picture alone does not count: nobody can tell a wall from a shine.
 local function lid(at, x)
 	for _, o in pile(at) do
 		if x and (o == x or o:IsDescendantOf(x)) then return nil end
-		if o.BackgroundTransparency < 0.5 or o.Active then return `{named(o)} covers it` end
+		if o.BackgroundTransparency < 0.5 or takes(o) then return `{named(o)} covers it` end
 	end
 	return x and CUT
 end
