@@ -18,9 +18,9 @@ EXE, MINUTES, AGENTS, GAP = Path(sys.argv[1]).resolve(), float(sys.argv[2]), int
 SEED = int(sys.argv[6]) if len(sys.argv) > 6 else int(time.time()); END = float(os.environ.get('NIGHT_END', 'inf'))
 NIGHT, FLOOR = desk.night(), desk.floor_now()
 BOOK = min(float(sys.argv[5]) if len(sys.argv) > 5 else 2.6, max(2.6, free()[0] - FLOOR - 1))
-HOME = Path(f'C:/tmp/kit-new/lost/n{SEED}'); WORK = Path(f'{HOME}-work'); HOME.mkdir(); WORK.mkdir(); (HOME / 'floor').write_text(str(FLOOR))
-LEAST, LONG = (1.5, 5) if NIGHT else (2.5, 2); NICE = 0x08004000; lock = threading.Lock(); did, said, hits = collections.Counter(), collections.Counter(), collections.Counter()
-jobs, theirs, live, bad, times, stops = [], [], {}, [], [], set(); halt = ''; T0 = until = 0; low = 99.
+HOME = Path(f'C:/tmp/kit-new/lost/n{SEED}'); WORK = Path(f'{HOME}-work'); HOME.mkdir(); WORK.mkdir(); (HOME / 'floor').write_text(str(FLOOR if NIGHT else FLOOR + 1))      # by day a grown Studio still leaves the 6 GB free
+LEAST, LONG = (1.5 if NIGHT else 6), 5; NICE = 0x08004000; lock = threading.Lock(); did, said, hits = collections.Counter(), collections.Counter(), collections.Counter()
+jobs, theirs, kills, live, bad, times, stops = [], [], [], {}, [], [], set(); halt = ''; T0 = until = 0; low = 99.
 def tick(what):
     with lock: did[what] += 1
 def say(*a): print(f'{time.time() - T0:6.1f}s', *a, flush=True)
@@ -120,10 +120,10 @@ def attacker():
                 if pid and strangers() and pid in {c.pid for c in psutil.net_connections('tcp') if c.status == 'LISTEN'}: tick('helper not killed, others may hang on it'); continue
             if what == 'Studio' and pid and pid not in [p.pid for p in ours('RobloxStudioBeta.exe')]: continue
         except psutil.Error: continue
-        if pid and end(pid): tick('killed ' + what)
+        if pid and end(pid): tick('killed ' + what); kills.append((time.time(), what, pid))
 
 def guard():
-    "the PC is signed out, Roblox does not answer twice in a row, or too little memory is free for too long (by day under 2.5 GB for 2 s, at night 1.5 GB for 5 s): nobody starts anything more"
+    "the PC is signed out, Roblox does not answer twice in a row, or too little memory is free for too long (under 6 GB for 5 s, at night 1.5): nobody starts anything more"
     global halt, until, low
     sys.path.insert(0, str(HERE.parent.parent / 'proof')); from adapter import detect_signout
     def away():
@@ -138,6 +138,8 @@ def guard():
         k += 1; time.sleep(1)
 
 def judge():
+    # for somebody else's count: every answer, every kill, who was stopped, who else saved, how often the web was asked
+    (HOME / 'count.json').write_text(json.dumps({'began': T0, 'jobs': [{**J, 'place': str(J['place'])} for J in jobs], 'kills': kills, 'stops': sorted(stops), 'theirs': [(str(p), name) for p, name in theirs], 'web': hits, 'did': did}, indent=1), 'utf8')
     has = {f: list(marks) for f, marks in json.loads(lune('list', *sorted({J['place'] for J in jobs}))).items()} if jobs else {}; runs, packs = collections.Counter(), 0      # no mark at all comes as {}
     for f in glob.glob(raw.LOGS + r'\*Studio*.log'):
         if os.path.getctime(f) > T0 - 5:
