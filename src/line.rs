@@ -65,6 +65,11 @@ fn sort(place: &str, size: u64, world: &str, players: u64, picture: bool) -> Sor
     (name.into(), size.checked_ilog2().unwrap_or(0), world.into(), players, picture)
 }
 
+/// Bytes of the place that the numbers in `Sizes::need` come from.
+const KNOWN: u64 = 19_000_000;
+/// The answer for a waiting agent: see `Sizes::unseen`.
+pub const FIRST: &str = "waits for the first job on a big place that kit has not seen yet: what such a job needs is known after it";
+
 /// The most a Studio held in the last jobs of each sort, out of the lines in `days/`.
 #[derive(Default)]
 pub struct Sizes(HashMap<Sort, Vec<f64>>);
@@ -84,6 +89,11 @@ impl Sizes {
         }
     }
 
+    /// What it needs is a guess, for a place bigger than any we know: of such jobs one runs at a time, so that a wrong guess hurts once.
+    pub fn unseen(&self, place: &str, size: u64, world: &str, players: u64, picture: bool) -> bool {
+        size > KNOWN && !self.0.contains_key(&sort(place, size, world, players, picture))
+    }
+
     /// GB to have ready for a job: the most of the last five of its sort. Never seen: what a 19 MB map needs (F62). A game with several
     /// players is one Studio for each, one for the server and the one that asked: 1.8 at most on a small map (F256).
     /// Of a bigger file (`size` in bytes) the part that the place itself takes grows with it, the window and the picture do not. A guess.
@@ -99,7 +109,7 @@ impl Sizes {
             () if world == "game" && players > 0 => (1.3, 1.3),
             () => (0.8, 0.8),
         };
-        all + places * (size as f64 / 19e6 - 1.0).max(0.0)
+        all + places * (size as f64 / KNOWN as f64 - 1.0).max(0.0)
     }
 }
 
