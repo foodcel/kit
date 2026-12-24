@@ -1,5 +1,5 @@
 --@ job words go to the button that says them, or to none
--- `click "Delete"` must not press "Delete all" because something clear takes the clicks of "Delete" (F334). Any place will do: kit do x.rbxl < lab/words.luau
+-- `click "Delete"` must not press "Delete all" because something lies over "Delete" (F334). Any place will do: kit do x.rbxl < lab/words.luau
 --@ client max=100s
 local gui = game.Players.LocalPlayer:WaitForChild("PlayerGui")
 task.wait(1)
@@ -29,7 +29,9 @@ try("the same, hit box not Active", nil, "Delete", function(put) put("TextLabel"
 try("the looser one comes first", nil, "Delete", function(put) put("TextButton", "All", "Delete all", 1000) put("TextLabel", "Words", "Delete", 700) put("ImageButton", "Hit", nil, 700, CLEAR) end)
 try("a free button says the same", "Free", "Delete", function(put) put("TextLabel", "Words", "Delete", 700) put("ImageButton", "Hit", nil, 700, CLEAR) put("TextButton", "Free", "Delete", 1000) end)
 try("the exact one is hidden", "Now", "Play", function(put) put("TextButton", "Play1", "Play", 700, { Visible = false }) put("TextButton", "Now", "Play now", 1000) end)
-try("the exact one lies under a wall", "Now", "Play", function(put) put("TextButton", "Play1", "Play", 700) put("Frame", "Wall", nil, 700, { ZIndex = 5 }) put("TextButton", "Now", "Play now", 1000) end)
+try("the exact one is parked beside the screen", "Now", "Play", function(put) put("TextButton", "Play1", "Play", -700) put("TextButton", "Now", "Play now", 1000) end)
+try("the exact one lies under a wall", nil, "Play", function(put) put("TextButton", "Play1", "Play", 700) put("Frame", "Wall", nil, 700, { ZIndex = 5 }) put("TextButton", "Now", "Play now", 1000) end)
+try("a dot on its middle", nil, "Delete", function(put) put("TextLabel", "Words", "Delete", 700) put("ImageButton", "Hit", nil, 700, CLEAR) put("Frame", "Dot", nil, 772, { ZIndex = 6, Size = UDim2.fromOffset(6, 60) }) put("TextButton", "All", "Delete all", 1000) end)
 try("label over its button", "Under", "Go", function(put) put("TextButton", "Under", "", 700) put("TextLabel", "Words", "Go", 700, CLEAR) end)
 local all = `{#lines} screens, {wrong} wrong\n` .. table.concat(lines, "\n")
 assert(wrong == 0, all)
