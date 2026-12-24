@@ -52,7 +52,7 @@ net.serve(port, function(req)
 		local btn = rbx.Instance.new("TextButton")
 		btn.Name = "Go"; btn.Text = "Go"; btn.Visible = true; btn.Active = true
 		pcall(function() btn.Interactable = true end)
-		btn.Size = rbx.UDim2.fromOffset(200, 80); btn.Position = rbx.UDim2.fromOffset(100, 100)
+		btn.Size = rbx.UDim2.fromOffset(200, 80); btn.Position = rbx.UDim2.fromScale(0.6, 0.5)
 		btn.Parent = gui
 		fs.writeFile(body.path, rbx.serializePlace(g))
 		return { status = 200, body = '{"ok":true}' }
@@ -227,6 +227,7 @@ class _SharedLogTailer:
         self._offsets: dict[str, int] = {}
         self._seals: set[str] = set()
         self.texture_packs: int = 0
+        self.upload_line: str | None = None
         self.signout_log: str | None = None
         self._scan_lock = threading.Lock()
         self._cond = threading.Condition()
@@ -254,8 +255,13 @@ class _SharedLogTailer:
                 except OSError:
                     continue
                 for line in chunk[:cut].decode("utf-8", errors="replace").splitlines():
-                    if "TexturePack" in line and "[FLog::CreatorOutput]" not in line and "FFlagEnableTexturePack" not in line and "LoadClientSettingsFromLocal" not in line:
-                        self.texture_packs += 1
+                    if "[FLog::CreatorOutput]" not in line:
+                        is_tp = ("TexturePack" in line and "FFlagEnableTexturePack" not in line and "LoadClientSettingsFromLocal" not in line and "ShadowUpload" not in line)
+                        is_up = ("FLog::AssetsUploadApiFlow" in line)
+                        if is_tp or is_up:
+                            self.texture_packs += 1
+                            if self.upload_line is None:
+                                self.upload_line = f"{os.path.basename(p)}: {line[:160]}"
                     if self.signout_log is None and "[FLog::CreatorOutput]" not in line and _SIGNOUT_RE.search(line):
                         self.signout_log = os.path.basename(p)
                     if "[FLog::CreatorOutput]" in line and "SEAL:" in line:
@@ -351,13 +357,20 @@ def _build_job_snippet(
             f'assert(workspace.Gate.Value == true, "until missed") {sl}',
         ]
     elif kind == "key":
-        lines += [
-            "--@ client",
-            'game:GetService("UserInputService").InputBegan:Connect(function(i) if i.KeyCode == Enum.KeyCode.W then workspace:SetAttribute("RowKeyW", true) end end) return "hk"',
-            "--@ key W 100ms",
-            "--@ client",
-            f'assert(workspace:GetAttribute("RowKeyW") == true, "key W missed") {sl}',
-        ]
+        if seq % 2 == 1:
+            lines += [
+                "--@ key W 100ms",
+                "--@ client",
+                sl,
+            ]
+        else:
+            lines += [
+                "--@ client",
+                'workspace:SetAttribute("RowKeyW", 0) game:GetService("UserInputService").InputBegan:Connect(function(i) if i.KeyCode == Enum.KeyCode.W then workspace:SetAttribute("RowKeyW", (workspace:GetAttribute("RowKeyW") or 0) + 1) end end) return "hk"',
+                "--@ key W 100ms",
+                "--@ client",
+                f'assert(workspace:GetAttribute("RowKeyW") == 1, "key W count=" .. tostring(workspace:GetAttribute("RowKeyW"))) {sl}',
+            ]
     elif kind == "click":
         lines += [
             "--@ client",
@@ -541,14 +554,15 @@ def run_row_proof(
     stop_after: int | None = None, seed: int = 1, minutes: float = 480.0, out_path: str | None = None,
     callers: int | None = None, max_callers: int | None = None, no_scale: bool = False,
     until_str: str | None = None, offline_ok: bool = False, floor_file: str | None = None,
+    notify_thread: str | None = None,
 ) -> tuple[bool, str]:
     t0, start_ts = time.monotonic(), time.time()
     cpu0 = _proc_cpu_s(os.getpid())
     deadline = t0 + minutes * 60.0
     u_dl = _parse_until(until_str)
     if u_dl is not None: deadline = min(deadline, u_dl)
-    drain_s = min(60.0, max(20.0, (deadline - t0) * 0.30))
-    soft_deadline = max(t0 + 5.0, deadline - drain_s)
+    drain_s = min(240.0, max(20.0, (deadline - t0) * 0.25)) if (deadline - t0) >= 600.0 else min(60.0, max(1.0, (deadline - t0) * 0.30))
+    soft_deadline = max(t0 + 1.0, deadline - drain_s)
 
     is_kit = adapter_spec.startswith("kit:")
     kit_cli = KitCliAdapter(adapter_spec, [adapter_spec[4:]], is_real_studio=True) if is_kit else None
@@ -612,10 +626,42 @@ def run_row_proof(
     hard_stop_ev = threading.Event()
     online_ev = threading.Event(); online_ev.set()
     lock = threading.Lock()
-    run_outage_s = 0.0; offline_stop = False; low_ram_stop = False; halt_msg: str | None = None
+    run_outage_s = 0.0; offline_stop = False; low_ram_stop = False; low_disk_stop = False; halt_msg: str | None = None
     ran_this_session = 0; in_flight = 0; seq_counter = int(state.get("seq", state["done"]))
     judge_time_s = 0.0; judged_jobs = 0; active_callers = 0
     seen_roblox_lines: set[str] = set(state.get("roblox_error_lines", []))
+    notify_threads: list[threading.Thread] = []
+    notify_seq = 0
+
+    def _notify_lead(text: str, msg_dir: str | None = None) -> None:
+        nonlocal notify_seq
+        if not notify_thread or offline_ok: return
+        cli = os.environ.get("ROOM_CLI_CMD") or "room-cli"
+        with lock:
+            notify_seq += 1
+            n_id = notify_seq
+        d = msg_dir or os.path.join(root, "forensics")
+        os.makedirs(d, exist_ok=True)
+        mf = os.path.join(d, f"notify_{n_id}.txt")
+        try:
+            with open(mf, "w", encoding="utf-8") as f: f.write(text.strip()[:900] + "\n")
+        except OSError:
+            return
+        def _send() -> None:
+            try:
+                cp = subprocess.run(
+                    [cli, "thread", "tell", notify_thread, "--message-file", mf],
+                    stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
+                    timeout=20.0, creationflags=_CF,
+                )
+                if cp.returncode != 0:
+                    print(f"NOTIFY_ERR rc={cp.returncode} err={(cp.stderr or cp.stdout).strip()[:160]}", flush=True)
+            except Exception as e:
+                print(f"NOTIFY_ERR {e}", flush=True)
+        t = threading.Thread(target=_send, daemon=True)
+        t.start()
+        with lock:
+            notify_threads.append(t)
 
     def _on_sig(s, f):
         stop_claim_ev.set()
@@ -689,6 +735,7 @@ def run_row_proof(
 
     def _record_signout(log_name: str) -> None:
         nonlocal halt_msg
+        note: tuple[str, str] | None = None
         with lock:
             if halt_msg and halt_msg.startswith("HALT_SIGNOUT"): return
             idx = len(state["lies"]) + 1
@@ -700,11 +747,14 @@ def run_row_proof(
             state["halt"] = halt_msg
             _save_state(state_path, state)
             stop_claim_ev.set(); hard_stop_ev.set()
+            note = (f"ROW HALT_SIGNOUT done={state['done']} right={state['right']} | {detail} | folder={fdir}", fdir)
+        if note: _notify_lead(note[0], note[1])
 
     def _record_fault(kind: str, label: str, detail: str, stdout: str, stderr: str,
                       job_file: str | None, place_path: str | None, save_path: str | None,
                       job_id: str, is_lost: bool = False) -> None:
         nonlocal halt_msg, ran_this_session, in_flight
+        note: tuple[str, str] | None = None
         with lock:
             idx = len(state["lies"]) + 1
             fdir = _preserve_forensics(root, home, f"{idx}_{kind}_{label}", detail, stdout, stderr, job_file, place_path, save_path, job_id, _log_paths())
@@ -729,6 +779,9 @@ def run_row_proof(
                         halt_msg = f"HALT_REPEAT_KIND: 3 '{kind}' faults within 100 jobs (jobs {same[-3]['at_total']}..{same[-1]['at_total']})"
                         state["halt"] = halt_msg; stop_claim_ev.set()
             _save_state(state_path, state)
+            tail = f" | {halt_msg}" if halt_msg else ""
+            note = (f"ROW FAULT #{idx} kind={kind} job={jref} done={state['done']} right={state['right']} wrong={state['wrong']} lost={state['lost']} | {detail[:350]} | folder={fdir}{tail}", fdir)
+        if note: _notify_lead(note[0], note[1])
 
     def _finish_right() -> None:
         nonlocal ran_this_session, in_flight
@@ -757,8 +810,6 @@ def run_row_proof(
             if ej.title not in blocks:
                 if time.monotonic() >= deadline or hard_stop_ev.is_set():
                     return "stopped", None
-                if not online_ev.is_set() or (not offline_ok and not _roblox_all_online(deadline, 2.0)[0]):
-                    return "roblox", (_first_err_line("", full_out, full_err),)
                 if _ROBLOX_ERR_RE.search(full_out + full_err):
                     return "roblox", (_first_err_line("", full_out, full_err),)
                 return "fault", ("lost_job", f"lost job: missing block for {ej.title}", "", True)
@@ -770,7 +821,7 @@ def run_row_proof(
             if ej.kind == "expect_fail":
                 if verdict == "FAIL" and ej.expect_fail_text and ej.expect_fail_text in block and f"line {ej.expect_fail_line}" in block:
                     return "right", None
-                if verdict in ("BROKEN", "WAIT") and (_ROBLOX_ERR_RE.search(block) or not online_ev.is_set()):
+                if verdict in ("BROKEN", "WAIT") and _ROBLOX_ERR_RE.search(block):
                     return "roblox", (_first_err_line(block, full_out, full_err),)
                 return "fault", ("expect_fail_mismatch", f"expect_fail mismatch (verdict={verdict}, want FAIL + {ej.expect_fail_text} + line {ej.expect_fail_line}): {block!r}", jid, False)
             if verdict == "OK":
@@ -789,7 +840,7 @@ def run_row_proof(
                 chk = lune_pool.check(ej.save_path)
                 if not chk.get("ok") or chk.get("secret") not in (ej.orig_sec, ej.secret):
                     return "fault", ("target_corrupt", f"target corrupted after {verdict} ({chk})", jid, False)
-            if _ROBLOX_ERR_RE.search(block) or not online_ev.is_set() or (not offline_ok and not _roblox_all_online(deadline, 2.0)[0]):
+            if _ROBLOX_ERR_RE.search(block):
                 return "roblox", (_first_err_line(block, full_out, full_err),)
             return "fault", (f"wrong_{verdict.lower()}", f"unexpected {verdict} on valid {ej.kind} job: {block!r}", jid, False)
         finally:
@@ -877,6 +928,8 @@ def run_row_proof(
                     with lock: state["repeated"] += 1
                     b0, fo0, fe0 = _wait_all_blocks(cid, cdir, outs[0][1], outs[0][2], outs[0][0])
                     b1, fo1, fe1 = _wait_all_blocks(cid, cdir, outs[1][1], outs[1][2], outs[1][0])
+                    if hard_stop_ev.is_set() or time.monotonic() >= deadline - 5.0:
+                        _finish_stopped(1); continue
                     oc0, inf0 = _inspect_job(ej, b0, fo0, fe0, jfile, p_path, base_bytes)
                     use_fo, use_fe = fo0, fe0
                     if oc0 == "right" and ej.title in b1:
@@ -903,6 +956,8 @@ def run_row_proof(
                     except subprocess.TimeoutExpired:
                         rc2, out2, err2 = 4, "", "timeout on resend"
                     blks, fo, fe = _wait_all_blocks(cid, cdir, out2, err2, rc2)
+                    if hard_stop_ev.is_set() or time.monotonic() >= deadline - 5.0:
+                        _finish_stopped(1); continue
                     oc, inf = _inspect_job(ej, blks, fo, fe, jfile, p_path, base_bytes)
                     _commit(oc, inf, ej, fo, fe, jfile, p_path)
                 continue
@@ -951,20 +1006,34 @@ def run_row_proof(
     zero_saved: str | None = None
     run_t0 = time.monotonic()
     floor_gb, alarm_gb = (None, DAY_ALARM_GB)
+    min_free_ram = 999.0
+    start_disk_gb = shutil.disk_usage(home).free / (1024.0 ** 3)
 
     def _monitor_loop() -> None:
-        nonlocal run_outage_s, offline_stop, low_ram_stop, zero_saved
-        last_net = time.monotonic(); last_scale = time.monotonic(); last_floor_touch = time.monotonic()
+        nonlocal run_outage_s, offline_stop, low_ram_stop, low_disk_stop, zero_saved, floor_gb, halt_msg, min_free_ram
+        last_net = time.monotonic(); last_scale = time.monotonic(); last_floor_touch = time.monotonic(); last_prog = time.monotonic()
         low_ram_since: float | None = None
         while not stop_claim_ev.is_set() and not hard_stop_ev.is_set() and time.monotonic() < soft_deadline:
-            # 1. Incremental sign-out guard (zero full-file re-reads!)
+            # 1. Incremental sign-out & upload guards (zero full-file re-reads!)
             so = tailer.signout_log
             if so:
                 _record_signout(so)
                 return
-            # 1b. Sustained RAM alarm: < 1.5 GB for 5 s in a row at night (< 6.0 GB by day)
+            up = tailer.upload_line
+            if up:
+                with lock:
+                    if halt_msg is None:
+                        halt_msg = f"HALT_UPLOAD: {up}"
+                        state["halt"] = halt_msg
+                        _save_state(state_path, state)
+                    d_u, r_u = state["done"], state["right"]
+                print(f"HALT_UPLOAD {up}", flush=True)
+                _notify_lead(f"ROW HALT_UPLOAD done={d_u} right={r_u} | {up}")
+                stop_claim_ev.set(); hard_stop_ev.set(); return
+            # 1b. Sustained RAM alarm (< 1.5 GB for 5 s at night / < 6.0 GB by day) + Disk alarm (< 15 GB free)
             if not offline_ok:
                 fg = _free_ram_gb()
+                if fg < min_free_ram: min_free_ram = fg
                 if fg < alarm_gb:
                     if low_ram_since is None: low_ram_since = time.monotonic()
                     elif time.monotonic() - low_ram_since >= ALARM_HOLD_S:
@@ -972,11 +1041,18 @@ def run_row_proof(
                         low_ram_stop = True; stop_claim_ev.set(); hard_stop_ev.set(); return
                 else:
                     low_ram_since = None
-            # 1c. Refresh <home>/floor TTL hourly on long slots
-            if floor_gb is not None and time.monotonic() - last_floor_touch >= 3600.0:
+                try:
+                    fd_gb = shutil.disk_usage(home).free / (1024.0 ** 3)
+                    if fd_gb < 15.0:
+                        print(f"HALT_LOW_DISK free={fd_gb:.2f} GB < 15.0 GB -> stopping", flush=True)
+                        low_disk_stop = True; stop_claim_ev.set(); hard_stop_ev.set(); return
+                except OSError: pass
+            # 1c. Refresh <home>/floor TTL every 30 min on long slots (90 min TTL in hub.rs)
+            if floor_gb is not None and time.monotonic() - last_floor_touch >= 1800.0:
                 last_floor_touch = time.monotonic()
                 try:
-                    with open(os.path.join(home, "floor"), "w", encoding="utf-8") as f: f.write(f"{floor_gb:g}\n")
+                    fg_new, _ = configure_home_floor(home, floor_file)
+                    if fg_new is not None: floor_gb = fg_new
                 except OSError: pass
             # 2. Roblox www/auth/apis connectivity check every 30 s
             if not offline_ok and time.monotonic() - last_net >= 30.0:
@@ -995,7 +1071,8 @@ def run_row_proof(
                 last_scale = time.monotonic()
                 try:
                     with open(os.path.join(home, "now.json"), encoding="utf-8") as f: nj = json.load(f)
-                    ns = len(nj.get("studios") or [])
+                    sts = nj.get("studios") or []
+                    ns = len(sts)
                     nw = len(nj.get("waiting") or [])
                     with lock:
                         if ns > state["peak_studios"]: state["peak_studios"] = ns
@@ -1003,6 +1080,15 @@ def run_row_proof(
                     if not no_scale and ns > 0 and nw < 3 * ns and active_callers < max_c and need_more:
                         add = min(4, max_c - active_callers)
                         _spawn_callers(add)
+                    if time.monotonic() - last_prog >= 300.0:
+                        last_prog = time.monotonic()
+                        el_h = max(1e-4, (time.monotonic() - run_t0 - run_outage_s) / 3600.0)
+                        busy = sum(1 for s in sts if s.get("state") in ("plays", "opens", "starts", "closes"))
+                        idle = ns - busy
+                        fd_now = shutil.disk_usage(home).free / (1024.0 ** 3)
+                        with lock:
+                            d_n, r_n, row_cur, l_n = state["done"], state["right"], state["row"], len(state["lies"])
+                        print(f"PROG {time.strftime('%H:%M:%S')} done={d_n} right={r_n} row={row_cur} lies={l_n} jph={ran_this_session/el_h:.0f} callers={active_callers} studios={busy}busy/{idle}idle wait={nw} min_ram={min_free_ram:.2f}GB disk={fd_now:.1f}GB(delta={start_disk_gb-fd_now:+.2f}GB)", flush=True)
                 except Exception: pass
             # 4. If session stays at 0 new jobs for 60 s, preserve full home (minus studio hardlinks) before anything cleans it
             if not offline_ok and zero_saved is None and (time.monotonic() - run_t0) >= 60.0:
@@ -1066,6 +1152,8 @@ def run_row_proof(
         active_s = max(0.001, sec - run_outage_s)
         state["active_s"] = state.get("active_s", 0.0) + active_s
         _save_state(state_path, state)
+        for nt in list(notify_threads):
+            nt.join(timeout=15.0)
         if temp_root and not state["lies"] and not halt_msg:
             shutil.rmtree(temp_root, ignore_errors=True)
 
@@ -1094,6 +1182,8 @@ def run_row_proof(
         ok, head = False, f"FAIL adapter={adapter.name} {stats} | {halt_msg}"
     elif low_ram_stop:
         ok, head = False, f"STOPPED_LOW_RAM adapter={adapter.name} {stats} | free RAM < {alarm_gb:g} GB for {ALARM_HOLD_S:g}s"
+    elif low_disk_stop:
+        ok, head = False, f"STOPPED_LOW_DISK adapter={adapter.name} {stats} | free disk < 15 GB"
     elif offline_stop:
         ok, head = False, f"STOPPED_OFFLINE adapter={adapter.name} {stats} | www/auth/apis unreachable"
     elif row_n >= count:
@@ -1126,9 +1216,10 @@ if __name__ == "__main__":
     ap.add_argument("--out", default=None)
     ap.add_argument("--offline-ok", action="store_true", help="skip roblox.com TCP probes (for offline stand-in tests)")
     ap.add_argument("--floor-file", default=None, help="override floor file to write <home>/floor")
+    ap.add_argument("--notify-thread", default=None, help="thread id to immediately notify on fault/halt via room-cli thread tell")
     a = ap.parse_args()
     ok, msg = run_row_proof(
         a.adapter, a.count, a.state, a.resume, a.stop_after, a.seed, a.minutes, a.out,
-        a.callers, a.max_callers, a.no_scale, a.until, a.offline_ok, a.floor_file,
+        a.callers, a.max_callers, a.no_scale, a.until, a.offline_ok, a.floor_file, a.notify_thread,
     )
     print(msg, flush=True); sys.exit(0 if ok else 1)

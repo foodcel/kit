@@ -493,7 +493,7 @@ class KitCliAdapter:
         for name in ("pause", "leave"):
             try: os.remove(os.path.join(home, name))
             except OSError: pass
-        if self.is_real_studio and os.path.isfile(self.cmd_prefix[0]):
+        if self.is_real_studio and os.path.isfile(self.cmd_prefix[0]) and self.cmd_prefix[0].lower().endswith(".exe"):
             src = os.path.join(os.path.dirname(os.path.abspath(home)), "kit-src.exe")
             shutil.copy2(self.cmd_prefix[0], src)
             self._src_exe = src
