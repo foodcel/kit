@@ -600,7 +600,7 @@ pub fn all_signed_in(limit: Duration) -> Result<(), String> {
     Ok(())
 }
 
-fn programs(name: &str) -> Vec<(u32, PathBuf)> {
+pub fn programs(name: &str) -> Vec<(u32, PathBuf)> {
     let is = |p: &Path| p.file_stem().is_some_and(|n| n.eq_ignore_ascii_case(name));
     win::programs().into_iter().filter(|(_, p)| is(p)).collect()
 }
