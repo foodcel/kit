@@ -106,23 +106,23 @@ A slip in the Luau itself is found by Studio, in the first trip of step 9: also 
 | File | Does | Lines without tests |
 |---|---|---|
 | `main.rs` | the commands; makes the folder, waits, prints | 569 |
-| `job.rs` | text to jobs and parts; everything that can be `BAD` | 647 |
-| `hub.rs` | one thread for each Studio, one that decides how many there are | 1086 |
+| `job.rs` | text to jobs and parts; everything that can be `BAD` | 643 |
+| `hub.rs` | one thread for each Studio, one that decides how many there are | 1079 |
 | `finish.rs` | what comes after Studio: diff, cloud, publish, pull, the save with the answer | 194 |
 | `folder.rs`, `answer.rs` | the folders above; the answer and its text | 508 + 184 |
-| `line.rs` | who gets what next, is there room: plain functions, tested with thousands of made-up days | 135 |
+| `line.rs` | who gets what next, is there room: plain functions, tested with thousands of made-up days | 127 |
 | `studio.rs` | one Studio: start under the PC's lock, find its number, open, close, end | 695 |
-| `link.rs` | talks to Studio's own link, `StudioMCP.exe` | 195 |
+| `link.rs` | talks to Studio's own link, `StudioMCP.exe` | 156 |
 | `log.rs` | reads Studio's log: signed in, place open, prints, errors, our values; and what must never stand there | 124 |
-| `play.rs`, `play.luau` | plays one job in one Studio | 831 + 357 |
+| `play.rs`, `play.luau` | plays one job in one Studio | 856 + 362 |
 | `save.rs` | the new file goes to its place, never over somebody else's work | 116 |
-| `shot.rs`, `shot.luau` | pictures: aim, wait until drawn; `picture` in `win.rs` cuts and shrinks | 148 + 277 |
-| `input.rs`, `input.luau` | clicks, keys, typing: how a player finds and uses what is on the screen | 30 + 302 |
-| `window.rs` | the few jobs that need a window: a phone's screen, more players | 311 |
+| `shot.rs`, `shot.luau` | pictures: aim, wait until drawn; `picture` in `win.rs` cuts and shrinks | 105 + 229 |
+| `input.rs`, `input.luau` | clicks, keys, typing: how a player finds and uses what is on the screen | 30 + 316 |
+| `window.rs` | the few jobs that need a window: a phone's screen, more players | 306 |
 | `place.rs`, `pull.rs`, `tree.rs`, `surfaces.rs` | place files and projects, without Studio | 662 + 488 + 298 + 362 |
 | `cloud.rs` | publish, code on Roblox's servers | 468 |
 | `win.rs` | every call to Windows | 566 |
-| **all** | | **9,553**, tests 2,820 more (the old tool: 33,364) |
+| **all** | | **9,443**, tests 2,875 more (the old tool: 33,364) |
 
 ## What decides the speed
 
