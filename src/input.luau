@@ -226,7 +226,7 @@ local function send(got, what, ...)
 		if fine and not sure then
 			local frames = 0 -- drawn ones: only they bring input
 			local hook = game:GetService("RunService").RenderStepped:Connect(function() frames += 1 end)
-			wait_for(2, function() return got() or frames > 3 end)
+			wait_for(10, function() return got() or frames > 3 end)
 			hook:Disconnect()
 			sure = true -- by now it is connected
 			if not got() then continue end
@@ -326,9 +326,12 @@ function INPUT.type(text)
 		end
 		fail(`no text box has the focus. Right: --@ click on one first. On the screen: {some(there, "")}`)
 	end
-	local was = box.Text
-	local function got() return box.Text ~= was end
+	local came = false -- a box may clear itself at once: a code that is right, a letter where only numbers go
+	local hook = box:GetPropertyChangedSignal("Text"):Connect(function() came = true end)
+	local function got() return came end
 	send(got, "SendTextInput", text)
-	if not wait_for(1, got) then fail(`{named(box)} takes no text{if box.TextEditable then "" else ": its TextEditable is false"}`) end
+	wait_for(1, got)
+	hook:Disconnect()
+	if not came then fail(`{named(box)} takes no text{if box.TextEditable then "" else ": its TextEditable is false"}`) end
 	if not string.find(box.Text, text, 1, true) then return `{named(box)} now says "{box.Text}"` end
 end
