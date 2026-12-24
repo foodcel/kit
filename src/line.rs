@@ -68,7 +68,7 @@ fn sort(place: &str, size: u64, world: &str, players: u64, picture: bool) -> Sor
 /// Bytes of the place that the numbers in `Sizes::need` come from.
 const KNOWN: u64 = 19_000_000;
 /// The answer for a waiting agent: see `Sizes::unseen`.
-pub const FIRST: &str = "waits for the first job on a big place that kit has not seen yet: what such a job needs is known after it";
+pub const FIRST: &str = "waits for the first job on a big place that kit has not seen yet: what such a job needs shows within a minute";
 
 /// The most a Studio held in the last jobs of each sort, out of the lines in `days/`.
 #[derive(Default)]
@@ -89,7 +89,7 @@ impl Sizes {
         }
     }
 
-    /// What it needs is a guess, for a place bigger than any we know: of such jobs one runs at a time, so that a wrong guess hurts once.
+    /// What it needs is a guess, for a place bigger than any we know: such jobs begin one by one, so that a wrong guess hurts once.
     pub fn unseen(&self, place: &str, size: u64, world: &str, players: u64, picture: bool) -> bool {
         size > KNOWN && !self.0.contains_key(&sort(place, size, world, players, picture))
     }
