@@ -27,6 +27,9 @@ pub fn clean(home: &Home) {
     let _ = fs::remove_dir_all(home.dir.join("open"));
 }
 pub fn old_versions(_: &Home) {}
+pub fn programs(_: &str) -> Vec<(u32, PathBuf)> {
+    Vec::new() // no real Studio of this PC counts here
+}
 fn sleep(ms: u64) {
     std::thread::sleep(Duration::from_millis(ms))
 }
