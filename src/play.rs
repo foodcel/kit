@@ -97,8 +97,8 @@ fn ours() -> String {
 }
 
 impl Studio {
-    /// The place is open, or the game of the job before is still held. Writes into the job's folder only.
-    pub fn play(&mut self, job: &Folder, parts: &[Part]) -> End {
+    /// The place is open, or the game of the job before is still held. Writes into the job's folder only. `again`: it may be played once more.
+    pub fn play(&mut self, job: &Folder, parts: &[Part], again: bool) -> End {
         let began = Instant::now();
         self.begin();
         let name = format!("KIT{:x}", RandomState::new().build_hasher().finish());
@@ -125,7 +125,7 @@ impl Studio {
         };
         // What should have happened may not have had its turn: the first time such a FAIL is not believed, and the job is played again
         if verdict == Verdict::Fail && play.ear.starved && !job.has("stop") {
-            if job.tries() < 2 {
+            if again {
                 return End::Dead(format!("the PC was full: {why}"));
             }
             why += " (the PC was so full that Studio stood still for seconds: this may be wrong)";

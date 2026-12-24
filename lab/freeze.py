@@ -1,7 +1,8 @@
 """A PC so full that Studio gets no turn for many seconds (F346): does each job still get its one right answer?
 python -I -X utf8 freeze.py <exe> <empty folder> [twice]      about 60 s, 3 GB. Stops only the Studios of its own home, and wakes them again.
 Red when a wait in the game goes by the clock on the wall: the gate, the player's side and the walk then come back as FAIL. Red when a FAIL from a
-Studio that had no turn is believed the first time: Roblox ends `counts` after 10 s on the wall, though it computes for 3.
+Studio that had no turn is believed the first time: Roblox ends `counts` after 10 s on the wall, though it computes for 3. Red when `web`, which may
+not run twice, loses its own error.
 `twice`, 3 min: the gate, frozen in two Studios one after the other for longer than kit waits: red when it calls that a loop. And code that takes
 3 s in each frame, for ever: red when that has no end. And a loop that starts after a pause: on a PC that is not full it has to take one try, not two."""
 import ctypes, json, os, shutil, subprocess, sys, time
@@ -19,6 +20,7 @@ JOBS = [(GATE, 2, 70, 2, ['OK', 'open']),
     ('--@ job walk\n--@ server\nlocal n = 0 task.spawn(function() while task.wait(0.1) do n += 1 workspace:SetAttribute("n", n) end end)\n--@ wait 5s\n'
      '--@ server\nlocal n = workspace:GetAttribute("n") assert(n > 30, n) return "walked"\n', 2, 16, 1, ['OK', 'walked']),
     ('--@ job counts\n--@ server\nlocal n = 0 for i = 1, 1e9 do n += i % 7 end return "counted"\n', 1, 14, 1, ['OK', 'counted']),
+    ('--@ job web\n--@ game web\n--@ server\ntask.wait(1) error("my own")\n', 2, 9, 1, ['FAIL', 'my own (the PC was so full']),
     ('--@ job never\n--@ server until false max=3s\n', 1, 9, 1, ['FAIL', 'not true within 3 s'])]
 nt = ctypes.WinDLL('ntdll'); K = ctypes.WinDLL('kernel32'); K.OpenProcess.restype = ctypes.c_void_p
 def stands(pid, still):

@@ -1020,7 +1020,7 @@ impl Chair<'_> {
                 let more = |kind| Part { kind, ..parts[0].clone() };
                 let more = [more(Kind::Keep), more(Kind::Save { to: None })];
                 parts.extend(more.into_iter().take(if saves { 2 } else { 1 }));
-                match studio.play(job, &parts) {
+                match studio.play(job, &parts, job.tries() < 2) {
                     End::Dead(why) => return Err(why),
                     End::Done { answer, .. } if answer.verdict != Verdict::Ok => {
                         let why = answer.why;
@@ -1042,7 +1042,9 @@ impl Chair<'_> {
             // `kit stop` marks first and looks for `once` then, we the other way round: so one of us sees the other.
             return fail(STOPPED.into());
         }
-        let (mut answer, saved, held) = match studio.play(job, &own) {
+        // What has reached the web, here or in the game that goes on, happens once
+        let again = job.tries() < 2 && !before.iter().flatten().chain(&own).any(web);
+        let (mut answer, saved, held) = match studio.play(job, &own, again) {
             End::Dead(why) => return Err(why),
             End::Done { answer, saved, held } => (answer, saved.or(file), held),
         };
