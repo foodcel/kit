@@ -302,12 +302,17 @@ local function bring(x)
 	end
 end
 
+-- What the picture leaves for the gui. A new game's picture shrinks once, and its gui moves one drawn frame later: a click whose place is
+-- from before that goes past the button (F341).
+local function room() return workspace.CurrentCamera.ViewportSize - inset() end
+
 -- `find` is "words" or "path". What still slides in or lies under a lid gets 3 s; a screen without any button is still loading: `max`.
 function INPUT.click(find, text, hover, max)
-	local began, last, x, button, at = os.clock(), nil, nil, nil, nil
+	local began, last, size, x, button, at = os.clock(), nil, nil, nil, nil, nil
 	while true do -- until it stands still where he sees it
 		look()
 		local why, none
+		local now = room()
 		x, button, none = (if find == "words" then by_words else by_path)(text)
 		if x then
 			why, at = unseen(x)
@@ -318,11 +323,13 @@ function INPUT.click(find, text, hover, max)
 		end
 		local since = os.clock() - began
 		if why and since > math.min(if none then max else 3, max * 0.9) then fail(why) end
-		if not why and last and ((at - last).Magnitude < 1 or since > 3) then break end
-		last = not why and at
+		if not why and last and ((at - last).Magnitude < 1 and now == size or since > 3) then
+			send(function() return (UIS:GetMouseLocation() - at).Magnitude < 1 end, "SendMousePosition", at)
+			task.wait()
+			if room() == now or since > 3 then break end
+		end
+		last, size = not why and at, now
 	end
-	send(function() return (UIS:GetMouseLocation() - at).Magnitude < 1 end, "SendMousePosition", at)
-	task.wait()
 	if hover then return "" end
 
 	local done, o, detector, before = false, x, nil, read(ME.PlayerGui, {})
