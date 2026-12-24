@@ -72,16 +72,15 @@ fn look(ask: Ask, game: bool, of: &[String]) -> Result<(Value, Vec<u8>, bool), S
         return Err(format!("{wrong}{}", if there { more } else { "" }));
     }
     let answer = ask("screen_capture", json!({ "datamodel_type": world, "capture_id": "kit" }));
-    let whole = plan["piece"].is_null();
     let back = json!({ "datamodel_type": world, "code": BACK });
-    let back = if whole { ask("execute_luau", back) } else { Ok(Value::Null) };
+    let back = if plan["held"] == true { ask("execute_luau", back) } else { Ok(Value::Null) };
     let answer = answer?; // the first thing that went wrong is the one to tell
     back?;
     let parts = answer["content"].as_array().into_iter().flatten();
     let sent = parts.filter_map(|c| c["data"].as_str()).next();
     let sent = sent.ok_or_else(|| format!("Studio sent no picture: {answer}"))?;
     let sent = bytes(sent)?;
-    let still = whole || aim(ask, world, of)?["piece"] == plan["piece"];
+    let still = plan["piece"].is_null() || aim(ask, world, of)?["piece"] == plan["piece"];
     Ok((plan, sent, still))
 }
 

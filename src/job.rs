@@ -244,7 +244,7 @@ fn misfits(at: usize, before: &[Part], parts: &[Part]) -> Vec<(usize, String)> {
             }
             _ => {}
         }
-        let (p, players) = (part.player, window::game(&[before, &parts[..=n]].concat()).0.max(1));
+        let (p, players) = (part.player, window::game(before.iter().chain(&parts[..=n])).0.max(1));
         if p > players {
             say(&format!(
                 "`player={p}`, but players={players}. Right: --@ game players={p} above it"
@@ -545,7 +545,7 @@ fn path(text: &str) -> Option<String> {
     let root = roots.find(|r| path.starts_with(&r.to_lowercase()))?;
     let rest = &text[text.len() - path.len() + root.len()..];
     let whole =
-        rest.is_empty() || rest.starts_with('.') && !rest[1..].split('.').any(str::is_empty);
+        rest.is_empty() || rest.starts_with(['.', '[']) && !rest[1..].split('.').any(str::is_empty);
     whole.then(|| root.replace("Starter", "Player") + rest)
 }
 
@@ -754,8 +754,8 @@ mod tests {
         shot("shot a.png", "", &[], Some("a.png"));
         let posts = ["Workspace.Post[1]", "Workspace.Post[2]"];
         shot("shot posts of=Workspace.Post[1],Workspace.Post[2]", "posts", &posts, None);
-        let front = ["Workspace.House[\"Front Door\"]"];
-        shot("shot of=Workspace.House[\"Front Door\"] to=a.png", "", &front, Some("a.png"));
+        let front = ["Workspace.House[\"Front Door\"]", "Workspace[\"Big Door\"]"];
+        shot(&format!("shot of={} to=a.png", front.join(",")), "", &front, Some("a.png"));
         is("type  a = b, \"c\"", Kind::Type { text: "a = b, \"c\"".into() });
         let studio =
             Kind::Studio { tool: "multi_edit".into(), args: serde_json::json!({"a": "max=1"}) };

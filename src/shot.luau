@@ -1,5 +1,6 @@
 -- Turns the camera to the things, or finds the piece of the screen that is meant. `shot.rs` sends it into the world that is looked at, with `OF`, a
--- list of paths, and input.luau before it. It answers with JSON: { error } or { piece, say, first }; piece = x, y, wide, high as shares of the view.
+-- list of paths, and input.luau before it. It answers with JSON: { error } or { piece, say, first, held }; piece = x, y, wide, high as shares of the
+-- view.
 if _G.kit_back then _G.kit_back() end -- the last picture's, should its own trip have got lost
 local GRID = 7 -- 7 x 7 rays for each thing and view, 1.3 us each
 local camera = workspace.CurrentCamera
@@ -224,4 +225,5 @@ local ok, wrong = pcall(function()
 end)
 for _, p in asleep do p.CanQuery = false end
 if not ok then out.error = type(wrong) == "table" and wrong[1] or tostring(wrong) end
+out.held = _G.kit_back ~= nil
 return game:GetService("HttpService"):JSONEncode(out)

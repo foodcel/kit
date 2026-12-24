@@ -17,8 +17,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 /// How many players, and the screen's size when it is not Studio's own.
-pub fn game(parts: &[Part]) -> (u8, Option<(u32, u32)>) {
-    let game = parts.iter().find_map(|p| match p.kind {
+pub fn game<'a>(parts: impl IntoIterator<Item = &'a Part>) -> (u8, Option<(u32, u32)>) {
+    let game = parts.into_iter().find_map(|p| match p.kind {
         Kind::Game { players, size, .. } => Some((players, size)),
         _ => None,
     });
