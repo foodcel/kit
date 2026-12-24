@@ -1,5 +1,6 @@
 -- What a player does: finds a button by its words, brings it into view, clicks, points, types, holds a key; and what he sees.
--- It stands in front of play.luau and runs on the player's side, inside a part like any other. `input.rs` writes the calls.
+-- It stands in front of play.luau and runs on the player's side, inside a part like any other. `input.rs` writes the calls. It stands in
+-- front of shot.luau, too: that finds things by `at_path` and names them by `named`, there also in Edit and on the server.
 -- The one idea: Studio gives a script of the game a mouse and a keyboard of its own (`CreateVirtualInput`). So nothing comes from
 -- outside, no trip of 80 ms and no tool of 570, and the part's answer reaches the server behind all that the click has sent there.
 -- Taken before any code of a job runs: an edit part shares its globals with us, and its forgotten `local` (type = "Fire") must not break us.
@@ -13,7 +14,9 @@ local function fail(why) error(why, 0) end
 
 -- `PlayerGui.Shop.Buy`, as a job writes it: without the player's name, which is the owner's.
 local function named(x)
-	if ME.Character and x:IsDescendantOf(ME.Character) then return "the player's own " .. x.Name end
+	local me = ME and ME.Character
+	if me and x:IsDescendantOf(me) then return "the player's own " .. x.Name end
+	if x == me then return "the player's character" end
 	return (string.gsub(x:GetFullName(), "^Players%.[^.]*%.", ""))
 end
 
@@ -174,28 +177,39 @@ local function by_words(text)
 		else `All are {first}: give yours a Name of its own in a client part, then click it by its path`
 end
 
--- The thing at this path. A name may hold dots and several things may share one, so every way is tried; `far` is how far the best came.
+-- The thing at this path. A name may hold dots, and of several things that share one `Post[2]` is the second, so every way is tried; `far` is
+-- how far the best came.
 local function follow(from, path, far)
 	if path == "" then return from end
+	local count = {}
 	for _, c in from:GetChildren() do
-		local fits = path == c.Name or string.sub(path, 1, #c.Name + 1) == c.Name .. "."
-		local x = fits and follow(c, string.sub(path, #c.Name + 2), far)
+		if string.sub(path, 1, #c.Name) ~= c.Name then continue end
+		count[c.Name] = (count[c.Name] or 0) + 1
+		local n, rest = string.match(path, "^%[(%d+)%](.*)", #c.Name + 1)
+		rest = rest or string.sub(path, #c.Name + 1)
+		if n and tonumber(n) ~= count[c.Name] or rest ~= "" and string.sub(rest, 1, 1) ~= "." then continue end
+		local x = follow(c, string.sub(rest, 2), far)
 		if x then return x end
 	end
 	if not far.path or #path < #far.path then far.from, far.path = from, path end
 	return nil
 end
 
-local function by_path(text)
-	local far, root, rest = {}, string.match(text, "^(%w+)%.?(.*)$")
-	local top = if root == "Workspace" then workspace elseif root == "Character" then ME.Character else ME.PlayerGui
+-- The thing a job names by a path (`path` in job.rs), or nil, why not, and whether it may still come.
+local function at_path(text)
+	local far, root, rest = {}, string.match(string.gsub(text, "%[%s*[\"'](.-)[\"']%s*%]", ".%1"), "^(%w+)%.?(.*)$")
+	local top = if root == "Workspace" then workspace elseif root == "Character" then ME and ME.Character else ME and ME:FindFirstChildOfClass("PlayerGui") or game:GetService("StarterGui")
 	if not top then return nil, `there is no {text}: the player has no character yet`, true end
 	local x = follow(top, rest, far)
-	if not x then
-		local there = {}
-		for _, c in far.from:GetChildren() do there[c.Name] = true end
-		return nil, `{named(far.from)} has no "{far.path}". It has: {some(there, string.lower(far.path))}`
-	end
+	if x then return x end
+	local there = {}
+	for _, c in far.from:GetChildren() do there[c.Name] = true end
+	return nil, `{named(far.from)} has no "{far.path}". It has: {some(there, string.lower(far.path))}`
+end
+
+local function by_path(text)
+	local x, why, none = at_path(text)
+	if not x then return nil, why, none end
 	if x:IsA("ClickDetector") then x = x.Parent end
 	if x:IsA("GuiObject") or x:IsA("BasePart") or x:IsA("Model") then return x, x end
 	return nil, if not x:IsA("ProximityPrompt") then `{named(x)} is a {x.ClassName}: nothing to click`

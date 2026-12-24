@@ -320,6 +320,7 @@ function KIT.go()
 	-- One player has the owner's name; more are Player1, Player2 in any order
 	local function player(p) return if COUNT > 1 then Players:FindFirstChild("Player" .. p.player) else Players:GetPlayers()[1] end
 	if not wait_for(START, function() return #Players:GetPlayers() >= COUNT end) then return say(0, "nobody", "") end
+	if COUNT == 1 then say(0, "player", player(PARTS[1]).Name) end
 	local stands = Players.CharacterAutoLoads and not ALONE
 	for _, p in PARTS do
 		if p.stand and stands then -- a game may spawn nobody, for ever: that is asked for once

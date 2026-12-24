@@ -1,70 +1,20 @@
 -- Turns the camera to the things, or finds the piece of the screen that is meant. `shot.rs` sends it into the world that is looked at, with `OF`, a
--- list of paths, before it. It answers with JSON: { error } or { piece, say, first }; piece = x, y, wide, high as shares of the view.
+-- list of paths, and input.luau before it. It answers with JSON: { error } or { piece, say, first }; piece = x, y, wide, high as shares of the view.
 if _G.kit_back then _G.kit_back() end -- the last picture's, should its own trip have got lost
 local GRID = 7 -- 7 x 7 rays for each thing and view, 1.3 us each
-local me, camera = game:GetService("Players").LocalPlayer, workspace.CurrentCamera
-local gui = me and me:FindFirstChildOfClass("PlayerGui") or game:GetService("StarterGui")
+local camera = workspace.CurrentCamera
+local gui = ME and ME:FindFirstChildOfClass("PlayerGui") or game:GetService("StarterGui")
 local view = camera.ViewportSize
 local out = { first = not _G.kit_drawn, say = "" }
 _G.kit_drawn = true
 local function no(...) error({ string.format(...) }, 0) end
 local function say(...) out.say ..= "; " .. string.format(...) end
 
--- The full name of a thing, with the account's name taken out: it must not get into an answer (F27).
-local function called(o)
-	local name = o:GetFullName()
-	return me and (string.gsub(name, me.Name, "LocalPlayer")) or name
-end
-
--- Names may hold dots and spaces, siblings may share one: every child that fits is tried. Also gives the deepest one it reached, and the rest of the path.
-local function find(at, rest, deep)
-	if rest == "" then return at end
-	if #rest < #deep.rest then deep.at, deep.rest = at, rest end
-	local count = {}
-	for _, c in at:GetChildren() do
-		local name = c.Name
-		if string.sub(rest, 1, #name) == name then
-			count[name] = (count[name] or 0) + 1
-			local n, behind = string.match(rest, "^%[(%d+)%](.*)", #name + 1)
-			behind = behind or string.sub(rest, #name + 1)
-			if (not n or tonumber(n) == count[name]) and (behind == "" or string.sub(behind, 1, 1) == ".") then
-				local got = find(c, string.sub(behind, 2), deep)
-				if got then return got end
-			end
-		end
-	end
-	return nil
-end
--- 1: the same word but for capitals; 0: no two letters in common.
-local function like(a, b)
-	a, b = " " .. string.lower(a), " " .. string.lower(b)
-	local same = 0
-	for i = 1, #a - 1 do if string.find(b, string.sub(a, i, i + 1), 1, true) then same += 1 end end
-	return same * 2 / (#a + #b - 2)
-end
-local function nearest(root, word)
-	local best, had = {}, {}
-	for _, o in root:GetDescendants() do
-		local n = had[o.Name] and 0 or like(o.Name, word)
-		had[o.Name] = true
-		if n > 0.4 then table.insert(best, { n, o }) end
-	end
-	table.sort(best, function(a, b) return a[1] > b[1] end)
-	local names = {}
-	for i = 1, math.min(3, #best) do names[i] = called(best[i][2]) end
-	return #names > 0 and "Near it: " .. table.concat(names, ", ") or "Nothing there has a name like it"
-end
 local function thing(path)
-	local top, rest = string.match(string.gsub(path, "%[%s*[\"'](.-)[\"']%s*%]", ".%1"), "^(%a+)%.?(.*)")
-	local own = top == "Character" and (me and me.Character or no("There is no %s: no player stands in the game yet.", path))
-	local root = own or top == "PlayerGui" and gui or workspace -- job.rs lets nothing else through
-	local deep = { at = root, rest = rest .. " " }
-	local got = find(root, rest, deep)
-	if got then
-		local layer = got:IsA("LayerCollector") and got or got:FindFirstAncestorWhichIsA("LayerCollector")
-		return layer and not layer:IsA("ScreenGui") and layer.Adornee or got -- words that hang on a thing in the world
-	end
-	no("There is no %s: %s has no %s. %s.", path, called(deep.at), deep.rest, nearest(deep.at, string.match(deep.rest, "^[^.%[]+") or deep.rest))
+	local got, why = at_path(path)
+	if not got then no("%s", why) end
+	local layer = got:IsA("LayerCollector") and got or got:FindFirstAncestorWhichIsA("LayerCollector")
+	return layer and not layer:IsA("ScreenGui") and layer.Adornee or got -- words that hang on a thing in the world
 end
 
 local function draws(o)
@@ -84,8 +34,8 @@ end
 local function piece(o, path)
 	local up = o
 	while up and up ~= game do
-		if up:IsA("GuiObject") and not up.Visible then no("%s is not on the screen: %s.Visible is false.", path, called(up)) end
-		if up:IsA("LayerCollector") and not up.Enabled then no("%s is not on the screen: %s.Enabled is false.", path, called(up)) end
+		if up:IsA("GuiObject") and not up.Visible then no("%s is not on the screen: %s.Visible is false.", path, named(up)) end
+		if up:IsA("LayerCollector") and not up.Enabled then no("%s is not on the screen: %s.Enabled is false.", path, named(up)) end
 		up = up.Parent
 	end
 	local box = {}
@@ -267,7 +217,7 @@ local ok, wrong = pcall(function()
 		out.piece = piece(first, OF[1])
 	elseif first then
 		hold(aim(OF))
-	elseif not me and blind() then
+	elseif not ME and blind() then
 		say("its own camera shows nothing, so this is the whole place")
 		hold(aim({ "Workspace" }))
 	end

@@ -1,20 +1,18 @@
 //! `--@ shot`: aims, waits until the picture is drawn, takes it, and says what is on it. `play.rs` calls `take`, on the job's own thread.
 //!
-//! The one idea: `shot.luau` looks around, aims, and holds the camera; Studio takes its picture; one more trip, for which nobody
-//! waits, gives the game's camera and menus back.
+//! The one idea: `shot.luau` looks around, aims, and holds the camera; Studio takes its picture; one more trip gives the
+//! game's camera and menus back, before the next part of the job or its saved file could meet them so.
 
-use crate::studio::Studio;
 use crate::win;
+use rbx_dom_weak::types::BinaryString;
 use serde_json::{Value, json};
-use std::cell::Cell;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-/// One call to Studio's link: tool, arguments, whether we wait for it; its `result`.
-type Ask<'a> = &'a dyn Fn(&str, Value, bool) -> Result<Value, String>;
+/// One call to Studio's link: tool and arguments; its `result`.
+type Ask<'a> = &'a dyn Fn(&str, Value) -> Result<Value, String>;
 
-/// It takes 0.08 s, and we cut the picture meanwhile. But the job goes on only behind it: else its next part, or the saved file, would
-/// find the camera held and the menus off.
+/// It takes 0.08 s.
 const BACK: &str = "if _G.kit_back then _G.kit_back() end";
 
 /// A model pays for pixels, not for bytes, and at this width text of 12 points can still be read (F108). A piece cut out keeps its size, and
@@ -27,29 +25,6 @@ const DARK: u32 = 4;
 /// One picture into the file `to`, not wider than `most`; gives the line for the answer. `raw`: a file of the job's own, where Studio's
 /// picture lies until it is cut.
 pub fn take(
-    studio: &Studio,
-    game: bool,
-    of: &[String],
-    raw: &Path,
-    most: f64,
-    to: &Path,
-) -> Result<String, String> {
-    let back = Cell::new(None);
-    let ask = |tool: &str, args, wait| {
-        if wait {
-            return studio.tool(tool, args);
-        }
-        back.set(Some(studio.send(tool, args)?));
-        Ok(Value::Null)
-    };
-    let said = shoot(&ask, game, of, raw, most, to);
-    if let Some(mut trip) = back.take() {
-        let _ = trip.wait(Duration::from_secs(10)); // a Studio that is silent here is found at the next step
-    }
-    said
-}
-
-fn shoot(
     ask: Ask,
     game: bool,
     of: &[String],
@@ -96,11 +71,10 @@ fn look(ask: Ask, game: bool, of: &[String]) -> Result<(Value, Vec<u8>, bool), S
         let more = " The server has it: this player has not loaded it yet. Move him nearer first.";
         return Err(format!("{wrong}{}", if there { more } else { "" }));
     }
-    let answer =
-        ask("screen_capture", json!({ "datamodel_type": world, "capture_id": "kit" }), true);
+    let answer = ask("screen_capture", json!({ "datamodel_type": world, "capture_id": "kit" }));
     let whole = plan["piece"].is_null();
     let back = json!({ "datamodel_type": world, "code": BACK });
-    let back = if whole { ask("execute_luau", back, false) } else { Ok(Value::Null) };
+    let back = if whole { ask("execute_luau", back) } else { Ok(Value::Null) };
     let answer = answer?; // the first thing that went wrong is the one to tell
     back?;
     let parts = answer["content"].as_array().into_iter().flatten();
@@ -116,39 +90,24 @@ fn aim(ask: Ask, world: &str, of: &[String]) -> Result<Value, String> {
     let code = format!(
         "local OF = {{{}}}\n{}",
         json!(of).to_string().trim_matches(['[', ']']),
-        include_str!("shot.luau")
+        concat!(include_str!("input.luau"), include_str!("shot.luau"))
     );
-    let answer = ask("execute_luau", json!({ "datamodel_type": world, "code": code }), true)?;
+    let answer = ask("execute_luau", json!({ "datamodel_type": world, "code": code }))?;
     let text = answer["content"][0]["text"].as_str().unwrap_or_default();
     serde_json::from_str(text).map_err(|_| format!("The camera could not be aimed: {text:.300}"))
 }
 
 /// base64 as Studio sends it: also the URL kind, with or without `=` (F54).
 fn bytes(text: &str) -> Result<Vec<u8>, String> {
-    let mut out = Vec::with_capacity(text.len() / 4 * 3 + 3);
-    let (mut held, mut bits) = (0u32, 0);
-    for c in text.bytes().filter(|c| !b"=\r\n".contains(c)) {
-        let six = match c {
-            b'A'..=b'Z' => c - b'A',
-            b'a'..=b'z' => c - b'a' + 26,
-            b'0'..=b'9' => c - b'0' + 52,
-            b'+' | b'-' => 62,
-            b'/' | b'_' => 63,
-            _ => return Err(format!("Studio's picture is not base64 at {:?}", c as char)),
-        };
-        held = held << 6 | six as u32;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((held >> bits) as u8);
-        }
-    }
-    Ok(out)
+    let plain = text.replace(['=', '\r', '\n'], "").replace('-', "+").replace('_', "/");
+    let bytes = serde_json::from_value::<BinaryString>(plain.into());
+    bytes.map(BinaryString::into_vec).map_err(|e| format!("Studio's picture is not base64: {e}"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
 
     #[test]
     fn base64_of_every_kind() {
@@ -167,8 +126,8 @@ mod tests {
         first: bool,
         moves: usize,
         sent: impl Fn(usize) -> Result<String, String> + 'a,
-    ) -> impl Fn(&str, Value, bool) -> Result<Value, String> + 'a {
-        move |tool, _, _| {
+    ) -> impl Fn(&str, Value) -> Result<Value, String> + 'a {
+        move |tool, _| {
             let (looks, shots) = count.get();
             if tool == "screen_capture" {
                 count.set((looks, shots + 1));
@@ -193,14 +152,14 @@ mod tests {
         let count = Cell::new((0, 0));
         // The first one is taken twice; the piece moves during the second, so there is a third.
         let first = studio(&count, true, 2, |_| Ok(SENT.into()));
-        assert_eq!(shoot(&first, true, &[], &sent, WIDE, &png).as_deref(), Ok("4 x 2; so"));
+        assert_eq!(take(&first, true, &[], &sent, WIDE, &png).as_deref(), Ok("4 x 2; so"));
         assert_eq!((count.get().1, std::fs::read(&mine).unwrap()), (3, b"mine".to_vec()));
         assert!(std::fs::read(&png).unwrap().starts_with(b"\x89PNG"));
 
         // Later ones: one that stands still goes out at once, however long its file is.
         count.set((0, 0));
         let later = studio(&count, false, 1, |n| Ok(SENT.to_string() + &"AAAA".repeat(9 * n)));
-        assert_eq!(shoot(&later, true, &[], &sent, 2.0, &png).as_deref(), Ok("4 x 2; so"));
+        assert_eq!(take(&later, true, &[], &sent, 2.0, &png).as_deref(), Ok("4 x 2; so"));
         assert_eq!(count.get().1, 2);
 
         std::fs::write(&sent, bytes(SENT).unwrap()).unwrap();
@@ -216,7 +175,7 @@ mod tests {
     fn a_picture_that_failed_is_the_answer() {
         let count = Cell::new((0, 0));
         let gone = studio(&count, false, 9, |_| Err("Studio is gone".into()));
-        let said = shoot(&gone, true, &[], Path::new("no"), WIDE, Path::new("no"));
+        let said = take(&gone, true, &[], Path::new("no"), WIDE, Path::new("no"));
         assert_eq!((said, count.get()), (Err("Studio is gone".into()), (1, 1)));
     }
 }

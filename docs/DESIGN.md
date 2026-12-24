@@ -151,7 +151,7 @@ A slip in the Luau itself is found by Studio, in the first trip of step 9: also 
 | Studio uploads assets to the owner's account by itself (at least 252 in one night, F271, F283) | Studio gets a quiet copy: the maps of every surface are emptied and travel with it as an attribute, and come back into the file before a save (`quiet`, `put_back` in `surfaces.rs`, on raw chunks, so all else stays byte for byte). A surface that names the known pack of its maps stays as it is: Studio is quiet about it (the owner's one open of the big map, 23 Dec: ten surfaces, 60 s, no upload, nothing refused). Studio's log shows only the refused tries, never the ones that succeed, so a line there is an alarm, not the guard |
 | A copy reaches the web or live data | the web switch is off in the copy (F240), saved data is out of reach (F241) |
 | An answer about the wrong place or an old try | every line of ours in the log carries a random word of this try; each trip names the number the place got when it opened; a file that is missing (F2), or damaged in its frame, a class or a name (F302), is found by our own reader before Studio sees it |
-| The account's name gets into a job's folder | only what games print is copied from Studio's log, never the log itself (F27) |
+| The account's name gets into a job's folder | only what games print is copied from Studio's log, never the log itself (F27), and in that the player's name, which is the account's, is `LocalPlayer` |
 
 ## What the board reads and writes
 

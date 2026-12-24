@@ -8,7 +8,7 @@ use crate::answer::{Answer, Verdict};
 use crate::finish::{asks, finish, note, so_far, takes_time};
 use crate::folder::{Call, Folder, Home, Write, alike, append, at, list, now_ms, patient};
 use crate::job::{self, Kind, Part, starts};
-use crate::line::{self, Desk, Sizes, Wait};
+use crate::line::{self, Sizes, Wait};
 use crate::place;
 use crate::play::{End, of_the_hub};
 use crate::studio::{self, Studio};
@@ -204,32 +204,29 @@ impl State {
         if open.is_empty() {
             return None; // `full` still says why the others wait
         }
-        let desk = |s: &Seat| Desk {
-            held: s.held,
-            place: s.place.clone(),
-            chat: s.job.as_ref().map(|j| j.chat.clone()),
-        };
-        let (desk_of_me, holds) = me.map_or((Desk::default(), 0.0), |s| (desk(s), s.gb));
-        let others = || self.seats.iter().filter(|(k, _)| Some(**k) != id).map(|(_, s)| s);
-        let desks: Vec<Desk> = others().map(desk).collect();
+        let none = Seat::default();
+        let me = me.unwrap_or(&none);
+        let others: Vec<&Seat> =
+            self.seats.iter().filter(|(k, _)| Some(**k) != id).map(|(_, s)| s).collect();
         let at_work = self.at_work(id);
         // Beside a new one the idle ones take a job each, and at once: the memory for that is spoken for
-        let idle: Vec<f64> = others().filter(|s| id.is_none() && s.idle()).map(|s| s.gb).collect();
+        let idle: Vec<f64> =
+            others.iter().filter(|s| id.is_none() && s.idle()).map(|s| s.gb).collect();
         let theirs: f64 = at_work.iter().map(|(holds, _)| holds).sum();
         let all_ours: f64 = self.seats.values().map(|s| s.gb).sum(); // for a window the empty ones go, too: `in_the_way`
         let served = |chat: &str| self.served.get(chat).copied().unwrap_or(0);
         let (mut full, mut found, floor) = (String::new(), None, self.floor());
         while found.is_none()
-            && let Some(i) = line::next(&open, &desk_of_me, &desks, served)
+            && let Some(i) = line::next(&open, me, &others, served)
         {
             let w = open.remove(i);
             let needs = self.needs(&w);
             let not_here = id.is_some() && at_window.is_none() && self.has_window(&w);
-            let holds = if not_here { 0.0 } else { holds };
+            let holds = if not_here { 0.0 } else { me.gb };
             let idle = idle.iter().filter(|_| !self.has_window(&w)).map(|gb| (*gb, needs));
             let beside: Vec<_> = at_work.iter().copied().chain(idle).collect();
             match line::room(free, promise, floor, &beside, holds, needs) {
-                Err(why) if desk_of_me.held.is_none() => {
+                Err(why) if me.held.is_none() => {
                     let gone = if self.has_window(&w) { all_ours } else { theirs };
                     let (free, promise) = (free + gone, promise + gone);
                     let beside_nobody = line::room(free, promise, floor, &[], holds, needs);
@@ -250,24 +247,27 @@ impl State {
     }
 }
 
+/// One Studio.
 #[derive(Default)]
-struct Seat {
-    state: &'static str,
-    since: u64,
-    job: Option<Wait>,
-    held: Option<u32>,
-    /// `Wait::place` of what lies open there, unchanged.
-    place: String,
+pub struct Seat {
+    pub state: &'static str,
+    pub since: u64,
+    /// The one it plays now.
+    pub job: Option<Wait>,
+    /// The job whose game it holds: then it takes nobody but the one that goes on with it.
+    pub held: Option<u32>,
+    /// `Wait::place` of what lies open there, unchanged. Empty: nothing.
+    pub place: String,
     /// It has a window, and its job will leave the place as it is, for the next one.
-    again: bool,
-    studio: Option<Arc<Program>>,
-    needs: f64,
-    gb: f64,
+    pub again: bool,
+    pub studio: Option<Arc<Program>>,
+    pub needs: f64,
+    pub gb: f64,
     /// The most it held in this job.
-    most: f64,
+    pub most: f64,
     /// Seconds of a processor since its start, and processors it burns now.
-    cpu: f64,
-    burns: f64,
+    pub cpu: f64,
+    pub burns: f64,
 }
 
 impl Seat {
@@ -1055,12 +1055,9 @@ pub fn levels(home: &Home, call: &Call) -> Result<Vec<Vec<Part>>, String> {
 }
 
 fn memory_key(call: &Call, parts: &[Part]) -> MemoryKey {
-    let players = |p: &Part| {
-        if let Kind::Game { players, .. } = p.kind { Some(players as u64) } else { None }
-    };
-    let players = parts.iter().find_map(players).unwrap_or(1);
     let place = call.place.as_ref().map_or(call.what.clone(), |p| p.display().to_string());
-    (place, world(parts), players, parts.iter().any(|p| matches!(p.kind, Kind::Shot { .. })))
+    let picture = parts.iter().any(|p| matches!(p.kind, Kind::Shot { .. }));
+    (place, world(parts), window::game(parts).0.into(), picture)
 }
 
 /// The words by which the line knows what lies open: the place's path and its size. A wrong guess costs one opening, `Studio::open` compares.
@@ -1072,12 +1069,8 @@ fn lies(call: &Call, file: &Path) -> String {
 /// What a job needs at least: no Studio, a place, its game, a window.
 fn world(parts: &[Part]) -> &'static str {
     let any = |of: fn(&Kind) -> bool| parts.iter().any(|p| of(&p.kind));
-    let window = |k: &Kind| match k {
-        Kind::Game { players, size, .. } => *players > 1 || size.is_some(),
-        _ => false,
-    };
     match () {
-        () if any(window) => "window",
+        () if window::needed(parts) => "window",
         () if any(|k| starts(k) || *k == Kind::NoErrors) => "game",
         () if any(|k| !of_the_hub(k)) => "edit",
         () => "file",

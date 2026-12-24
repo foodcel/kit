@@ -3,6 +3,7 @@
 //! The one idea: nobody plans. A Studio that becomes free takes the best job of that moment, and as long as jobs wait and
 //! memory and processor last, one more Studio starts. What a job needs is learned from the jobs before it.
 
+use crate::hub::Seat;
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -18,22 +19,11 @@ pub struct Wait {
     pub place: String,
 }
 
-/// One Studio.
-#[derive(Debug, Clone, Default)]
-pub struct Desk {
-    /// The job whose game it holds: then it takes nobody but the one that goes on with it.
-    pub held: Option<u32>,
-    /// What lies open there, as nobody has changed it. Empty: nothing.
-    pub place: String,
-    /// Whose job it plays now.
-    pub chat: Option<String>,
-}
-
 /// Where in `waiting` (oldest first) stands the job that `me` takes? `served`: when a chat's job was taken last, 0 for never.
 pub fn next(
     waiting: &[Wait],
-    me: &Desk,
-    others: &[Desk],
+    me: &Seat,
+    others: &[&Seat],
     served: impl Fn(&str) -> u64,
 ) -> Option<usize> {
     if me.held.is_some() {
@@ -43,7 +33,9 @@ pub fn next(
     let free = |w: &&Wait| w.after.is_none() || others.iter().all(|o| o.held != w.after);
     // The chat with the fewest running jobs goes first, then the one that was served longest ago, then the oldest job.
     // So a call with 200 jobs does not shut out the others, also with one Studio.
-    let runs = |w: &Wait| others.iter().filter(|o| o.chat.as_ref() == Some(&w.chat)).count();
+    let runs = |w: &Wait| {
+        others.iter().filter(|o| o.job.as_ref().is_some_and(|j| j.chat == w.chat)).count()
+    };
     let chat = &waiting.iter().filter(free).min_by_key(|w| (runs(w), served(&w.chat), w.n))?.chat;
     // Of its jobs the one whose place lies open here costs no opening; one that lies open in another Studio is better off there.
     let far = |w: &Wait| (w.place != me.place, others.iter().any(|o| o.place == w.place), w.n);
@@ -151,8 +143,8 @@ mod tests {
         let list = |chats: &str| -> Vec<Wait> {
             (0..).zip(chats.chars()).map(|(n, c)| wait(n, &c.to_string(), None)).collect()
         };
-        let (me, a) = (Desk::default(), Desk { chat: Some("a".into()), ..Desk::default() });
-        assert_eq!(next(&list("aab"), &me, &[a], never), Some(2));
+        let (me, a) = (Seat::default(), Seat { job: Some(wait(9, "a", None)), ..Seat::default() });
+        assert_eq!(next(&list("aab"), &me, &[&a], never), Some(2));
         let (mut all, mut order) = (list("aaaaaabb"), String::new());
         while !all.is_empty() {
             let served = |c: &str| order.rfind(c).map_or(0, |at| at as u64 + 1);
@@ -164,11 +156,11 @@ mod tests {
 
     #[test]
     fn a_held_game_waits_for_its_own_next_job_only() {
-        let holds = |n: u32| Desk { held: Some(n), ..Desk::default() };
-        let (all, free) = ([wait(1, "a", None), wait(2, "b", Some(7))], Desk::default());
+        let holds = |n: u32| Seat { held: Some(n), ..Seat::default() };
+        let (all, free) = ([wait(1, "a", None), wait(2, "b", Some(7))], Seat::default());
         assert_eq!(next(&all, &holds(7), &[], never), Some(1));
-        assert_eq!(next(&all, &holds(8), &[holds(7)], never), None);
-        assert_eq!(next(&all[1..], &free, &[holds(7)], never), None, "somebody else holds it");
+        assert_eq!(next(&all, &holds(8), &[&holds(7)], never), None);
+        assert_eq!(next(&all[1..], &free, &[&holds(7)], never), None, "somebody else holds it");
         assert_eq!(next(&all[1..], &free, &[], never), Some(0), "it is gone: anybody plays it");
     }
 
@@ -176,12 +168,12 @@ mod tests {
     fn two_studios_open_two_maps_twice_in_all() {
         let on = |n: u32| Wait { place: format!("map{}", n / 5), ..wait(n, "a", None) };
         let mut all: Vec<Wait> = (0..10).map(on).collect();
-        let (mut two, mut opens) = ([Desk::default(), Desk::default()], 0);
+        let (mut two, mut opens) = ([Seat::default(), Seat::default()], 0);
         for turn in 0..10 {
             let (me, other) = (&two[turn % 2], &two[1 - turn % 2]);
-            let w = all.remove(next(&all, me, std::slice::from_ref(other), never).unwrap());
+            let w = all.remove(next(&all, me, &[other], never).unwrap());
             opens += u32::from(me.place != w.place);
-            two[turn % 2] = Desk { place: w.place, chat: Some(w.chat), held: None };
+            two[turn % 2] = Seat { place: w.place.clone(), job: Some(w), ..Seat::default() };
         }
         assert_eq!(opens, 2);
     }

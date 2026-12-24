@@ -304,11 +304,6 @@ fn is_of(file: &str, pid: u32) -> bool {
     rest.is_some_and(|r| r.len() == 6 && r.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// With a real Studio, at night: `python -I -X utf8 lab/two/window.py`.
-#[cfg(test)]
-#[path = "../lab/two/window.rs"]
-mod real;
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -362,3 +357,8 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 }
+
+/// With a real Studio, at night: `python -I -X utf8 lab/two/window.py`.
+#[cfg(test)]
+#[path = "../lab/two/window.rs"]
+mod real;

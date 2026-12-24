@@ -244,11 +244,7 @@ fn misfits(at: usize, before: &[Part], parts: &[Part]) -> Vec<(usize, String)> {
             }
             _ => {}
         }
-        let games = before.iter().chain(&parts[..=n]).map(|p| match p.kind {
-            Kind::Game { players, .. } => players.max(1),
-            _ => 1,
-        });
-        let (p, players) = (part.player, games.max().unwrap_or(1));
+        let (p, players) = (part.player, window::game(&[before, &parts[..=n]].concat()).0.max(1));
         if p > players {
             say(&format!(
                 "`player={p}`, but players={players}. Right: --@ game players={p} above it"

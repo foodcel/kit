@@ -13,7 +13,7 @@ use crate::folder::Folder;
 use crate::input;
 use crate::job::{Kind, Part, starts};
 use crate::link::{SILENT, Trip};
-use crate::log::Line;
+use crate::log::{Line, PLAYER};
 use crate::studio::{Heard, Studio, secs};
 use crate::window::{self, Players};
 use serde_json::{Value, json};
@@ -520,7 +520,10 @@ impl<'a> Play<'a> {
         let wide = if to.is_some() { f64::MAX } else { crate::shot::WIDE };
         let said = match &self.players {
             Some(players) => players.picture(self.part(n).player, &raw, wide, &file),
-            None => crate::shot::take(self.studio, game, of, &raw, wide, &file),
+            None => {
+                let ask = |tool: &str, args| self.studio.tool(tool, args);
+                crate::shot::take(&ask, game, of, &raw, wide, &file)
+            }
         };
         said.map(|said| (said, vec![file]))
     }
@@ -671,7 +674,16 @@ impl Ear {
         let warned = std::mem::take(&mut self.warned);
         match line {
             Line::Print(t) => match t.strip_prefix(&self.name).and_then(|t| t.strip_prefix('|')) {
-                Some(ours) => return self.word(ours),
+                Some(ours) => {
+                    let (n, word, text) = self.word(ours)?;
+                    if word == "player" {
+                        if text != "LocalPlayer" {
+                            *PLAYER.lock().unwrap() = text; // else it is known already, and `log.rs` has put that in its place
+                        }
+                        return None;
+                    }
+                    return Some((n, word, text));
+                }
                 None => self.write("", &t),
             },
             Line::More(t) => {

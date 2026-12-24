@@ -1,10 +1,14 @@
 //! Studio's own log, read while it grows. It is the way back of every job: a line stands there 5 to 45 ms after it was said, long before
 //! the link knows of it (F274). `studio.rs` waits here for "signed in", "open" and "closed", `play.rs` for the values of the parts.
-//! The log also holds the account's name: only what games print may leave this file (F27).
+//! The log also holds the account's name: only what games print may leave this file (F27), and the player in it is `LocalPlayer`.
 
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
+use std::sync::Mutex;
+
+/// The player's name in a game is the account's. The game says it before anybody else's script runs.
+pub static PLAYER: Mutex<String> = Mutex::new(String::new());
 
 pub const SIGNED_IN: &str = "Login ready to enter User scope";
 
@@ -63,7 +67,7 @@ impl Log {
 
     fn read(&mut self, l: &str) -> Option<Line> {
         if !is_head(l) {
-            return self.said.then(|| Line::More(l.into()));
+            return self.said.then(|| Line::More(nameless(l)));
         }
         let line = line(l);
         self.said = matches!(line, Some(Line::Print(_) | Line::Warning(_) | Line::Error(_)));
@@ -97,6 +101,12 @@ fn line(l: &str) -> Option<Line> {
     }
 }
 
+/// `Players.<name>.PlayerGui.Shop:4: nil` stands in the answer as `Players.LocalPlayer.PlayerGui.Shop:4: nil`.
+fn nameless(text: &str) -> String {
+    let name = PLAYER.lock().unwrap();
+    if name.is_empty() { text.into() } else { text.replace(name.as_str(), "LocalPlayer") }
+}
+
 /// `text` begins with a word for its kind, except what `print` says.
 fn said(kind: &str, text: &str) -> Line {
     const OF_STUDIO: [&str; 5] = [
@@ -106,6 +116,7 @@ fn said(kind: &str, text: &str) -> Line {
         "Disconnect from 127.0.0.1|",
         "Loading Lua Ribbon",
     ];
+    let text = &nameless(text);
     let bare = |word: &str| text.strip_prefix(word).unwrap_or(text).to_string();
     let packs = ["Failed to upload TexturePack", "TexturePack property set failed to upload"];
     if kind != "FLog::CreatorOutput" && packs.iter().any(|p| text.contains(p)) {
@@ -153,6 +164,13 @@ mod tests {
             say(error + &stack),
             vec![Line::Error("Workspace.Shop:4: nil".into()), Line::Noise, at]
         );
+        // Red when the account's name gets into an answer: also with the second line of an error, and in the path of a script
+        *PLAYER.lock().unwrap() = "Somebody_9".into();
+        let error = format!(
+            "{head},Error [FLog::CreatorError] Error: Players.Somebody_9.PlayerGui.Shop:4: nil\r\nsaid Somebody_9\r\n"
+        );
+        let shown = Line::Error("Players.LocalPlayer.PlayerGui.Shop:4: nil".into());
+        assert_eq!(say(error), vec![shown, Line::More("said LocalPlayer".into())]);
         let open = format!(
             "{head},Info [FLog::HeadlessMcp] Opened C:\\a b\\1.rbxl in headless session 1D-2\r\n"
         );

@@ -155,41 +155,44 @@ impl Link {
 }
 
 #[cfg(test)]
-impl Link {
-    /// A link without Studio: `answer` hears each call, its tool and its arguments, and gives the text that comes back.
-    pub fn stand_in(answer: impl Fn(&str, &Value) -> String + Send + 'static) -> Link {
-        let (reader, writer) = std::io::pipe().unwrap();
-        let waiting = Waiting::default();
-        let list = waiting.clone();
-        std::thread::spawn(move || {
-            for line in BufReader::new(reader).lines().map_while(Result::ok) {
-                let v: Value = serde_json::from_str(&line).unwrap();
-                let call = &v["params"];
-                let text = answer(call["name"].as_str().unwrap(), &call["arguments"]);
-                let who = list.lock().unwrap().remove(&v["id"].as_u64().unwrap()).unwrap();
-                let _ = who.send(json!({"content": [{"text": text}]}));
-            }
-        });
-        Link::on(writer, waiting, nobody())
+mod tests {
+    use super::*;
+
+    impl Link {
+        /// A link without Studio: `answer` hears each call, its tool and its arguments, and gives the text that comes back.
+        pub fn stand_in(answer: impl Fn(&str, &Value) -> String + Send + 'static) -> Link {
+            let (reader, writer) = std::io::pipe().unwrap();
+            let waiting = Waiting::default();
+            let list = waiting.clone();
+            std::thread::spawn(move || {
+                for line in BufReader::new(reader).lines().map_while(Result::ok) {
+                    let v: Value = serde_json::from_str(&line).unwrap();
+                    let call = &v["params"];
+                    let text = answer(call["name"].as_str().unwrap(), &call["arguments"]);
+                    let who = list.lock().unwrap().remove(&v["id"].as_u64().unwrap()).unwrap();
+                    let _ = who.send(json!({"content": [{"text": text}]}));
+                }
+            });
+            Link::on(writer, waiting, nobody())
+        }
     }
-}
 
-#[cfg(test)]
-fn nobody() -> Child {
-    let exe = std::env::current_exe().unwrap();
-    Command::new(exe).arg("--list").stdout(Stdio::null()).spawn().unwrap()
-}
+    fn nobody() -> Child {
+        let exe = std::env::current_exe().unwrap();
+        Command::new(exe).arg("--list").stdout(Stdio::null()).spawn().unwrap()
+    }
 
-/// Red when the sender waits until the helper has read: it would wait for ever, and no Studio of the PC could start.
-#[test]
-fn a_helper_that_reads_no_more_holds_nobody_up() {
-    let (_deaf, pipe) = std::io::pipe().unwrap();
-    let (tell, hear) = channel();
-    std::thread::spawn(move || {
-        let link = Link::on(pipe, Waiting::default(), nobody());
-        let mut trip = link.send("execute_luau", json!({"code": "x".repeat(1 << 20)})).unwrap();
-        tell.send(trip.wait(Duration::from_millis(100)))
-    });
-    let said = hear.recv_timeout(Duration::from_secs(5)).expect("the sender hangs");
-    assert!(said.unwrap_err().starts_with(SILENT));
+    /// Red when the sender waits until the helper has read: it would wait for ever, and no Studio of the PC could start.
+    #[test]
+    fn a_helper_that_reads_no_more_holds_nobody_up() {
+        let (_deaf, pipe) = std::io::pipe().unwrap();
+        let (tell, hear) = channel();
+        std::thread::spawn(move || {
+            let link = Link::on(pipe, Waiting::default(), nobody());
+            let mut trip = link.send("execute_luau", json!({"code": "x".repeat(1 << 20)})).unwrap();
+            tell.send(trip.wait(Duration::from_millis(100)))
+        });
+        let said = hear.recv_timeout(Duration::from_secs(5)).expect("the sender hangs");
+        assert!(said.unwrap_err().starts_with(SILENT));
+    }
 }
