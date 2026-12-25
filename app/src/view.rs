@@ -1033,6 +1033,10 @@ fn many(n: usize, one: &str) -> String {
 fn some(n: usize, what: &str) -> String {
     if n > 0 { format!("{} {what}", count(n)) } else { String::new() }
 }
+/// The jobs nobody has repaired yet: the same number as in Finished. The runs that failed are in This PC.
+fn broken(d: &Data) -> String {
+    some(d.finished.iter().filter(|r| !r.ok).count(), "still failing")
+}
 fn first(t: &str) -> &str {
     t.lines().next().unwrap_or("")
 }
@@ -1956,12 +1960,7 @@ impl Ui {
             1 => "1 game stays open for the next job".into(),
             n => format!("{n} games stay open for the next job"),
         };
-        let sub = dots(&[
-            &left,
-            &some(d.runs.iter().sum(), "finished today"),
-            &some(d.fails.iter().sum(), "failed"),
-            &held,
-        ]);
+        let sub = dots(&[&left, &some(d.runs.iter().sum(), "finished today"), &broken(d), &held]);
         let title = match (paused, n) {
             (true, _) => "Paused".into(),
             (false, 0) => "Nothing is running".into(),
@@ -1993,8 +1992,7 @@ impl Ui {
     fn players(&mut self, p: &mut Pen, d: &Data, part: Rect, needs: bool) {
         let (busy, paused) = (d.running.len(), self.paused());
         let open = many(busy + d.free.len(), "player") + " open";
-        let done =
-            [some(d.runs.iter().sum(), "finished today"), some(d.fails.iter().sum(), "failed")];
+        let done = [some(d.runs.iter().sum(), "finished today"), broken(d)];
         let (title, work) = match (paused, busy + d.free.len()) {
             (true, 0) => ("Paused".into(), "New jobs wait until you resume".into()),
             (true, _) => ("Paused".into(), dots(&[&open, &some(busy, "still at work")])),
@@ -2087,11 +2085,12 @@ impl Ui {
         let ink = if matches!(does, Some(Hit::Job(id)) if is_free(id)) { SOFT } else { INK };
         if r.h == ROW {
             let part = (w - 72.0 - 48.0).max(0.0) / 16.0;
-            let b = (x + 4.5 * part + 16.0).round();
+            let name = (5.25 * part).min(284.0).floor();
+            let b = (x + name + 16.0).round();
             let chat = (4.0 * part).min(200.0).floor();
             let c = (x + w - 72.0 - 16.0 - chat).round();
             let (y, mut at) = (r.y + 8.0, b);
-            p.text(x, y, (4.5 * part).floor(), row.title, Type::Body, ink);
+            p.text(x, y, name, row.title, Type::Body, ink);
             if let Some((id, steps)) = row.bar {
                 let wide = ((c - 16.0 - b) * 0.35).min(120.0).round();
                 p.bar(rect(b, y + 8.0, wide, 4.0), id, steps, plate);
@@ -2292,8 +2291,7 @@ impl Ui {
     /// Who runs keeps his place. A place that gets free is filled by a new job, else by the last one.
     /// A new job waits until who has just ended has left: else the wall is one larger for that moment, and all move.
     fn seated(&mut self, all: &AtWork) {
-        // The players that are free always come last.
-        let ids = || all.iter().map(|j| j.0.id).filter(|id| !is_free(*id));
+        let ids = || all.iter().map(|j| j.0.id);
         let is = |id: &u64| ids().any(|i| i == *id);
         let mut come: std::collections::VecDeque<u64> =
             ids().filter(|id| !self.seats.contains(id)).collect();
@@ -2311,10 +2309,19 @@ impl Ui {
         }
     }
     fn wall(&mut self, p: &mut Pen, d: &Data, area: Rect, needs: bool) {
-        let all = self.at_work(p.now, d);
-        self.seated(&all);
+        let mut all = self.at_work(p.now, d);
+        if self.page == Page::Player {
+            // Each player has a place of its own, "Player 10" after "Player 9". Its next job waits there until the one that ended has left.
+            let ended: Vec<&str> =
+                all.iter().filter(|j| j.1.is_some()).map(|j| &*j.0.player).collect();
+            all.retain(|j| j.1.is_some() || !ended.contains(&&*j.0.player));
+            all.sort_by_key(|j| (j.0.player.len(), &j.0.player));
+            self.seats = all.iter().map(|j| j.0.id).collect();
+        } else {
+            self.seated(&all);
+        }
         // One job less does not change the size.
-        let n = self.seats.len() + all.iter().filter(|j| is_free(j.0.id)).count();
+        let n = self.seats.len();
         if n > self.room || n + 1 < self.room {
             self.room = n;
         }
@@ -2352,8 +2359,7 @@ impl Ui {
             rect(a, c, b - a, e - c)
         };
         let find = |id: &u64| all.iter().find(|j| j.0.id == *id);
-        let free = all.iter().filter(|j| is_free(j.0.id));
-        let tiles: Vec<_> = self.seats.iter().filter_map(find).chain(free).enumerate().collect();
+        let tiles: Vec<_> = self.seats.iter().filter_map(find).enumerate().collect();
         let long = (tiles.len().div_ceil(cols) as f32 * tall).round();
         p.faded(come, |p| {
             self.live(p, d, area, Part::Page(2), (area.w - 24.0, long), fresh, &|p, top| {
@@ -2686,7 +2692,8 @@ impl Ui {
             }
             (e, ..) => upper(e),
         };
-        let wide = p.button_wide("Set up", Type::Body);
+        let what = if self.phone.on { "Manage" } else { "Set up" };
+        let wide = p.button_wide(what, Type::Body);
         p.text(x + 16.0, y + 14.0, name, "iPhone", Type::Bold, INK);
         let left = x + 28.0 + name;
         p.text(left, y + 14.0, x + w - 28.0 - wide - left, &says, Type::Body, SOFT);
@@ -2697,7 +2704,7 @@ impl Ui {
         );
         p.button(
             rect(x + w - 16.0 - wide, y + 8.0, wide, 32.0),
-            "Set up",
+            what,
             Kind::Plain,
             Hit::SetUp,
             false,
@@ -2833,7 +2840,7 @@ impl Ui {
             // The first one begins where the graph does, and the last place is for "now".
             if t == begin {
                 p.text(left, low + 7.0, 60.0, &hour(t + d.zone), Type::Cap, SOFT);
-            } else if x(t) < left + wide - 44.0 {
+            } else if x(t) < left + wide - 72.0 {
                 let r = rect(x(t) - 30.0, low + 7.0, 60.0, 16.0);
                 p.middle(r, &hour(t + d.zone), Type::Cap, SOFT);
             }
@@ -2994,7 +3001,9 @@ impl Ui {
         let on = self.shows(d, open).is_some();
         p.clip(view);
         p.faded((0.0, 0.0, alpha), |p| {
-            p.rolled(Part::Pane(id), view, &|p, y| self.words(p, d, open, x, y, w));
+            // Above a button the space below the last line is there already.
+            let less = if foot > 0.0 { 16.0 } else { 0.0 };
+            p.rolled(Part::Pane(id), view, &|p, y| self.words(p, d, open, x, y, w) - less);
         });
         p.unclip();
         let cross = rect(r.x + r.w - 48.0, r.y + 16.0, 32.0, 32.0);
@@ -3004,8 +3013,8 @@ impl Ui {
             p.s.spots.insert(first.min(p.s.spots.len()), s);
         }
         let mut y = r.y + r.h - foot + 12.0;
-        // In a wide one no button as long as the page.
-        let long = if w > 432.0 { 200.0 } else { w };
+        // Over the whole page no button as long as the page.
+        let long = if self.covers() && w > 432.0 { 200.0 } else { w };
         if says > 0.0 {
             p.lines(rect(x, y, w, 0.0), &self.says, Type::Body, INK, 5.0, false);
             p.read(rect(x, y, w, says - 8.0), &*self.says);
@@ -3965,7 +3974,7 @@ mod tests {
     fn the_design_s_own_numbers() {
         let mut ui = still(data(12, false));
         let s = ui.scene(SIZE, T, &Wide);
-        // DESIGN.md: 12 jobs in 4 games are 568 high; the plate at 12, text at 24, columns 4.5 parts and what is left, the chat 200 beside the time.
+        // DESIGN.md: 12 jobs in 4 games are 568 high; the plate at 12, text at 24, columns 284 and what is left, the chat 200 beside the time.
         let place = |t| find(&s, t).map(|r| (r.x, r.y));
         assert_eq!(place("City"), Some((24.0, 112.0)));
         let rows: Vec<Rect> =
@@ -3974,7 +3983,7 @@ mod tests {
         assert_eq!(rows[11].y + 36.0 - 112.0, 568.0);
         // All of it and the waiting line fit into a window of this size.
         assert!(568.0 + QUEUED <= SIZE.1 - 112.0 - FOOT);
-        assert_eq!(find(&s, "Holds W for 5 s").map(|r| r.x), Some(457.0));
+        assert_eq!(find(&s, "Holds W for 5 s").map(|r| r.x), Some(456.0));
         assert_eq!(place("2 of 2").or(place("1 of 2")).map(|p| p.1), Some(782.0));
         // A larger window gives a row no more width.
         for page in ["list", "done"] {
@@ -4483,7 +4492,7 @@ mod tests {
     fn a_player_that_has_just_ended_its_job_is_there_once() {
         let mut d = players(4, false);
         let gone = d.running.remove(0);
-        d.free[0].since = T - 500;
+        (d.free[0].since, d.free[0].player) = (T - 500, gone.player.clone());
         let (free, run) = (Hit::Job(d.free[0].id), run(&gone, true));
         let job = Hit::Job(gone.id);
         d.ended = vec![Ended { job: gone, at: T, run }];
@@ -4494,6 +4503,9 @@ mod tests {
             let s = ui.scene(SIZE, at, &Wide);
             assert_eq!((hits(&s).contains(&&job), hits(&s).contains(&&free)), (ended, !ended));
             assert!(find(&s, "4 players open").is_some(), "the head counts who is open");
+            let jobs = s.spots.iter().filter(|s| matches!(s.does, Hit::Job(_)));
+            let who: Vec<_> = jobs.map(|s| s.name.split(',').next().unwrap()).collect();
+            assert_eq!(who, ["Player 1", "Player 2", "Player 3", "Player 4"], "each in its place");
         }
     }
 

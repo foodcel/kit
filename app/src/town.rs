@@ -977,7 +977,7 @@ fn plan(
 /// Where water for a card is tried, from the middle of its island, in shares of the room: in front of the houses, or beside them.
 const SIDES: [(f32, f32); 4] = [(-0.12, 0.2), (0.12, 0.2), (-0.2, 0.0), (0.2, 0.0)];
 /// So much smaller the islands may get for a card.
-const ROOMY: f32 = 0.84;
+const ROOMY: f32 = 0.76;
 
 /// What stays from one scene to the next.
 #[derive(Default)]
@@ -1180,8 +1180,6 @@ struct Way<'a> {
     room: &'a Rect,
     /// Where water was kept free for a card: its left edge.
     slots: &'a [f32],
-    /// It may cover its own land where nothing stands.
-    lawn: bool,
 }
 impl Way<'_> {
     /// How long the line from a card that hangs here is. None: it would cross something, or be as long as `most`.
@@ -1200,11 +1198,7 @@ impl Way<'_> {
         let (room, near) = (self.room, self.isle.bodies[0].rect());
         let reach = room.w * LONG;
         let mut solid = self.never.clone();
-        if self.lawn {
-            solid.extend(self.isle.stands().iter().map(|s| s.1));
-        } else {
-            solid.push(self.isle.bodies[0]);
-        }
+        solid.push(self.isle.bodies[0]);
         let mut all: Vec<(f32, Rect)> = vec![];
         let from = (room.x + EDGE).max(near.x - reach - size.0);
         let to = (room.x + room.w - EDGE - size.0).min(near.x + near.w + reach);
@@ -1321,74 +1315,89 @@ impl Keep {
             // The open job and what keeps failing go first: then all of them look for a place anew.
             let first = t.cards.first().filter(|c| c.fails || t.open == Some(c.job));
             let new = plan.key != self.plan || first.filter(lost).is_some();
-            let mut hung: Vec<Hung> = vec![];
             let slots = plan.mids[plan.at.len()..].iter();
             let slots: Vec<f32> =
                 slots.map(|p| t.room.x + p.0 * t.room.w - size.wide / 2.0).collect();
-            // Who has one keeps it, then each game gets its first, then whoever comes.
-            for turn in 0..3 {
-                let stay = turn == 0;
-                for c in &t.cards {
-                    let high = size.high(c);
-                    let was = had.iter().find(|h| h.card.job == c.job && high <= h.r.h);
-                    let was = was.filter(|_| stay && !new);
-                    if hung.len() >= most
-                        || stay != was.is_some()
-                        || hung
-                            .iter()
-                            .any(|h| h.card.job == c.job || turn == 1 && h.card.game == c.game)
-                    {
-                        continue;
-                    }
-                    let Some((isle, goal)) = of(c).and_then(|i| Some((i, i.goal(c)?))) else {
-                        continue;
-                    };
-                    let mut never: Vec<Body> = hung.iter().map(|h| Body::of(&h.r)).collect();
-                    let lines = hung.iter().filter_map(|h| h.line(isles));
-                    never.extend(lines.map(|[a, b]| Body::line(a, b)));
-                    never.extend(fixed);
-                    never.extend(isles.iter().flat_map(|i| {
-                        // Its line may cross its own land.
-                        &i.bodies[usize::from(i.id == isle.id)..]
-                    }));
-                    if isle.game.asks.is_some() {
-                        let (at, size) = isle.pier();
-                        never.push(Body::block(at, size).put(isle.land.o, isle.land.s * C));
-                    }
-                    let reach = t.room.w * LONG + size.wide;
-                    let near = isle.bodies[0];
-                    never.retain(|b| near.off(b, reach).is_some());
-                    let (room, houses) = (&t.room, isle.stands());
-                    let mut way =
-                        Way { isle, goal, houses, never, room, slots: &slots, lawn: false };
-                    // With calm water around it if there is any.
-                    // Is there none left, it lies over what is empty of its own land.
-                    let look = |way: &mut Way| {
-                        [(false, 24.0), (false, APART), (true, APART)].into_iter().find_map(
-                            |(lawn, gap)| {
-                                way.lawn = lawn;
-                                way.place((size.wide, high), gap)
-                            },
-                        )
-                    };
-                    let mut found = was.is_none().then(|| look(&mut way)).flatten();
-                    // If need be its line goes over the roofs, last of all over a crane, never over a fox or the cloud.
-                    // A cloud hangs above them.
-                    if !c.fails {
-                        way.houses.drain(..isle.built);
-                        if was.is_none() {
-                            found = found.or_else(|| look(&mut way));
+            // Who has one keeps it. Then the open job and what keeps failing, then each game that has none, then whoever comes.
+            // Another job of the game may have the better place: on the water, with a line over nothing, the roofs or a crane.
+            let hang = |before: &[&String]| {
+                let mut hung: Vec<Hung> = vec![];
+                let turns = [(0, 2..3), (1, 0..3), (2, 0..3), (3, 0..3)];
+                let turns = turns.into_iter().flat_map(|(n, over)| over.map(move |o| (n, o)));
+                for (turn, over) in turns {
+                    let stay = turn == 0;
+                    for c in &t.cards {
+                        let high = size.high(c);
+                        let was = had.iter().find(|h| h.card.job == c.job && high <= h.r.h);
+                        let was = was.filter(|_| stay && !new);
+                        let first = c.fails || t.open == Some(c.job);
+                        let has = hung.iter().any(|h| h.card.game == c.game);
+                        if hung.len() >= most
+                            || stay != was.is_some()
+                            || turn == 1 && !first && (has || !before.contains(&&c.game))
+                            || turn == 2 && has
+                            // A cloud hangs above the roofs.
+                            || !stay && c.fails && over > 0
+                            || hung.iter().any(|h| h.card.job == c.job)
+                        {
+                            continue;
                         }
-                        way.houses.retain(|h| h.0 != CRANE_AT);
-                    }
-                    let r = match was {
-                        Some(h) => {
-                            let r = Rect { h: high, ..h.r };
-                            way.long(&r, f32::MAX).map(|_| r)
+                        let Some((isle, goal)) = of(c).and_then(|i| Some((i, i.goal(c)?))) else {
+                            continue;
+                        };
+                        let mut never: Vec<Body> = hung.iter().map(|h| Body::of(&h.r)).collect();
+                        let lines = hung.iter().filter_map(|h| h.line(isles));
+                        never.extend(lines.map(|[a, b]| Body::line(a, b)));
+                        never.extend(fixed);
+                        never.extend(isles.iter().flat_map(|i| {
+                            // Its line may cross its own land.
+                            &i.bodies[usize::from(i.id == isle.id)..]
+                        }));
+                        if isle.game.asks.is_some() {
+                            let (at, size) = isle.pier();
+                            never.push(Body::block(at, size).put(isle.land.o, isle.land.s * C));
                         }
-                        None => found.or_else(|| look(&mut way)),
-                    };
-                    hung.extend(r.map(|r| Hung { card: c.clone(), r }));
+                        let reach = t.room.w * LONG + size.wide;
+                        let near = isle.bodies[0];
+                        never.retain(|b| near.off(b, reach).is_some());
+                        // Never over a fox or the cloud.
+                        let mut houses = isle.stands();
+                        if over > 0 && !c.fails {
+                            houses.drain(..isle.built);
+                        }
+                        if over > 1 && !c.fails {
+                            houses.retain(|h| h.0 != CRANE_AT);
+                        }
+                        let way = Way { isle, goal, houses, never, room: &t.room, slots: &slots };
+                        let r = match was {
+                            Some(h) => {
+                                let r = Rect { h: high, ..h.r };
+                                way.long(&r, f32::MAX).map(|_| r)
+                            }
+                            // With calm water around it if there is any.
+                            None => [24.0, APART]
+                                .into_iter()
+                                .find_map(|gap| way.place((size.wide, high), gap)),
+                        };
+                        hung.extend(r.map(|r| Hung { card: c.clone(), r }));
+                    }
+                }
+                hung
+            };
+            let without = |hung: &[Hung]| {
+                let mut all: Vec<&String> = t.cards.iter().map(|c| &c.game).collect();
+                all.retain(|g| hung.iter().all(|h| h.card.game != **g));
+                all.sort();
+                all.dedup();
+                all
+            };
+            let mut hung = hang(&[]);
+            // The others took the place of a game that got none: it goes before them.
+            let none = without(&hung);
+            if !none.is_empty() && hung.len() < most {
+                let other = hang(&none);
+                if without(&other).len() < none.len() {
+                    hung = other;
                 }
             }
             // The most wanted first, also when another one kept its place.
@@ -1758,11 +1767,6 @@ mod tests {
         spots.iter().rev().find(|s| s.has(at)).map(|s| &s.does)
     }
 
-    /// `b` is a card of the island `a`.
-    fn on_its_land(t: &Town, a: &Spot<Hit>, b: &Spot<Hit>) -> bool {
-        let of = |job| t.cards.iter().find(|c| c.job == job).map(|c| Hit::Game(c.game.clone()));
-        matches!(b.does, Hit::Card(job) if of(job).as_ref() == Some(&a.does))
-    }
     #[test]
     fn everything_lies_free() {
         for t in towns() {
@@ -1786,9 +1790,7 @@ mod tests {
                 let boat = t.games.iter().find(|g| a.does == Hit::Game(g.name.clone())).map(boat);
                 let lies = |b: &&Spot<Hit>| !own(b) && !boat.as_ref().is_some_and(|f| f(b));
                 for b in spots[i + 1..].iter().filter(|_| !own(a)).filter(lies) {
-                    // A card may lie over its own lawn.
-                    let lawn = usize::from(on_its_land(&t, a, b));
-                    let on = bodies(a)[lawn..]
+                    let on = bodies(a)
                         .iter()
                         .any(|a| bodies(b).iter().any(|b| a.off(b, -0.6).is_some()));
                     assert!(!on, "{} on {} in {w} x {h}", b.name, a.name);
@@ -1880,23 +1882,12 @@ mod tests {
                 assert!(ends.iter().all(|e| t.room.has(*e)), "{name} leaves the sea, {what}");
             }
             for (other, b) in &all[i + 1..] {
-                let of = |shape: &Vec<Body>| spots.iter().find(|s| s.shape == *shape);
-                let lawn = of(a).zip(of(b)).is_some_and(|(a, b)| on_its_land(t, a, b));
-                let a = &a[usize::from(lawn)..];
                 // The flag of a boat stands before its own shore, see `a_boat_lies_in_open_water`.
                 let own = other.strip_prefix("Publish? ").is_some_and(|g| name.starts_with(g));
                 let near =
                     a.iter().any(|a| b.iter().any(|b| touch(a, b, if own { 0.0 } else { 8.0 })));
                 assert!(!near || own, "{name} and {other} touch, {what}");
             }
-        }
-        let hangs = |s: &&Spot<Hit>| matches!(s.does, Hit::Card(_));
-        for card in spots.iter().filter(hangs) {
-            let on = |f: &&Spot<Hit>| {
-                matches!(f.does, Hit::Job(_)) && touch(&f.shape[0], &card.shape[0], 0.0)
-            };
-            let fox = spots.iter().find(on);
-            assert!(fox.is_none(), "{} lies on {}, {what}", card.name, fox.unwrap().name);
         }
         let mut lines = 0;
         for (i, op) in ops.iter().enumerate() {

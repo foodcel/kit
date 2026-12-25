@@ -63,7 +63,7 @@ footer { height:56px; flex:none; padding:0 24px; background:var(--card); }
 /* One plate for all that can be opened: a row, a tile, the line of who waits, a step. */
 .job, .tile, .waits, .step { border-radius:8px; }
 [aria-current=true], .step.now { background:var(--up); }
-.job { display:grid; grid-template-columns:minmax(0,4.5fr) minmax(0,8.5fr) minmax(0,200px) 72px; column-gap:16px; align-items:center; height:36px; padding:0 12px; }
+.job { display:grid; grid-template-columns:minmax(0,5.25fr) minmax(0,7.75fr) minmax(0,200px) 72px; column-gap:16px; align-items:center; height:36px; padding:0 12px; }
 .job > :last-child { text-align:right; }
 .group > h2 { font:600 14px/20px "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif; padding:8px 12px 0; }
 .group:first-child > h2 { padding-top:0; }
@@ -243,10 +243,10 @@ svg text { font-family:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
   /* All of a view scrolls but its title, as in Apple's own apps: the soft line and the switches make room for the rows. */
   .view { flex-flow:row wrap; align-content:flex-start; overflow:hidden auto; overscroll-behavior:contain; scrollbar-width:none; }
   .head, .sum { display:contents; }
-  .sum > h1 { position:sticky; top:0; z-index:2; flex:1 0 100%; padding:8px 16px 4px; line-height:36px; background:var(--bg); }
+  .sum > h1 { position:sticky; top:0; z-index:2; flex:1 0 100%; padding:8px 16px; line-height:36px; background:var(--bg); }
   body:has(.pause) .sum > h1 { padding-right:124px; }
   .view.down > .head h1 { box-shadow:0 1px 0 var(--up); }
-  .sum > .soft { flex:1 0 100%; margin:-4px 0 12px; padding:0 16px; font-size:14px; line-height:20px; white-space:normal; } /* nothing of it is cut: a long one takes a second line */
+  .sum > .soft { flex:1 0 100%; margin:-8px 0 12px; position:relative; z-index:2; padding:0 16px; font-size:14px; line-height:20px; white-space:normal; } /* nothing of it is cut: a long one takes a second line */
   .head > select, .head > .seg { flex:1; margin:0 16px 12px; }
   .head > select { margin-right:0; }
   .head > select + .seg { margin-left:12px; }
@@ -297,7 +297,7 @@ svg text { font-family:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
   .pane .in { flex:0 1 auto; border-radius:12px 12px 0 0; overscroll-behavior:contain; }
   .shut, .shut:has(+ .in > .pic:first-child) { top:16px; right:16px; width:32px; height:32px; border:0; border-radius:50%; background:var(--up); color:var(--ink); }
   .shut::before { inset:-8px; }
-  .in:last-child { padding-bottom:calc(16px + var(--below)); } /* it scrolls under the iPhone's own bar and ends over it */
+  .in:last-child { margin-bottom:var(--below); padding-bottom:16px; background:linear-gradient(var(--card) 0 0) bottom/100% 1px no-repeat local, linear-gradient(var(--up) 0 0) bottom/100% 1px no-repeat scroll; } /* it ends above the iPhone's own bar, at a line while there is more below */
   .about, .in > .job, .in > .label, .in > .none { padding:0 16px; }
   .about.top { padding:0 16px 12px; }
   .about > h2, .box > h2 { font-size:22px; line-height:28px; margin-top:20px; }

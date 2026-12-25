@@ -183,11 +183,11 @@ const age = (j) => (j.since ? (j.part === undefined || j.free ? span : watch)((j
 /** The jobs that run, and for a moment those that have just ended, in the order they began: nothing trades places under the mouse. */
 const atWork = () => [...l.running, ...gone.filter((j) => Date.now() - j.ended < STAYS)].sort((a, b) => a.since - b.since || a.job - b.job);
 
-/** What has finished and failed today: an hour that has just begun has no number yet. */
-const today = (d) => [[d?.hours, "finished today"], [d?.fails, "failed"]].map(([all, what]) => { const n = sum(all ?? [], (n) => n); return n ? `${n.toLocaleString("en")} ${what}` : ""; });
+/** What has finished today, and the jobs nobody has repaired yet: the same number as in Finished. The runs that failed are in This PC. */
+const today = (d, runs) => [[sum(d?.hours ?? [], (n) => n), "finished today"], [[...runs.values()].filter((r) => !r.ok).length, "still failing"]].map(([n, what]) => (n ? `${n.toLocaleString("en")} ${what}` : ""));
 function working(list, ps) {
   const n = l.running.length;
-  const sub = line(!l.paused ? "" : n ? `${n} still running` : "New jobs wait until you resume", l.waiting.length ? `${count(l.waiting.length)} waiting` : "", ...today(day), l.kept.length ? `${many(l.kept.length, "game stays", "games stay")} open for the next job` : "")
+  const sub = line(!l.paused ? "" : n ? `${n} still running` : "New jobs wait until you resume", l.waiting.length ? `${count(l.waiting.length)} waiting` : "", ...today(day, day.runs), l.kept.length ? `${many(l.kept.length, "game stays", "games stay")} open for the next job` : "")
     || (n || list.length || l.waiting.length ? "" : "When an agent sends a job to Roblox Studio, it shows up here.");
   return head(l.paused ? "Paused" : n ? `${n} running` : "Nothing is running", sub, phone() && atWork().length ? views() : "") + { list: rows, wall, town }[view()](list, ps);
 }
@@ -233,12 +233,12 @@ function wall(list) {
   const all = seated(), n = all.length; if (n > room || n < room - 1) room = n;
   return `<div class="page ${fresh()}" data-key="wall">${all.length ? `<div class="wall" style="--cols:${columns(room, (list.length ? 56 : 0) + (l.waiting.length ? 49 : 0))}">${all.map((j) => tile(j.job, j, list)).join("")}</div>` : recent()}${waits()}</div>`;
 }
-/** The Roblox Players that are open, however many: those at work keep their order, the free ones come last. */
+/** The Roblox Players that are open, however many. On the wall each has a place of its own, "Player 10" after "Player 9"; in the list the free ones come last. */
 function playing(list) {
   const { open, paused, waiting, day: d } = player, n = sum(open, (p) => !p.job.free);
   if (!open.length && !paused) return head("No Roblox Player is open", "When an agent plays a game, you see it here.");
   const sub = paused ? (open.length ? line(`${many(open.length, "player")} open`, n ? `${n} still at work` : "") : "New jobs wait until you resume")
-    : line(n ? `${n} at work` : "", waiting ? `${waiting} waiting` : "", ...today(d));
+    : line(n ? `${n} at work` : "", waiting ? `${waiting} waiting` : "", ...today(d, player.runs));
   // As in Now, under the name of the game; the free ones last.
   const by = Map.groupBy(open, (p) => (p.job.free ? "" : gameOf(p.job.chat))), named = [...by.keys()].sort((a, b) => !a - !b || inOrder(a, b));
   const body = view() === "wall" ? `<div class="wall" style="--cols:${columns(open.length, list.length ? 56 : 0)}">${open.map((p) => tile(`p${p.id}`, p.job, list, p.name)).join("")}</div>` : named.map((g) => `<div class="group" data-key="g:${esc(g)}"><h2>${esc(g || "Free")}</h2>${by.get(g).map((p) => running(p.job, list, `p${p.id}`, p.name)).join("")}</div>`).join("");
@@ -513,7 +513,7 @@ const readPlayers = (now, file) => (reading ??= (async () => {
   const d = player.day?.file === file ? player.day : new Day(file), [all, said] = await Promise.all([live("player", now), readFile("player/now.json").then(JSON.parse, () => null), d.read()]);
   const at = new Map(all.running.map((j) => [j.job, theirs({ ...j, gb: j.gb || 0 })])), open = said && Math.abs(now - said.at) < 10_000 ? said.studios.map((s, i) => ({ ...s, name: s.name || `Player ${i + 1}` })).filter((s) => s.state !== "closes") : [];
   if (open.some((s) => s.job && !at.has(s.job))) return; // written anew between the two readings: the next one is whole
-  player = { day: d, runs: new Map([...d.runs.values()].map(theirs).map((r) => [r.key, r])), running: [...at.values()], waiting: all.waiting.length, paused: ui.paused.player ?? all.paused, open: open.map((s, i) => ({ id: Number(s.pid) || i, name: s.name, job: at.get(s.job) ?? { free: true, title: "Open, nothing to do", since: s.since } })).sort((a, b) => !!a.job.free - !!b.job.free) };
+  player = { day: d, runs: new Map([...d.runs.values()].map(theirs).map((r) => [r.key, r])), running: [...at.values()], waiting: all.waiting.length, paused: ui.paused.player ?? all.paused, open: open.map((s, i) => ({ id: Number(s.pid) || i, name: s.name, job: at.get(s.job) ?? { free: true, title: "Open, nothing to do", since: s.since } })).sort((a, b) => a.name.length - b.name.length || (a.name < b.name ? -1 : 1)) };
 })().catch(() => {}).finally(() => { reading = null; draw(); }));
 let ticking = null;
 const tick = () => (ticking ??= (async () => {
