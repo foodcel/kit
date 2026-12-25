@@ -32,6 +32,8 @@ pub const STEP: i64 = 5 * MINUTE;
 pub struct Data {
     /// Out of the Roblox Player's folder, not out of kit's.
     pub player: bool,
+    /// The folder is there: a program that runs jobs has made it.
+    pub there: bool,
     /// Why kit's folder cannot be read, for 5 seconds now or from the start: the rest is what was known before. Else "".
     pub error: String,
     pub paused: bool,
@@ -1012,6 +1014,7 @@ impl Reader {
         let busy = ids.into_iter().map(|id| self.call(id).chat).collect();
         self.want(now, busy);
         Ok(Data {
+            there: there(&self.home)?,
             player,
             error: String::new(),
             paused,
@@ -1560,7 +1563,7 @@ fn lacks(why: &str) -> String {
         if why.contains("slow") { "for a Studio, Roblox is slow" } else { "for a Studio to start" }
             .into()
     } else if why.starts_with("waits for the first job") {
-        "for a first job on the same place".into()
+        "for the same place".into()
     } else {
         format!("({why})")
     }
@@ -2541,7 +2544,7 @@ mod tests {
             ("the processor is full: 9 Studios burn 14.2 of 16", "for the processor"),
             ("its Studio starts", "for a Studio to start"),
             ("its Studio starts, Roblox is slow", "for a Studio, Roblox is slow"),
-            ("waits for the first job on the same place", "for a first job on the same place"),
+            ("waits for the first job on the same place", "for the same place"),
             ("needs a hand", "(needs a hand)"),
         ] {
             assert_eq!(lacks(why), is);

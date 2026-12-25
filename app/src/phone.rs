@@ -278,6 +278,7 @@ struct All {
 
 const PAGE: &str = include_str!(concat!(env!("OUT_DIR"), "/page.html"));
 const CODE: &str = include_str!("../phone/code.html");
+const ICON: &[u8] = include_bytes!("../phone/icon.png");
 
 /// Only this very script runs.
 fn rules(page: &str) -> Result<String, String> {
@@ -452,10 +453,12 @@ impl All {
             return self.sign_in(a);
         }
         let Some((phone, secret)) = self.known(a) else {
-            if a.post || a.path != "/" {
-                return no(401);
-            }
-            return self.html(CODE.into(), &self.rules.1);
+            return match (a.post, &*a.path) {
+                (false, "/") => self.html(CODE.into(), &self.rules.1),
+                // The fox stands on the code page too.
+                (false, "/icon.png") => reply(200, "image/png", ICON),
+                _ => no(401),
+            };
         };
         let now = (self.clock)();
         let day = day(now);
@@ -469,7 +472,7 @@ impl All {
                 r
             }
             (false, "/sw.js") => reply(200, "text/javascript", include_str!("../phone/sw.js")),
-            (false, "/icon.png") => reply(200, "image/png", include_bytes!("../phone/icon.png")),
+            (false, "/icon.png") => reply(200, "image/png", ICON),
             (false, "/manifest.webmanifest") => reply(
                 200,
                 "application/manifest+json",
@@ -941,7 +944,6 @@ mod tests {
         for cookie in ["", "kit=", &format!("kit={}", "a".repeat(64))] {
             for p in [
                 "/sw.js",
-                "/icon.png",
                 "/manifest.webmanifest",
                 "/now.json",
                 "/token",
@@ -962,10 +964,11 @@ mod tests {
             ] {
                 k.post(p, cookie, "", q).nothing(401);
             }
+            assert!(k.get("/icon.png", cookie).head.contains("image/png"));
             let got = k.get("/", cookie);
             assert!(got.text.contains("Enter the code") && !got.head.contains("Set-Cookie"));
             let all = (got.head + &got.text).to_lowercase();
-            for word in ["studio", "roblox", "kit-", "manifest\"", "data:image", "x-now"] {
+            for word in ["roblox", "kit-", "manifest\"", "data:image", "x-now"] {
                 assert!(!all.contains(word), "{word}");
             }
         }

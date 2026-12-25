@@ -1,8 +1,8 @@
 //! The Town: an island for each game, a house for each step of its chats' to-do lists, a fox for each job that runs.
 //! What comes out is in points.
 use crate::op::*;
-use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 
@@ -862,6 +862,7 @@ fn plan(
     (least, most): (f32, f32),
     // Who wants a card, and if it hangs at the cloud.
     wants: &[(u64, bool)],
+    hangs: &dyn Fn(&Plan) -> (usize, usize),
     old: Option<&Plan>,
 ) -> Option<Plan> {
     let sea = |n: usize| Sea { groups, slots: &slots[..n], fixed, room };
@@ -945,8 +946,8 @@ fn plan(
     let was =
         known_all.and_then(|at| all.grow(((best.0 * 0.8).max(least), most), (APART, APART), at));
     let (s, lie) = was.filter(|w| w.0 > best.0 * 0.93).unwrap_or(best);
-    // Then as many cards as there is water for, the first ones beside the islands that want them, and of a few ways the
-    // one with the largest islands.
+    // Then water for cards, the first ones beside the islands that want them: of a few ways the one where the most of
+    // them find a place, and of these the one with the largest islands.
     let sizes = ((s * ROOMY).max(least).min(s * 0.97), s * 0.97);
     let beside: Places = wants
         .iter()
@@ -955,30 +956,19 @@ fn plan(
         .map(|((x, y), cloud)| (x, y + room.h * if cloud { -0.2 } else { 0.2 }))
         .take(slots.len())
         .collect();
-    let (n, best) = (1..=slots.len())
-        .rev()
-        .find_map(|n| {
-            let mut best: Option<(f32, Places)> = None;
-            for side in [-0.12, 0.12] {
-                let from = best.as_ref().map_or(sizes.0, |b| b.0 * 1.01);
-                if from > sizes.1 {
-                    break;
-                }
-                let mut at = lie.clone();
-                let near = beside.iter().take(n);
-                at.extend(near.map(|p| (p.0 + side * room.w, p.1)));
-                let at = more(at, n.saturating_sub(beside.len()));
-                if let Some(found) = sea(n).grow((from, sizes.1), (APART, APART), at) {
-                    best = Some(found);
-                }
-            }
-            Some((n, best?))
-        })
-        .unwrap_or((0, (s, lie)));
-    // A little smaller, and the water between them gets as even as it can.
-    let s = (best.0 * 0.97).max(least);
-    let best = sea(n).grow((s, s), (APART, 80.0), best.1.clone()).unwrap_or(best);
-    Some(made(best, None))
+    let ways = (0..=slots.len()).flat_map(|n| [(n, -0.12), (n, 0.12)]).skip(1);
+    let found = ways.filter_map(|(n, side)| {
+        let mut at = lie.clone();
+        at.extend(beside.iter().take(n).map(|p| (p.0 + side * room.w, p.1)));
+        let at = more(at, n.saturating_sub(beside.len()));
+        let (s, at) = if n == 0 { (s, at) } else { sea(n).grow(sizes, (APART, APART), at)? };
+        // A little smaller, and the water between them gets as even as it can.
+        let s = (s * 0.97).max(least);
+        let even = sea(n).grow((s, s), (APART, 80.0), at.clone());
+        let plan = made(even.unwrap_or((s, at)), None);
+        Some((hangs(&plan), plan))
+    });
+    found.max_by(|(a, p), (b, q)| a.cmp(b).then(p.s.total_cmp(&q.s))).map(|best| best.1)
 }
 /// So much smaller the islands may get for a card.
 const ROOMY: f32 = 0.84;
@@ -1057,7 +1047,7 @@ impl Port {
 }
 
 /// At most so many cards.
-const CARDS: usize = 3;
+const CARDS: usize = 5;
 /// At most so many islands, and none with houses smaller than this: the last ones are left out.
 const ISLES: usize = 8;
 const LEAST: f32 = 0.42;
@@ -1251,6 +1241,7 @@ impl Keep {
         fixed: &[Body],
         slots: &[(f32, f32)],
         (small, most): (bool, f32),
+        hangs: &dyn Fn(&Plan, &HashMap<u64, usize>) -> (usize, usize),
     ) -> Plan {
         let r = &t.room;
         let mut all: Vec<_> = games
@@ -1266,7 +1257,7 @@ impl Keep {
                 let size = (r.w, r.h);
                 let old = self.plans.iter().find(|p| p.size == size).or(self.plans.last());
                 let mut wants: Vec<_> = t.cards.iter().map(|c| (hash(&c.game), c.fails)).collect();
-                let mut seen = std::collections::HashSet::new();
+                let mut seen = HashSet::new();
                 wants.retain(|w| seen.insert(*w));
                 let made = (0..=games.len()).rev().find_map(|n| {
                     // "and 4 more"
@@ -1274,7 +1265,16 @@ impl Keep {
                     let fixed: Vec<Body> = fixed.iter().copied().chain(more).collect();
                     let all = groups(n);
                     let least = if small || n < 2 { 0.1 } else { LEAST };
-                    plan(&all, slots, &fixed, r, (least, most), &wants, old)
+                    plan(
+                        &all,
+                        slots,
+                        &fixed,
+                        r,
+                        (least, most),
+                        &wants,
+                        &|p| hangs(p, &self.seats),
+                        old,
+                    )
                 });
                 Plan { key, size, ..made.unwrap_or_default() }
             }
@@ -1312,14 +1312,18 @@ impl Keep {
             let slots = plan.mids[plan.at.len()..].iter();
             let slots: Vec<f32> =
                 slots.map(|p| t.room.x + p.0 * t.room.w - size.wide / 2.0).collect();
-            for stay in [true, false] {
+            // Who has one keeps it, then each game gets its first, then whoever comes.
+            for turn in 0..3 {
+                let stay = turn == 0;
                 for c in &t.cards {
                     let high = size.high(c);
                     let was = had.iter().find(|h| h.card.job == c.job && high <= h.r.h);
                     let was = was.filter(|_| stay && !new);
                     if hung.len() >= most
                         || stay != was.is_some()
-                        || hung.iter().any(|h| h.card.job == c.job)
+                        || hung
+                            .iter()
+                            .any(|h| h.card.job == c.job || turn == 1 && h.card.game == c.game)
                     {
                         continue;
                     }
@@ -1342,16 +1346,22 @@ impl Keep {
                     let near = isle.bodies[0];
                     never.retain(|b| near.off(b, reach).is_some());
                     let (room, houses) = (&t.room, isle.stands());
-                    let way = Way { isle, goal, houses, never, room, slots: &slots };
+                    let mut way = Way { isle, goal, houses, never, room, slots: &slots };
+                    // With calm water around it if there is any.
+                    let look = |way: &Way| {
+                        [24.0, APART].into_iter().find_map(|gap| way.place((size.wide, high), gap))
+                    };
+                    let clear = was.is_none().then(|| look(&way)).flatten();
+                    // If need be its line goes over the roofs, never over a fox or the cloud. A cloud hangs above them.
+                    if !c.fails {
+                        way.houses.drain(..isle.built);
+                    }
                     let r = match was {
                         Some(h) => {
                             let r = Rect { h: high, ..h.r };
                             way.long(&r, f32::MAX).map(|_| r)
                         }
-                        // With calm water around it if there is any.
-                        None => [24.0, APART]
-                            .into_iter()
-                            .find_map(|gap| way.place((size.wide, high), gap)),
+                        None => clear.or_else(|| look(&way)),
                     };
                     hung.extend(r.map(|r| Hung { card: c.clone(), r }));
                 }
@@ -1421,20 +1431,34 @@ pub fn town(t: &Town, keep: &mut Keep, m: &dyn Measure, go: &mut Go) -> (Vec<Op>
         all.sort_by_key(|i| i.id);
         all.iter().map(|i| group(i, small, print, m)).collect()
     };
-    let plan = keep.lay(t, &games, each, &groups, &fixed, &slots, (small, 1.45 * k));
-
-    let mut isles: Vec<Isle> = vec![];
-    for g in &games {
-        let mut i = Isle::new(g, each);
-        let Some(&(_, at)) = plan.at.iter().find(|a| a.0 == i.id) else { continue };
-        i.land = Land::new(at, plan.s);
-        i.bodies = group(&i, small, print, m).put(at, plan.s * C);
-        i.settle(&mut keep.seats);
-        isles.push(i);
-    }
-    // From the back to the front.
-    let low = |i: &Isle| i.land.p((i.w, i.d, 0.0)).1;
-    isles.sort_by(|a, b| low(a).total_cmp(&low(b)));
+    let settled = |plan: &Plan, seats: &mut HashMap<u64, usize>| {
+        let mut isles: Vec<Isle> = vec![];
+        for g in &games {
+            let mut i = Isle::new(g, each);
+            let Some(&(_, at)) = plan.at.iter().find(|a| a.0 == i.id) else { continue };
+            i.land = Land::new(at, plan.s);
+            i.bodies = group(&i, small, print, m).put(at, plan.s * C);
+            i.settle(seats);
+            isles.push(i);
+        }
+        // From the back to the front.
+        let low = |i: &Isle| i.land.p((i.w, i.d, 0.0)).1;
+        isles.sort_by(|a, b| low(a).total_cmp(&low(b)));
+        let left = t.games.len() > plan.at.len();
+        let fixed: Vec<Body> =
+            fixed.iter().copied().chain(left.then(|| Body::of(&more(&room)))).collect();
+        (isles, fixed)
+    };
+    // So many games would have a card there, and so many cards would hang.
+    let hangs = |plan: &Plan, seats: &HashMap<u64, usize>| {
+        let mut keep = Keep { seats: seats.clone(), ..Keep::default() };
+        let (isles, fixed) = settled(plan, &mut keep.seats);
+        keep.hang(t, plan, &isles, &fixed, &size, cards);
+        let games = keep.hung.iter().map(|h| &h.card.game).collect::<HashSet<_>>().len();
+        (games, keep.hung.len())
+    };
+    let plan = keep.lay(t, &games, each, &groups, &fixed, &slots, (small, 1.45 * k), &hangs);
+    let (mut isles, fixed) = settled(&plan, &mut keep.seats);
 
     let foxes = isles.iter().flat_map(|i| i.foxes.iter().map(move |f| (i.id, f)));
     let foxes: Vec<Gone> =
@@ -1444,9 +1468,6 @@ pub fn town(t: &Town, keep: &mut Keep, m: &dyn Measure, go: &mut Go) -> (Vec<Op>
     keep.gone.append(&mut keep.foxes);
     keep.gone.retain(|f| !here(f.job));
     keep.foxes = foxes;
-    if t.games.len() > plan.at.len() {
-        fixed.push(Body::of(&more(&room)));
-    }
     keep.hang(t, &plan, &isles, &fixed, &size, cards);
 
     // What can be clicked: the foxes above the boats, the boats above their islands.
@@ -1879,7 +1900,7 @@ mod tests {
                 cards[seen.1.iter().filter(|s| matches!(s.does, Hit::Card(_))).count()] += 1;
             }
         }
-        println!("towns with 0, 1, 2, 3 cards: {cards:?}");
+        println!("towns with 0, 1, 2 and more cards: {cards:?}");
     }
 
     #[test]
@@ -2014,11 +2035,12 @@ mod tests {
         let after = scene(&t, &mut keep);
         assert_eq!(cards(&after), cards(&s));
         ends(&after, &t);
-        // The open job goes first, also when all places are taken; its fox stands at the crane, with nothing before it.
-        t.cards.rotate_right(1);
-        (t.cards[0].job, t.open) = (40, Some(40));
+        // The open job goes first, also before one of its own game that has a card.
+        let mut open = t.cards[1].clone();
+        (open.job, t.open) = (12, Some(12));
+        t.cards.insert(0, open);
         let s = scene(&t, &mut keep);
-        assert_eq!(cards(&s)[0], 40);
+        assert_eq!(cards(&s)[0], 12);
         ends(&s, &t);
         // No room, no card.
         assert!(cards(&first(&busy(440.0, 540.0))).is_empty());

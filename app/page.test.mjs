@@ -52,7 +52,7 @@ test("every screen is whole", async () => {
   l().waiting = [1, 2, 3].map((n) => ({ ...job, job: 900 + n, why: "needs 1 more Studio, 0 to give: Studio lets this PC open 12 at most, 12 are open" }));
   // Who waits is one line, however many reasons there are, and opens like a job.
   const said = () => /data-do="waits"[^>]*><span class="cut">(.*?)<\/span>/.exec(whole("the line"))[1]; assert.equal(said(), "3 waiting for a free Studio");
-  l().waiting[2].why = "needs 9 GB of memory, 2.1 to give and 2 stay free; 3 at work"; l().waiting[1].why = "waits for the first job on the same place"; assert.equal(said(), "3 waiting · 1 for a free Studio · 1 for a first job on the same place · 1 for memory");
+  l().waiting[2].why = "needs 9 GB of memory, 2.1 to give and 2 stay free; 3 at work"; l().waiting[1].why = "waits for the first job on the same place"; assert.equal(said(), "3 waiting · 1 for a free Studio · 1 for the same place · 1 for memory");
   await act("waits"); l().waiting = [1, 2, 3].map((n) => ({ ...job, job: 900 + n, why: "needs 1 more Studio, 0 to give" })); assert.match(whole("the line, open"), /<aside.*3 waiting<\/h2><div class="soft">for a free Studio<.*data-key="903"/s); await act("close");
   for (const v of ["wall", "town"]) { await act(`view:${v}`); whole(v); }
   await act("page:done"); whole("finished"); await act("failing:1"); await act(`job:${bad.job}`); assert.match(whole("a failed job"), /Failed (at|\d+ times)/);

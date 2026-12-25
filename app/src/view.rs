@@ -10,6 +10,8 @@ use std::rc::Rc;
 const WELL: u32 = 0xff141414;
 const BG: u32 = 0xff1a1a1a;
 const VEIL: u32 = 0xe61a1a1a;
+/// How much of a picture is left that is not of this run.
+const DIM: f32 = 0.7;
 const CARD: u32 = 0xff222222;
 const UP: u32 = 0xff303030;
 const ON: u32 = 0xff404040;
@@ -1777,8 +1779,8 @@ impl Ui {
             p.switch("view", end - 12.0 - p.switch_wide(&parts), 8.0, &parts);
         }
         let name = if self.paused() { "Resume" } else { "Pause all" };
-        // It stays where it is, also when there is nobody to pause.
-        let off = self.page == Page::Player && !self.paused() && self.nobody(p.now, d);
+        // It keeps new jobs waiting, also before the first one comes. Without the tool there is nothing to tell that.
+        let off = self.page == Page::Player && !d.there;
         p.button(rect(end, 8.0, 96.0, 32.0), name, Kind::Plain, Hit::Pause, off);
         if self.page == Page::Player
             && let Some(s) = p.s.spots.last_mut()
@@ -2385,8 +2387,13 @@ impl Ui {
                 let y = at.y + at.h - 12.0 - low;
                 p.lines(rect(x + 16.0, y, w - 32.0, 0.0), why, Type::Cap, SOFT, 3.0, false);
             } else {
-                // How old it is only for who points at it: twelve times would be louder than the pictures.
-                p.picture(at, 8.0, &all, p.over(r).then_some("Last run, "));
+                // One of an earlier run is dimmed until this run takes its own: twelve times "Last run" would be louder
+                // than the pictures. Who points at it reads when it was.
+                let over = p.over(r);
+                let old = all.last().is_some_and(|x| x.before) && !over;
+                p.faded((0.0, 0.0, if old { DIM } else { 1.0 }), |p| {
+                    p.picture(at, 8.0, &all, over.then_some("Last run, "));
+                });
             }
             let mut y = at.y + at.h + 4.0;
             if ended.is_none() && !free {
@@ -2473,8 +2480,12 @@ impl Ui {
             _ => format!("{} today", many(all.len(), "job")),
         };
         let runs = format!("{} today", many(shown.iter().map(|r| r.n).sum(), "run"));
-        let failing =
-            if self.failing { "".into() } else { format!("{} still failing", count(bad)) };
+        // The runs of these few beside those of all would be two numbers for one thing.
+        let (runs, failing) = if self.failing {
+            (format!("of {} today", many(all.len(), "job")), String::new())
+        } else {
+            (runs, format!("{} still failing", count(bad)))
+        };
         let game = d.games.iter().find(|g| g.name == self.only && g.all > 0);
         let todos = game.map(|g| format!("{} of {} done", g.done, many(g.all, "to-do")));
         let sub = dots(&[&runs, &failing, &todos.unwrap_or_default()]);
@@ -2567,11 +2578,10 @@ impl Ui {
         }
         let mut top: Vec<&Game> = d.games.iter().filter(|g| g.ms > 0 && g.name != OTHER).collect();
         let (worked, some) = (top.len(), !top.is_empty());
+        let whole = top.iter().map(|g| g.ms).sum::<i64>();
         top.sort_by_key(|g| std::cmp::Reverse(g.ms));
-        // A window from 1600 on: the graph at the left over the full height, all others in a column beside it.
-        let beside = w >= 1552.0;
-        // There a graph gets no higher than this: two lines need no wall.
-        let h = if beside { h.min(720.0) } else { h };
+        // A wide and low window: the graph at the left over the full height, all others in a column beside it.
+        let beside = w >= 1552.0 && self.size.1 <= 920.0;
         top.truncate(if beside { ((h / 2.0 - 104.0) / 56.0).max(5.0) as usize } else { 5 });
         let col = if beside { (w * 0.32).floor() } else { w };
         let two = !beside && some && w >= 652.0;
@@ -2608,7 +2618,7 @@ impl Ui {
         self.hours(p, d, x, y, half, runs);
         if some {
             let y = if two { y } else { y + runs + 12.0 };
-            self.time(p, &top, top.len() == worked, rect(x + col - half, y, half, time));
+            self.time(p, &top, worked, whole, rect(x + col - half, y, half, time));
         }
         self.way_in(p, x, y + low + gap + 12.0, col)
     }
@@ -2719,10 +2729,12 @@ impl Ui {
         let last = (p.now + d.zone).div_euclid(HOUR) * HOUR - d.zone;
         let begin =
             last - (last + d.zone).rem_euclid(24 * HOUR) + first_hour(d, p.now) as i64 * HOUR;
-        let to = (p.now.div_euclid(STEP) * STEP).max(begin + HOUR);
+        let to = p.now.max(begin + HOUR);
         let x = |t: i64| left + (t - begin) as f32 / (to - begin) as f32 * wide;
         let y = |v: f64| low - (v / all).clamp(0.0, 1.0) as f32 * r.h;
         let values = |b: &Bin| if cpu { (b.cpu, b.studios_cpu) } else { (b.used, b.studios) };
+        let l = &d.load;
+        let live = if cpu { (l.cpu, l.studios_cpu) } else { (l.used, l.studios) };
         for run in bins.chunk_by(|a, b| b.at - a.at <= 2 * STEP) {
             for (nth, color) in [REST, KIT].into_iter().enumerate() {
                 let v = |b: &Bin| if nth == 0 { values(b).0 } else { values(b).1 };
@@ -2732,10 +2744,15 @@ impl Ui {
                 let mut points =
                     vec![(x(a.at), low), (x(a.at), y(end(a, run.get(1).unwrap_or(a))))];
                 points.extend(run.iter().map(|b| (x(b.at + STEP / 2), y(v(b)))));
-                let before = &run[run.len().saturating_sub(2)];
-                points.push((x(z.at + STEP), y(end(z, before))));
+                // Who is still measured ends now, at the number over the graph.
+                let last = if p.now - z.at <= 3 * STEP {
+                    (x(p.now), y(if nth == 0 { live.0 } else { live.1.min(live.0) }))
+                } else {
+                    (x(z.at + STEP), y(end(z, &run[run.len().saturating_sub(2)])))
+                };
+                points.push(last);
                 let top = points[1..].to_vec();
-                points.push((x(z.at + STEP), low));
+                points.push((last.0, low));
                 // A quiet area under a clear line. First what lies under it is taken away.
                 p.s.ops.push(Op::Shape { points: points.clone(), color: CARD });
                 p.s.ops.push(Op::Shape { points, color: color & 0x00ff_ffff | 0x5900_0000 });
@@ -2765,27 +2782,25 @@ impl Ui {
             // The first one begins where the graph does, and the last place is for "now".
             if t == begin {
                 p.text(left, low + 7.0, 60.0, &hour(t + d.zone), Type::Cap, SOFT);
-            } else if x(t) < left + wide - 52.0 {
+            } else if x(t) < left + wide - 44.0 {
                 let r = rect(x(t) - 30.0, low + 7.0, 60.0, 16.0);
                 p.middle(r, &hour(t + d.zone), Type::Cap, SOFT);
             }
             t += every;
         }
         p.right(left + wide - 40.0, low + 7.0, 40.0, "now", Type::Cap, SOFT);
-        // The lines say what they are: the upper one is not "Other programs", it is all of them.
+        // Each area says what it is, in the words of the key, where there is room in it.
         if let Some(end) = bins.last().map(|b| x(b.at + STEP)).filter(|x| *x > left + 240.0) {
-            let near = || bins.iter().filter(|b| x(b.at + STEP) > end - 110.0);
-            let top = |f: fn(f32, f32) -> f32, v: &dyn Fn(&Bin) -> f64| {
-                near().map(|b| y(v(b))).reduce(f).unwrap_or(low)
-            };
-            let (used, studios) = (|b: &Bin| values(b).0, |b: &Bin| values(b).1);
-            let above = top(f32::min, &used) - 20.0;
-            if above >= r.y - 4.0 {
-                p.right(end - 108.0, above, 100.0, "All programs", Type::Cap, INK);
-            }
-            let below = top(f32::max, &studios) + 5.0;
-            if below + 18.0 <= low {
-                p.right(end - 108.0, below, 100.0, "Studios", Type::Cap, INK);
+            let near = || bins.iter().filter(|b| x(b.at + STEP) > end - 124.0).map(values);
+            let lowest =
+                |v: &dyn Fn((f64, f64)) -> f64| near().map(|b| y(v(b))).fold(0.0, f32::max);
+            let ground = near().map(|b| y(b.1)).fold(low, f32::min);
+            let areas =
+                [("Other programs", lowest(&|b| b.0), ground), ("Studios", lowest(&|b| b.1), low)];
+            for (name, top, ground) in areas {
+                if top + 24.0 <= ground {
+                    p.right(end - 128.0, top + 5.0, 120.0, name, Type::Cap, INK);
+                }
             }
         }
         if bins.len() < 2 {
@@ -2883,19 +2898,20 @@ impl Ui {
         p.key(x + w - wides[1], y + 16.0 + lift, &keys[1]);
         h
     }
-    fn time(&self, p: &mut Pen, top: &[&Game], all: bool, r: Rect) {
+    /// `whole`: the Studio time of all `worked` games. A bar is a game's share of that.
+    fn time(&self, p: &mut Pen, top: &[&Game], worked: usize, whole: i64, r: Rect) {
         let (x, w) = (r.x + 16.0, r.w - 32.0);
         p.fill(r, 8.0, CARD);
         let title = "Studio time by game";
         let name = p.wide(title, Type::Bold);
         p.text(x, r.y + 16.0, name, title, Type::Bold, INK);
         p.read(rect(x, r.y + 16.0, name, 20.0), title);
-        let ms = top.iter().map(|g| g.ms).sum::<i64>();
-        let t = if all { format!("{} in all", span(ms)) } else { format!("top {}", top.len()) };
+        let some = if top.len() < worked { format!("top {}", top.len()) } else { String::new() };
+        let t = dots(&[&some, &format!("{} in all", span(whole))]);
         p.right(x + name + 12.0, r.y + 18.0, w - name - 12.0, &t, Type::Cap, SOFT);
         let each = ((r.h - 68.0) / top.len() as f32).clamp(32.0, 64.0).floor();
         for (i, g) in top.iter().enumerate() {
-            let (y, part) = (r.y + 52.0 + each * i as f32, g.ms as f32 / top[0].ms.max(1) as f32);
+            let (y, part) = (r.y + 52.0 + each * i as f32, g.ms as f32 / whole.max(1) as f32);
             // With room for it the bar gets a line of its own.
             let own = each >= 56.0;
             let at = y + ((each - if own { 32.0 } else { 20.0 }) / 2.0).floor();
@@ -3373,9 +3389,10 @@ impl Ui {
             1 => "1 failed before and passes now".into(),
             n => format!("{n} failed before and pass now"),
         };
+        // What still runs goes first: it can still fail, and a publish cannot be taken back.
         let more =
-            dots(&[if t.silent { &*fail } else { "" }, &good, &some(t.running, "still running")]);
-        p.text(x, y + high, w, &more, Type::Body, SOFT);
+            dots(&[if t.silent { &*fail } else { "" }, &some(t.running, "still running"), &good]);
+        p.text(r.x, y + high, r.w, &more, Type::Body, SOFT);
         p.read(rect(x, y, w, 60.0), dots(&[says, &more]));
 
         let y = y + 72.0;
@@ -3920,7 +3937,8 @@ mod tests {
         assert_eq!((tiles[0].y, tiles[3].y, tiles[4].y, tiles.len()), (112.0, 112.0, 314.0, 12));
         // How old a picture is only the tile says that the mouse is on.
         let dated = |s: &Scene| {
-            let says = |o: &&Op| matches!(o, Op::Text { text, .. } if text.starts_with("Last run, "));
+            let says =
+                |o: &&Op| matches!(o, Op::Text { text, .. } if text.starts_with("Last run, "));
             s.ops.iter().filter(says).count()
         };
         assert_eq!(dated(&s), 0);
@@ -3940,8 +3958,9 @@ mod tests {
             ((1500.0, 1100.0), false),
             ((700.0, 1300.0), false),
             ((1600.0, 720.0), true),
-            ((1700.0, 1000.0), true),
-            ((2560.0, 1400.0), true),
+            ((2560.0, 900.0), true),
+            ((1920.0, 1000.0), false),
+            ((2560.0, 1400.0), false),
         ] {
             for (n, page) in [(12, "pc"), (12, "cpu"), (0, "pc")] {
                 let mut ui = still(data(n, false));
@@ -3956,8 +3975,6 @@ mod tests {
                     })
                     .collect();
                 let low = size.1 - 24.0 - if n > 0 { FOOT } else { 0.0 };
-                // Graphs beside each other are never taller than 720.
-                let low = if beside { low.min(112.0 + 720.0) } else { low };
                 let end = |r: &Rect| r.y + r.h;
                 assert_eq!(s.scrolls[0].reach, 0.0, "{size:?} {n}");
                 assert_eq!(cards.iter().map(end).fold(0.0, f32::max), low, "{size:?} {n}");

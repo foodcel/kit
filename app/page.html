@@ -84,9 +84,11 @@ footer { height:56px; flex:none; padding:0 24px; background:var(--card); }
 .waits:active { transform:none; }
 
 /* A picture: the newest lies on the one before it and fades in over it. Without one the field is dark. */
-.pic { aspect-ratio:16/9; width:100%; flex:none; position:relative; overflow:hidden; border-radius:8px; background:var(--up); display:grid; place-items:center; }
+.pic { transition:opacity .22s; aspect-ratio:16/9; width:100%; flex:none; position:relative; overflow:hidden; border-radius:8px; background:var(--up); display:grid; place-items:center; }
 .pic > i { position:absolute; inset:0; background:center/cover; }
 .pic > .new { transition:opacity .22s; }
+.old { opacity:.7; } /* of an earlier run */
+@media (hover:hover) { .tile:hover > .old { opacity:1; } }
 .why { align-self:end; justify-self:start; margin:0 16px 12px; overflow-wrap:anywhere; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; overflow:hidden; }
 .flag { position:absolute; left:var(--at, 8px); bottom:var(--at, 8px); max-width:calc(100% - 16px); padding:4px 8px; border-radius:4px; background:#1a1a1ae6; font-size:12px; line-height:16px; }
 .wall { display:grid; grid-template-columns:repeat(var(--cols),minmax(0,1fr)); }
@@ -234,12 +236,17 @@ svg text { font-family:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
   nav { position:fixed; left:0; right:0; bottom:0; gap:0; padding-bottom:var(--below); background:var(--bg); border-top:1px solid var(--up); }
   .tab { flex:1; height:49px; padding:5px 0 0; display:grid; justify-items:center; align-content:start; gap:1px; font-size:11px; line-height:14px; border-radius:0; }
   .tab.on::after { content:none; }
-  .head { margin:8px 16px 12px; gap:12px; }
-  .sum { flex:1 0 100%; flex-wrap:wrap; }
-  .sum > h1 { line-height:36px; }
-  body:has(.pause) .sum > h1 { max-width:calc(100% - 108px); }
-  .sum > .soft { flex:1 0 100%; font-size:14px; line-height:20px; white-space:normal; } /* nothing of it is cut: a long one takes a second line */
-  .head > select, .head > .seg { flex:1; }
+  /* All of a view scrolls but its title, as in Apple's own apps: the soft line and the switches make room for the rows. */
+  .view { flex-flow:row wrap; align-content:flex-start; overflow:hidden auto; overscroll-behavior:contain; scrollbar-width:none; }
+  .head, .sum { display:contents; }
+  .sum > h1 { position:sticky; top:0; z-index:2; flex:1 0 100%; padding:8px 16px 4px; line-height:36px; background:var(--bg); }
+  body:has(.pause) .sum > h1 { padding-right:124px; }
+  .view.down > .head h1 { box-shadow:0 1px 0 var(--up); }
+  .sum > .soft { flex:1 0 100%; margin:-4px 0 12px; padding:0 16px; font-size:14px; line-height:20px; white-space:normal; } /* nothing of it is cut: a long one takes a second line */
+  .head > select, .head > .seg { flex:1; margin:0 16px 12px; }
+  .head > select { margin-right:0; }
+  .head > select + .seg { margin-left:12px; }
+  .page { flex:1 0 100%; min-width:0; overflow:visible; }
   .seg { border-radius:8px; }
   .seg button { height:32px; padding:0 12px; flex:1; font-size:14px; white-space:nowrap; }
   .seg button::before { inset:-6px 0; }
@@ -282,6 +289,7 @@ svg text { font-family:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
   .shade { place-items:end stretch; transition:background-color .22s; }
   .sheet { position:relative; width:auto; max-width:none; max-height:calc(100dvh - var(--above) - 8px); border:0; border-radius:12px 12px 0 0; box-shadow:0 300px 0 var(--card); overscroll-behavior:contain; transition:transform .22s var(--out); }
   .sheet::before { content:""; position:absolute; top:6px; left:calc(50% - 18px); width:36px; height:5px; border-radius:3px; background:#ffffff59; z-index:1; }
+  .sheet:has(.in > .pic:first-child)::before { background:#fffffff0; box-shadow:0 0 0 1px #0006; } /* also on a bright sky */
   .pane .in { flex:0 1 auto; border-radius:12px 12px 0 0; overscroll-behavior:contain; }
   .shut, .shut:has(+ .in > .pic:first-child) { top:16px; right:16px; width:32px; height:32px; border:0; border-radius:50%; background:var(--up); color:var(--ink); }
   .shut::before { inset:-8px; }
