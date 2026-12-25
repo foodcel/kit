@@ -8,12 +8,12 @@ Text widths decide some widths (buttons, switches): measure the text, add the pa
 | Name | Hex | Used for |
 |---|---|---|
 | well | #141414 | recesses: facts, errors, printed text, a picture field before its picture is read, "Free" (with an edge of 1 in rest) |
-| bg | #1a1a1a | window, header, waiting line, card in Town; at 90 % (`#1a1a1ae6`) labels and the close button on a picture |
+| bg | #1a1a1a | window, header, waiting line, card in Town; at 90 % (`#1a1a1ae6`) labels and the close button on a picture, and the plates under names in Town |
 | card | #222222 | footer, open job, question, cards of This PC, a tile without a picture; a row or tile the mouse points at |
 | up | #303030 | buttons, the edge of "Publish anyway" and "Stop now", switches, empty part of a bar, 1 px lines, edge of the close button on a picture; a row, tile or step that is selected or pressed |
 | on | #404040 | button pointed at, chosen part of a switch, empty bar on a selected row, edge of the numbers at a graph, scroll thumb |
 | rest | #5c5c5c | other programs, passed runs in the hourly graph |
-| soft | #a3a3a3 | second-rank text and icons; in Town on the sea #a9bdc6 |
+| soft | #a3a3a3 | second-rank text and icons |
 | ink | #ededed | text, line under a tab, focus ring, failed runs in the hourly graph |
 | kit | #86b0c2 | only: progress, and the Studios' share (memory, processor, time) |
 | need | #ff8a2a | only: the owner is needed. Text on it #1d0f02, pointed at #ff9c4a |
@@ -62,7 +62,7 @@ One exception: the choice of game is 16 on the phone, or an iPhone zooms in. Num
 |---|---|
 | pointed at (mouse only) | row, tile, waiting line, card in Town: card. Button: on. Tab, switch part, icon: ink. Island: name underlined. Fox: 1.25 times as large |
 | pressed | row, tile, waiting line: up. Button: 0.97 times as large. Tabs do not shrink |
-| selected (its job is open) | row, tile: up; empty part of its bar: on. Fox: white ring 34 x 16, line 2.5 (times `s`) |
+| selected (its job is open) | row, tile: up; empty part of its bar: on. Fox: white ring on its roof, 2.3 units |
 | focus by keyboard | ring 2, ink, 2 inside the box; Publish and Review: 2 outside; in Town around the drawing, 2 at every size |
 | disabled | 40 % opacity, no clicks ("Stopping", first and last arrow in the footer, Publish while kit is silent) |
 
@@ -142,16 +142,19 @@ As wide as the question. Title, one sentence that says the next step, well with 
 
 ## Town
 
-- The islands lie in the sea as large as they fit, 12 from its edges and at least 10 apart, and the water between them is as even as it can be (up to 80, then they come together in the middle). Nothing touches or covers anything else; the cranes count too. One size of house and plot for all islands of a picture: a larger island has more to-dos. A unit is `s` px, the same everywhere: at 1180 x 820 with 4 games about 0.75, at most 1.45 there and more in a larger window.
-- They stay where they are while jobs come and go and to-dos are done. Only a new game, more to-dos, a question, a cloud or another room lays them out again, from where they were.
-- At most 8 islands, none with `s` below 0.42; those that need the owner first, then those at work. The rest: "and 4 more" in the lower right corner.
+A real 3D world, drawn by Direct3D (`world.rs`, `world.hlsl`); names and cards are flat and lie over it. `town.rs` puts everything there, `camera.rs` looks at it. A unit: a house is 1.6 wide.
+
+- Mouse: drag moves the ground under the pointer, a drag with the right or middle button (or with Shift) turns and tilts, the wheel comes nearer to what is pointed at. Under 4 px of way it is a click. A click on an island flies there; on its name: Now, List, at that game; nothing runs there: Finished, that game.
+- Keys: W A S D or the arrows move, Q and E turn, + and - come nearer and go away, Home shows everything. They work while they are held.
+- The camera: first from a corner (45 degrees round, 34 up) with everything in the picture, islands and names, and it keeps everything in while the town changes. As soon as he moves it, it is his: nothing moves it but him, until "Whole town" (lower right) or Home. Never under 9 degrees or over 86 and never lower than most roofs, never nearer than 16 units, never so far that the town is lost. Let go, it glides on and rests within a second, inside the same limits. Before he has done any of it the same corner says "Drag to move, right-drag to turn, scroll to zoom".
+- The PC lies in the middle, 0.7 times as large as the rest, the raft before it. A new game takes the free place nearest to it, 7 units of water from every other, and keeps it. Large ones first.
 - A plot is one to-do; above 40 of them on one island a plot stands for several, on every island for as many. A game without to-dos: 4 plots.
-- Always in the lower left corner: the PC and, before it with water all round, the raft of those who wait for it; no island comes nearer to the raft than 24. The head lies over the sea, 480 x 52 stay free for it. Without any game the PC stands large in the middle.
-- Words are 12 / 16 px, in a window from 1.4 times the usual size on 14 / 20, 36 right of and 14 above the lowest corner of their island; nothing ever lies under them. Under 675 x 482: only names, no second line, no card.
-- Island: name, below it "23 of 37 to-dos · 3 running"; no dot, the boat or the cloud says it. A click: Now, List, at that game; nothing runs there: Finished, that game. It is hit where it is drawn, not in the box around it. Boat: in open water beside the long shore of its own island, at the end of a pier 3.2 units long, its flag out to sea, "Publish?" in need under it; no other island comes nearer than 24. Raft: "40 waiting", opens who waits beside the Town. PC: blocks for 1/32 of the memory, the Studios' in kit; "22 of 32 GB · 42% busy".
-- Fox: at least 20 px. The first of an island builds the next house, the others are in the last ones; each stays there while its job runs. The house it builds is as high as the job is far. Ended: a tick or a cross at its head for as long as the row stays in the list. Foxes stand before all houses. Each takes clicks in a square of at least 24 px.
-- Cards: up to 5, and one more for each of what keeps failing (3 at most), all in open water, fewer where there is none (who has none shows it when he is pointed at), none in a small window (under 675 x 482). Of several ways to lay out the sea (free water at the left, right, above or below) the one is taken where the most games, then the most jobs get a card; the islands get at most 24 % smaller for it. Every game gets its first card before one gets its second. First the open job, then what keeps failing (dot and "Same error 6 times"), the most errors first: no cloud without its card. Then the newest picture of each game, then more pictures. 168 wide (a seventh of the room, 320 at most), bg, radius 8, frame of 4, picture 16 : 9 with radius 5, below it the job's name in one line or two; a picture that is not of this run says so below that, soft: "Last run, 5:47 am". What keeps failing never shows a picture of an earlier run. 24 from everything else where there is room, 10 at least.
-- The line of a card: 1.2 wide, at most a quarter of the width long, always to the fox of that job; what keeps failing hangs at the cloud, also while it tries again, so its card stays where it is. It goes round roofs and cranes where it can, and crosses no fox but its own, no cloud, no other island, no words, no boat, no card and no other line; over the roofs of its own island it goes only when no other place is free, and never to a cloud.
+- Light: one sun from the left behind him with real shadows, no glare. The water is still where nothing runs, also when a question or a cloud is there: then nothing is drawn. While jobs run it moves, 30 pictures a second; 60 while the camera moves.
+- Words are 12 / 16 px, in a window from 1.4 times the usual size on 14 / 20, on a plate (bg, 90 %, radius 6, padding 4 and 8). The name stands under its island, else on the front of its own ground: where it covers the least, and it stays there until another place is much better. Under 675 x 482: only names, no second line, no card.
+- Island: name, below it "23 of 37 to-dos · 3 running"; no dot, the boat or the cloud says it. It is hit where it is drawn, not in the box around it. Boat: in open water at the end of a pier 3 units long, its flag out to sea, "Publish?" in need under it. Raft: "40 waiting", opens who waits beside the Town. PC: blocks for 1/32 of the memory, the Studios' in kit; chimneys for the processor; "22 of 32 GB · 42% busy".
+- Fox: 1.45 units high, at least 22 px at any distance, looks at him. The first of an island builds the next house, the others are on the highest roofs; each stays there while its job runs, and the windows below it are lit. The house it builds is as high as the job is far. Ended: a tick or a cross at its head for as long as the row stays in the list. Each takes clicks in a square of at least 24 px. Pointed at: its job's name over it, when it has no card.
+- Cards: up to 5, and one more for each of what keeps failing (3 at most). They lie on the water near their fox, at most a quarter of a card over land; without such a place there is none, and none while he looks from far away. First the open job, then what keeps failing (dot and "Same error 6 times"), the most errors first. Then the newest picture of each game, then more pictures. A seventh of the room wide (150 to 300), bg, radius 8, frame of 4, picture 16 : 9 with radius 5, below it the job's name in one line or two; a picture that is not of this run says so below that, soft: "Last run, 5:47 am". What keeps failing never shows a picture of an earlier run. While the camera moves a card stays at its fox's side and no other one comes.
+- The line of a card: 1.5 wide, to the fox of that job; what keeps failing hangs at the cloud, also while it tries again. Lines lie under names and cards.
 
 ## Question
 
@@ -210,11 +213,12 @@ Only position, size and opacity move. "Less movement" in the system: nothing mov
 | tick or cross of who ended | 0.3 times as large | 1 | 200 | spring |
 | wheel, keys that scroll | | 100 for a notch | 200 | spring; turned round it goes back from what is seen. A touchpad: at once |
 | pointed at comes / goes; selected or held | | | 80 / 120; at once | fade |
-| Town is laid out again: islands, boats, PC, cards | old place and size | new | 200 | spring |
-| fox, its scaffold and crane, cloud, boat, card, island come | fox 8 higher, scaffold on the ground, boat to the left, card 8 lower; opacity 0 | in place | 200 | spring |
-| fox goes, and what it was building; card goes | in place | the same way back | 200 | spring |
-| job takes its next step | | its fox hops once (0.5 units), house and hook go on | 200 | spring |
-| to-do is done: its house | 40 % high | whole | 200 | spring |
+| camera flies to an island, or back to everything | where it is | there | about 500 | spring without overshoot; the mouse takes over at any moment |
+| name or card in Town gets a better place | old place | new | 200 | spring |
+| fox, its scaffold and crane, cloud, boat, card, island come | fox and cloud small, scaffold on the ground, boat out at sea, card with opacity 0, island under water | in place | 200 | spring |
+| fox goes; card goes | in place | small; opacity 0 | 200 | spring |
+| job takes its next step | | its fox hops once (0.4 units), house and hook go on | 200 | spring |
+| to-do is done: its house | 15 % high | whole | 200 | spring |
 | chimneys of the PC | old height | new | 200 | spring |
 | picture that was not read before arrives | opacity 0, over the last one | 1 | 140 | ease-out |
 | question comes / goes | 8 lower, opacity 0 (the shade only opacity) | in place / back | 140 / 110 | fade |

@@ -7,7 +7,10 @@ mod line;
 mod op;
 mod phone;
 mod pick;
+mod camera;
 mod town;
+#[cfg(windows)]
+mod world;
 mod view;
 #[cfg(windows)]
 mod win;

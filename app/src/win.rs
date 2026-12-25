@@ -1,22 +1,26 @@
-//! The window, and how it is drawn: Direct2D draws, DirectWrite sets the text, WIC reads and writes the pictures.
+//! The window, and how it is drawn: Direct2D draws, Direct3D the Town (world.rs), DirectWrite sets the text, WIC reads and writes the pictures.
 use crate::aloud;
 use crate::data::{self, Data, Reader, Watch};
 use crate::line::Line;
 use crate::op::*;
 use crate::pick::{self, Mark, Piece, pieces};
 use crate::view::*;
+use crate::world::{Stage, device};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::io::Read;
+use std::mem::ManuallyDrop;
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
+use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11DeviceContext};
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
+use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::*;
@@ -308,17 +312,6 @@ fn read_picture(path: &Path, w: u32, h: u32) -> Result<Pixels> {
     decode(&wic, &file, w, h)
 }
 
-fn read_fox() -> Result<Pixels> {
-    let wic = imaging()?;
-    unsafe {
-        let bytes = wic.CreateStream()?;
-        bytes.InitializeFromMemory(include_bytes!("../fox.png"))?;
-        let file =
-            wic.CreateDecoderFromStream(&bytes, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?;
-        decode(&wic, &file, 64, 64)
-    }
-}
-
 /// A picture as small as it is shown, still covering `w` x `h`: the files are up to 4,000 pixels wide.
 fn decode(wic: &IWICImagingFactory, file: &IWICBitmapDecoder, w: u32, h: u32) -> Result<Pixels> {
     unsafe {
@@ -393,6 +386,11 @@ const COMES: Duration = Duration::from_millis(140);
 /// What belongs to one graphics device: made again when the device is lost.
 struct Canvas {
     on: ID2D1RenderTarget,
+    /// The same, for what only this one can do.
+    page: ID2D1DeviceContext,
+    card: (ID3D11Device, ID3D11DeviceContext),
+    /// While the Town is open: what draws it, and its picture.
+    town: Option<(Stage, Option<ID2D1Bitmap1>)>,
     make: ID2D1Factory,
     brush: ID2D1SolidColorBrush,
     /// With the number of the drawing that last showed it, and since when a new one comes.
@@ -400,21 +398,55 @@ struct Canvas {
     /// One of them is still coming.
     comes: bool,
     turn: u64,
-    fox: Option<ID2D1Bitmap>,
     scale: f32,
     /// Windows' high contrast is on.
     plain: bool,
 }
 
 impl Canvas {
-    fn new(on: ID2D1RenderTarget, scale: f32) -> Result<Self> {
+    fn new(d2d: &ID2D1Factory1, scale: f32) -> Result<Self> {
+        let card = device()?;
+        let page = unsafe {
+            let on = d2d.CreateDevice(&card.0.cast::<IDXGIDevice>()?)?;
+            on.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?
+        };
+        unsafe { page.SetDpi(96.0 * scale, 96.0 * scale) };
+        let on: ID2D1RenderTarget = page.cast()?;
         let (brush, make) =
             unsafe { (on.CreateSolidColorBrush(&color(!0), None)?, on.GetFactory()?) };
         let (pictures, plain) = (HashMap::new(), high_contrast());
-        let mut c =
-            Canvas { on, make, brush, pictures, comes: false, turn: 0, fox: None, scale, plain };
-        c.fox = read_fox().and_then(|p| c.bitmap(&p)).ok();
-        Ok(c)
+        let (comes, turn, town) = (false, 0, None);
+        Ok(Canvas { on, page, card, town, make, brush, pictures, comes, turn, scale, plain })
+    }
+
+    /// How a picture is made that lies on the graphics card. The window lets nothing shine through it: only so its text gets the display's smoothing.
+    fn sort(&self, alpha: D2D1_ALPHA_MODE, how: D2D1_BITMAP_OPTIONS) -> D2D1_BITMAP_PROPERTIES1 {
+        D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT { alphaMode: alpha, ..FORMAT },
+            dpiX: 96.0 * self.scale,
+            dpiY: 96.0 * self.scale,
+            bitmapOptions: how,
+            colorContext: ManuallyDrop::new(None),
+        }
+    }
+    /// Draws the Town into its picture. Without one its place stays the colour of the sea.
+    fn see(&mut self, w: &World) -> Result<()> {
+        let px = |v: f32| ((v * self.scale).round() as u32).max(1);
+        let size = (px(w.r.w), px(w.r.h));
+        if self.town.is_none() {
+            self.town = Some((Stage::new(&self.card.0, &self.card.1)?, None));
+        }
+        let how = self.sort(D2D1_ALPHA_MODE_IGNORE, D2D1_BITMAP_OPTIONS_NONE);
+        let Some((stage, picture)) = &mut self.town else { return Ok(()) };
+        let (map, new) = stage.draw(w, size)?;
+        if new {
+            *picture = None; // or the old one stays when the next line fails
+        }
+        if picture.is_none() {
+            let map: IDXGISurface = map.cast()?;
+            *picture = Some(unsafe { self.page.CreateBitmapFromDxgiSurface(&map, Some(&how))? });
+        }
+        Ok(())
     }
 
     fn bitmap(&self, p: &Pixels) -> Result<ID2D1Bitmap> {
@@ -487,6 +519,16 @@ impl Canvas {
     ) -> Result<Vec<(Wanted, bool)>> {
         self.turn += 1;
         let turn = self.turn;
+        let town = s.ops.iter().find_map(|o| if let Op::World(w) = o { Some(w) } else { None });
+        match town {
+            Some(w) => {
+                if let Err(e) = self.see(w) {
+                    unsafe { self.card.0.GetDeviceRemovedReason() }.map_err(|_| e)?;
+                }
+            }
+            // What it needs is given back.
+            None => self.town = None,
+        }
         let mut pictures = std::mem::take(&mut self.pictures);
         let (on, brush) = (&self.on, &self.brush);
         let (mut missing, mut texts) = (Vec::new(), 0..);
@@ -497,6 +539,7 @@ impl Canvas {
             D2D1_COLOR_F { a: c.a * strong, ..c }
         };
         self.comes = false;
+        let town = self.town.as_ref().and_then(|t| t.1.as_ref());
         // From here to EndDraw nothing gives up: what cannot be drawn is left out.
         unsafe {
             on.BeginDraw();
@@ -636,10 +679,11 @@ impl Canvas {
                             show(&key, strong * come);
                         }
                     }
-                    Op::Fox(r) => {
-                        if let Some(fox) = &self.fox {
-                            let how = D2D1_BITMAP_INTERPOLATION_MODE_LINEAR;
-                            on.DrawBitmap(fox, Some(&frect(*r)), strong, how, None);
+                    Op::World(w) => {
+                        let r = frect(self.whole(w.r));
+                        if let Some(town) = town {
+                            let how = D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR;
+                            on.DrawBitmap(town, Some(&r), strong, how, None);
                         }
                     }
                     Op::Clip(r) => {
@@ -719,9 +763,9 @@ struct App {
     watch: [Watch; 2],
     line: Line,
     seen: Seen,
-    d2d: ID2D1Factory,
+    d2d: ID2D1Factory1,
     fonts: Fonts,
-    canvas: Option<(ID2D1HwndRenderTarget, Canvas)>,
+    canvas: Option<(IDXGISwapChain, Canvas)>,
     /// What is on the screen, or will be with the next WM_PAINT.
     scene: Scene,
     /// Something moved when the scene was made, so another one follows.
@@ -845,7 +889,8 @@ impl App {
                 // At most one picture for each of the display's; about 60 a second are enough for what moves while he only looks on.
                 let calm = now() - self.touched > 1000;
                 let _ = unsafe { DwmFlush() };
-                while calm && now() - self.painted < 15 && unsafe { DwmFlush() }.is_ok() {}
+                let rest = if self.ui.strolls() { 31 } else { 15 };
+                while calm && now() - self.painted < rest && unsafe { DwmFlush() }.is_ok() {}
                 self.painted = now();
                 self.drawn += 1;
                 self.failed = None;
@@ -859,7 +904,13 @@ impl App {
             Err(e) => {
                 self.canvas = None;
                 // A lost device is made again at once; anything else, or a second failure, with the next reading.
-                if self.failed.is_none() && e.code() == D2DERR_RECREATE_TARGET {
+                let lost = [
+                    D2DERR_RECREATE_TARGET,
+                    DXGI_ERROR_DEVICE_REMOVED,
+                    DXGI_ERROR_DEVICE_RESET,
+                    DXGI_ERROR_DEVICE_HUNG,
+                ];
+                if self.failed.is_none() && lost.contains(&e.code()) {
                     self.again();
                 }
                 self.failed = Some(e);
@@ -869,7 +920,7 @@ impl App {
 
     /// The smoothing the owner has set for this display.
     fn smooth(&self) {
-        if let Some((on, _)) = &self.canvas {
+        if let Some((_, Canvas { on, .. })) = &self.canvas {
             unsafe {
                 let screen = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST);
                 if let Ok(p) = self.fonts.write.CreateMonitorRenderingParams(screen) {
@@ -882,30 +933,58 @@ impl App {
     fn draw(&mut self) -> Result<()> {
         let (size, scale) = (self.pixels(), self.scale());
         if self.canvas.as_ref().is_none_or(|c| c.1.scale != scale) {
-            let dpi = 96.0 * scale;
-            let how = D2D1_RENDER_TARGET_PROPERTIES { dpiX: dpi, dpiY: dpi, ..Default::default() };
-            let to = D2D1_HWND_RENDER_TARGET_PROPERTIES {
-                hwnd: self.hwnd,
-                pixelSize: size,
-                // Its own wait for the display takes two or three pictures' time.
-                presentOptions: D2D1_PRESENT_OPTIONS_IMMEDIATELY,
-            };
-            let on = unsafe { self.d2d.CreateHwndRenderTarget(&how, &to)? };
+            self.canvas = None; // a window has one at a time
             self.fonts.fit(scale)?;
-            self.canvas = Some((on.clone(), Canvas::new(on.cast()?, scale)?));
+            let canvas = Canvas::new(&self.d2d, scale)?;
+            let how = DXGI_SWAP_CHAIN_DESC {
+                BufferDesc: DXGI_MODE_DESC {
+                    Width: size.width,
+                    Height: size.height,
+                    Format: FORMAT.format,
+                    ..Default::default()
+                },
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+                BufferCount: 1,
+                OutputWindow: self.hwnd,
+                Windowed: true.into(),
+                SwapEffect: DXGI_SWAP_EFFECT_DISCARD,
+                Flags: 0,
+            };
+            let mut chain = None;
+            unsafe {
+                let card = canvas.card.0.cast::<IDXGIDevice>()?.GetAdapter()?;
+                let make: IDXGIFactory = card.GetParent()?;
+                make.CreateSwapChain(&canvas.card.0, &how, &mut chain).ok()?;
+                // Alt+Enter is not ours.
+                make.MakeWindowAssociation(self.hwnd, DXGI_MWA_NO_WINDOW_CHANGES)?;
+            }
+            self.canvas = Some((chain.ok_or(E_FAIL)?, canvas));
             self.smooth();
         }
         let marked = self.selection();
-        let Some((on, canvas)) = &mut self.canvas else { return Ok(()) };
+        let Some((chain, canvas)) = &mut self.canvas else { return Ok(()) };
         unsafe {
-            let was = on.GetPixelSize();
-            if (was.width, was.height) != (size.width, size.height) {
-                on.Resize(&size)?;
+            let was = canvas.page.GetTarget().ok().map(|_| canvas.page.GetPixelSize());
+            if was.is_none_or(|w| (w.width, w.height) != (size.width, size.height)) {
+                canvas.page.SetTarget(None);
+                if was.is_some() {
+                    let same = DXGI_FORMAT_UNKNOWN;
+                    chain.ResizeBuffers(0, size.width, size.height, same, Default::default())?;
+                }
+                let to: IDXGISurface = chain.GetBuffer(0)?;
+                let how = D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW;
+                let how = canvas.sort(D2D1_ALPHA_MODE_IGNORE, how);
+                let to = canvas.page.CreateBitmapFromDxgiSurface(&to, Some(&how))?;
+                canvas.page.SetTarget(&to);
             }
         }
         let missing = canvas.draw(&self.scene, &self.fonts, marked)?;
+        // Not waiting for the display here: `paint` does.
+        unsafe { chain.Present(0, DXGI_PRESENT(0)).ok()? };
         // What stands in is good enough until nothing moves any more.
-        let now = missing.into_iter().filter(|(_, stands_in)| !(self.moving && *stands_in));
+        let moves = self.moving && !self.ui.strolls();
+        let now = missing.into_iter().filter(|(_, stands_in)| !(moves && *stands_in));
         self.wanted = now.map(|m| m.0).collect();
         self.ask();
         Ok(())
@@ -1019,6 +1098,10 @@ impl App {
         self.ui.focus(None);
         self.told = false;
         self.ui.down(self.down.as_ref(), now());
+        if self.drag.is_none() {
+            // Whoever has no right button turns the Town with Shift.
+            self.ui.grab(at, unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0);
+        }
         unsafe { SetCapture(self.hwnd) };
         self.again();
     }
@@ -1036,6 +1119,7 @@ impl App {
     /// The mouse let go, or something else took it.
     fn mouse_up(&mut self, at: Option<(f32, f32)>) {
         (self.drag, self.marking) = (None, false);
+        self.ui.let_go(now());
         let Some(down) = self.down.take() else { return };
         self.ui.down(None, now());
         // Only where it went down: who slides off has thought better of it.
@@ -1081,6 +1165,9 @@ impl App {
 
     fn key(&mut self, key: VIRTUAL_KEY, repeats: bool) {
         let held = |k: VIRTUAL_KEY| unsafe { GetKeyState(k.0 as i32) } < 0;
+        if !held(VK_CONTROL) && self.ui.steer(key.0, true) {
+            return;
+        }
         let key = match key {
             VK_TAB if held(VK_CONTROL) && held(VK_SHIFT) => Key::LastPage,
             VK_TAB if held(VK_CONTROL) => Key::NextPage,
@@ -1430,7 +1517,13 @@ fn handle(app: &mut App, message: u32, w: WPARAM, l: LPARAM) -> Option<isize> {
                 let _ = unsafe { TrackMouseEvent(&mut t) };
             }
             app.mouse = Some(at);
-            app.ui.mouse(app.mouse, now());
+            // Neither left (1), right (2) nor middle (16) is down: let go where this window did not hear of it.
+            if w.0 & 0x13 == 0 {
+                app.ui.let_go(now());
+            }
+            if app.ui.mouse(app.mouse, now()) && app.down.take().is_some() {
+                app.ui.down(None, now());
+            }
             app.drag_to(at.1);
             if app.marking
                 && let (Some(to), Some(m)) = (app.mark(at, false), &mut app.marked)
@@ -1442,7 +1535,7 @@ fn handle(app: &mut App, message: u32, w: WPARAM, l: LPARAM) -> Option<isize> {
         }
         WM_MOUSELEAVE => {
             app.mouse = None;
-            app.ui.mouse(None, now());
+            let _ = app.ui.mouse(None, now());
         }
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
             app.mouse_down(point(x, y), message == WM_LBUTTONDBLCLK)
@@ -1452,6 +1545,14 @@ fn handle(app: &mut App, message: u32, w: WPARAM, l: LPARAM) -> Option<isize> {
             let _ = unsafe { ReleaseCapture() };
         }
         WM_CAPTURECHANGED => app.mouse_up(None),
+        WM_RBUTTONDOWN | WM_RBUTTONDBLCLK | WM_MBUTTONDOWN | WM_MBUTTONDBLCLK => {
+            app.ui.grab(point(x, y), true);
+            unsafe { SetCapture(app.hwnd) };
+        }
+        WM_RBUTTONUP | WM_MBUTTONUP => {
+            app.ui.let_go(now());
+            let _ = unsafe { ReleaseCapture() };
+        }
         WM_MOUSEWHEEL => {
             // This one message counts from the corner of the screen.
             let mut p = POINT { x, y };
@@ -1460,6 +1561,13 @@ fn handle(app: &mut App, message: u32, w: WPARAM, l: LPARAM) -> Option<isize> {
         }
         // Bit 30: it was down already.
         WM_KEYDOWN => app.key(VIRTUAL_KEY(w.0 as u16), l.0 >> 30 & 1 == 1),
+        WM_KEYUP => drop(app.ui.steer(w.0 as u16, false)),
+        // Let go while Alt is down. The rest of it is Windows' own.
+        WM_SYSKEYUP => {
+            app.ui.steer(w.0 as u16, false);
+            return None;
+        }
+        WM_KILLFOCUS => app.ui.lost_focus(),
         WM_SETCURSOR if l.0 as u16 as u32 == HTCLIENT => {
             let text = app.marking || app.mouse.is_some_and(|m| app.on_text(m));
             unsafe { SetCursor(LoadCursorW(None, if text { IDC_IBEAM } else { IDC_ARROW }).ok()) };
@@ -1749,20 +1857,20 @@ pub fn shot(home: PathBuf, file: &Path, page: &str, size: (f32, f32), scale: f32
         }
         let scene = scene(&mut ui, size, now, &fonts);
 
-        let d2d: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
+        let d2d: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
         let wic = imaging()?;
         let (w, h) = ((size.0 * scale).round() as u32, (size.1 * scale).round() as u32);
-        let map = wic.CreateBitmap(w, h, &GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad)?;
-        let how = D2D1_RENDER_TARGET_PROPERTIES {
-            pixelFormat: FORMAT,
-            dpiX: 96.0 * scale,
-            dpiY: 96.0 * scale,
-            ..Default::default()
-        };
-        let on = d2d.CreateWicBitmapRenderTarget(&map, &how)?;
+        let mut canvas = Canvas::new(&d2d, scale)?;
         // Not the display's smoothing: colour fringes are wrong on any other screen, and the design's pictures have none.
-        on.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-        let mut canvas = Canvas::new(on, scale)?;
+        canvas.on.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+        let map = |how| {
+            let (size, how) =
+                (D2D_SIZE_U { width: w, height: h }, canvas.sort(FORMAT.alphaMode, how));
+            canvas.page.CreateBitmap(size, None, 0, &how)
+        };
+        let to = map(D2D1_BITMAP_OPTIONS_TARGET)?;
+        let read = map(D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW)?;
+        canvas.page.SetTarget(&to);
         for (key, _) in canvas.draw(&scene, &fonts, None)? {
             match read_picture(&key.0, key.2, key.3) {
                 Ok(p) => canvas.keep(key, &p, false)?,
@@ -1770,6 +1878,11 @@ pub fn shot(home: PathBuf, file: &Path, page: &str, size: (f32, f32), scale: f32
             }
         }
         canvas.draw(&scene, &fonts, None)?;
+        read.CopyFromBitmap(None, &to, None)?;
+        let bits = read.Map(D2D1_MAP_OPTIONS_READ)?;
+        let all = std::slice::from_raw_parts(bits.bits, (bits.pitch * h) as usize);
+        let map =
+            wic.CreateBitmapFromMemory(w, h, &GUID_WICPixelFormat32bppPBGRA, bits.pitch, all)?;
 
         let stream = wic.CreateStream()?;
         stream.InitializeFromFilename(&HSTRING::from(file), GENERIC_WRITE.0)?;
