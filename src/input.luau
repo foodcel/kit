@@ -53,6 +53,14 @@ local function wait_for(seconds, f, pause)
 	return f()
 end
 
+-- So long on the wall, and so long for the game: his legs and all that falls go by its own time, and that is `late` when frames are slow. Many
+-- games at once, and W held for 1 s took him 9 studs instead of 16 (F362). Twice as long is the most.
+local function pass(seconds)
+	local from = time()
+	wait_for(seconds, function() end, 0)
+	wait_for(seconds, function() return time() - from >= seconds end, 0)
+end
+
 -- All gui things at a point, the topmost first. Points here count from the corner of the glass, as the mouse does; Roblox's own
 -- `AbsolutePosition` begins under the top bar.
 local function inset() return (game:GetService("GuiService"):GetGuiInset()) end
@@ -405,7 +413,7 @@ function INPUT.key(name, seconds)
 	local hook = UIS.InputBegan:Connect(function(i) came = came or i.KeyCode == key end)
 	local function got() return came end
 	send(got, "SendKey", true, key)
-	wait_for(seconds, function() end, 0)
+	pass(seconds)
 	send(nil, "SendKey", false, key)
 	wait_for(1, got)
 	hook:Disconnect()
