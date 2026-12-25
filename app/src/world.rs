@@ -11,7 +11,9 @@ use windows::core::*;
 pub fn device() -> Result<(ID3D11Device, ID3D11DeviceContext)> {
     let of = |kind| unsafe {
         let (mut dev, mut ctx) = (None, None);
-        let how = D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_SINGLETHREADED;
+        let how = D3D11_CREATE_DEVICE_BGRA_SUPPORT
+            | D3D11_CREATE_DEVICE_SINGLETHREADED
+            | D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS;
         let (none, levels) = (HMODULE::default(), [D3D_FEATURE_LEVEL_11_0]);
         let (dev_, ctx_) = (Some(&raw mut dev), Some(&raw mut ctx));
         D3D11CreateDevice(
