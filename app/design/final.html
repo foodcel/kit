@@ -1,7 +1,7 @@
 <!doctype html><meta charset="utf-8"><title>studio kit</title><script src="five.js"></script><script src="iso.js"></script><script src="town.js"></script>
 <style>
-/* The mix he asked for: the sidebar of 4, the list of 1, the town as a second view. Orange only ever means: this needs you. */
-:root { --bg:#1b1b1c; --side:#161617; --ink:#ededed; --soft:#929396; --rule:#2a2a2c; --btn:#2b2b2d; --track:#353538; --need:#ff8a2a; --sea:#16303c; }
+/* The mix he asked for: the sidebar of 4, then three views of the same work: list, wall, town. Orange only ever means: this needs you. */
+:root { --bg:#1b1b1c; --side:#161617; --ink:#ededed; --soft:#929396; --rule:#2a2a2c; --btn:#2b2b2d; --track:#353538; --need:#ff8a2a; --sea:#16303c; --kit:#7fa3b3; --rest:#48484b; }
 * { box-sizing:border-box; margin:0; }
 body { width:1340px; height:880px; background:#0c0c0d; color:var(--ink); font:14px/20px "Segoe UI Variable Text","Segoe UI",sans-serif; display:grid; place-items:center; }
 .win { width:1260px; height:800px; background:var(--bg); border-radius:8px; outline:1px solid #38383a; display:flex; overflow:hidden; }
@@ -15,14 +15,18 @@ button { font:inherit; color:var(--ink); background:var(--btn); border:0; border
 .dot { width:8px; height:8px; border-radius:50%; background:var(--need); flex:none; } .ask { height:70px; flex:none; padding:0 48px; border-top:1px solid var(--rule); background:var(--bg); position:relative; z-index:2; }
 .line { height:4px; border-radius:2px; background:var(--track); } .line div { height:4px; border-radius:2px; background:var(--ink); }
 .small { color:var(--soft); margin:22px 0 2px; } .item { height:42px; border-bottom:1px solid var(--rule); }
+.pic { aspect-ratio:16/9; border-radius:6px; background:#242426 center/cover; overflow:hidden; } .wall { display:grid; grid-template-columns:repeat(4,1fr); gap:18px 16px; padding:22px 48px 0; align-content:start; } .tile { min-width:0; } .tile .pic { margin-bottom:8px; position:relative; }
+.text { font:12px/19px "Cascadia Mono",Consolas,monospace; padding:12px 14px; color:#c4c5c7; white-space:pre; } .tile button { position:absolute; right:8px; top:8px; height:28px; padding:0 12px; background:#1b1b1c; }
+.small-win { width:348px; background:var(--bg); border-radius:8px; outline:1px solid #38383a; overflow:hidden; position:relative; padding:0 14px 14px; } .mini { display:grid; grid-template-columns:repeat(4,1fr); gap:5px; } .mini .pic { border-radius:3px; }
+svg text { font-family:"Segoe UI Variable Text","Segoe UI",sans-serif; } .t { font-weight:600; }
 </style>
 <body><script>
 const view = location.search.slice(1) || "list";
 const ring = (s) => { const c = 2 * Math.PI * 6.5; return `<svg width="18" height="18" viewBox="0 0 18 18" style="flex:none;transform:rotate(-90deg)"><circle cx="9" cy="9" r="6.5" fill="none" stroke="var(--track)" stroke-width="2.5"/><circle cx="9" cy="9" r="6.5" fill="none" stroke="var(--ink)" stroke-width="2.5" stroke-dasharray="${(c * s.at) / s.of} ${c}"/></svg>`; };
 const nav = (t, r = "", on) => `<div class="row ${on ? "on" : ""}"><span class="grow cut">${t}</span>${r}</div>`, gap = '<div class="gap"></div>';
 const side = `<div class="side"><div class="row" style="margin-bottom:14px;gap:10px"><img src="pics/fox.png" width="20" height="20"><b>studio kit</b></div>
-  ${nav("Working now", '<span class="soft num" style="font-weight:400">11</span>', view === "list" || view === "town")}${gap}${GAMES.map((g) => nav(g.name, g.id === "shop" ? '<span class="dot"></span>' : "", view === "game" && g.id === "city")).join("")}${gap}${OTHER.map((o) => nav(o.name)).join("")}${gap}${nav("This PC", "", view === "pc")}</div>`;
-const seg = (on) => `<div class="seg">${["List", "Town"].map((t) => `<span class="${t === on ? "on" : ""}">${t}</span>`).join("")}</div>`;
+  ${nav("Working now", '<span class="soft num" style="font-weight:400">11</span>', ["list", "wall", "town"].includes(view))}${gap}${GAMES.map((g) => nav(g.name, g.id === "shop" ? '<span class="dot"></span>' : "", view === "game" && g.id === "city")).join("")}${gap}${OTHER.map((o) => nav(o.name)).join("")}${gap}${nav("This PC", "", view === "pc" || view === "cpu")}</div>`;
+const seg = (on, l = ["List", "Wall", "Town"]) => `<div class="seg">${l.map((t) => `<span class="${t === on ? "on" : ""}">${t}</span>`).join("")}</div>`;
 const ask = '<div class="row ask"><span class="dot"></span><span class="grow"><b>Publish Slime Shop?</b><span class="soft" style="margin-left:10px">All 42 tests passed</span></span><button>No</button><button class="yes">Publish</button></div>';
 const head = (on) => `<div class="head"><h1 class="grow">11 working</h1>${seg(on)}<button>Pause</button></div>`;
 
@@ -46,11 +50,40 @@ function game() {
    <div style="display:grid;grid-template-columns:1fr 1fr;gap:48px"><div><div class="small">Working on now</div>${it("Drive away from the gas station", "21 s")}${it("The first message can be closed", "9 s")}</div><div><div class="small">Next</div>${it("Harbour lights")}${it("Boat turns in 4 seconds")}${it("Rain on the roads")}</div></div></div>`;
 }
 
-function pc() {
-  const w = 936, graph = (t, v, u, a, b) => `<div class="row" style="align-items:baseline;margin:30px 0 14px"><span class="grow">${t}</span><span class="num"><b style="font-size:20px">${v}</b> <span class="soft">${u}</span></span></div>${area(w, 150, a, b, "#3c3c3f", "#c9cacc")}`;
-  return `<div class="head"><h1 class="grow">This PC</h1></div><div class="grow" style="padding:0 48px">${graph("Memory", "27", "of 32 GB", "mo", "ms")}${graph("Processor", "44", "%", "co", "cs")}
-   <div class="row soft num" style="justify-content:space-between;margin-top:10px"><span>2 p.m.</span><span>4 p.m.</span><span>6 p.m.</span><span>now</span></div>
-   <div class="row soft" style="gap:8px;margin-top:26px"><i style="width:10px;height:10px;border-radius:2px;background:#c9cacc"></i>Studios<i style="width:10px;height:10px;border-radius:2px;background:#57575b;margin-left:14px"></i>Everything else</div></div>`;
+/** What a job shows: its last picture, else its last lines, else nothing yet. */
+const LINES = { 2: "coins before   500\nclicks Buy\ncoins after    380\nsword in bag   yes", 11: "" };
+const shot = (s, mini) => (LINES[s.n] === undefined ? img(s.pic, s.pic === "menu" ? "background-position:top" : "") : `<div class="pic ${mini ? "" : "text"}">${mini ? "" : LINES[s.n] || '<span class="soft" style="font:14px/20px Segoe UI">Nothing to show yet</span>'}</div>`);
+const wall = () => `${head("Wall")}<div class="grow wall">${S.map((s, i) => `<div class="tile">${i === 5 ? shot(s).replace("</div>", "<button>Stop</button></div>") : shot(s)}<div class="row" style="gap:10px"><b class="grow cut">${s.title}</b><span class="soft num">${s.s} s</span></div><div class="soft cut">${s.chat}</div></div>`).join("")}</div>${ask}`;
+const wc = `<div class="wc">${I("M0 5H10")}${I("M.5 .5H9.5V9.5H.5Z")}${I("M0 0L10 10M10 0L0 10")}</div>`;
+const small = () => `<div class="small-win">${wc}<div class="row" style="height:42px;gap:10px"><img src="pics/fox.png" width="18" height="18"><b>11 working</b></div><div class="mini">${S.map((s) => shot(s, 1)).join("")}</div>
+  <div style="border-top:1px solid var(--rule);margin-top:14px;padding-top:12px"><div class="row" style="gap:10px"><span class="dot"></span><b>Publish Slime Shop?</b></div><div class="soft">All 42 tests passed</div><div class="row" style="gap:8px;margin-top:12px"><button class="grow">No</button><button class="yes grow">Publish</button></div></div></div>`;
+
+function pc(cpu) {
+  // Everything here can be real: who holds memory now, the day's load, and each finished job's start, end and result.
+  const W = 936, sum = (l, f) => l.reduce((n, x) => n + f(x), 0), gb = (ids) => sum(S.filter((s) => ids.includes(s.g)), (s) => s.gb);
+  const parts = [...GAMES.map((g) => [g.name, gb([g.id]), "var(--kit)"]).sort((a, b) => b[1] - a[1]), ["Other", gb(OTHER.map((o) => o.id)), "var(--kit)"], ["Your other programs", PC.others, "var(--rest)"]];
+  const free = PC.all - sum(parts, (p) => p[1]);
+  const strip = `<div style="display:flex;gap:2px;margin-top:22px">${[...parts, ["Free", free, "var(--btn)"]].map(([n, v, c]) => `<div style="flex:${v} 0 0;min-width:0"><div style="height:30px;border-radius:3px;background:${c}"></div><div class="cut" style="margin-top:8px">${n}</div><div class="soft num">${v.toFixed(1)} GB</div></div>`).join("")}</div>`;
+
+  // The day: 8 a.m. to 9 p.m.
+  const N = 156, from = 8, to = 21, X = 30, R = 122, w = W - X - R, h = 214, all = cpu ? 100 : 32, x = (t) => X + ((t - from) / (to - from)) * w, y = (v) => h - (v / all) * h, lim = PC.all - PC.kept;
+  const n = [[8, 0], [8.6, 3], [9.5, 6], [11, 8], [12, 4], [13, 5], [14, 9], [15.4, 12], [16.3, 12], [17, 7], [18.4, 6], [19.3, 10], [21, 11]];
+  const at = (t) => { const i = Math.max(1, n.findIndex((p) => p[0] >= t)), [a, b] = [n[i - 1], n[i]]; return a[1] + ((b[1] - a[1]) * (t - a[0])) / (b[0] - a[0]); };
+  const pts = Array.from({ length: N + 1 }, (_, i) => { const t = from + ((to - from) * i) / N, o = 8.4 + 1.2 * ((t - 8) / 13) + (t > 15.2 && t < 16.5 ? 2.2 : 0) + 0.25 * Math.sin(i / 4), k = i === N ? 17.8 : Math.round(at(t)) * 1.6 + 0.5 * rnd(); if (cpu) return i === N ? [t, 12, 44] : [t, 9 + 5 * rnd() + (t > 15.2 && t < 16.5 ? 12 : 0), at(t) * (3.2 + 1.4 * rnd())]; return i === N ? [t, 9.6, 17.8] : [t, o, Math.min(k, lim - o)]; });
+  const top = (f) => pts.map((p) => `L${x(p[0]).toFixed(1)} ${y(f(p)).toFixed(1)}`).join(""), end = `L${x(to)} ${h}Z`, tx = (s, a, b, c = "#929396", more = "") => `<text x="${a}" y="${b}" font-size="13" fill="${c}" ${more}>${s}</text>`;
+  const day = `<svg width="${W}" height="${h + 30}" style="display:block;overflow:visible;margin-top:22px">${[0, all / 2, all].map((v) => `<path d="M${X} ${y(v)}H${W - R}" stroke="#2a2a2c"/>${tx(v, 0, y(v) + 4)}`).join("")}
+    <path d="M${X} ${h}${top((p) => p[1] + p[2])}${end}" fill="var(--kit)"/><path d="M${X} ${h}${top((p) => p[1])}${end}" fill="var(--rest)"/>
+    ${cpu ? "" : `<path d="M${X} ${y(lim)}H${W - R}" stroke="#ededed" stroke-dasharray="3 4"/>${tx("Full: new jobs wait", W - R + 12, y(lim) + 4)}${tx("9 jobs waited, 4 min each", x(15.85), y(32) - 8, "#ededed", 'text-anchor="middle"')}`}
+    ${tx("Studios", W - R + 12, y(cpu ? 34 : 19) + 4, "#ededed")}${tx("Other programs", W - R + 12, y(cpu ? 6 : 5) + 4, "#ededed")}${[[8, "8 a.m."], [11, "11"], [14, "2 p.m."], [17, "5"], [20, "8"]].map(([t, s]) => tx(s, x(t), h + 22)).join("")}</svg>`;
+
+  // Jobs an hour: finished up, failed down.
+  const J = [[38, 0], [71, 1], [96, 2], [118, 1], [64, 0], [73, 2], [131, 3], [164, 9], [142, 4], [88, 1], [79, 1], [134, 3], [214, 2]], bw = 440 / J.length, k = 104 / 214;
+  const jobs = `<svg width="440" height="158" style="display:block;margin-top:14px">${J.map(([a, b], i) => `<rect x="${i * bw}" y="${112 - a * k}" width="${bw - 5}" height="${a * k}" rx="2" fill="var(--kit)"/>${b ? `<rect x="${i * bw}" y="115" width="${bw - 5}" height="${b * 2}" rx="1" fill="#ededed"/>` : ""}`).join("")}${[[0, "8 a.m."], [3, "11"], [6, "2 p.m."], [9, "5"], [12, "8"]].map(([i, s]) => tx(s, i * bw, 154)).join("")}</svg>`;
+  const T = [["Old Lab", 640], ["Palm City", 505], ["Slime Shop", 290], ["Other work", 215], ["Hat Trade", 130]], time = `<div style="margin-top:14px">${T.map(([t, m]) => `<div class="row" style="height:30px"><span style="width:88px">${t}</span><div class="grow"><div style="width:${(m / T[0][1]) * 100}%;height:12px;border-radius:2px;background:var(--kit)"></div></div><span class="soft num" style="width:86px;text-align:right">${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")} min</span></div>`).join("")}</div>`;
+  const title = (t, r) => `<div class="row"><span class="grow t">${t}</span><span class="soft num">${r}</span></div>`;
+  return `<div class="head"><h1 class="grow">Room for 1 more Studio</h1></div><div class="grow" style="padding:0 48px">${strip}
+    <div style="margin-top:28px"><div class="row"><span class="grow"><b>Today</b><span class="soft" style="margin-left:10px">${cpu ? "% of the processor" : "GB of memory"}</span></span>${seg(cpu ? "Processor" : "Memory", ["Memory", "Processor"])}</div>${day}</div>
+    <div style="display:grid;grid-template-columns:440px 440px;gap:56px;margin-top:24px"><div>${title("Jobs an hour", `${sum(J, (j) => j[0]).toLocaleString("en")} done, <span style="color:var(--ink)">${sum(J, (j) => j[1])} failed</span>`)}${jobs}</div><div>${title("Studio time today", "")}${time}</div></div></div>`;
 }
-document.body.innerHTML = `<div class="win">${side}<div class="main"><div class="wc">${I("M0 5H10")}${I("M.5 .5H9.5V9.5H.5Z")}${I("M0 0L10 10M10 0L0 10")}</div>${{ list, town, game, pc }[view]()}</div></div>`;
+document.body.innerHTML = view === "small" ? small() : `<div class="win">${side}<div class="main">${wc}${{ list, wall, town, game, pc, cpu: () => pc(1) }[view]()}</div></div>`;
 </script>
