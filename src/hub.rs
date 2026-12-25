@@ -208,9 +208,10 @@ impl State {
         let (floor, at_work, shows) = (self.floor(), self.at_work(None), self.shows());
         let warm = self.seats.values().filter(|s| s.idle()).map(|s| s.gb).reduce(f64::max);
         let ours: f64 = self.seats.values().map(|s| s.gb).sum();
+        let promised: f64 = self.seats.values().map(Seat::promised).sum();
         let starts = self.seats.values().filter(|s| s.state == "starts");
         let since = starts.map(|s| now_ms().saturating_sub(s.since) / 1000).max().unwrap_or(0);
-        let alone = free.min(promise) + ours - line::FLOOR_OF_ONE.min(floor);
+        let alone = (free + ours).min(promise + promised) - line::FLOOR_OF_ONE.min(floor);
         let first = self.open().find(|w| Some(w.n) == self.first).map(|w| (w.n, self.needs(w)));
         let why = |w: &Wait| {
             let (needs, warm) = (self.needs(w), warm.filter(|_| !self.has_window(w)));
@@ -241,12 +242,12 @@ impl State {
         };
         self.open().map(|w| (w.n, why(w))).collect()
     }
-    /// The others of ours that have a job or start: what each holds, and what it will need. One with a window between two jobs has a claim
-    /// against a new Studio (`None`), but not against others: two that wait for memory would hold each other up.
-    fn at_work(&self, me: Option<usize>) -> Vec<(f64, f64)> {
+    /// The others of ours that have a job or start: what each holds, what it had before packing, and what it will need. One with a window
+    /// between two jobs has a claim against a new Studio (`None`), but not against others: two that wait for memory would hold each other up.
+    fn at_work(&self, me: Option<usize>) -> Vec<(f64, f64, f64)> {
         let works = |s: &Seat| s.job.is_some() || s.state == "starts" || s.again && me.is_none();
         let others = self.seats.iter().filter(|(k, s)| Some(**k) != me && works(s));
-        others.map(|(_, s)| (s.gb, s.needs)).collect()
+        others.map(|(_, s)| s.work()).collect()
     }
     /// GB for the guess, in this Studio or in one more: when nobody waits, no other is idle, and all 6 GB stay free.
     fn ahead(&self, id: Option<usize>, (free, promise): (f64, f64)) -> Option<f64> {
@@ -269,30 +270,39 @@ impl State {
         };
         free < floor || self.open().any(none)
     }
-    /// GB that come back from those of ours that end just now.
-    fn back(&self) -> f64 {
-        self.seats.values().filter(|s| s.state == "ends").map(|s| s.gb).sum()
+    /// GB of memory and promise that come back from those of ours that end just now.
+    fn back(&self) -> (f64, f64) {
+        self.seats
+            .values()
+            .filter(|s| s.state == "ends")
+            .fold((0.0, 0.0), |(g, p), s| (g + s.gb, p + s.promised()))
     }
     /// Does a job wait that finds room, in memory and under the roof, only when idle Studios go? This one goes then, and no more than must:
     /// what those hold that end already counts. A job with a window can use no idle one. Any other goes to one that stays, and that is worth
     /// a Studio only when this one has stood idle for a while (`late`): on 24 Dec two of ten worked beside 90 jobs, and the rest held the memory.
     fn in_the_way(&self, id: usize, late: bool, (free, promise): (f64, f64)) -> bool {
         let idle = || self.seats.iter().filter(|(_, s)| s.idle());
-        let stays = idle().filter(|(k, _)| late && **k != id).map(|(_, s)| s.gb).reduce(f64::max);
+        let stays = idle()
+            .filter(|(k, _)| late && **k != id)
+            .max_by(|(_, a), (_, b)| a.gb.total_cmp(&b.gb))
+            .map(|(_, s)| (s.gb, s.promised()));
         let ends = self.seats.values().filter(|s| s.state == "ends").map(Seat::studios).sum();
-        let (back, all) = (self.back(), idle().map(|(_, s)| s.gb).sum::<f64>());
+        let back = self.back();
+        let all = idle().fold((0.0, 0.0), |(g, p), (_, s)| (g + s.gb, p + s.promised()));
         let (floor, at_work) = (self.floor(), self.at_work(None));
         self.open().filter(|w| !self.soon(w)).any(|w| {
-            let (holds, new) = match (self.has_window(w), stays) {
-                (true, _) => (0.0, 1 + self.copies(w)),
-                (false, Some(gb)) => (gb, 0),
+            let (holds, kept, new) = match (self.has_window(w), stays) {
+                (true, _) => (0.0, 0.0, 1 + self.copies(w)),
+                (false, Some((gb, p))) => (gb, p, 0),
                 (false, None) => return false,
             };
-            let with = |gb: f64, gone: usize| {
-                line::room(free + gb, promise + gb, floor, &at_work, holds, self.needs(w))
+            let with = |(gb, prom): (f64, f64), gone: usize| {
+                line::room(free + gb, promise + prom, floor, &at_work, holds, self.needs(w))
                     .and_then(|()| self.roof(new, gone))
             };
-            with(back, ends).is_err() && with(back + all - holds, ends + idle().count()).is_ok()
+            with(back, ends).is_err()
+                && with((back.0 + all.0 - holds, back.1 + all.1 - kept), ends + idle().count())
+                    .is_ok()
         })
     }
     /// The job for this Studio, or for a new one: that is for those who find no empty one, and for a window. One with a window takes only
@@ -335,6 +345,7 @@ impl State {
         let idle: Vec<f64> =
             others.iter().filter(|s| id.is_none() && s.idle()).map(|s| s.gb).collect();
         let ours: f64 = self.seats.values().map(|s| s.gb).sum();
+        let ours_promised: f64 = self.seats.values().map(Seat::promised).sum();
         let served = |chat: &str| self.served.get(chat).copied().unwrap_or(0);
         let long = |w: &Wait| now_ms().saturating_sub(w.sent) > PASSED;
         let (mut first, mut found) = (None::<Wait>, None);
@@ -349,8 +360,9 @@ impl State {
             }
             let (needs, window, copies) = (self.needs(&w), self.has_window(&w), self.copies(&w));
             let not_here = id.is_some() && at_window.is_none() && window;
-            let holds = if not_here { 0.0 } else { me.gb };
-            let idle = idle.iter().filter(|_| !window).map(|gb| (*gb, needs));
+            let (holds, holds_promised) =
+                if not_here { (0.0, 0.0) } else { (me.gb, me.promised()) };
+            let idle = idle.iter().filter(|_| !window).map(|gb| (*gb, *gb, needs));
             let beside: Vec<_> = at_work.iter().copied().chain(idle).collect();
             // Only a new Studio asks for a place under the roof; none of ours counts when it is asked whether the job would fit beside nobody
             let new = id.is_none() || not_here;
@@ -358,8 +370,9 @@ impl State {
             // What one look says holds for all that need no less, or no more: 1,000 jobs do not cost 1,000 looks at the whole line
             match line::room(free, promise, floor, &beside, holds, needs).and_then(|()| place(0)) {
                 Err(_) if me.held.is_none() => {
-                    let gone = ours - holds; // the idle ones go, too: `in_the_way`
-                    let (free, promise) = (free + gone, promise + gone);
+                    // the idle ones go, too: `in_the_way`
+                    let (free, promise) =
+                        (free + ours - holds, promise + ours_promised - holds_promised);
                     let beside_nobody = line::room(free, promise, floor, &[], holds, needs)
                         .and_then(|()| place(usize::MAX));
                     let last = |w: &Wait| beside_nobody.is_ok() && long(w);
@@ -397,22 +410,25 @@ impl State {
     /// Studio went: at once, or at the end of any one job that is enough for it. Else four games with two players, one after the other, leave the rest
     /// of the PC empty for two minutes. What is enough for `w` stays enough, so it begins at the latest when the first of those jobs ends.
     fn leaves(&self, w: &Wait, more: &Wait, me: usize, (free, promise): (f64, f64)) -> bool {
-        let holds = self.seats[&me].gb;
+        let (holds, holds_promised) = (self.seats[&me].gb, self.seats[&me].promised());
         let others = self.seats.iter().filter(|(id, _)| **id != me);
         let (go, stay): (Vec<_>, Vec<_>) = others.partition(|(_, s)| s.idle() || s.state == "ends");
-        let go: f64 = go.iter().map(|(_, s)| s.gb).sum(); // the idle ones go for `w`
+        let go = go.iter().fold((0.0, 0.0), |(g, p), (_, s)| (g + s.gb, p + s.promised())); // the idle ones go for `w`
         let fits = |ends: Option<usize>, beside_it: bool| {
             let stay = || stay.iter().filter(|(id, _)| Some(**id) != ends).map(|(_, s)| s);
-            let mut at_work: Vec<_> = stay().map(|s| (s.gb, s.needs)).collect();
+            let mut at_work: Vec<_> = stay().map(|s| s.work()).collect();
             let mut open: usize = stay().map(|s| s.studios()).sum();
-            let mut back = go + ends.map_or(0.0, |id| self.seats[&id].gb);
+            let end =
+                ends.map_or((0.0, 0.0), |id| (self.seats[&id].gb, self.seats[&id].promised()));
+            let (mut back, mut back_promised) = (go.0 + end.0, go.1 + end.1);
             if beside_it {
-                at_work.push((holds, self.needs(more)));
+                at_work.push((holds, holds, self.needs(more)));
                 open += 1;
             } else {
                 back += holds;
+                back_promised += holds_promised;
             }
-            let (free, promise) = (free + back, promise + back);
+            let (free, promise) = (free + back, promise + back_promised);
             line::room(free, promise, self.floor(), &at_work, 0.0, self.needs(w)).is_ok()
                 && line::roof(open, 1 + self.copies(w), self.most).is_ok()
         };
@@ -441,6 +457,8 @@ pub struct Seat {
     pub copies: usize,
     pub needs: f64,
     pub gb: f64,
+    /// GB Windows has promised it (`PrivateUsage`).
+    pub promised: f64,
     /// The most it held in this job.
     pub most: f64,
     /// A part of its job plays in a game; seconds since it last grew; what it held when it was packed: see `packs`.
@@ -453,6 +471,14 @@ pub struct Seat {
 }
 
 impl Seat {
+    /// GB Windows has promised it, never less than what it holds in RAM.
+    fn promised(&self) -> f64 {
+        self.promised.max(self.gb)
+    }
+    /// RAM held, high-water mark already promised before packing, and what its job will need.
+    fn work(&self) -> (f64, f64, f64) {
+        (self.gb, self.gb.max(self.was), self.needs)
+    }
     /// All of its own that run, or will run.
     fn studios(&self) -> usize {
         1 + self.copies
@@ -631,13 +657,14 @@ impl Hub {
                     .or_else(|| paused().then_some("the owner has paused kit"));
                 for s in st.seats.values_mut() {
                     let Some(p) = &s.studio else { continue };
-                    let (cpu, gb) = (p.cpu(), p.gb());
+                    let (cpu, (gb, promised)) = (p.cpu(), p.gb());
                     s.calm = if gb > s.gb + 0.05 { 0 } else { s.calm + 1 };
                     s.game = p.game.load(Relaxed);
                     if !s.game {
                         s.needs = s.needs.max(s.was); // the next game of its job loads all again
                     }
-                    (s.gb, s.burns, s.cpu) = (gb, (cpu - s.cpu) / second.unwrap_or(1.0), cpu);
+                    (s.gb, s.promised, s.burns, s.cpu) =
+                        (gb, promised, (cpu - s.cpu) / second.unwrap_or(1.0), cpu);
                     s.most = s.most.max(s.gb);
                 }
                 let was = std::mem::replace(&mut idle, win::idle());
@@ -932,7 +959,9 @@ impl Hub {
         let picture = made.or(picture.then(String::new));
         let mut st = self.state();
         let seat = seat.and_then(|id| st.seats.get_mut(&id)).map(|s| {
-            s.gb = s.studio.as_ref().map_or(s.gb, |p| p.gb()); // the next choice of a job goes by it
+            if let Some(p) = &s.studio {
+                (s.gb, s.promised) = p.gb(); // the next choice of a job goes by it
+            }
             s.most = s.most.max(s.gb);
             (s.most, s.was > 0.0)
         });
@@ -1025,7 +1054,8 @@ impl Chair<'_> {
             // An empty Studio is a guess at the next call. The PC gets short of memory: they go one by one, the last one last. But not at once:
             // it dips for 1 to 6 s when anybody's program starts, and a new Studio was there only after 30.
             let spare = held.is_none() && st.seats.values().filter(|s| s.idle()).count() > 1;
-            let (memory, least) = (win::memory().0 + st.back(), line::FLOOR_OF_ONE.min(st.floor()));
+            let (memory, least) =
+                (win::memory().0 + st.back().0, line::FLOOR_OF_ONE.min(st.floor()));
             let short = memory < if spare { st.floor() } else { least };
             let patience = if short { SHORT } else { EMPTY };
             let goes = st.closed.is_some() || memory < least / 2.0 || free.elapsed() > patience;
@@ -1581,7 +1611,7 @@ mod tests {
             gone += 1;
         }
         assert_eq!(gone, 2);
-        assert!(st.pick(Some(5), (5.2 + st.back(), 40.0)).is_some());
+        assert!(st.pick(Some(5), (5.2 + st.back().0, 40.0)).is_some());
         st.seats.retain(|id, _| [1, 2, 10].contains(id));
         assert!(!st.in_the_way(10, true, memory), "nobody would be left to take it");
     }
@@ -1949,5 +1979,48 @@ mod tests {
             None,
             "it fits when the empty one goes: so that takes nothing more"
         );
+    }
+
+    /// Red when a packed Studio's promised memory (`PrivateUsage`) is forgotten: `whys` falsely said "even alone" for 194 s of
+    /// 25 Dec's watch, `beside_nobody` lost `first`, `leaves` and `in_the_way` missed the returning promise, and `room` counted
+    /// packed regrowth twice against `promise`.
+    #[test]
+    fn a_packed_studio_still_counts_what_windows_promised_it() {
+        // Real 25 Dec 15:11:12 state: packed 2p job holds 3.2 GB RAM (was 6.6, needs 3.6) and 10.8 GB promised; idle holds 0.23 / 0.5.
+        let mut st = waiting(&["window", "edit"]);
+        st.jobs.get_mut(&1).unwrap().1.as_mut().unwrap().2 = 2; // 2p: needs 6.5 GB (or learned 7.2)
+        st.sizes.learn(&json!({"world": "window", "players": 2, "gb": 7.2}));
+        let packed = Seat {
+            state: "plays",
+            job: Some(Wait::default()),
+            copies: 3,
+            gb: 3.2,
+            promised: 10.8,
+            was: 6.6,
+            needs: 3.6,
+            ..Seat::default()
+        };
+        let idle = Seat { state: "empty", gb: 0.23, promised: 0.5, ..Seat::default() };
+        st.seats.extend([(1, packed), (2, idle)]);
+        let mem = (7.34, 5.58);
+        // Alone it finds min(7.34 + 3.43, 5.58 + 11.3) - 3 = 7.77 >= 7.2: NOT "even alone"
+        let why = &st.whys(mem)[0].1;
+        assert!(!why.contains("even alone"), "{why}");
+        // When it really does not fit alone (low free RAM or low total promise), "even alone" still shows
+        assert!(st.whys((5.5, 5.58))[0].1.contains("even alone"), "genuinely low free RAM");
+        // Old 2p job is protected by `first` because `beside_nobody` sees 5.58 + 11.3 = 16.88 GB promise
+        waits_long(&mut st, 1);
+        assert_eq!(st.pick(None, mem), None);
+        assert_eq!(st.first, Some(1), "beside_nobody sees the packed Studio's returning promise");
+        // Beside the packed Studio, `room` does not count packed regrowth twice against promise, and `leaves` sees 10.8 GB returning when seat 1 ends
+        assert_eq!(st.pick(Some(2), (11.0, 6.9)).map(|w| w.n), Some(2));
+        // `in_the_way` sees an idle Studio's promised GB returning when promise is the tight wall (free plenty, prom tight)
+        let mut st2 = waiting(&["window"]); // needs 4.0 GB
+        st2.seats.insert(1, Seat { state: "empty", gb: 0.2, promised: 1.5, ..Seat::default() });
+        assert!(
+            st2.in_the_way(1, false, (20.0, 6.0)),
+            "freeing 1.5 GB of promise gives 7.5 - 3 >= 4.0"
+        );
+        assert!(st2.whys((20.0, 5.0))[0].1.contains("even alone"), "5.0 + 1.5 - 3 = 3.5 < 4.0");
     }
 }

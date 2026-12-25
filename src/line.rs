@@ -125,27 +125,31 @@ pub fn bigger(size: u64) -> f64 {
 
 /// Is there memory for a job that needs `needs` GB, in a Studio that `holds` so much already (0: a new one)?
 /// `free`: GB of memory nobody uses; `promise`: GB Windows can still promise (F131: two different walls); `floor`: GB that stay free;
-/// `at_work`: the others of ours that have a job, what each holds now and what its job will need: one that is only starting holds 0.
-/// The answer for the waiting agent when not.
+/// `at_work`: the others of ours that have a job, `(holds, packed_was, needs)` where a packed Studio's `packed_was` is already promised by
+/// Windows so its regrowth needs no new promise (an unpacked one has `packed_was == holds`). The answer for the waiting agent when not.
 pub fn room(
     free: f64,
     promise: f64,
     floor: f64,
-    at_work: &[(f64, f64)],
+    at_work: &[(f64, f64, f64)],
     holds: f64,
     needs: f64,
 ) -> Result<(), String> {
     let more = (needs - holds).max(0.0);
     // Not all hold their most at the same moment (0.5 GB on average, 1.1 at most): the two biggest steps count in full, the others by half,
     // but no more than 0.5 GB less: what a big place takes above that it keeps, it is no short peak.
-    let steps = at_work.iter().map(|(holds, needs)| (needs - holds).max(0.0));
-    let mut steps: Vec<f64> = steps.chain([more]).collect();
-    steps.sort_by(|a, b| b.total_cmp(a));
-    let (two, others) = steps.split_at(steps.len().min(2));
-    let others = others.iter().map(|step| step - (step / 2.0).min(0.5));
-    let grow = two.iter().sum::<f64>() + others.sum::<f64>() - more;
+    let grow = |steps: Vec<f64>| {
+        let mut steps = steps;
+        steps.push(more);
+        steps.sort_by(|a, b| b.total_cmp(a));
+        let (two, others) = steps.split_at(steps.len().min(2));
+        let others = others.iter().map(|step| step - (step / 2.0).min(0.5));
+        two.iter().sum::<f64>() + others.sum::<f64>() - more
+    };
     let floor = if at_work.is_empty() { FLOOR_OF_ONE.min(floor) } else { floor };
-    let left = free.min(promise) - grow - floor;
+    let free = free - grow(at_work.iter().map(|(h, _, n)| (n - h).max(0.0)).collect()) - floor;
+    let prom = promise - grow(at_work.iter().map(|(_, w, n)| (n - w).max(0.0)).collect()) - floor;
+    let left = free.min(prom);
     if left >= more {
         return Ok(());
     }
@@ -288,8 +292,10 @@ mod tests {
     /// The owner's rule: one single job may run as long as 3 GB stay free, a second one needs 6 GB.
     #[test]
     fn one_job_alone_leaves_3_gb_and_two_leave_6() {
-        let fits =
-            |free, at_work: &[(f64, f64)], holds| room(free, 40.0, FLOOR, at_work, holds, 1.6);
+        let same = |at: &[(f64, f64)]| at.iter().map(|&(h, n)| (h, h, n)).collect::<Vec<_>>();
+        let fits = |free, at_work: &[(f64, f64)], holds| {
+            room(free, 40.0, FLOOR, &same(at_work), holds, 1.6)
+        };
         assert!(fits(4.7, &[], 0.0).is_ok());
         assert!(fits(4.5, &[], 0.0).is_err(), "2.9 GB would stay");
         assert!(fits(4.2, &[], 0.5).is_ok(), "its Studio holds a part of it already");
@@ -301,10 +307,27 @@ mod tests {
         let why = fits(9.3, &[(0.4, 2.4)], 0.0).unwrap_err();
         assert_eq!(why, "needs 1.6 GB of memory, 1.3 to give and 6 stay free; 1 at work");
         assert!(fits(12.0, &[(0.5, 1.1); 10], 0.0).is_ok(), "ten do not grow at once");
-        assert!(room(20.0, 7.0, FLOOR, &[(1.0, 1.0)], 0.0, 1.6).is_err(), "the promise runs out");
-        let ours = |free, at_work: &[(f64, f64)]| room(free, 40.0, 2.0, at_work, 0.0, 1.6);
+        assert!(
+            room(20.0, 7.0, FLOOR, &[(1.0, 1.0, 1.0)], 0.0, 1.6).is_err(),
+            "the promise runs out"
+        );
+        let ours = |free, at_work: &[(f64, f64)]| room(free, 40.0, 2.0, &same(at_work), 0.0, 1.6);
         assert!(ours(3.7, &[(1.0, 1.0)]).is_ok(), "the owner gives us the PC: all but 2 GB");
         assert!(ours(3.5, &[]).is_err());
+        // A packed Studio's regrowth takes RAM (`free`), not new promise (already promised in Windows before packing)
+        assert!(room(10.0, 7.7, FLOOR, &[(1.7, 6.6, 3.6)], 0.0, 1.6).is_ok());
+        assert!(
+            room(10.0, 7.5, FLOOR, &[(1.7, 6.6, 3.6)], 0.0, 1.6).is_err(),
+            "new job still needs its own promise"
+        );
+        assert!(
+            room(9.4, 20.0, FLOOR, &[(1.7, 6.6, 3.6)], 0.0, 1.6).is_err(),
+            "RAM wall still counts packed regrowth"
+        );
+        assert!(
+            room(10.0, 7.7, FLOOR, &[(1.7, 1.7, 3.6)], 0.0, 1.6).is_err(),
+            "unpacked Studio still counts growth on promise"
+        );
     }
 
     #[test]

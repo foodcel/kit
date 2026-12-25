@@ -352,16 +352,20 @@ impl Program {
         unsafe { QueryInformationJobObject(group, kind, (&raw mut *to).cast(), size, null_mut()) };
     }
 
-    /// GB of memory that nobody else can have meanwhile, of all its programs (F136). What they only reserve is a third more.
-    pub fn gb(&self) -> f64 {
-        let one = |pid: u32| {
-            let mut m = PROCESS_MEMORY_COUNTERS_EX2::default();
-            let (h, size) = (process(pid, PROCESS_QUERY_LIMITED_INFORMATION)?, size_of_val(&m));
-            unsafe { K32GetProcessMemoryInfo(h.as_raw_handle(), (&raw mut m).cast(), size as u32) };
-            Some(m.PrivateWorkingSetSize)
-        };
-        self.pids().into_iter().filter_map(one).sum::<usize>() as f64 / GB
+    /// GB of memory that nobody else can have meanwhile, and GB Windows has promised it (`PrivateUsage`), of all its programs (F136).
+    pub fn gb(&self) -> (f64, f64) {
+        let (gb, promised) =
+            self.pids().into_iter().filter_map(mem).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
+        (gb as f64 / GB, promised as f64 / GB)
     }
+}
+
+fn mem(pid: u32) -> Option<(usize, usize)> {
+    let mut m = PROCESS_MEMORY_COUNTERS_EX2::default();
+    let (h, size) = (process(pid, PROCESS_QUERY_LIMITED_INFORMATION)?, size_of_val(&m));
+    m.cb = size as u32;
+    unsafe { K32GetProcessMemoryInfo(h.as_raw_handle(), (&raw mut m).cast(), size as u32) };
+    Some((m.PrivateWorkingSetSize, m.PrivateUsage))
 }
 
 fn lives(process: &OwnedHandle, ms: u32) -> bool {
@@ -761,5 +765,12 @@ mod tests {
         let said = std::fs::read_to_string(dir.join("said")).unwrap();
         assert!(said.starts_with("0 ") && said != "0 500..500", "mouse or pipe: {said}");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Red when `gb()` stops reading `PrivateUsage` alongside `PrivateWorkingSetSize`.
+    #[test]
+    fn process_memory_reads_both_held_and_promised() {
+        let (held, promised) = mem(std::process::id()).unwrap();
+        assert!(held > 0 && promised >= held, "held={held} promised={promised}");
     }
 }
