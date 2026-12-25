@@ -44,7 +44,7 @@ test("every screen is whole", async () => {
   l().waiting = [1, 2, 3].map((n) => ({ ...job, job: 900 + n, why: "needs 1 more Studio, 0 to give: Studio lets this PC open 12 at most, 12 are open" }));
   ui.open = "for a free Studio"; assert.match(whole("the line"), /3 waiting for a free Studio/);
   for (const v of ["wall", "town"]) { await act(`view:${v}`); whole(v); }
-  await act("page:done"); whole("finished"); await act("failing:1"); await act(`job:${bad.job}`); assert.match(whole("a failed job"), /Failed at/);
+  await act("page:done"); whole("finished"); await act("failing:1"); await act(`job:${bad.job}`); assert.match(whole("a failed job"), /Failed (at|\d+ times)/);
   await act("page:pc"); whole("this PC, new");
   measured(Array.from({ length: 90 }, (_, i) => [new Date().setHours(0, 0, 0, 0) + i * 60_000, 20, 40, 3, 12])); assert.match(whole("this PC"), /Studios 3\.0 GB, other programs 17\.0 GB/); await act("cpu:1"); whole("processor");
   await act(`review:${l().asks[0].job}`); assert.match(whole("the question"), /Players get it at once/); await act("back");
