@@ -108,7 +108,24 @@ const C: f32 = 19.0;
 const GAP: f32 = 2.3;
 /// The smallest place for a finger or a mouse.
 const TARGET: f32 = 24.0;
-const NAME: f32 = 180.0;
+/// How its words are set: larger in a large window.
+#[derive(Clone, Copy)]
+struct Print {
+    cap: Type,
+    bold: Type,
+    line: f32,
+    /// The longest name.
+    most: f32,
+}
+impl Print {
+    fn of(k: f32) -> Self {
+        if k < 1.4 {
+            Print { cap: Type::Cap, bold: Type::CapBold, line: 16.0, most: 180.0 }
+        } else {
+            Print { cap: Type::Body, bold: Type::Bold, line: 20.0, most: 220.0 }
+        }
+    }
+}
 /// The most plots of an island, and those of a game without to-dos.
 const MOST: usize = 40;
 const FEW: usize = 4;
@@ -1010,23 +1027,24 @@ struct Port {
 impl Port {
     fn new(room: &Rect, k: f32, small: bool, alone: bool, m: &dyn Measure) -> Port {
         let (s, low) = (if alone { 1.3 * k } else { 0.62 * k }, room.y + room.h);
-        let (u, wait) = (s * C, m.wide("888 waiting", Type::Cap).ceil());
+        let t = Print::of(k);
+        let (u, wait) = (s * C, m.wide("888 waiting", t.cap).ceil());
         // The raft lies so far before the PC that there is water also behind its foxes.
         let fox = FOX.max(26.0 * s) / u;
         let far = 8.4 + 1.25 * fox;
         // Its words lie under its long side, in the corner.
-        let y = (low - 14.0 - 10.2 * u).min(low - 26.0 - wait / 2.0 - (far / 2.0 + 1.45) * u);
+        let y = (low - 14.0 - 10.2 * u).min(low - 10.0 - t.line - wait / 2.0 - (far / 2.0 + 1.45) * u);
         let mut o = (room.x + 20.0 + (far + 1.9) * u, y);
         if alone {
             o = (room.x + room.w / 2.0 - 3.2 * u, room.y + room.h / 2.0 - 3.0 * u);
         }
         let raft = (o.0 - far * u, o.1 + far / 2.0 * u);
         let corner = (raft.0 - 1.9 * u, raft.1 + 1.45 * u);
-        let word = rect(corner.0 + 4.0, corner.1 + wait / 2.0 + 6.0, wait, 16.0);
-        let (foot, high) = ((o.0 + 6.4 * u, o.1 + 10.2 * u), if small { 16.0 } else { 32.0 });
+        let word = rect(corner.0 + 4.0, corner.1 + wait / 2.0 + 6.0, wait, t.line);
+        let (foot, high) = ((o.0 + 6.4 * u, o.1 + 10.2 * u), if small { t.line } else { 2.0 * t.line });
         let top = (foot.1 + WORDS.1).min(low - 8.0 - high);
         let says = if small { "This PC, 8" } else { "128 of 128 GB · 100% busy" };
-        let wide = m.wide(says, Type::Cap).ceil();
+        let wide = m.wide(says, t.cap).ceil();
         let words = rect(foot.0 + 2.0 * (foot.1 - top + 4.0), top, wide, high);
         let pcs = [
             Body::block((-0.7, -0.7, -1.1), (13.0, 6.6, 2.2)).put(o, u),
@@ -1046,15 +1064,15 @@ const ISLES: usize = 8;
 const LEAST: f32 = 0.42;
 
 /// An island with its name and its boat: the bodies are the land, the boat, the name, the words of the boat.
-fn group(i: &Isle, small: bool, m: &dyn Measure) -> Group {
-    let name = m.wide(&i.game.name, Type::CapBold).min(NAME);
+fn group(i: &Isle, small: bool, t: Print, m: &dyn Measure) -> Group {
+    let name = m.wide(&i.game.name, t.bold).min(t.most);
     // Wide enough for whatever its second line will say, so that nothing moves when that changes.
-    let says = m.wide(&format!("{0} of {0} to-dos · 88 running", i.game.all), Type::Cap);
-    let (wide, high) = if small { (name, 16.0) } else { (name.max(says).min(NAME), 32.0) };
+    let says = m.wide(&format!("{0} of {0} to-dos · 88 running", i.game.all), t.cap);
+    let (wide, high) = if small { (name, t.line) } else { (name.max(says).min(t.most), 2.0 * t.line) };
     let mut land = vec![i.body()];
     let mut words = vec![(i.foot(), Body::of(&rect(WORDS.0, WORDS.1, wide.ceil() + 2.0, high)))];
     if let Some(ask) = &i.game.asks {
-        let ((x, y, z), r) = (i.boat(), flag(ask, m));
+        let ((x, y, z), r) = (i.boat(), flag(ask, t, m));
         let flag = Body::of(&rect(-1.7, 0.8 - MAST, 1.5, 1.0)).put((x - y, (x + y) / 2.0 - z), 1.0);
         land.push(Body::block((x, y, z - 0.9), (5.4, 1.9, 2.4)).with(flag));
         words.push((stern(i.boat()), Body::of(&r)));
@@ -1067,9 +1085,9 @@ const WORDS: (f32, f32) = (36.0, -14.0);
 fn stern((x, y, z): P3) -> (f32, f32) {
     (x - y - 1.9, (x + y + 1.9) / 2.0 - z + 0.9)
 }
-fn flag(ask: &Ask, m: &dyn Measure) -> Rect {
-    let wide = m.wide(asks(ask), Type::CapBold).ceil() + 1.0;
-    rect(4.0, wide / 2.0 + 6.0, wide, 16.0)
+fn flag(ask: &Ask, t: Print, m: &dyn Measure) -> Rect {
+    let wide = m.wide(asks(ask), t.bold).ceil() + 1.0;
+    rect(4.0, wide / 2.0 + 6.0, wide, t.line)
 }
 fn asks(ask: &Ask) -> &'static str {
     match ask.what.as_str() {
@@ -1083,19 +1101,20 @@ fn asks(ask: &Ask) -> &'static str {
 struct Size<'a> {
     wide: f32,
     shot: f32,
+    t: Print,
     m: &'a dyn Measure,
 }
 impl<'a> Size<'a> {
-    fn of(room: &Rect, m: &'a dyn Measure) -> Self {
+    fn of(room: &Rect, t: Print, m: &'a dyn Measure) -> Self {
         let wide = (room.w / 7.0).clamp(168.0, 320.0).round();
-        Size { wide, shot: ((wide - 8.0) * 9.0 / 16.0).round(), m }
+        Size { wide, shot: ((wide - 8.0) * 9.0 / 16.0).round(), t, m }
     }
     fn title(&self, c: &Card) -> f32 {
-        self.m.high(&c.title, Type::CapBold, self.wide - 24.0).clamp(16.0, 32.0)
+        self.m.high(&c.title, self.t.bold, self.wide - 24.0).clamp(self.t.line, 2.0 * self.t.line)
     }
     fn high(&self, c: &Card) -> f32 {
         let above = if c.picture.is_some() { 4.0 + self.shot + 6.0 } else { 10.0 };
-        above + self.title(c) + if c.says.is_empty() { 0.0 } else { 16.0 } + 8.0
+        above + self.title(c) + if c.says.is_empty() { 0.0 } else { self.t.line } + 8.0
     }
 }
 /// The stretches where a card of this size lies free when its left edge is at `x`: from and to for its upper edge.
@@ -1383,6 +1402,7 @@ pub fn town(t: &Town, keep: &mut Keep, m: &dyn Measure, go: &mut Go) -> (Vec<Op>
     }
     // Then there is only room for names.
     let small = room.w < 675.0 || room.h < 482.0;
+    let print = Print::of(k);
 
     // First those that need him, then those at work, then those that were there already.
     let was =
@@ -1401,13 +1421,13 @@ pub fn town(t: &Town, keep: &mut Keep, m: &dyn Measure, go: &mut Go) -> (Vec<Op>
     fixed.extend(port.pcs.iter().copied().chain(port.rafts.map(|r| r.wider(CALM))));
     let cards = if small { 0 } else { CARDS };
     // Water is kept free for them, whoever they belong to.
-    let size = Size::of(&room, m);
-    let slots = vec![(size.wide, size.shot + 66.0); cards];
+    let size = Size::of(&room, print, m);
+    let slots = vec![(size.wide, size.shot + 18.0 + 3.0 * print.line); cards];
     let groups = |n: usize| {
         // In the same order whoever is at work.
         let mut all: Vec<Isle> = games[..n].iter().map(|g| Isle::new(g, each)).collect();
         all.sort_by_key(|i| i.id);
-        all.iter().map(|i| group(i, small, m)).collect()
+        all.iter().map(|i| group(i, small, print, m)).collect()
     };
     let plan = keep.lay(t, &games, each, &groups, &fixed, &slots, (small, 1.45 * k));
 
@@ -1416,7 +1436,7 @@ pub fn town(t: &Town, keep: &mut Keep, m: &dyn Measure, go: &mut Go) -> (Vec<Op>
         let mut i = Isle::new(g, each);
         let Some(&(_, at)) = plan.at.iter().find(|a| a.0 == i.id) else { continue };
         i.land = Land::new(at, plan.s);
-        i.bodies = group(&i, small, m).put(at, plan.s * C);
+        i.bodies = group(&i, small, print, m).put(at, plan.s * C);
         i.settle(&mut keep.seats);
         isles.push(i);
     }
@@ -1512,14 +1532,14 @@ pub fn town(t: &Town, keep: &mut Keep, m: &dyn Measure, go: &mut Go) -> (Vec<Op>
         faded(alpha, &mut names, |ops| {
             let (g, foot) = (i.game, i.land.flat(i.foot()));
             let (x, y) = (foot.0 + WORDS.0, foot.1 + WORDS.1);
-            ops.push(line(rect(x, y, NAME, 16.0), &g.name, Type::CapBold, INK));
+            ops.push(line(rect(x, y, print.most, print.line), &g.name, print.bold, INK));
             if over == Some(Hit::Game(g.name.clone())) {
-                let wide = m.wide(&g.name, Type::CapBold).min(NAME);
-                let points = vec![(x, y + 14.5), (x + wide, y + 14.5)];
+                let wide = m.wide(&g.name, print.bold).min(print.most);
+                let points = vec![(x, y + print.line - 1.5), (x + wide, y + print.line - 1.5)];
                 ops.push(Op::Line { points, wide: 1.0, dash: 0.0, color: INK });
             }
             if !small {
-                ops.push(line(rect(x, y + 16.0, NAME, 16.0), say, Type::Cap, SOFT));
+                ops.push(line(rect(x, y + print.line, print.most, print.line), say, print.cap, SOFT));
             }
         });
         if let Some(ask) = &i.game.asks {
@@ -1527,14 +1547,14 @@ pub fn town(t: &Town, keep: &mut Keep, m: &dyn Measure, go: &mut Go) -> (Vec<Op>
             let come = go(("boat", ask.job, 0), 0.0, 1.0);
             let (x, y, z) = i.boat();
             let at = (x - 4.0 * (1.0 - come), y, z);
-            let (corner, word) = (i.land.flat(stern(at)), flag(ask, m));
+            let (corner, word) = (i.land.flat(stern(at)), flag(ask, print, m));
             faded(alpha.min(come), &mut ops, |ops| {
                 let mut pier = Land::new(i.land.o, i.land.s);
                 pier.block(0.0, i.pier().0, i.pier().1, WOOD);
                 pier.draw(ops);
                 boat(Land::new(i.land.p(at), i.land.s), ops);
                 let r = rect(corner.0 + word.x, corner.1 + word.y, word.w, word.h);
-                ops.push(line(r, asks(ask), Type::CapBold, NEED));
+                ops.push(line(r, asks(ask), print.bold, NEED));
             });
         }
     }
@@ -1543,15 +1563,15 @@ pub fn town(t: &Town, keep: &mut Keep, m: &dyn Measure, go: &mut Go) -> (Vec<Op>
     let words = port.pcs[2].rect();
     // The words are where they belong from the start: only what is drawn glides.
     power(&t.pc, cpu, port.pc, &mut ops);
-    names.push(line(rect(words.x, words.y, words.w, 16.0), "This PC", Type::CapBold, INK));
+    names.push(line(rect(words.x, words.y, words.w, print.line), "This PC", print.bold, INK));
     if !small {
-        let r = rect(words.x, words.y + 16.0, words.w, 16.0);
-        names.push(line(r, &t.pc.say, Type::Cap, SOFT));
+        let r = rect(words.x, words.y + print.line, words.w, print.line);
+        names.push(line(r, &t.pc.say, print.cap, SOFT));
     }
     if t.waiting > 0 {
         faded(go(("raft", 0, 0), 0.0, 1.0), &mut ops, |ops| {
             raft(t.waiting.min(3), port.raft, ops);
-            ops.push(line(port.rafts[1].rect(), &waits, Type::Cap, SOFT));
+            ops.push(line(port.rafts[1].rect(), &waits, print.cap, SOFT));
         });
     }
     if t.games.len() > plan.at.len() {
@@ -1593,17 +1613,18 @@ fn card(c: &Card, r: &Rect, size: &Size, over: bool, ops: &mut Vec<Op>) {
         y = r.y + r.h + 6.0;
     }
     let title = rect(r.x + 12.0, y, r.w - 24.0, size.title(c));
-    let mut says = line(title, &c.title, Type::CapBold, INK);
+    let mut says = line(title, &c.title, size.t.bold, INK);
     if let Op::Text { wrap, .. } = &mut says {
         *wrap = true;
     }
     ops.push(says);
-    y += title.h - 16.0;
+    let high = size.t.line;
+    y += title.h;
     if c.fails {
-        ops.push(Op::Circle { at: (r.x + 16.0, y + 24.0), radius: 4.0, color: NEED });
+        ops.push(Op::Circle { at: (r.x + 16.0, y + high / 2.0), radius: 4.0, color: NEED });
     }
     let x = if c.fails { 28.0 } else { 12.0 };
-    ops.push(line(rect(r.x + x, y + 16.0, r.w - 12.0 - x, 16.0), &c.says, Type::Cap, BG_SOFT));
+    ops.push(line(rect(r.x + x, y, r.w - 12.0 - x, high), &c.says, size.t.cap, BG_SOFT));
 }
 
 #[cfg(test)]
@@ -1879,7 +1900,7 @@ mod tests {
                 let mut i = Isle::new(&g, 1);
                 (i.land, i.bodies) = (
                     Land::new((500.0, 300.0), s),
-                    group(&i, false, &Wide).put((500.0, 300.0), s * C),
+                    group(&i, false, Print::of(s), &Wide).put((500.0, 300.0), s * C),
                 );
                 i.settle(&mut HashMap::new());
                 let mut ops = vec![];

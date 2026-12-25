@@ -1731,6 +1731,11 @@ pub fn span(ms: i64) -> String {
         _ => format!("{} h {:02} min", s / 3600, s % 3600 / 60),
     }
 }
+/// How long something runs, like a stopwatch: "0:43", "1:12".
+pub fn watch(ms: i64) -> String {
+    let s = (ms.max(0) + 500) / 1000;
+    if s < 3600 { format!("{}:{:02}", s / 60, s % 60) } else { span(ms) }
+}
 pub fn hour(local: i64) -> String {
     let h = local.div_euclid(HOUR) % 24;
     format!("{} {}", if h % 12 == 0 { 12 } else { h % 12 }, if h < 12 { "am" } else { "pm" })

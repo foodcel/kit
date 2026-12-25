@@ -498,6 +498,12 @@ impl Pen<'_> {
         self.mv.change(since + next * 1000 - 500);
         span(self.now - since)
     }
+    /// The same for a job that runs.
+    fn runs(&mut self, since: i64) -> String {
+        let s = ((self.now - since).max(0) + 500) / 1000;
+        self.mv.change(since + (s + 1) * 1000 - 500);
+        watch(self.now - since)
+    }
 
     fn fill(&mut self, r: Rect, round: f32, color: u32) {
         if r.w > 0.0 && r.h > 0.0 {
@@ -651,6 +657,15 @@ impl Pen<'_> {
         body(self, r.y - at);
         self.parts.pop();
         self.unclip();
+        if matches!(part, Part::Page(_)) {
+            self.goes_on(r, at);
+        }
+    }
+    /// A page that is scrolled has an edge above it.
+    fn goes_on(&mut self, r: Rect, at: f32) {
+        if at > 0.0 {
+            self.fill(rect(r.x + 12.0, r.y, r.w - 24.0, 1.0), 0.0, UP);
+        }
     }
 
     /// It stands there, or will: if it has to come into sight, there.
@@ -818,13 +833,14 @@ impl Pen<'_> {
     }
     /// The newest lies on the one before it, which is seen until the new one has been read.
     /// Of an earlier run: then a small plate says so, `when` and the time.
-    fn picture(&mut self, r: Rect, round: f32, all: &[&Picture], when: &str) {
+    /// `when`: what stands before the time of one that is not of this run; None: nothing stands on it.
+    fn picture(&mut self, r: Rect, round: f32, all: &[&Picture], when: Option<&str>) {
         let last = &all[all.len().saturating_sub(2)..];
         for (i, p) in last.iter().enumerate() {
             let none = if i == 0 { WELL } else { 0 };
             self.s.ops.push(Op::Picture { r, round, path: p.path.clone(), at: p.at, none });
         }
-        if let Some(p) = last.last().filter(|p| p.before) {
+        if let (Some(when), Some(p)) = (when, last.last().filter(|p| p.before)) {
             self.flag(r, &format!("{when}{}", self.clock(p.at)));
         }
     }
@@ -1012,6 +1028,19 @@ fn from(game: &str, chat: &str) -> String {
 }
 fn who_waits(d: &Data) -> String {
     count(d.waiting.iter().map(|w| w.jobs.len()).sum())
+}
+/// "25 for a free Studio · 4 for memory"
+fn reasons(d: &Data) -> String {
+    let all: Vec<String> =
+        d.waiting.iter().map(|w| format!("{} {}", count(w.jobs.len()), w.on)).collect();
+    all.join(" · ")
+}
+/// The hour at which both graphs of today begin: the first that was measured or had a run.
+fn first_hour(d: &Data, now: i64) -> usize {
+    let hour = |t: i64| (t + d.zone).div_euclid(HOUR).rem_euclid(24) as usize;
+    let last = hour(now);
+    let runs = d.runs.iter().position(|n| *n > 0).unwrap_or(last);
+    d.load.bins.first().map_or(last, |b| hour(b.at)).min(runs).min(last)
 }
 fn line_up(d: &Data) -> impl Iterator<Item = (&str, String)> {
     d.waiting.iter().map(|w| (&*w.on, format!("{} waiting {}", count(w.jobs.len()), w.on)))
@@ -1744,14 +1773,13 @@ impl Ui {
         self.tight = !room(&self.views());
         let parts = self.views();
         self.narrow = !room(&parts);
-        if self.page == Page::Player && self.nobody(p.now, d) {
-            return;
-        }
         if matches!(self.page, Page::Now | Page::Player) && !self.narrow {
             p.switch("view", end - 12.0 - p.switch_wide(&parts), 8.0, &parts);
         }
         let name = if self.paused() { "Resume" } else { "Pause all" };
-        p.button(rect(end, 8.0, 96.0, 32.0), name, Kind::Plain, Hit::Pause, false);
+        // It stays where it is, also when there is nobody to pause.
+        let off = self.page == Page::Player && !self.paused() && self.nobody(p.now, d);
+        p.button(rect(end, 8.0, 96.0, 32.0), name, Kind::Plain, Hit::Pause, off);
         if self.page == Page::Player
             && let Some(s) = p.s.spots.last_mut()
         {
@@ -2006,7 +2034,11 @@ impl Ui {
     }
     /// How long it has run, or ran.
     fn age(&self, p: &mut Pen, j: &Job, ended: Option<&Ended>) -> String {
-        ended.map_or_else(|| p.age(j.since), |e| span(e.at - j.since))
+        match ended {
+            Some(e) => watch(e.at - j.since),
+            None if is_free(j.id) => p.age(j.since),
+            None => p.runs(j.since),
+        }
     }
     /// For the screen reader, without the time: it would say every second.
     fn aloud(&self, j: &Job, says: &Say, ended: bool) -> String {
@@ -2170,18 +2202,15 @@ impl Ui {
         body(p, area.y - at);
         p.parts.pop();
         p.unclip();
+        p.goes_on(Rect { w: wide + 24.0, ..area }, at);
         if line > 0.0 {
             p.clip(rect(area.x, end, area.w, area.y + area.h - end));
             let r = rect(12.0, end + 6.0, area.w.min(WIDE) - 24.0, ROW);
             p.fill(rect(12.0, end + 2.0, wide, 1.0), 0.0, UP);
             p.plate(r, &Hit::Waits, self.open == Some(QUEUE));
-            let all: Vec<String> = line_up(d).map(|w| w.1).collect();
-            let say = match &*all {
-                [one] => one.clone(),
-                _ => {
-                    let (n, all) = (who_waits(d), all.join(" · ").replace(" waiting", ""));
-                    format!("{n} waiting · {all}")
-                }
+            let say = match line_up(d).nth(1) {
+                None => line_up(d).map(|w| w.1).collect(),
+                Some(_) => format!("{} waiting · {}", who_waits(d), reasons(d)),
             };
             let long = p.wide(&say, Type::Body).min(r.w - 44.0);
             p.text(24.0, r.y + 8.0, long, &say, Type::Body, SOFT);
@@ -2201,10 +2230,15 @@ impl Ui {
             y += 32.0;
         } else {
             p.read(rect(x, top, w, y - top), title);
+            // All reasons first: the number over a group is not the whole.
+            let all = reasons(d);
+            y += p.lines(rect(x, y, w, 0.0), &all, Type::Body, SOFT, 3.0, false);
+            p.read(rect(x, y - 20.0, w, 20.0), all);
         }
         for all in &d.waiting {
             if !alone {
-                p.heading(x, y + 16.0, w, &format!("{} {}", count(all.jobs.len()), all.on));
+                p.right(x, y + 16.0, w, &count(all.jobs.len()), Type::Body, SOFT);
+                p.heading(x, y + 16.0, w - 60.0, &upper(&all.on));
                 y += 16.0 + NAME;
             }
             for j in all.jobs.iter().take(100) {
@@ -2247,7 +2281,6 @@ impl Ui {
     fn wall(&mut self, p: &mut Pen, d: &Data, area: Rect, needs: bool) {
         let all = self.at_work(p.now, d);
         self.seated(&all);
-        let player = self.page == Page::Player;
         // One job less does not change the size.
         let n = all.len();
         if n > self.room || n + 1 < self.room {
@@ -2263,7 +2296,7 @@ impl Ui {
             let two = |j: &(&Job, _)| p.wide(&j.0.title, Type::Bold) > within(cols);
             within(cols) < SMALL && all.iter().any(two)
         };
-        let below = |cols| 64.0 + tile_more(player, title(cols));
+        let below = |cols| 80.0 + if title(cols) { 20.0 } else { 0.0 };
         let tile = |cols, flat: f32| within(cols) / flat + below(cols);
         let rows = |cols| self.room.div_ceil(cols) as f32;
         let mut cols = most.min(3);
@@ -2329,84 +2362,50 @@ impl Ui {
             });
         });
     }
-    /// `two`: a small one has room for two lines of title.
+    /// On every page the same: the picture, whose it is and how long it runs, its title, what it does. `two`: with room for two lines of title.
     fn tile(&self, p: &mut Pen, r: Rect, j: &Job, ended: Option<&Ended>, two: bool) {
-        let mut says = self.stand(j, ended);
-        let (does, on) = (Hit::Job(j.id), self.open == Some(j.id));
+        let says = self.stand(j, ended);
+        let (does, on, free) = (Hit::Job(j.id), self.open == Some(j.id), is_free(j.id));
         let name = self.aloud(j, &says, ended.is_some());
         if p.sees(r) {
             let plate = p.plate(r, &does, on);
-            let (x, w, free) = (r.x + 12.0, r.w - 24.0, is_free(j.id));
-            let (small, player) = (w < SMALL, self.page == Page::Player);
-            let pic = r.h - 64.0 - tile_more(player, two);
-            let at = rect(x, r.y + 8.0, w, pic);
-            if says.icon == Icon::None {
-                says.color = SOFT;
-            }
+            let (x, w) = (r.x + 12.0, r.w - 24.0);
+            let at = rect(x, r.y + 8.0, w, r.h - 80.0 - if two { 20.0 } else { 0.0 });
             let all = pictures(j, ended);
             if all.is_empty() {
                 // Under the mouse the plate has the field's own colour.
                 p.fill(at, 8.0, mix(CARD, UP, plate.min(2.0 - plate)));
                 let d = self.here();
-                let last = self.fails(&d, &Opened::Runs(j));
-                let why = last.filter(|_| says.icon == Icon::Dot);
-                let text = rect(at.x + 16.0, at.y + 12.0, at.w - 32.0, at.h - 24.0);
-                self.told(p, text, &says, why.map_or("", |r| first(&r.why)));
+                let why = match self.fails(&d, &Opened::Runs(j)) {
+                    _ if free => &j.title,
+                    Some(last) if says.icon == Icon::Dot => first(&last.why),
+                    _ => "No picture yet",
+                };
+                let low = p.m.high(why, Type::Cap, w - 32.0).min(48.0);
+                let y = at.y + at.h - 12.0 - low;
+                p.lines(rect(x + 16.0, y, w - 32.0, 0.0), why, Type::Cap, SOFT, 3.0, false);
             } else {
-                p.picture(at, 8.0, &all, "");
+                // How old it is only for who points at it: twelve times would be louder than the pictures.
+                p.picture(at, 8.0, &all, p.over(r).then_some("Last run, "));
             }
-            let mut y = at.y + pic + 4.0;
+            let mut y = at.y + at.h + 4.0;
             if ended.is_none() && !free {
                 p.bar(rect(x, y, w, 4.0), j.id, (j.at, j.of), plate);
             }
             y += 8.0;
             let time = self.age(p, j, ended);
-            let color = if free { SOFT } else { INK };
-            // The title has the whole width: the time stands in the last line, or beside the player's name.
             let wide = p.wide(&time, Type::Cap);
-            let mut left = w;
-            if player {
-                p.text(x, y, w - wide - 12.0, &j.player, Type::Cap, SOFT);
-                p.right(x + w - wide, y, wide, &time, Type::Cap, SOFT);
-                y += 16.0;
-            } else {
-                left -= wide + 12.0;
-            }
-            let lines = if two { 2.0 } else { 1.0 };
-            y += p.lines(rect(x, y, w, 0.0), &j.title, Type::Bold, color, lines, false);
-            if left < w {
-                p.right(x + w - wide, y, wide, &time, Type::Cap, SOFT);
-            }
-            let game = if free { "" } else { &*j.game };
-            if all.is_empty() {
-                p.text(x, y, left, game, Type::Cap, SOFT);
-            } else if small {
-                p.say(x, y, left, &says, Type::Cap);
-            } else {
-                // An icon parts them as well as a dot. When both do not fit, both give way alike.
-                let (dot, gap) = if says.icon == Icon::None { (" ·", 4.0) } else { ("", 8.0) };
-                let game = format!("{game}{dot}");
-                let a = p.wide(&game, Type::Cap);
-                let b = p.wide(&says.text, Type::Cap) + says.icon.wide();
-                let k = ((left - gap) / (a + b)).min(1.0);
-                let a = (a * k).floor();
-                p.text(x, y, a, &game, Type::Cap, SOFT);
-                p.say(x + a + gap, y, (left - a - gap).min(b), &says, Type::Cap);
+            let whose = dots(&[&j.player, if free { "" } else { &j.game }]);
+            p.text(x, y, w - wide - 12.0, &whose, Type::Cap, SOFT);
+            p.right(x + w - wide, y, wide, &time, Type::Cap, SOFT);
+            y += 16.0;
+            if !free {
+                let lines = if two { 2.0 } else { 1.0 };
+                y += p.lines(rect(x, y, w, 0.0), &j.title, Type::Bold, INK, lines, false);
+                p.say(x, y, w, &says, Type::Cap);
             }
         }
         p.spot(r, does, Role::Row, name, on, false);
-    }
-
-    /// Instead of a picture, from below: what the job does or how it ended; when it keeps failing, its error below that.
-    fn told(&self, p: &mut Pen, r: Rect, says: &Say, why: &str) {
-        let low = if why.is_empty() { 0.0 } else { p.m.high(why, Type::Cap, r.w).min(32.0) };
-        let (left, most) = (says.icon.wide(), if low > 0.0 { 1.0 } else { 3.0 });
-        let high = p.m.high(&says.text, Type::Body, r.w - left).min(most * 20.0);
-        let y = r.y + r.h - low - high;
-        p.say(r.x, y, r.w, &Say { text: String::new(), ..*says }, Type::Body);
-        let at = rect(r.x + left, y, r.w - left, 0.0);
-        p.lines(at, &says.text, Type::Body, says.color, most, false);
-        p.lines(rect(r.x, y + high, r.w, 0.0), why, Type::Cap, SOFT, 2.0, false);
     }
 
     fn town(&mut self, p: &mut Pen, d: &Data, room: Rect) {
@@ -2571,6 +2570,8 @@ impl Ui {
         top.sort_by_key(|g| std::cmp::Reverse(g.ms));
         // A window from 1600 on: the graph at the left over the full height, all others in a column beside it.
         let beside = w >= 1552.0;
+        // There a graph gets no higher than this: two lines need no wall.
+        let h = if beside { h.min(720.0) } else { h };
         top.truncate(if beside { ((h / 2.0 - 104.0) / 56.0).max(5.0) as usize } else { 5 });
         let col = if beside { (w * 0.32).floor() } else { w };
         let two = !beside && some && w >= 652.0;
@@ -2715,7 +2716,8 @@ impl Ui {
         let (bins, cpu) = (&d.load.bins, self.cpu);
         let (left, low) = (r.x + 48.0, r.y + r.h);
         let wide = r.w - 48.0;
-        let begin = bins.first().map_or(p.now.div_euclid(STEP) * STEP, |b| b.at);
+        let last = (p.now + d.zone).div_euclid(HOUR) * HOUR - d.zone;
+        let begin = last - (last + d.zone).rem_euclid(24 * HOUR) + first_hour(d, p.now) as i64 * HOUR;
         let to = (p.now.div_euclid(STEP) * STEP).max(begin + HOUR);
         let x = |t: i64| left + (t - begin) as f32 / (to - begin) as f32 * wide;
         let y = |v: f64| low - (v / all).clamp(0.0, 1.0) as f32 * r.h;
@@ -2759,21 +2761,40 @@ impl Ui {
         let every = HOUR * (hours / (r.w / 80.0).clamp(1.0, 8.0)).ceil().max(1.0) as i64;
         let mut t = (begin + d.zone + HOUR - 1).div_euclid(HOUR) * HOUR - d.zone;
         while t <= to {
-            if x(t) > left + 16.0 && x(t) < left + wide - 16.0 {
-                p.middle(
-                    rect(x(t) - 30.0, low + 7.0, 60.0, 16.0),
-                    &hour(t + d.zone),
-                    Type::Cap,
-                    SOFT,
-                );
+            // The first one begins where the graph does, and the last place is for "now".
+            if t == begin {
+                p.text(left, low + 7.0, 60.0, &hour(t + d.zone), Type::Cap, SOFT);
+            } else if x(t) < left + wide - 52.0 {
+                let r = rect(x(t) - 30.0, low + 7.0, 60.0, 16.0);
+                p.middle(r, &hour(t + d.zone), Type::Cap, SOFT);
             }
             t += every;
         }
+        p.right(left + wide - 40.0, low + 7.0, 40.0, "now", Type::Cap, SOFT);
+        // The lines say what they are: the upper one is not "Other programs", it is all of them.
+        if let Some(end) = bins.last().map(|b| x(b.at + STEP)).filter(|x| *x > left + 240.0) {
+            let near = || bins.iter().filter(|b| x(b.at + STEP) > end - 110.0);
+            let top = |f: fn(f32, f32) -> f32, v: &dyn Fn(&Bin) -> f64| near().map(|b| y(v(b))).reduce(f).unwrap_or(low);
+            let (used, studios) = (|b: &Bin| values(b).0, |b: &Bin| values(b).1);
+            let above = top(f32::min, &used) - 20.0;
+            if above >= r.y - 4.0 {
+                p.right(end - 108.0, above, 100.0, "All programs", Type::Cap, INK);
+            }
+            let below = top(f32::max, &studios) + 5.0;
+            if below + 18.0 <= low {
+                p.right(end - 108.0, below, 100.0, "Studios", Type::Cap, INK);
+            }
+        }
         if bins.len() < 2 {
             let none = "The graph begins now and grows while this window is open.";
-            // Beside the first step, below the dashed line.
-            let from = x(begin + STEP) + 12.0;
-            let at = rect(from, r.y + r.h / 2.0 + 12.0, r.x + r.w - 12.0 - from, 0.0);
+            // Beside the first step, where there is more room, below the dashed line.
+            let first = x(bins.first().map_or(begin, |b| b.at));
+            let (from, to) = if first - left > wide / 2.0 {
+                (left + 12.0, first - 12.0)
+            } else {
+                (first + 24.0, left + wide - 12.0)
+            };
+            let at = rect(from, r.y + r.h / 2.0 + 12.0, to - from, 0.0);
             p.lines(at, none, Type::Body, SOFT, 3.0, false);
         }
         let column = |b: &Bin| rect(x(b.at), r.y, x(b.at + STEP) - x(b.at), r.h);
@@ -2814,7 +2835,7 @@ impl Ui {
         }
         let name = |h: usize| hour(h as i64 * HOUR);
         let last = (p.now + d.zone).div_euclid(HOUR).rem_euclid(24) as usize;
-        let begin = d.runs.iter().position(|n| *n > 0).unwrap_or(0).min(last);
+        let begin = first_hour(d, p.now);
         let all = &d.runs[begin..=last];
         let most = all.iter().copied().max().unwrap_or(0).max(1);
         // The hours share the whole width; a bar alone does not become a wall.
@@ -2986,13 +3007,11 @@ impl Ui {
         // A low window keeps its room for the words, a large one is there for the picture.
         let part = if self.covers() { 1.0 / 3.0 } else { (page / 1440.0).min(0.5) };
         let high = (page * 9.0 / 16.0).min(p.s.size.1 * part).round();
-        // With room for it the facts stand beside the steps.
-        let half = if w > 700.0 { ((w - 48.0) / 2.0).round() } else { w };
         let when = if ended.is_some() { "Earlier run, " } else { "Last run, " };
         let mut y = y;
         let mut free = 32.0;
         if fails.is_none() && !all.is_empty() {
-            p.picture(rect(x - 24.0, y, page, high), 0.0, &all, when);
+            p.picture(rect(x - 24.0, y, page, high), 0.0, &all, Some(when));
             (y, free) = (y + high, 0.0);
         }
         y += 16.0;
@@ -3012,11 +3031,10 @@ impl Ui {
             y = p.label(x, y, w, &t);
             y = p.printed(Part::Why(last.id), x, y, w, &last.why);
             if !all.is_empty() {
-                p.picture(rect(x - 24.0, y + 16.0, page, high), 0.0, &all, when);
+                p.picture(rect(x - 24.0, y + 16.0, page, high), 0.0, &all, Some(when));
                 y += 16.0 + high;
             }
         }
-        let steps_at = y;
         match open {
             Opened::Runs(j) => {
                 let says = match (j.of, stuck) {
@@ -3025,8 +3043,10 @@ impl Ui {
                     (of, None) => format!("Step {} of {of}", j.at),
                     (of, _) => format!("Trying again, step {} of {of}", j.at),
                 };
-                let more = format!("{} · {:.1} GB memory", p.age(j.since), j.gb);
-                p.right(x, y + 16.0, w, &more, Type::Cap, SOFT);
+                let gb = format!("{:.1} GB memory", j.gb);
+                let time = if is_free(j.id) { p.age(j.since) } else { p.runs(j.since) };
+                p.right(x, y + 16.0, w, &dots(&[&time, &gb]), Type::Cap, SOFT);
+                p.read(rect(x + w / 2.0, y + 16.0, w / 2.0, 16.0), gb);
                 y = p.label(x, y, w, &says);
                 let at = j.at.max(1);
                 // Until its steps are read the ones to come have their empty rows: nothing below them moves.
@@ -3044,36 +3064,35 @@ impl Ui {
                     y = p.steps(x, y, w, &steps, 0, Icon::None);
                 }
             }
-            _ => {
-                if let Some(o) = known.filter(|o| fails.is_some() && o.broke > 0) {
-                    y = p.label(x, y, w, &format!("Step {} of {}", o.broke, o.steps.len()));
+            Opened::Ended(r) => {
+                // How often it ran stands above already when it keeps failing.
+                let runs = if r.n > 1 && stuck.is_none() { count(r.n) + " runs today" } else { String::new() };
+                let took = dots(&[&format!("Took {}", watch(r.ms)), &runs]);
+                let broke = known.filter(|o| fails.is_some() && o.broke > 0);
+                let says = match broke {
+                    Some(o) => format!("Step {} of {}", o.broke, o.steps.len()),
+                    None if r.ok => format!("Passed at {}", p.clock(r.at)),
+                    None => String::new(),
+                };
+                if says.is_empty() {
+                    y = p.label(x, y, w, &took);
+                } else {
+                    p.right(x, y + 16.0, w, &took, Type::Cap, SOFT);
+                    y = p.label(x, y, w, &says);
+                    p.read(rect(x + w / 2.0, y - 24.0, w / 2.0, 16.0), took);
+                }
+                if let Some(o) = broke {
                     let steps: Vec<&str> = o.steps.iter().map(|s| &**s).collect();
-                    y = p.steps(x, y, half, &steps, o.broke, Icon::Cross);
+                    y = p.steps(x, y, w, &steps, o.broke, Icon::Cross);
+                }
+                if let Some(o) = known.filter(|o| !o.printed.is_empty()) {
+                    y = p.label(x, y, w, "Printed");
+                    y = p.printed(Part::Printed(o.id), x, y, w, &o.printed);
                 }
             }
+            Opened::Queue => {}
         }
-        let mut facts = vec![];
-        let mut fact = |name, value| facts.push((name, value, Type::Body, INK));
-        let Some(r) = ended else { return y + 24.0 };
-        if r.ok {
-            fact("Passed", p.clock(r.at));
-        }
-        fact("Took", span(r.ms));
-        if r.n > 1 {
-            let failed = if stuck.is_some() { String::new() } else { some(r.failed, "failed") };
-            fact("Runs today", dots(&[&count(r.n), &failed]));
-        }
-        let low = y;
-        let x = x + w - half;
-        if half < w {
-            y = steps_at;
-        }
-        y = p.facts(x, y + 16.0, half, &facts);
-        if let Some(o) = known.filter(|o| !o.printed.is_empty()) {
-            y = p.label(x, y, half, "Printed");
-            y = p.printed(Part::Printed(o.id), x, y, half, &o.printed);
-        }
-        y.max(low) + 24.0
+        y + 24.0
     }
 
     // ---- What needs him
@@ -3114,9 +3133,15 @@ impl Ui {
             end -= wide + 80.0 + 12.0;
             (end + 12.0, wide, t)
         });
+        // As on the iPhone a small window has two lines for it.
+        let low = w <= NARROW && !n.text.is_empty();
         let id_ = id(n);
         let alpha = p.mv.go(("need", hash(&id_), 0), 0.3, 1.0, FADE, Curve::Fade, p.now);
         p.faded((0.0, 0.0, alpha), |p| {
+            if low {
+                p.text(44.0, y + 8.0, end - 44.0, &n.title, Type::Bold, INK);
+                return p.text(44.0, y + 28.0, end - 44.0, &n.text, Type::Body, SOFT);
+            }
             let title = p.wide(&n.title, Type::Bold).min(end - 44.0);
             p.text(44.0, y + 18.0, title, &n.title, Type::Bold, INK);
             let left = 44.0 + title + 12.0;
@@ -3351,7 +3376,8 @@ impl Ui {
         let last = a.published.as_ref().map(|(at, what)| {
             format!("{}, {}", if what.is_empty() { "today" } else { what }, p.clock(*at))
         });
-        let asked = format!("{chat}, {} ago", p.age(a.since));
+        let ago = format!("{} ago", p.age(a.since));
+        let asked = if a.say.is_empty() { format!("{chat}, {ago}") } else { chat.into() };
         let mut facts = vec![
             ("Version", a.title.clone(), Type::Bold, INK),
             ("Last published", last.unwrap_or("not today".into()), Type::Body, INK),
@@ -3359,7 +3385,7 @@ impl Ui {
             ("Asked by", asked, Type::Body, INK),
         ];
         if !a.say.is_empty() {
-            facts.push(("Agent said", a.say.clone(), Type::Body, SOFT));
+            facts.push(("Agent said", format!("{ago}: {}", a.say), Type::Body, SOFT));
         }
         let mut y = p.facts(x, y, w, &facts);
         if !a.shots.is_empty() {
@@ -3438,10 +3464,6 @@ impl Ui {
     }
 }
 
-/// What a tile has more: the line of its player's name, and a second line of title.
-fn tile_more(player: bool, two: bool) -> f32 {
-    (if player { 16.0 } else { 0.0 }) + if two { 20.0 } else { 0.0 }
-}
 /// How high a row is on a page this wide.
 fn tall(page: f32) -> f32 {
     if page > NARROW { ROW } else { TWO }
@@ -3529,7 +3551,7 @@ fn town_of(p: &Pen, d: &Data, work: &AtWork) -> (Vec<town::Game>, Vec<town::Card
         let Some(last) = all.last().filter(|_| cards.iter().all(|c| c.job != j.id)) else {
             continue;
         };
-        let says = if last.before { p.clock(last.at) } else { "".into() };
+        let says = if last.before { format!("Last run, {}", p.clock(last.at)) } else { "".into() };
         rest.push((last.at, card(j.id, &j.game, &j.title, Some(last), says, false)));
     }
     rest.sort_by_key(|r| std::cmp::Reverse(r.0));
@@ -3567,7 +3589,7 @@ mod tests {
         }
     }
     const T: i64 = 1_800_000_000_000;
-    const SIZE: (f32, f32) = (1180.0, 800.0);
+    const SIZE: (f32, f32) = (1180.0, 820.0);
     #[rustfmt::skip]
     const PAGES: [&str; 20] = [
         "list", "wall", "town", "done", "failing", "pc", "cpu", "job", "fail", "review", "stop",
@@ -3875,7 +3897,7 @@ mod tests {
         // All of it and the waiting line fit into a window of this size.
         assert!(568.0 + QUEUED <= SIZE.1 - 112.0 - FOOT);
         assert_eq!(find(&s, "Holds W for 5 s").map(|r| r.x), Some(488.0));
-        assert_eq!(place("2 of 2").or(place("1 of 2")).map(|p| p.1), Some(762.0));
+        assert_eq!(place("2 of 2").or(place("1 of 2")).map(|p| p.1), Some(782.0));
         // A larger window gives a row no more width.
         for page in ["list", "done"] {
             ui.page(page, T);
@@ -3888,11 +3910,11 @@ mod tests {
         let s = ui.scene(SIZE, T, &Wide);
         let tiles: Vec<Rect> =
             s.spots.iter().filter(|s| matches!(s.does, Hit::Job(_))).map(|s| s.r).collect();
-        assert_eq!((tiles[0].y, tiles[3].y, tiles[4].y, tiles.len()), (112.0, 112.0, 307.0, 12));
+        assert_eq!((tiles[0].y, tiles[3].y, tiles[4].y, tiles.len()), (112.0, 112.0, 314.0, 12));
         // The question: 496 x 504 in the middle, with two lines for each name.
         ui.page("review", T);
         ui.scene(SIZE, T, &Wide);
-        assert_eq!(ui.menu_at, rect(342.0, 148.0, 496.0, 504.0));
+        assert_eq!(ui.menu_at, rect(342.0, 158.0, 496.0, 504.0));
     }
 
     #[test]
@@ -3918,6 +3940,8 @@ mod tests {
                     })
                     .collect();
                 let low = size.1 - 24.0 - if n > 0 { FOOT } else { 0.0 };
+                // Graphs beside each other are never taller than 720.
+                let low = if beside { low.min(112.0 + 720.0) } else { low };
                 let end = |r: &Rect| r.y + r.h;
                 assert_eq!(s.scrolls[0].reach, 0.0, "{size:?} {n}");
                 assert_eq!(cards.iter().map(end).fold(0.0, f32::max), low, "{size:?} {n}");
@@ -4058,7 +4082,7 @@ mod tests {
             assert_eq!(ui.press(&line, T), Some(Act::Open(None)), "{page}");
             let s = ui.scene(SIZE, T, &Wide);
             // Two reasons, each over its own; the jobs that run are all still there.
-            assert!(find(&s, "37 waiting").is_some() && find(&s, "36 for a free Studio").is_some());
+            assert!(find(&s, "37 waiting").is_some() && find(&s, "For a free Studio").is_some());
             assert!(hits(&s).contains(&&line) && hits(&s).contains(&&Hit::Close), "{page}");
             // When nobody waits any more it closes itself.
             for d in [data(12, false), players(12, false)] {
@@ -4298,7 +4322,7 @@ mod tests {
         ui.take(none, T);
         let s = ui.scene(SIZE, T, &Wide);
         assert!(find(&s, "No Roblox Player is open").is_some() && find(&s, &need.title).is_none());
-        assert!(!hits(&s).contains(&&Hit::Pause));
+        assert!(s.spots.iter().any(|s| s.does == Hit::Pause && s.off));
         ui.take(broken, T);
         let s = ui.scene(SIZE, T, &Wide);
         assert!(find(&s, "No Roblox Player is open").is_none() && find(&s, &need.title).is_some());

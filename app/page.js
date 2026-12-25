@@ -8,6 +8,8 @@ const short = (s, n) => (s.length > n ? `${s.slice(0, n - 1)}…` : s), many = (
 const sum = (l, f) => l.reduce((n, x) => n + f(x), 0), MINUTE = 60_000, HOUR = 60 * MINUTE;
 const clock = (t) => new Date(t).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }).toLowerCase(), hour = (h) => `${h % 12 || 12} ${h < 12 || h === 24 ? "am" : "pm"}`;
 const span = (ms) => { const s = Math.max(0, Math.round(ms / 1000)); return s < 60 ? `${s} s` : s < 3600 ? `${Math.floor(s / 60)} min` : `${Math.floor(s / 3600)} h ${String(Math.floor((s % 3600) / 60)).padStart(2, "0")} min`; };
+/** How long a job runs, like a stopwatch: "0:43", "1:12". */
+const watch = (ms) => { const s = Math.max(0, Math.round(ms / 1000)); return s < 3600 ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}` : span(ms); };
 const kept = (k, v) => { if (v === undefined) try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } localStorage.setItem(k, JSON.stringify(v)); };
 
 // ---- What the page knows
@@ -176,7 +178,7 @@ function stand(j, list) {
   const s = stepOf(j), bad = stuckOn(list, j), is = j.run;
   return { loud: is ? !is.ok : bad, bar: s.of && !is ? `<div class="bar" style="--n:${s.of > 12 ? 1 : s.of}"><i style="transform:scaleX(${((s.at - 0.5) / s.of).toFixed(3)})"></i></div>` : "", say: ui.stopping === j.job ? "<span>Stopping</span>" : is ? (is.ok ? `<span class="row tight end">${TICK}Passed</span>` : `<span class="row tight end bad">${CLOSE}<span class="cut">${esc(is.why.split("\n")[0])}</span></span>`) : bad ? `<span class="row tight"><span class="dot"></span><span class="cut">${bad.text}</span></span>` : `<span class="cut" title="${s.of ? `Step ${s.at} of ${s.of}` : ""}">${esc(s.say)}</span>` };
 }
-const age = (j) => (j.since ? span((j.ended ?? Date.now()) - j.since) : "");
+const age = (j) => (j.since ? (j.part === undefined || j.free ? span : watch)((j.ended ?? Date.now()) - j.since) : "");
 /** The jobs that run, and for a moment those that have just ended, in the order they began: nothing trades places under the mouse. */
 const atWork = () => [...l.running, ...gone.filter((j) => Date.now() - j.ended < STAYS)].sort((a, b) => a.since - b.since || a.job - b.job);
 
@@ -214,14 +216,14 @@ function seated() {
 /** Three to six in a row: the fewest with which all fit, while a picture stays 200 px wide; more scroll. A phone has two. */
 function columns(n, below) {
   const W = innerWidth - 24 - (isOpen() && innerWidth > 799 ? 360 : 0), most = phone() ? 2 : Math.max(1, Math.min(6, Math.floor(W / 224))), high = tall() - 112 - below;
-  let cols = Math.min(3, most); while (cols < most && Math.ceil(n / cols) * (((W / cols - 24) * 9) / 16 + 64) > high) cols++;
+  let cols = Math.min(3, most); while (cols < most && Math.ceil(n / cols) * (((W / cols - 24) * 9) / 16 + 80) > high) cols++;
   return cols;
 }
-/** Its newest picture, its bar, what it is called and what it does. Who has no picture has the same tile with an empty field. `name`: of the Roblox Player it is in, on a phone the line above the title, for kit's jobs their game. */
+/** Its newest picture, its bar, what it is called and what it does. Who has no picture has the same tile with an empty field. `name`: of the Roblox Player it is in, before its game. How old a picture is only the open job says: twelve times would be louder than the pictures. */
 function tile(key, j, list, name = "") {
   const s = stand(j, list), p = pictureOf(j), bad = !j.run && stuckOn(list, j), game = j.free ? "" : gameOf(j.chat);
-  const over = p.old ? `<div class="flag num" role="img" aria-label="${p.old.join(", ")}">${p.old[1]}</div>` : p.any || j.free ? "" : `<div class="cap why">${bad ? esc(bad.stuck.why) : "No picture yet"}</div>`;
-  return `<div class="tile" data-key="${key}" ${opens(j)} ${OUT(j)}>${frame(p.urls, over)}${s.bar || '<div class="bar"></div>'}<div class="words"><span class="cap cut who">${esc(name || game)}</span><b title="${esc(j.title)}">${esc(j.title)}</b><span class="soft num when">${age(j)}</span><div class="row cap what ${s.loud ? "loud" : ""}"><span class="game">${esc(line(name, game))}${s.say && !s.loud ? " ·" : ""}</span>${s.say}</div></div></div>`;
+  const over = p.any ? "" : `<div class="cap why">${j.free ? esc(j.title) : bad ? esc(bad.stuck.why) : "No picture yet"}</div>`;
+  return `<div class="tile" data-key="${key}" ${opens(j)} ${OUT(j)}>${frame(p.urls, over)}${s.bar || '<div class="bar"></div>'}<div class="words"><span class="cap cut">${esc(line(name, game))}</span><span class="cap num">${age(j)}</span>${j.free ? "" : `<b title="${esc(j.title)}">${esc(j.title)}</b><div class="row cap what ${s.loud ? "loud" : ""}">${s.say}</div>`}</div></div>`;
 }
 /** One job less does not change the size. */
 function wall(list) {
@@ -261,7 +263,7 @@ const beside = (name, body) => `${phone() ? '<div class="shade" data-key="pane" 
 /** Who waits: what for, then each with whose it is and since when. */
 function queue() {
   const all = lineUp(), one = all.length === 1, name = `${count(l.waiting.length)} waiting`;
-  return beside(name, `<div class="about top"><h2 class="num">${name}</h2>${one ? `<div class="soft">${esc(all[0][0])}</div>` : ""}</div><div class="in" data-key="line">${all.map(([on, jobs]) => `${one ? "" : label(`${count(jobs.length)} ${esc(on)}`)}${jobs.slice(0, 100).map((w) => row(w.job, w.title, does(`<span class="cut">${esc(from(w))}</span>`), "", age(w))).join("")}${jobs.length > 100 ? `<div class="none">and ${count(jobs.length - 100)} more</div>` : ""}`).join("")}</div>`);
+  return beside(name, `<div class="about top"><h2 class="num">${name}</h2><div class="soft">${esc(one ? all[0][0] : line(...all.map(([on, jobs]) => `${count(jobs.length)} ${on}`)))}</div></div><div class="in" data-key="line">${all.map(([on, jobs]) => `${one ? "" : `<h2 class="row"><span class="grow">${esc(on[0].toUpperCase() + on.slice(1))}</span><span class="soft num">${count(jobs.length)}</span></h2>`}${jobs.slice(0, 100).map((w) => row(w.job, w.title, does(`<span class="cut">${esc(from(w))}</span>`), "", age(w))).join("")}${jobs.length > 100 ? `<div class="none">and ${count(jobs.length - 100)} more</div>` : ""}`).join("")}</div>`);
 }
 function pane(list) {
   if (!isOpen()) return "";
@@ -272,11 +274,11 @@ function pane(list) {
   // Until its steps are read, the ones to come have their empty rows: nothing below them moves.
   const steps = !run ? [] : known ? v.steps : Array.from({ length: s.of || 1 }, (_, i) => (i + 1 === (s.at || 1) ? s.say : ""));
   const broke = run || j.ok ? 0 : brokeAt(v), picture = p.any ? frame(p.urls, p.old ? `<div class="flag num">${p.old.join(", ")}</div>` : "") : "", name = `<div class="about"><h2>${esc(j.title)}</h2><div class="soft cut">${esc(line(player.open.find((o) => o.job === j)?.name, from(j) || j.folder))}</div>`;
+  const how = run ? "" : broke ? `Step ${broke} of ${v.steps.length}` : j.ok ? `Passed at ${clock(j.at)}` : "", took = run ? "" : line(`Took ${watch(j.ms)}`, j.n > 1 && !same ? `${count(j.n)} runs today` : "");
   const stop = !run ? "" : ui.stopping === j.job ? "<button disabled>Stopping</button>" : ui.sure === j.job ? `<div class="cap">Its work so far is lost.</div><button class="edge" data-do="stop:${j.job}">Stop now</button><button data-do="sure:0">Keep running</button>` : `<button data-do="sure:${j.job}">Stop this job</button>`;
   return beside(j.title, `<div class="in" data-key="${j.job}">
    ${fails ? `${name}${label(same ? `Failed ${same.n} times since ${clock(same.since)}` : `Failed at ${clock(last.at)}`)}${full(last.why)}</div>${picture}` : `${picture}${name}</div>`}<div class="about">
-   ${run ? `<div class="row cap label"><span class="grow">${s.of ? `${bad ? "Trying again, step" : "Step"} ${s.at} of ${s.of}` : "Now"}</span><span class="num">${age(j)} · ${j.gb.toFixed(1)} GB memory</span></div>${stepList(steps, s.at || 1)}${s.of || !v?.steps.length ? "" : label("Then") + stepList(v.steps, 0)}` : broke ? label(`Step ${broke} of ${v.steps.length}`) + stepList(v.steps, broke, CLOSE) : ""}
-   ${run ? "" : `<div class="well">${j.ok ? fact("Passed", clock(j.at)) : ""}${fact("Took", span(j.ms))}${j.n > 1 ? fact("Runs today", line(j.n, j.failed && !same ? `${j.failed} failed` : "")) : ""}</div>`}
+   ${run ? `<div class="row cap label"><span class="grow">${s.of ? `${bad ? "Trying again, step" : "Step"} ${s.at} of ${s.of}` : "Now"}</span><span class="num">${age(j)} · ${j.gb.toFixed(1)} GB memory</span></div>${stepList(steps, s.at || 1)}${s.of || !v?.steps.length ? "" : label("Then") + stepList(v.steps, 0)}` : `<div class="row cap label"><span class="grow">${how || took}</span>${how && `<span class="num">${took}</span>`}</div>${broke ? stepList(v.steps, broke, CLOSE) : ""}`}
    ${printed ? `${label("Printed")}${full(printed)}` : ""}</div></div>
    ${ui.says || stop ? `<div class="foot">${ui.says ? `<div>${esc(ui.says)}</div>` : ""}${stop}</div>` : ""}`);
 }
@@ -296,19 +298,22 @@ function thisPc(ps) {
   const strip = `<div class="bar strip">${fill(used / all, "var(--rest)")}${fill(studios / all, "var(--kit)")}</div><div class="row keys">${key("var(--kit)", "Studios", unit(studios))}${key("var(--rest)", "Other programs", unit(used - studios))}${key("var(--well);box-shadow:inset 0 0 0 1px var(--rest)", "Free", unit(all - used))}</div>`;
 
   // The day in steps of five minutes, and only what was measured: while the window rests there is a gap. The step that is not over yet is left out: a few seconds of it would bend the edge.
-  const now = Date.now(), STEP = 5 * MINUTE, today = samples.filter((s) => s[0] >= new Date(now).setHours(0, 0, 0, 0)), begin = Math.floor((today[0]?.[0] ?? now) / STEP) * STEP, to = Math.max(Math.floor(now / STEP) * STEP, begin + HOUR);
-  const bins = [...Map.groupBy(today, (s) => Math.floor(s[0] / STEP) * STEP)].filter((b) => b[0] < Math.min(to, Math.max(now - STEP, begin + 2 * STEP))).map(([t, s]) => { const mean = (k) => sum(s, (x) => x[k]) / s.length, u = mean(cpu ? 2 : 1); return [t, u, Math.min(u, mean(cpu ? 4 : 3))]; });
+  const now = Date.now(), STEP = 5 * MINUTE, today = samples.filter((s) => s[0] >= new Date(now).setHours(0, 0, 0, 0)), from = Math.floor((today[0]?.[0] ?? now) / STEP) * STEP, last = new Date(now).getHours(), ran = day.hours.findIndex((n) => n), first = Math.min(last, new Date(from).getHours(), ran < 0 ? last : ran), begin = new Date(now).setHours(first, 0, 0, 0), to = Math.max(Math.floor(now / STEP) * STEP, begin + HOUR);
+  const bins = [...Map.groupBy(today, (s) => Math.floor(s[0] / STEP) * STEP)].filter((b) => b[0] < Math.min(to, Math.max(now - STEP, from + 2 * STEP))).map(([t, s]) => { const mean = (k) => sum(s, (x) => x[k]) / s.length, u = mean(cpu ? 2 : 1); return [t, u, Math.min(u, mean(cpu ? 4 : 3))]; });
   const W = innerWidth - (phone() ? 64 : 80), X = 48, h = 160, x = (t) => X + ((t - begin) / (to - begin)) * (W - X), y = (v) => h - (Math.min(v, all) / all) * h;
   const spans = []; for (const b of bins) if (b[0] - spans.at(-1)?.at(-1)[0] <= 2 * STEP) spans.at(-1).push(b); else spans.push([b]);
   /** A line at value `k` over a quiet area down to the ground, through the middle of each step; both ends go on as steep as they came. The area is opaque: nothing behind it shows through. */
   const area = (k, c) => spans.map((r) => { const a = r[0], z = r.at(-1), end = (e, n = e) => Math.max(0, e[k] + (e[k] - n[k]) / 2), p = (t, v) => `L${x(t).toFixed(1)} ${y(v).toFixed(1)}`; const top = `${p(a[0], end(a, r[1]))}${r.map((b) => p(b[0] + STEP / 2, b[k])).join("")}${p(z[0] + STEP, end(z, r.at(-2)))}`; return `<path d="M${x(a[0]).toFixed(1)} ${h}${top}V${h}Z" style="fill:color-mix(in srgb,${c} 35%,var(--card))"/><path d="M${top.slice(1)}" fill="none" stroke="${c}" stroke-width="2" stroke-linejoin="round"/>`; }).join("");
   const free = l.waiting.map((q) => /([\d.]+) stay free/.exec(q.why)?.[1]).find(Boolean); if (free) kept("free", +free);
   const keep = cpu ? 0 : (kept("free") ?? 0), every = HOUR * Math.max(1, Math.ceil((to - begin) / HOUR / Math.min(8, W / 80))), marks = []; for (let t = Math.ceil(begin / HOUR) * HOUR; t <= to; t += every) marks.push(t);
+  // The lines say what they are: the upper one is not "Other programs", it is all of them.
+  const near = bins.filter((b) => x(b[0] + STEP) > W - 110), above = Math.min(...near.map((b) => y(b[1]))) - 8, below = Math.max(...near.map((b) => y(b[2]))) + 17, ink = `${right} style="fill:var(--ink)"`;
+  const says = near.length ? (above > 8 ? tx("All programs", W - 8, above, ink) : "") + (below < h - 4 ? tx("Studios", W - 8, below, ink) : "") : "";
   const graph = bins.length < 2 ? '<div class="none">The graph begins now and grows while this window is open.</div>' : `<svg viewBox="0 0 ${W} ${h + 24}" class="graph" data-key="${cpu ? "cpu" : "memory"}">${area(1, "var(--rest)")}${area(2, "var(--kit)")}
     ${[0, all / 2, all].map((v, i) => `<path class="line" d="M${X} ${y(v)}H${W}" stroke="var(--on)"/>${tx(cpu ? `${v}%` : i === 2 ? `${Math.round(v)} GB` : Math.round(v), 0, y(v) + 4)}`).join("")}${keep ? `<path class="line" d="M${X} ${y(all - keep)}H${W}" stroke="var(--ink)" stroke-dasharray="4 4"/>` : ""}
-    ${bins.map(([t, u, s]) => over(x(t), x(t + STEP) - x(t), h, clock(t), `Studios ${unit(s)}, other programs ${unit(u - s)}`, W)).join("")}${marks.filter((t) => x(t) > X + 16 && x(t) < W - 44).map((t) => tx(hour(new Date(t).getHours()), x(t), h + 20, mid)).join("")}${tx("now", W, h + 20, right)}</svg>`;
+    ${bins.map(([t, u, s]) => over(x(t), x(t + STEP) - x(t), h, clock(t), `Studios ${unit(s)}, other programs ${unit(u - s)}`, W)).join("")}${marks.filter((t) => t === begin || x(t) < W - 52).map((t) => tx(hour(new Date(t).getHours()), x(t), h + 20, t === begin ? "" : mid)).join("")}${tx("now", W, h + 20, right)}${says}</svg>`;
 
-  const worked = ps.filter((p) => p.ms && p.name !== OTHER), T = [...worked].sort((a, b) => b.ms - a.ms).slice(0, 5), B = T.length && W >= 652 - 32 ? (W - 44) / 2 : W, last = new Date(now).getHours(), first = Math.max(0, Math.min(last, day.hours.findIndex((n) => n))), J = day.hours.slice(first, last + 1), most_ = Math.max(1, ...J), tick = [1, 10, 100, 1e3, 1e4].flatMap((e) => [1, 2, 2.5, 5].map((n) => n * e)).find((n) => n % 1 === 0 && Math.ceil(most_ / n) <= 3) ?? most_, most = Math.ceil(most_ / tick) * tick, bw = (B - X + 4) / Math.max(3, J.length), px = (n) => (n / most) * 96, ticks = Array.from({ length: most / tick + 1 }, (_, i) => i * tick), failed = sum(day.fails, (n) => n);
+  const worked = ps.filter((p) => p.ms && p.name !== OTHER), T = [...worked].sort((a, b) => b.ms - a.ms).slice(0, 5), B = T.length && W >= 652 - 32 ? (W - 44) / 2 : W, J = day.hours.slice(first, last + 1), most_ = Math.max(1, ...J), tick = [1, 10, 100, 1e3, 1e4].flatMap((e) => [1, 2, 2.5, 5].map((n) => n * e)).find((n) => n % 1 === 0 && Math.ceil(most_ / n) <= 3) ?? most_, most = Math.ceil(most_ / tick) * tick, bw = (B - X + 4) / Math.max(3, J.length), px = (n) => (n / most) * 96, ticks = Array.from({ length: most / tick + 1 }, (_, i) => i * tick), failed = sum(day.fails, (n) => n);
   const bars = !day.done ? '<div class="none">Nothing yet today</div>' : `<svg viewBox="0 0 ${B} 128" class="graph">${J.map((n, i) => { const f = day.fails[first + i], at = X + i * bw, up = f && Math.max(3, px(f)); return `<rect x="${at}" y="${104 - px(n)}" width="${bw - 4}" height="${px(n)}" fill="var(--rest)"/><rect x="${at}" y="${104 - Math.max(px(n), up)}" width="${bw - 4}" height="${up}" fill="var(--ink)"/>${i % Math.ceil(J.length / 6) ? "" : tx(hour(first + i), at + (bw - 4) / 2, 124, mid)}${over(at - 2, bw, 104, hour(first + i), `${(n - f).toLocaleString("en")} passed, ${f.toLocaleString("en")} failed`, B)}`; }).join("")}${ticks.map((n) => `<path class="line" d="M${X} ${(104 - px(n)).toFixed(1)}H${B}" stroke="var(--ink)" stroke-opacity=".12"/>${tx(n.toLocaleString("en"), 0, (108 - px(n)).toFixed(1))}`).join("")}</svg>`;
   const time = T.map((p) => `<div class="row time"><span class="cut">${esc(p.name)}</span><div class="bar">${fill(p.ms / T[0].ms, "var(--kit)")}</div><span class="soft num">${span(p.ms)}</span></div>`).join("");
   return `${head(cpu ? `${Math.round(pc.cpu)}% busy` : `${(pc.total - pc.used).toFixed(1)} GB free`, line(cpu ? `${pc.cores} cores` : `${pc.used.toFixed(1)} of ${Math.round(pc.total)} GB used`, esc(cpu ? inLine(all_.filter(([on]) => on === "for the processor")) : all_.length > 1 ? `${count(l.waiting.length)} waiting` : inLine(all_))), seg([["cpu:", "Memory", !cpu], ["cpu:1", "Processor", cpu]]))}<div class="page pc" data-key="pc">${card(cpu ? "Processor today" : "Memory today", bins.length > 1 && keep ? `<span class="row tight cap"><svg width="16" height="2"><path d="M0 1H16" stroke="var(--ink)" stroke-dasharray="4 2"/></svg>${keep} GB stay free</span>` : "", strip + graph)}
@@ -318,10 +323,10 @@ function thisPc(ps) {
 /** The question itself. What he answers is what he was shown: `ui.review` is a copy, and core.ts compares it with the job's file. */
 function review() {
   const a = ui.review, live_ = day.published.filter((r) => r.to === a.place).at(-1), mine = jobsOf(a), bad = badNames(mine), good = mine.filter((r) => r.ok && r.failed_at > (live_?.at ?? 0)).length, silent = l.stale !== null || unread() || Math.abs(Date.now() - heard) > 10_000, busy = l.running.filter((j) => j.folder.toLowerCase() === a.folder.toLowerCase()).length;
-  const go = a.what === "publish" ? "Publish" : a.what === "draft" ? "Save it" : "Run it", fail = bad.length ? `${stillFail(bad.length)}: ${bad.join(", ")}` : "", state = silent ? "No answer from kit, these results may be old" : fail || (mine.length ? "None of its jobs fail" : "No job has run today"), more = line(silent ? esc(fail) : "", good ? `${good} failed before and ${good === 1 ? "passes" : "pass"} now` : "", busy ? `${busy} still running` : "");
+  const ago = `${span(Date.now() - a.since)} ago`, go = a.what === "publish" ? "Publish" : a.what === "draft" ? "Save it" : "Run it", fail = bad.length ? `${stillFail(bad.length)}: ${bad.join(", ")}` : "", state = silent ? "No answer from kit, these results may be old" : fail || (mine.length ? "None of its jobs fail" : "No job has run today"), more = line(silent ? esc(fail) : "", good ? `${good} failed before and ${good === 1 ? "passes" : "pass"} now` : "", busy ? `${busy} still running` : "");
   return `<div class="shade" data-key="ask" data-out="${phone() ? "sheet" : "none"}" data-do="back"><div class="box ${phone() ? "sheet" : ""}" data-do="" role="dialog" aria-modal="true" tabindex="-1"><h2>${esc(question(a))}</h2><button class="bare shut" data-do="back" title="Later">${CLOSE}</button><div class="soft">${a.what === "publish" ? "Players get it at once. You can't take it back from here." : a.what === "draft" ? "Players do not get it." : "It runs on Roblox's own machines, not on this PC."}</div>
    <div class="tests"><div class="row tight">${silent ? "" : bad.length ? CLOSE : mine.length ? TICK : ""}<span class="two-lines" title="${esc(state)}">${esc(state)}</span></div>${more ? `<div class="soft cut">${more}</div>` : ""}</div>
-   <div class="well">${fact("Version", a.title)}${fact("Last published", live_ ? `${live_.why || "today"}, ${clock(live_.at)}` : "not today")}${fact("Place", a.place)}${fact("Asked by", `${nameOf(a.chat) || "an unknown chat"}, ${span(Date.now() - a.since)} ago`)}${a.say ? fact("Agent said", a.say, "soft") : ""}</div>
+   <div class="well">${fact("Version", a.title)}${fact("Last published", live_ ? `${live_.why || "today"}, ${clock(live_.at)}` : "not today")}${fact("Place", a.place)}${fact("Asked by", `${nameOf(a.chat) || "an unknown chat"}${a.say ? "" : `, ${ago}`}`)}${a.say ? fact("Agent said", `${ago}: ${a.say}`, "soft") : ""}</div>
    ${ui.shots.some((r) => !broken.has(r.picture)) ? `<div class="shots">${ui.shots.filter((r) => !broken.has(r.picture)).map((r) => `<div>${frame([thumb(r.picture, r.picture_at)].filter(Boolean), `<div class="flag num">${clock(r.picture_at)}</div>`)}<div class="two-lines" title="${esc(r.title)}">${esc(r.title)}</div></div>`).join("")}</div>` : ""}
    <div class="row act">${ui.says ? `<span class="row tight cap grow"><span class="dot"></span>${esc(ui.says)}</span>` : ""}<button data-do="no">Don't ${go.toLowerCase()}</button><button class="${bad.length ? "edge" : "yes"}" data-do="yes" ${silent ? "disabled" : ""}>${go}${bad.length ? " anyway" : ""}</button></div></div></div>`;
 }
@@ -403,6 +408,8 @@ function morph(a, b) {
   }
   while (a.childNodes.length > b.childNodes.length) leave(a.lastChild);
 }
+/** What is scrolled ends at a line. */
+const edge = () => document.querySelectorAll(".page").forEach((p) => p.classList.toggle("down", p.scrollTop > 0));
 let shown = "", page = "", inPane = null, pull = null;
 /** Rows slide in when they are new, not when he turns to their page. */
 const fresh = () => (page === ui.page + view() ? "on" : "");
@@ -415,7 +422,7 @@ function draw() {
   if (html === shown) return;
   const next = document.createElement("template"); next.innerHTML = html;
   const old = places();
-  morph(document.body, next.content); document.querySelector("body .sheet")?.addEventListener("touchmove", pulled, { passive: false }); shown = html; page = ui.page + view(); glide(old);
+  morph(document.body, next.content); document.querySelector("body .sheet")?.addEventListener("touchmove", pulled, { passive: false }); shown = html; page = ui.page + view(); glide(old); edge();
   if (ui.review && !document.activeElement.closest(".box")) document.querySelector(".box").focus();
   // Where the job covers the page the focus goes into it, and afterwards back to its row. Beside the list it stays in the list.
   const job = isOpen() ? ui.job : null, was = inPane; inPane = job;
@@ -458,6 +465,7 @@ addEventListener("pointerdown", (e) => { const n = +/^job:(\d+)/.exec(e.target.c
 addEventListener("change", (e) => { if (e.target.dataset.do === "only") { ui.only = e.target.value; ui.job = null; draw(); } });
 addEventListener("keydown", (e) => { if (e.key === "Escape") act(ui.review ? "back" : ui.sure ? "sure:0" : "close"); else if ((e.key === "Enter" || e.key === " ") && e.target.matches("[data-do][tabindex='0']")) { e.preventDefault(); act(e.target.dataset.do); } });
 addEventListener("resize", draw);
+addEventListener("scroll", edge, { capture: true, passive: true });
 // A sheet follows the finger down, and goes when it is let go far enough or with a swing. What is scrolled in it scrolls back first.
 addEventListener("touchstart", (e) => {
   const sheet = e.target.closest?.(".sheet"), t = e.touches[0]; pull = null;

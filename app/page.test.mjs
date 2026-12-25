@@ -26,7 +26,7 @@ let html = "", store = {};
 const real = fetch, nothing = { childNodes: [], children: [], focus() {}, addEventListener() {}, scrollTo() {}, closest: () => null };
 Object.assign(globalThis, {
   localStorage: { getItem: (k) => store[k] ?? null, setItem: (k, v) => { store[k] = v; } }, innerWidth: 1180, addEventListener() {}, setInterval() {}, matchMedia: () => ({ matches: true }),
-  document: { hidden: false, body: nothing, activeElement: nothing, addEventListener() {}, querySelector: () => ({ ...nothing, clientWidth: 1180 }), createElement: () => ({ content: nothing, set innerHTML(v) { html = v; } }) },
+  document: { hidden: false, body: nothing, activeElement: nothing, addEventListener() {}, querySelector: () => ({ ...nothing, clientWidth: 1180 }), querySelectorAll: () => [], createElement: () => ({ content: nothing, set innerHTML(v) { html = v; } }) },
   fetch: (path, o) => real(url + path, { ...o, headers: { origin: url } }),
 });
 const page = build(), script = page.slice(page.indexOf('<script type="module">') + 22, page.lastIndexOf("</script>"));
@@ -87,7 +87,7 @@ test("the players: their own jobs, however alike the numbers", async () => {
   const [busy, ...free] = player().open, wall = whole("the players");
   assert.match(wall, /3 players open/); assert.match(wall, /1 at work/);
   // Its name, or its place among all; the free ones last, in the same tile.
-  assert.match(wall, /who">Player 2<.*Buy a slime.*Player 2 · Slime Shop ·.*Walks to the shop.*who">Left door<.*Open, nothing to do.*1 min.*who">Player 3<.*Open, nothing to do/s); assert.ok(free.every((p) => p.job.free)); assert.equal(wall.match(/class="pic"/g).length, 3); assert.equal(wall.match(/class="tile"[^>]*data-do/g).length, 1);
+  assert.match(wall, /cut">Player 2 · Slime Shop<.*num">0:05<.*Buy a slime<.*Walks to the shop.*Open, nothing to do.*cut">Left door<.*1 min.*Open, nothing to do.*cut">Player 3</s); assert.ok(free.every((p) => p.job.free)); assert.equal(wall.match(/class="pic"/g).length, 3); assert.equal(wall.match(/class="tile"[^>]*data-do/g).length, 1);
   assert.match(wall, /aria-label="Pause all in the Roblox Player"/);
   player().paused = true; assert.match(whole("the players, paused"), />Paused<.*>3 players open · 1 still at work</s); player().paused = false;
   await act("view:list"); assert.match(whole("the players as a list"), /Buy a slime.*who">Player 2 ·<.*Open, nothing to do.*who">Left door</s); assert.equal(ui.view, "list");

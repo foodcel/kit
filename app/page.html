@@ -57,6 +57,8 @@ main { flex:1; min-height:0; display:flex; position:relative; }
 .page { flex:1; min-height:0; padding:0 calc(var(--edge) - 12px) 24px; overflow:hidden auto; scroll-behavior:smooth; overscroll-behavior:contain; scrollbar-width:thin; scrollbar-color:var(--on) transparent; }
 footer { height:56px; flex:none; padding:0 24px; background:var(--card); }
 .need > .soft { margin-left:12px; }
+/* A page that is scrolled has an edge above it (page.js says when). */
+.page.down::before { content:""; display:block; position:sticky; top:0; z-index:1; height:1px; margin:0 12px -1px; background:var(--up); }
 
 /* One plate for all that can be opened: a row, a tile, the line of who waits, a step. */
 .job, .tile, .waits, .step { border-radius:8px; }
@@ -85,17 +87,14 @@ footer { height:56px; flex:none; padding:0 24px; background:var(--card); }
 .pic { aspect-ratio:16/9; width:100%; flex:none; position:relative; overflow:hidden; border-radius:8px; background:var(--up); display:grid; place-items:center; }
 .pic > i { position:absolute; inset:0; background:center/cover; }
 .pic > .new { transition:opacity .22s; }
-.why { padding:0 12px; text-align:center; overflow-wrap:anywhere; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; overflow:hidden; }
+.why { align-self:end; justify-self:start; margin:0 16px 12px; overflow-wrap:anywhere; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; overflow:hidden; }
 .flag { position:absolute; left:var(--at, 8px); bottom:var(--at, 8px); max-width:calc(100% - 16px); padding:4px 8px; border-radius:4px; background:#1a1a1ae6; font-size:12px; line-height:16px; }
 .wall { display:grid; grid-template-columns:repeat(var(--cols),minmax(0,1fr)); }
 .tile { padding:8px 12px; min-width:0; display:flex; flex-direction:column; }
 .tile > .bar { margin:4px 0; }
-.words { display:grid; grid-template:"title when" "what what" / minmax(0,1fr) auto; column-gap:12px; }
-.words > b { grid-area:title; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-.words > .when { grid-area:when; }
-.words > .what { grid-area:what; gap:4px; }
-.words > .who { display:none; }
-.what > .game { flex:none; white-space:nowrap; }
+.words { display:grid; grid-template-columns:minmax(0,1fr) auto; column-gap:12px; }
+.words > b { grid-column:1 / -1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.words > .what { grid-column:1 / -1; }
 .tile .loud { color:var(--ink); }
 .wall .pic { background:var(--card); }
 [data-free] { color:var(--soft); }
@@ -110,6 +109,8 @@ footer { height:56px; flex:none; padding:0 24px; background:var(--card); }
 .top + .in { container-type:inline-size; } /* its rows are those of a narrow page */
 .in > .job, .in > .label, .in > .none { padding:0 24px; }
 .in > .label:first-child { margin-top:0; }
+.in > h2 { font:600 14px/20px "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif; padding:16px 24px 4px; }
+.in > h2 > .soft { font-weight:400; }
 .in > .pic { border-radius:0; max-height:25dvh; } /* a low window keeps its room for the words */
 .in > .pic:not(:first-child) { margin-top:16px; }
 .about { padding:0 24px; }
@@ -263,15 +264,11 @@ svg text { font-family:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
   .page:has(.wall) { padding-left:10px; padding-right:10px; }
   .wall + .waits { width:calc(100% + 12px); margin-left:-6px; margin-right:-6px; }
   /* A title is whole, on two lines if it must. All tiles are as tall as the tallest; what one has to spare is empty below its words. */
-  .wall { grid-auto-rows:1fr; }
   .tile { padding:8px 6px; }
-  .words { grid-template:"who when" "title title" "what what" / minmax(0,1fr) auto; font-size:14px; line-height:20px; }
-  .words > .who { display:block; grid-area:who; line-height:20px; }
+  .words { font-size:14px; line-height:20px; }
+  .words > .cap { font-size:13px; line-height:20px; }
   .words > b { white-space:normal; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow-wrap:anywhere; }
-  .words > .when { font-size:13px; }
-  .words > .what { font-size:14px; line-height:20px; }
-  .what > .game { display:none; }
-  .wall .flag { --at:6px; padding:2px 6px; font-size:11px; line-height:14px; }
+  .words > .what { font-size:14px; }
   .shots .flag { padding:2px 6px; font-size:11px; line-height:14px; }
 
   /* The key of the bar: three names, each with its number below. */
