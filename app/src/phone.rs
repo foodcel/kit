@@ -969,7 +969,7 @@ mod tests {
         let cookie = k.sign_in();
         for _ in 0..2 {
             k.later(KEEP);
-            assert_eq!(k.read(&cookie, json!({ "what": "pc" }))["ok"]["cores"].is_u64(), true);
+            assert_eq!(k.read(&cookie, json!({ "what": "list", "path": "line" }))["ok"], json!(["7"]));
         }
         assert_eq!(k.phone().phones()[0].last, k.clock.load(SeqCst));
         assert!(k.get("/", &cookie).head.contains(&format!("Set-Cookie: {cookie}; Path=/")));
