@@ -30,22 +30,42 @@ use std::time::{Duration, Instant, SystemTime};
 /// until the last one is there no player would get his character, and the next job not even an answer (F345).
 /// And Roblox lets 12 Studios run on a PC, or fewer when 2 GB for each are more than it has: one too many ends itself as it starts (F349).
 /// Ours without a window need less than half. How many run is decided in line.rs, by the memory and the processors that are there.
-fn switches() -> String {
-    // Studio keeps what Roblox sends it in this file, so a new version brings its own rules (F286)
-    let file = local().join("Roblox").join("ClientSettings").join("StudioAppSettings.json");
-    let theirs: Value =
-        fs::read(file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+/// `theirs`: what Roblox sends; Studio keeps it in a file, so a new version brings its own rules (F286).
+fn switches(theirs: &Value) -> String {
     // The picture's level: this Windows user's Studios stand on 1, where glow and smooth edges are missing, with a window too
     let mut all = json!({"DFIntDebugFRMQualityLevelOverride": "21", "DFIntTaskSchedulerTargetFps": "240", "FFlagGameBasicSettingsFramerateCap5": "False", "DFLogWebSocketTrace": "7",
         "FFlagDeviceSimulatorPerformanceV1": "False", "FFlagTexturePackShadowUploadPropertySets": "False", "FIntTexturePackShadowUploadPropertySetsHundredthPercent": "0",
         "DFIntHttpParallelLimit_RequestContentProvider": "12", "FIntStudioMaxInstanceCount": "256", "FIntStudioPerInstanceMemoryMB": "500"});
+    let sent = |name| theirs["applicationSettings"][name].as_str().or(theirs[name].as_str());
     for name in ["DFStringHttpRetryOverridesDsv2", "FStringHttpRetryOverridesDsv2Static"] {
-        let theirs = theirs["applicationSettings"][name].as_str().or(theirs[name].as_str());
-        let rules = theirs.filter(|t| !t.is_empty()).into_iter().chain([NO_REST]);
+        let rules = sent(name).filter(|t| !t.is_empty()).into_iter().chain([NO_REST]);
         all[name] = rules.collect::<Vec<_>>().join("|").into();
+    }
+    if sent("FFlagStudioHeadlessLaunch").is_none() {
+        for name in EARLY.split_whitespace() {
+            all[format!("FFlag{name}")] = "True".into();
+        }
+        all["FFlagStudioTray"] = "False".into();
+        all["FFlagWinBackgroundDownloadUpdates2"] = "False".into();
+        all["FStringDisableOTAForPlugins"] = "Assistant".into();
     }
     all.to_string()
 }
+/// The early access to a Studio without a window is nothing but these settings, and Roblox sends them by a line that belongs to the whole PC
+/// user: another account in the owner's Studio for a moment, and they were gone, though he was back in his own (F372). Then our copy brings
+/// them along. If Roblox sends the first of them, on or off, its word counts.
+const EARLY: &str = "
+    AssistantInspectInstanceErrorResult AssistantMcpHeadlessHideLaunchHost AssistantMcpHeadlessInput AssistantMcpHeadlessMark
+    AssistantMcpHeadlessPlaces AssistantMcpNoPlaceHost AssistantPcallStudioNamePoll ForceEnableReportLogsButton MCPVideoCapture
+    MCPVideoCaptureReportsTimeLimit OffscreenRenderingEnabled PreloadTextureItemsOption4 StudioAssistantPermissions StudioHeadlessDaemon
+    StudioHeadlessFailsWhenSignedOut StudioHeadlessKeepScreenshotView StudioHeadlessLaunch StudioHeadlessLaunchPlaceAwaitsCloseReply
+    StudioHeadlessLoginCode StudioHeadlessMcpServer StudioHeadlessMutesPlaytest StudioHeadlessNoEditorScriptAnalysis
+    StudioHeadlessNoMainView StudioHeadlessPlaceCreatesAssetManagerService StudioHeadlessPlaceDesktopSetup
+    StudioHeadlessPlaceDownloadsPreloadedImages StudioHeadlessPlaceInput StudioHeadlessPlaceOpenCloudTokens StudioHeadlessPlacePlaytest
+    StudioHeadlessPlaceViewport StudioHeadlessPlaytestCoreScripts StudioHeadlessScreenshotUsesRenderMemoryScope
+    StudioHeadlessSessionAttribution StudioHeadlessTeamCreateMarksConnectionAccepted StudioHeadlessVideoCapture
+    StudioPlaceSessionContextNullSetter StudioPluginMessageChannelScopes StudioQuickSignInLogsNoPrivateKey StudioRibbonSkipHeadlessHost
+    StudioStartPageHeadlessSessions StudioUriParsesHeadlessHost VideoCaptureUseNewService VirtualInputEnabled";
 const NO_REST: &str = "429:GET:apis.roblox.com:/studio-assistant/v1/skills/assets:none::";
 /// The other half of `was` in play.luau.
 const TIDY: &str = r#"
@@ -938,7 +958,9 @@ fn ready(home: &Home) -> Result<PathBuf, String> {
     let to = ours.join(from.file_name().unwrap_or_default());
     let no = |e: std::io::Error| format!("{} can not be made: {e}", to.display());
     let file = to.join("ClientSettings").join("ClientAppSettings.json");
-    let switches = switches();
+    let theirs = local().join("Roblox").join("ClientSettings").join("StudioAppSettings.json");
+    let theirs = fs::read(theirs).ok().and_then(|b| serde_json::from_slice(&b).ok());
+    let switches = switches(&theirs.unwrap_or_default());
     // It is written last, so where it is right the whole folder is
     if fs::read_to_string(&file).ok().as_ref() != Some(&switches) {
         mirror(&from, &to)
@@ -1129,6 +1151,22 @@ mod tests {
             assert_eq!(takes(), versions[next], "all came with a window: in turn");
         }
         let _ = fs::remove_dir_all(dir);
+    }
+
+    /// Red when our copy no longer brings the early access along once Roblox does not send it (25 Dec: no job ran), or when it overrules Roblox.
+    #[test]
+    fn the_early_access_comes_from_roblox_or_from_us() {
+        let ours = |theirs: Value| -> Value { serde_json::from_str(&switches(&theirs)).unwrap() };
+        let without = ours(json!({"FFlagStudioTray": "True"}));
+        assert_eq!(without["FFlagStudioHeadlessLaunch"], "True");
+        assert_eq!(without["FFlagOffscreenRenderingEnabled"], "True");
+        assert_eq!(without["FStringDisableOTAForPlugins"], "Assistant");
+        for word in ["True", "False"] {
+            let sent = json!({"FFlagStudioHeadlessLaunch": word});
+            for theirs in [sent.clone(), json!({"applicationSettings": sent})] {
+                assert!(ours(theirs)["FFlagStudioHeadlessLaunch"].is_null());
+            }
+        }
     }
 
     /// Red when a Studio that ends at its start leaves the owner without the reason: only he can sign in.
