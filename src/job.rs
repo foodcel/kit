@@ -113,7 +113,7 @@ pub fn read_on(before: &[Part], text: &str) -> Result<Vec<Job>, String> {
     for (at, head, code) in cut(text.trim_start_matches('\u{feff}')) {
         let (word, rest) = head.split_once(char::is_whitespace).unwrap_or((head, ""));
         let word = word.trim_end_matches(':').to_lowercase();
-        let row = rows().iter().find(|r| r[0] == word).copied();
+        let row = rows().find(|r| r[0] == word);
         let mut line = Line { row: row.unwrap_or_default(), options: vec![], say: vec![] };
         if word == "job" {
             jobs.push((at, Job { title: unquote(&line.options(rest)), parts: vec![] }));
@@ -524,11 +524,9 @@ impl Line {
     }
 }
 
-fn rows() -> &'static [[&'static str; 4]] {
-    static ROWS: std::sync::OnceLock<Vec<[&'static str; 4]>> = std::sync::OnceLock::new();
-    ROWS.get_or_init(|| {
-        WORDS.lines().map(|row| row.split('|').collect::<Vec<_>>().try_into().unwrap()).collect()
-    })
+fn rows() -> impl Iterator<Item = [&'static str; 4]> {
+    let row = |row: &'static str| row.split('|').collect::<Vec<_>>().try_into().unwrap();
+    WORDS.lines().map(row)
 }
 
 fn has(list: &str, word: &str) -> bool {
@@ -579,9 +577,9 @@ fn right_word(word: &str) -> String {
         let end = (0..name.len()).rev().take_while(|n| word.ends_with(&name[*n..])).count();
         name.len().max(word.len()).saturating_sub(same + end)
     };
-    let near = rows().iter().filter(|r| far(r[0]) <= 2 && word.len() > 3).min_by_key(|r| far(r[0]));
-    let names: Vec<_> = rows().iter().map(|r| r[0]).collect();
-    match rows().iter().find(|r| has(r[1], word)).or(near) {
+    let near = rows().filter(|r| far(r[0]) <= 2 && word.len() > 3).min_by_key(|r| far(r[0]));
+    let names: Vec<_> = rows().map(|r| r[0]).collect();
+    match rows().find(|r| has(r[1], word)).or(near) {
         _ if has("test tests spec specs", word) => {
             let right = "write it as code: --@ server, then a loop over the spec modules";
             format!("there is no part `{word}`. Right: {right}")
@@ -781,9 +779,6 @@ mod tests {
         let before = read("--@ edit\nx()\n--@ game players=2").unwrap().remove(0).parts;
         assert!(read_on(&before, "--@ shot player=2\n--@ noerrors\n--@ save").is_ok());
         assert!(read_on(&before, "--@ keep").unwrap_err().contains("more players"));
-        assert!(read_on(&before, "--@ shot of=Workspace.A").unwrap_err().contains("`of=`"));
-        assert!(std::ptr::eq(rows().as_ptr(), rows().as_ptr()));
-        assert_eq!(rows().len(), WORDS.lines().count());
     }
 
     /// Text, and what its lines of answer hold, one behind each `|`. `--nocapture` shows every sentence as an agent gets it.

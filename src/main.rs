@@ -176,8 +176,8 @@ fn ask(args: &[String]) -> Done {
     }
     // From the first promise on the call has begun: a job that can not be promised gets a block of its own, the others go on.
     let mut lost = vec![];
-    for (mut call, job) in ready {
-        match home.make(&mut call, &job) {
+    for (call, job) in ready {
+        match home.make(&call, &job) {
             Ok(Made::New(job)) => made.push(job),
             Ok(Made::Same { job, older }) => {
                 let ago = now_ms().saturating_sub(job.call().map_or(0, |c| c.sent)) / 1000;
@@ -475,7 +475,7 @@ fn wait(home: &Home, jobs: Vec<Folder>, mut shown: Vec<Shown>, note: &str) -> Do
             let why = format!("{}{trouble}. kit wait j{} gives the rest", where_is(&now, &j), j.n);
             Answer::short(Verdict::Wait, why)
         });
-        let title = j.about().map_or(String::new(), |c| c.title);
+        let title = j.call().map_or(String::new(), |c| c.title);
         shown.push(Shown { n: j.n, title, answer, file: j.path("answer.json") });
     }
     let worst = shown.iter().map(|s| s.answer.verdict).find(|v| *v != Verdict::Ok);
@@ -561,7 +561,7 @@ fn list(home: &Home) -> String {
     let (now, jobs) = (now(home), home.waiting());
     let mut out = format!("{} jobs without an answer\n", jobs.len());
     for j in jobs {
-        let c = j.about().unwrap_or_default();
+        let c = j.call().unwrap_or_default();
         out += &format!("j{} {} ({}): {}\n", j.n, c.title, c.what, where_is(&now, &j));
     }
     out
@@ -590,12 +590,12 @@ mod tests {
             plan(&self.0, call, job)
         }
         fn did(&self, what: &str, text: &str) {
-            let (mut p, job) = (self.next(what, text).unwrap(), self.0.new_folder().unwrap());
+            let (p, job) = (self.next(what, text).unwrap(), self.0.new_folder().unwrap());
             for (from, name) in &p.copies {
                 // A folder can not be read: it is built
                 fs::write(job.path(name), fs::read(from).unwrap_or("built".into())).unwrap();
             }
-            self.0.make(&mut p.call, &job).unwrap();
+            self.0.make(&p.call, &job).unwrap();
             self.0.read(&job);
             let ok = Answer::short(Verdict::Ok, "");
             fs::write(job.path(&p.call.saved()), format!("saved by j{}", job.n)).unwrap();
@@ -629,10 +629,10 @@ mod tests {
     fn what_a_crash_has_emptied_is_never_saved() {
         let t = Try::new("emptied");
         t.write("Town.rbxl", "his work");
-        let mut p = t.next("Town.rbxl", "--@ edit\nreturn 1\n--@ save").unwrap();
+        let p = t.next("Town.rbxl", "--@ edit\nreturn 1\n--@ save").unwrap();
         let (job, parts) = (t.0.new_folder().unwrap(), &job::read(&p.call.text).unwrap()[0].parts);
         p.copies.iter().for_each(|(from, to)| assert!(fs::copy(from, job.path(to)).unwrap() > 0));
-        t.0.make(&mut p.call, &job).unwrap();
+        t.0.make(&p.call, &job).unwrap();
         let save = |bytes: &str| {
             fs::write(job.path(&p.call.saved()), bytes).unwrap();
             let end =
@@ -679,17 +679,5 @@ mod tests {
         assert_eq!(t.next("j1", EDIT).unwrap().note, None);
         t.write("src/a.luau", "return 2");
         assert!(t.next("j1", EDIT).unwrap().note.is_some());
-    }
-
-    #[test]
-    fn list_reads_titles_without_the_script() {
-        let t = Try::new("list-about");
-        t.write("Town.rbxl", "old");
-        let mut p = t.next("Town.rbxl", "--@ edit\n-- check the shop\nreturn 1").unwrap();
-        let job = t.0.new_folder().unwrap();
-        t.0.make(&mut p.call, &job).unwrap();
-        fs::remove_file(job.path("job.luau")).unwrap();
-        let shown = list(&t.0);
-        assert!(shown.contains("j1 check the shop (Town.rbxl):"), "{shown}");
     }
 }

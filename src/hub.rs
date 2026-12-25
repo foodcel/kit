@@ -1475,8 +1475,8 @@ mod tests {
         let make = |text: String, sent: u64| {
             let job = hub.home.new_folder().unwrap();
             fs::write(job.path("place.rbxl"), "<roblox!").unwrap();
-            let mut call = Call { copy: "place.rbxl".into(), text, sent, ..Call::default() };
-            match hub.home.make(&mut call, &job).unwrap() {
+            let call = Call { copy: "place.rbxl".into(), text, sent, ..Call::default() };
+            match hub.home.make(&call, &job).unwrap() {
                 Made::New(job) => Some(job),
                 Made::Same { .. } => None,
             }
