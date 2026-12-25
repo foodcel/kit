@@ -1104,6 +1104,8 @@ impl App {
             }
             _ => return,
         };
+        // A button that is held may be another question's after this key: that click is over.
+        self.down = None;
         let act = self.ui.key(key, now());
         self.told = false;
         self.act(act);

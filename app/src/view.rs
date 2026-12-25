@@ -998,6 +998,9 @@ impl Ui {
             _ => false,
         };
         if gone {
+            if !self.answering {
+                self.says = "The question has changed or was answered elsewhere.".into();
+            }
             self.close(now);
         }
         (self.isles, self.card) = town_of(&data);
@@ -3436,6 +3439,7 @@ mod tests {
         d.asks[0].file = "another".into();
         ui.take(d, T);
         assert_eq!(ui.sheet, None);
+        assert!(ui.says.starts_with("The question has changed"));
         ui.press(&Hit::Review(900), T);
         ui.take(Data { asks: vec![], ..data(3, false) }, T);
         assert_eq!(ui.press(&Hit::Answer(true), T), None);

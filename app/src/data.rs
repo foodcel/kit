@@ -583,10 +583,13 @@ fn ask_names(names: &Shared, ask: impl Fn(&[&str]) -> Result<Value, String>) {
 
 /// A program without a window of its own: what it printed, or what it complained about. After 20 s it is left alone,
 /// and eight that hang are enough.
-fn run(program: &str, args: &[&str]) -> Result<String, String> {
+fn run(program: &str, args: &[&str], home: Option<&Path>) -> Result<String, String> {
     static RUN: AtomicUsize = AtomicUsize::new(0);
     let mut c = Command::new(program);
     c.args(args).stdin(Stdio::null());
+    if let Some(home) = home {
+        c.env("KIT_HOME", home);
+    }
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000); // CREATE_NO_WINDOW
     if RUN.fetch_add(1, SeqCst) >= 8 {
@@ -612,7 +615,7 @@ fn run(program: &str, args: &[&str]) -> Result<String, String> {
     Err(said.unwrap_or(format!("{program} failed")))
 }
 pub fn room_cli(args: &[&str]) -> Result<Value, String> {
-    serde_json::from_str(&run("room-cli.cmd", args)?).map_err(|e| e.to_string())
+    serde_json::from_str(&run("room-cli.cmd", args, None)?).map_err(|e| e.to_string())
 }
 
 // ---- This PC
@@ -694,6 +697,11 @@ fn bins(points: &[Point], now: i64, zone: i64) -> Vec<Bin> {
 fn own_file() -> Option<PathBuf> {
     let dir = std::env::var_os("LOCALAPPDATA").filter(|d| !d.is_empty())?;
     Some(Path::new(&dir).join("studio-kit").join("known.json"))
+}
+/// The folder of the tool that runs jobs in the Roblox Player. It writes the same files as kit does (app/player.md).
+pub fn player_home() -> Option<PathBuf> {
+    let set = |name| std::env::var_os(name).filter(|d| !d.is_empty()).map(PathBuf::from);
+    set("KIT_PLAYER_HOME").or_else(|| Some(set("LOCALAPPDATA")?.join("kit-player")))
 }
 fn write_whole(file: &Path, what: &Value) -> std::io::Result<()> {
     if let Some(dir) = file.parent() {
@@ -1393,12 +1401,16 @@ pub fn pause(home: &Path, on: bool) -> Result<(), String> {
     }
 }
 
-/// By the very program that runs the jobs: another kit on this PC may keep another folder. Waits for it, so not on the
-/// window's thread.
+/// By the very program that runs the jobs, in the folder that he sees: another kit on this PC may keep another one.
+/// Waits for it, so not on the window's thread.
 pub fn stop(home: &Path, job: u64) -> Result<(), String> {
     let now = json(&home.join("now.json"))?.unwrap_or_default();
     let kit = now["exe"].as_str().filter(|p| Path::new(p).is_absolute());
-    run(kit.ok_or("kit is not running")?, &["stop", &format!("j{job}")]).map(|_| ())
+    let said = run(kit.ok_or("kit is not running")?, &["stop", &format!("j{job}")], Some(home));
+    // To kit a stopped job is a failed one, and `stop` ends as that job does: its answer tells the two apart.
+    let answer = json(&home.join("jobs").join(job.to_string()).join("answer.json"));
+    let stopped = answer.is_ok_and(|a| text(&a.unwrap_or_default()["why"]).starts_with("stopped"));
+    if stopped { Ok(()) } else { said.map(|_| ()) }
 }
 
 // ---- Words
@@ -2278,12 +2290,14 @@ mod tests {
             let kit = h.0.join("kit");
             h.put(
                 "kit",
-                "#!/bin/sh\n[ \"$*\" = 'stop j7' ] || { echo no such job >&2; exit 1; }\n",
+                "#!/bin/sh\n[ \"$*\" = 'stop j7' ] && [ -f \"$KIT_HOME/now.json\" ] || { echo no such job >&2; exit 1; }\n",
             );
             fs::set_permissions(&kit, fs::Permissions::from_mode(0o755)).unwrap();
             h.put("now.json", json!({ "exe": kit }).to_string());
             assert_eq!(stop(&h.0, 7), Ok(()));
             assert_eq!(stop(&h.0, 8), Err("no such job".into()));
+            h.put("jobs/8/answer.json", r#"{"verdict":"FAIL","why":"stopped. line 3: sent"}"#);
+            assert_eq!(stop(&h.0, 8), Ok(()));
         }
     }
 
