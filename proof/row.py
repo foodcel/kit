@@ -392,7 +392,26 @@ def _save_state(path: str | None, state: dict) -> None:
     if not path: return
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     tmp = f"{path}.{os.getpid()}.tmp"
-    with open(tmp, "w", encoding="utf-8") as f: json.dump(state, f, indent=1); f.flush()
+    data = json.dumps(state, indent=1).encode("utf-8")
+    with open(tmp, "wb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    if os.path.exists(path):
+        last = path + ".last"
+        ltmp = f"{last}.{os.getpid()}.tmp"
+        try:
+            prev = open(path, "rb").read()
+            if prev and prev.strip(b"\x00\r\n\t "):
+                json.loads(prev.decode("utf-8"))
+                with open(ltmp, "wb") as lf:
+                    lf.write(prev)
+                    lf.flush()
+                    os.fsync(lf.fileno())
+                os.replace(ltmp, last)
+        except Exception:
+            try: os.remove(ltmp)
+            except OSError: pass
     os.replace(tmp, path)
 
 
