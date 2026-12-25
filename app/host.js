@@ -49,7 +49,7 @@ const far = ((mark) => {
     answer: (job, yes, { what, place, file }) => change({ what: "answer", job, yes, asks: what, place, file }),
     ask(what, more) {
       if (what === "stop") return change({ what, ...more });
-      if (what === "write" || what === "rm") return change({ what: "pause", on: what === "write" }); // the page writes nothing else
+      if (what === "write" || what === "rm") return change({ what: "pause", on: what === "write", ...(more.path.startsWith("player/") && { in: "player" }) }); // the page writes nothing else
       return ["picture", "chat", "projects"].includes(what) ? post("/ask", [{ what, ...more }], "", 60_000).then(([a]) => plain(a)) : read({ what, ...more }); // the slow ones go alone
     },
   };

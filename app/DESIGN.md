@@ -156,16 +156,20 @@ As wide as the question. Title, one sentence that says the next step, well with 
 
 ## Phone (up to 560 wide; iPhone 393 x 852, safe areas `t` above, `b` below)
 
+Sizes here: names, buttons and steps 16 / 22, what stands second 14 / 20, labels 13 / 18, tabs 11 / 14; heads 24, titles of a sheet 22 / 28.
+
 | Box | x, y, w, h | Rules |
 |---|---|---|
-| Header | 0, t, W, 52 | Pause all at the right, 8 above; in "Now" the switch List / Wall at 16 |
-| Head | 16, 16 below, W - 32 | the soft line goes below the title when it does not fit; switches in a row of their own |
-| Page | text at 16, plates at 4 | rows as in a narrow page, 52 or 72; waiting line 44; Wall one column; cards below each other |
+| Head | 16, t + 8, W - 32 | title 36 high, Pause all at its right (only in Now and Player: elsewhere nothing runs), soft line below; then 12 lower one row of its own for switches, over the full width. Nothing at work: no switch List / Wall |
+| Page | text at 16, plates at 4 | rows 56, two lines, as in a narrow page: name and time; what it does and its bar, or how it ended and its game. Names of games 16 / 22, 600, 16 above. Waiting line 44 |
+| Wall | two columns, pictures at 16, 12 apart | picture, 4, bar, 4, name (one line), what it does and time. No picture: a card as tall as its neighbour with name, what it does, the error if it keeps failing, bar and time |
+| Player | the same wall (first choice) or list | below each tile also "game · chat". Open but free: card, "Player 3", "Open, nothing to do", soft, no click |
+| This PC | cards below each other | key of the bar: three names, each with its number below |
 | Footer | 0, above the tabs, W, 64 | title on at most two lines, no soft text; arrows with "1 of 2" between them |
-| Tabs | 0, H - b - 48, W, 48 + b | three equal parts, line of 1 above, chosen: line of 48 x 2 |
-| Open job, question | 0, 0, W, H | fill the screen; the picture runs under the status bar, words begin at t + 16, buttons end b + 16 above the edge. Foot of the job: "Close" and "Stop this job", halves, 8 apart; asked: note, "Stop now" over both, then "Close" and "Cancel" |
+| Tabs | 0, H - b - 50, W, 50 + b | Now, Player, Finished, This PC: icon 24, line 1.6, its name below; chosen: ink. A tap on the chosen one goes to the top |
+| Open job, question | a sheet: 0, on the lower edge, W, as high as what it says, at most H - t - 8 | card, radius 12 above, grip 36 x 5 at 6, shade behind it. x: a circle of 32, 16 from top and right; that, the shade and a pull down are the ways out. Foot 48 high, b + 12 above the edge. Job: "Stop this job"; asked: note, "Stop now", "Keep running" |
 
-Buttons, switches and choices are 44 high, icon buttons 44 x 44. No Town. Nothing is only there for a mouse. Zoom is allowed.
+Buttons, switches and choices are 36 high and take a finger within 44, those at the foot of a sheet 48. No Town. Nothing is only there for a mouse. Two fingers zoom, two taps do not.
 
 ## Movement
 
@@ -191,5 +195,7 @@ Curve "out": cubic-bezier(.2, .8, .2, 1). Only position, size (as a transform) a
 | button pressed | 1 | 0.97 | 100 | ease |
 | arrow of the waiting line | 0° | 90° | 220 | out |
 | fox comes | 8 higher, opacity 0 | in place | 220 | out |
-| phone: open job, question come | one screen lower | in place | 220 | out |
-| phone: they go | in place | one screen lower | 220 | ease-in |
+| phone: a sheet comes | below the edge, no shade | in place | 220 | out |
+| phone: it goes | in place, or where the finger left it | below the edge | 220 | ease-in, after a pull ease-out |
+| phone: a sheet gets another height | old upper edge | new | 220 | out |
+| phone: a sheet is pulled | follows the finger, the shade gets lighter. Let go after a third of its height or with a swing: it goes, else it springs back | | | |
