@@ -12,6 +12,7 @@ const far = ((mark) => {
   const heed = (said) => { const [t, d] = said.split(" "); day = d; ahead = Math.abs(t - own()) > 2000 ? t - own() : 0; };
   heed(mark); Date.now = () => own() + ahead;
   document.addEventListener("visibilitychange", () => { woke = own(); });
+  globalThis.navigator?.serviceWorker?.register("/sw.js").catch(() => {}); // for a start while the PC is off
   const silent = (began) => { // a short gap says nothing, nor does a request that the phone slept through
     since ||= Math.max(began, woke);
     if (own() - since < 3000 || document.getElementById("off")) return;

@@ -125,7 +125,6 @@ impl Phone {
     pub fn forget(&self, id: u64) -> Result<(), String> {
         let mut who = lock(&self.all.who);
         who.phones.retain(|p| p.seen.id != id);
-        who.once.retain(|o| o.phone != id);
         save(&self.all.store, &who.phones)
     }
     pub fn state(&self) -> State {
@@ -465,7 +464,7 @@ impl All {
             // Without https the login travels readable: whoever listens in could publish.
             (true, "/once" | "/do") if !self.https => no(403),
             (true, "/once") => self.once(phone),
-            (true, "/do") if !self.fresh(phone, a.is("x-once")) || self.stopped() => no(403),
+            (true, "/do") if !self.fresh(phone, a.is("x-once")) => no(403),
             (true, "/do") => match serde_json::from_str(&a.body) {
                 Ok(q) => said(told(change(&self.home, &q))),
                 Err(_) => no(400),
@@ -1119,7 +1118,8 @@ mod tests {
         let (a, b) = (k.sign_in(), k.sign_in());
         let old = k.fresh(&a);
         k.later(MINUTE / 2 + 1);
-        for once in ["", "X-Once: x\r\n", "X-Once: \r\n", &old, &k.fresh(&b)] {
+        k.post("/do", &a, &old, yes(7)).nothing(403);
+        for once in ["", "X-Once: x\r\n", "X-Once: \r\n", &k.fresh(&b)] {
             k.post("/do", &a, once, yes(7)).nothing(403);
         }
         assert!(!k.said(7, "yes"));
@@ -1200,7 +1200,7 @@ mod tests {
             k.act(&c, json!({ "what": "stop", "job": job }))
         };
         assert!(stop(&exe.to_string_lossy(), json!("7; rm"))["error"].is_string());
-        assert!(stop("sh", json!(7))["error"].is_string() && !out.exists());
+        assert!(stop("true", json!(7))["error"].is_string() && !out.exists());
         assert_eq!(stop(&exe.to_string_lossy(), json!(7)), json!({ "ok": null }));
         assert_eq!(fs::read_to_string(out).unwrap(), "stop j7\n");
     }
@@ -1224,6 +1224,13 @@ mod tests {
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(&k.top, k.home.join("jobs/9")).unwrap();
+            // To Windows the first three are the token itself. Here they are files, so that it is the rule that refuses them.
+            fs::create_dir(k.home.join("jobs/x")).unwrap();
+            for name in
+                ["7/token.", "7/TOKEN ", "7/token::$DATA", r"7\token", r"7/..\token", "x/asks"]
+            {
+                fs::write(k.home.join("jobs").join(name), "SECRET").unwrap();
+            }
             std::os::unix::fs::symlink(k.top.join("token"), k.home.join("jobs/7/link")).unwrap();
         }
         fs::write(k.home.join("example.json"), "SECRET").unwrap();
@@ -1245,6 +1252,8 @@ mod tests {
             "jobs/7/token.",
             "jobs/7/TOKEN ",
             "jobs/7/token::$DATA",
+            r"jobs/7\token",
+            r"jobs/7/..\token",
             "jobs/9/token",
             "jobs/7/link",
             "jobs/x/asks",
@@ -1342,16 +1351,18 @@ mod tests {
         for twice in ["Host: pc.tail.ts.net\r\n", "Origin: x\r\n", "Content-Length: 2\r\n"] {
             is(post(&format!("Content-Length: 2\r\n{twice}"), "[]"), 400);
         }
+        for odd in ["Content-Length: +2\r\n", "Content-Length: \r\n"] {
+            is(post(odd, "[]"), 400);
+        }
         for odd in [
             "Transfer-Encoding: chunked\r\n",
-            "Content-Length: +2\r\n",
-            "Content-Length : 2\r\n",
-            " folded\r\n",
+            " folded: x\r\n",
             "no colon\r\n",
+            "X : a\r\n",
             "X: a\nb\r\n",
             "X: a\0\r\n",
         ] {
-            is(post(odd, "[]"), 400);
+            is(post(&format!("Content-Length: 2\r\n{odd}"), "[]"), 400);
         }
         for first in [
             "GET / HTTP/1.0",
