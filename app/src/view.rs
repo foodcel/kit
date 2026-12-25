@@ -339,14 +339,14 @@ impl Moves {
         let alpha = self.go((kind, id, 2), from, 1.0, ms, Curve::Ease, now);
         (x - at.0, y - at.1, alpha)
     }
-    /// A part scrolls to `to`; the next scene keeps it within its reach.
+    /// A part scrolls to `to`; the next scene keeps it within its reach. What was not seen yet begins there.
     fn roll(&mut self, part: Part, to: f32, ms: i64, now: i64) {
-        let (ms, turn) = (if self.still { 0 } else { ms }, self.turn);
+        let turn = self.turn;
         let new = || (Roll { at: Glide::at(0.0), r: Rect::default(), reach: f32::MAX }, turn);
         let roll = &mut self.rolls.entry(part).or_insert_with(new).0;
         let to = to.clamp(0.0, roll.reach);
         if to != roll.at.to {
-            roll.at.go(to, ms, Curve::Out, now);
+            roll.at.go(to, if self.still || roll.r.w == 0.0 { 0 } else { ms }, Curve::Out, now);
         }
         let end = roll.at.ends();
         self.ends(end);
@@ -614,10 +614,11 @@ impl Pen<'_> {
     }
     /// `long` points of something, seen through `r`: how far it is scrolled.
     fn scrolled(&mut self, part: Part, r: Rect, long: f32) -> f32 {
-        let (now, ms) = (self.now, if self.mv.still { 0 } else { MOVE });
+        let now = self.now;
         let (reach, turn) = ((long - r.h).max(0.0).round(), self.mv.turn);
         let new = || (Roll { at: Glide::at(0.0), r, reach }, turn);
         let (roll, seen) = self.mv.rolls.entry(part).or_insert_with(new);
+        let ms = if self.mv.still || roll.r.w == 0.0 { 0 } else { MOVE };
         (roll.r, roll.reach, *seen) = (r, reach, turn);
         // The end came nearer: what is seen glides down with it.
         if roll.at.to > reach {
@@ -1779,7 +1780,8 @@ impl Ui {
         let needs = self.needs(d);
         let (some, now) = (!needs.is_empty(), p.now);
         // The footer comes up from below, and the page makes room for it.
-        let foot = p.mv.go(("foot", 0, 0), 0.0, if some { FOOT } else { 0.0 }, MOVE, Curve::Out, now);
+        let foot =
+            p.mv.go(("foot", 0, 0), 0.0, if some { FOOT } else { 0.0 }, MOVE, Curve::Out, now);
         let low = h - foot.round();
         // The open job comes from the right, and the page makes room for it: one movement, there and back.
         let (open, side) = (self.opened(d).is_some(), self.pane_wide());
@@ -2459,10 +2461,12 @@ impl Ui {
         // The switches end where the rows do.
         let list = Rect { w: part.w.min(WIDE), ..part };
         let area = Rect { w: part.w, ..self.head(p, list, &title, &sub, &aside, SOFT) };
-        let (fresh, come) = turned(p, ("done", tall(p.page) as u64, 0));
+        // Another choice is another page: rows that fly to their new places cross the ones that come.
+        let which = hash((&self.only, self.failing, tall(p.page) as u64));
+        let (fresh, come) = turned(p, ("done", which, 0));
         let more = shown.len().saturating_sub(200);
         p.faded(come, |p| {
-            p.rolled(Part::Page(3), area, &|p, top| {
+            p.rolled(Part::Page(which), area, &|p, top| {
                 let y = self.ended(p, &shown[..shown.len() - more], area.w, top, fresh);
                 if more > 0 {
                     let t = format!("and {} more", count(more));
@@ -4104,8 +4108,7 @@ mod tests {
                     was = is;
                 }
                 b.scene(size, T + 1200, &Wide);
-                let (s, still) =
-                    (a.scene(size, T + 1200, &Wide), b.scene(size, T + 1200, &Wide));
+                let (s, still) = (a.scene(size, T + 1200, &Wide), b.scene(size, T + 1200, &Wide));
                 assert!(!a.moves(T + 1200) && was < size.0, "{page}");
                 assert_eq!((s.ops, s.spots), (still.ops, still.spots), "{page} {size:?}");
             }
@@ -4128,6 +4131,20 @@ mod tests {
         // Fingers on a touchpad: no glide of its own.
         ui.wheel((400.0, 300.0), 33.0, false, T + 1000);
         assert_eq!(at(&mut ui, 1000), (there - 100.0).max(0.0) + 33.0);
+    }
+
+    #[test]
+    fn from_the_town_to_a_game_the_list_begins_there() {
+        for (n, scrolls) in [(4, false), (60, true)] {
+            let mut ui = Ui::default();
+            ui.take(data(n, false), T);
+            ui.page("town", T);
+            ui.scene(SIZE, T, &Wide);
+            ui.press(&Hit::Town(town::Hit::Game("Slime Shop".into())), T);
+            let mut at = |ms| ui.scene(SIZE, T + ms, &Wide).scrolls[0].at;
+            let first = at(0);
+            assert!((first > 0.0) == scrolls && first == at(60) && first == at(900), "{first}");
+        }
     }
 
     #[test]

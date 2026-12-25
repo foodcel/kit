@@ -424,7 +424,7 @@ impl Canvas {
         unsafe { self.on.CreateBitmap(size, Some(p.bgra.as_ptr().cast()), p.w * 4, &how) }
     }
 
-    /// `soft`: it comes slowly, unless it is there already in another size.
+    /// `soft`: it comes softly, unless it is there already in another size.
     fn keep(&mut self, key: Wanted, p: &Pixels, soft: bool) -> Result<()> {
         let known = self.pictures.keys().any(|k| (&k.0, k.1) == (&key.0, key.1));
         if self.pictures.len() >= 32 {
@@ -613,8 +613,9 @@ impl Canvas {
                             let fits = (key.2, key.3) == (px(r.w), px(r.h));
                             let k =
                                 if fits { 1.0 } else { (r.w / size.width).max(r.h / size.height) };
-                            let middle =
-                                |a: f32, long: f32, have: f32| self.snap(a + (long - have * k) / 2.0);
+                            let middle = |a: f32, long: f32, have: f32| {
+                                self.snap(a + (long - have * k) / 2.0)
+                            };
                             let to = moved(
                                 k,
                                 middle(r.x, r.w, size.width),
@@ -838,11 +839,12 @@ impl App {
         let _ = unsafe { EndPaint(self.hwnd, &ps) };
         match done {
             Ok(()) => {
+                // At most one picture for each of the display's.
+                let _ = unsafe { DwmFlush() };
                 self.drawn += 1;
                 self.failed = None;
                 let px = self.pixels();
                 PAINTED.set((px.width as i32, px.height as i32));
-                // EndDraw waited for the display, so this goes on at its pace.
                 let comes = self.canvas.as_ref().is_some_and(|c| c.1.comes);
                 if (self.moving || comes) && self.seen == Seen::Open {
                     self.again();
@@ -879,7 +881,8 @@ impl App {
             let to = D2D1_HWND_RENDER_TARGET_PROPERTIES {
                 hwnd: self.hwnd,
                 pixelSize: size,
-                ..Default::default()
+                // Its own wait for the display takes two or three pictures' time.
+                presentOptions: D2D1_PRESENT_OPTIONS_IMMEDIATELY,
             };
             let on = unsafe { self.d2d.CreateHwndRenderTarget(&how, &to)? };
             self.fonts.fit(scale)?;

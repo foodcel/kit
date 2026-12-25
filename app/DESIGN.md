@@ -78,7 +78,7 @@ Keyboard: Tab reaches all that can be clicked, Enter and Space press it. Esc fir
 | Head | 24, 64, W - 48, 32 | title, 12, then one soft line on the same baseline, cut with an ellipsis; switches at the right |
 | Page | 0, 112, W, to the footer | scrolls; the head stays |
 | Open job | at the right, 48 to the footer | 360 wide; in a larger window what a list leaves (W - 1180), beside Wall and Town 28 % of W. The page gets the rest. Under 800 wide it takes the page's place |
-| Footer | 0, H - 56, W, 56 | only when something needs the owner. Dot at 24, 12, title 600, 12, soft text (one line, cut), arrows with "1 of 2", 12, orange button, right edge W - 24 |
+| Footer | 0, H - 56, W, 56 | only when something needs the owner. Dot at 24, 12, title 600, 12, soft text (one line, cut), arrows with "1 of 2", 12, room for the widest orange button, right edge W - 24 |
 
 Heads: "12 running" + "36 finished this hour · 5 failed"; "24 jobs today" + "409 runs today · 1 still failing"; "9.6 GB free" + "22.4 of 32 GB used · 40 waiting for a free Studio". Finished counts the runs of what the filter shows. Under Processor only jobs that wait for the processor are named.
 
@@ -177,32 +177,45 @@ Buttons, switches and choices are 36 high and take a finger within 44, those at 
 
 ## Movement
 
-Curve "out": cubic-bezier(.2, .8, .2, 1). Only position, size (as a transform) and opacity move. "Less movement" in the system: nothing moves.
+Only position, size and opacity move. "Less movement" in the system: nothing moves. While something moves each picture of the display gets its own, at rest nothing is drawn.
+
+- "spring", for places and sizes: critically damped, stiffness 6.64 / ms, so it never swings over; 95 % of the way after 140 ms, 99 % after 200. Sent elsewhere on its way it goes on from where it stands and as fast as it is.
+- "fade", for opacity: cubic-bezier(.2, .8, .2, 1), most of it at once. "ease": cubic-bezier(.25, .1, .25, 1). On the phone "out" is the curve of "fade".
+- The first picture after a click already shows the first step (16 ms). What is on its way out takes no clicks. A click hits what is seen, there where it is just now.
 
 | What | From | To | ms | Curve |
 |---|---|---|---|---|
-| page changes | opacity .3 | 1 | 140 | ease |
-| chosen tab, chosen part of a switch | old place and width | new | 220 | out |
-| row, tile, name, waiting line that gets another place | old place | new | 220 | out |
-| new row or tile | opacity 0, 8 lower | in place | 220 | out |
-| wall: other columns, or the open job comes or goes (no tile glides) | opacity .3 | 1 | 140 | ease |
-| ended row or tile | stays 2300 as it is | opacity 0 | 200 | ease-in |
-| gap after it | from 2500 on: the others glide | closed | 220 | out |
-| filling of a bar | old share | new | 220 | out |
-| tick or cross of who ended | 0.3 times as large | 1 | 220 | out |
-| open job comes: its field stands at once, opaque; what is in it | 24 to the right | in place | 220 | out |
-| open job goes | | gone at once | 0 | |
-| Town is laid out again: islands, boats, PC, cards | old place and size | new | 220 | out |
-| fox, its scaffold and crane, cloud, boat, card, island come | fox 8 higher, scaffold on the ground, boat to the left, card 8 lower; opacity 0 | in place | 220 | out |
-| fox goes, and what it was building; card goes | in place | the same way back | 220 | out |
-| job takes its next step | | its fox hops once (0.5 units), house and hook go on | 220 | out |
-| to-do is done: its house | 40 % high | whole | 220 | out |
-| chimneys of the PC | old height | new | 220 | out |
-| picture that was not read before arrives | opacity 0, over the last one | 1 | 220 | ease |
-| question comes / goes | opacity 0 / 1 | 1 / 0 | 140 / 110 | ease / ease-in |
-| footer comes | 12 lower, opacity 0 | in place | 220 | out |
+| page changes, its rows get another form, or Finished another game or "Still failing" | 8 lower, opacity .3 | in place | 200, opacity 140 | spring, fade |
+| chosen tab, chosen part of a switch | old place and width | new | 200 | spring |
+| row, name, waiting line that gets another place | old place | new | 200 | spring |
+| new row or tile | opacity 0, 8 higher: it moves the way the others make room | in place | 200 | spring, ease |
+| open job comes / goes | outside at the right | in place / back | 200 | spring; the page gets narrower or wider with it, in one movement. Below 800 it comes over the page |
+| tile, when the open job comes or goes | old place and size, when it keeps its column and row, and always the opened one, over the others | new | 200 | spring |
+| tile that gets another column or row | 8 higher, opacity .3 | in place | 200, opacity 140 | spring, fade |
+| another job in the open job's place | opacity .3 | 1 | 140 | fade |
+| opened job or tile that is not all in sight | | the page scrolls to it | 200 | spring |
+| from Town to a game or to who waits | | the list begins there, nothing scrolls | 0 | |
+| ended row or tile | stays 2300 as it is | opacity 0 | 200 | ease |
+| gap after it | from 2500 on: the others glide | closed | 200 | spring |
+| job that was stopped or lost | as it is | opacity 0 | 110 | fade; the others close the gap meanwhile |
+| filling of a bar, shares of memory and processor | old share | new | 200 | spring |
+| tick or cross of who ended | 0.3 times as large | 1 | 200 | spring |
+| who waits: opened / closed | rows 0 high, arrow 0° | full, 90° / back | 200 | spring; the page scrolls there and back with it |
+| wheel, keys that scroll | | 100 for a notch | 200 | spring; turned round it goes back from what is seen. A touchpad: at once |
+| pointed at comes / goes; selected or held | | | 80 / 120; at once | fade |
+| Town is laid out again: islands, boats, PC, cards | old place and size | new | 200 | spring |
+| fox, its scaffold and crane, cloud, boat, card, island come | fox 8 higher, scaffold on the ground, boat to the left, card 8 lower; opacity 0 | in place | 200 | spring |
+| fox goes, and what it was building; card goes | in place | the same way back | 200 | spring |
+| job takes its next step | | its fox hops once (0.5 units), house and hook go on | 200 | spring |
+| to-do is done: its house | 40 % high | whole | 200 | spring |
+| chimneys of the PC | old height | new | 200 | spring |
+| picture that was not read before arrives | opacity 0, over the last one | 1 | 140 | ease-out |
+| question comes / goes | 8 lower, opacity 0 (the shade only opacity) | in place / back | 140 / 110 | fade |
+| list of games comes / goes | 8 higher, opacity 0 | in place / back | 140 / 110 | fade |
+| "Stop this job" asks / is taken back | opacity 0 | 1 / 0 | 140 | fade; the last button stays where it is |
+| footer comes / goes | below the edge | in place / back | 200 | spring; the page makes room with it |
+| another line in the footer | opacity .3 | 1 | 140 | fade; the arrows stay where they are |
 | button pressed | 1 | 0.97 | 100 | ease |
-| arrow of the waiting line | 0° | 90° | 220 | out |
 | phone: a sheet comes | below the edge, no shade | in place | 220 | out |
 | phone: it goes | in place, or where the finger left it | below the edge | 220 | ease-in, after a pull ease-out |
 | phone: a sheet gets another height | old upper edge | new | 220 | out |
