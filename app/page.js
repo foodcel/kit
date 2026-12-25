@@ -474,9 +474,9 @@ async function missed(all, now) {
 let reading = null;
 const readPlayers = (now, file) => (reading ??= (async () => {
   const d = player.day?.file === file ? player.day : new Day(file), [all, said] = await Promise.all([live("player", now), readFile("player/now.json").then(JSON.parse, () => null), d.read()]);
-  const at = new Map(all.running.map((j) => [j.job, theirs(j)])), open = said && Math.abs(now - said.at) < 10_000 ? said.studios.filter((s) => s.state !== "closes") : [];
+  const at = new Map(all.running.map((j) => [j.job, theirs({ ...j, gb: j.gb || 0 })])), open = said && Math.abs(now - said.at) < 10_000 ? said.studios.filter((s) => s.state !== "closes") : [];
   if (open.some((s) => s.job && !at.has(s.job))) return; // written anew between the two readings: the next one is whole
-  player = { day: d, runs: new Map([...d.runs.values()].map(theirs).map((r) => [r.key, r])), running: [...at.values()], waiting: all.waiting.length, paused: ui.paused.player ?? all.paused, open: open.map((s, i) => ({ id: s.pid, name: s.name || `Player ${i + 1}`, job: at.get(s.job) })) };
+  player = { day: d, runs: new Map([...d.runs.values()].map(theirs).map((r) => [r.key, r])), running: [...at.values()], waiting: all.waiting.length, paused: ui.paused.player ?? all.paused, open: open.map((s, i) => ({ id: Number(s.pid) || i, name: s.name || `Player ${i + 1}`, job: at.get(s.job) })) };
 })().catch(() => {}).finally(() => { reading = null; draw(); }));
 let ticking = null;
 const tick = () => (ticking ??= (async () => {

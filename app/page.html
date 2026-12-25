@@ -244,8 +244,6 @@ svg text { font-family:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
   footer .bare { width:32px; }
   .need { font-size:14px; line-height:20px; white-space:normal; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; }
 
-  .page { padding-left:4px; padding-right:4px; }
-  .pc { padding-left:16px; padding-right:16px; }
   .job { height:56px; }
   .job > :last-child, .does { font-size:14px; line-height:20px; }
   .group > h2 { font-size:16px; line-height:22px; padding-top:16px; }
@@ -258,6 +256,8 @@ svg text { font-family:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
   .words > b { grid-column:1 / -1; }
   .words > .num { grid-area:2 / 2; font-size:13px; line-height:18px; }
   .words > .row { grid-column:1; }
+  .words:has(.loud) > .num { display:none; } /* the error needs the whole line */
+  .words > .loud { grid-column:1 / -1; }
   .tile .game { display:none; }
   .tile .flag { left:6px; bottom:6px; padding:2px 6px; font-size:11px; line-height:14px; }
   .calm { padding:10px 12px 12px; }
@@ -281,9 +281,8 @@ svg text { font-family:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
   .pic + .about > h2 { margin-top:16px; }
   .about:first-child > h2, .box > h2 { padding-right:44px; }
   .about > .soft, .box > .soft, .well, .tests { font-size:14px; line-height:20px; }
-  .out { font-size:12px; line-height:17px; }
   .step { height:32px; }
-  .out { max-height:200px; }
+  .out { font-size:12px; line-height:17px; max-height:200px; }
   .foot { padding:12px 16px calc(12px + var(--below)); }
   .foot button, .act button { height:48px; border-radius:10px; }
   .foot > div { text-align:center; font-size:14px; line-height:20px; }
