@@ -463,7 +463,7 @@ impl All {
                 include_str!("../phone/manifest.webmanifest"),
             ),
             (true, "/ask") => match serde_json::from_str(&a.body) {
-                Ok(Value::Array(all)) => said(all_of(&self.home, &all, &day, 60 << 20)),
+                Ok(Value::Array(all)) => said(all_of(&self.home, &self.store, &all, &day, 60 << 20)),
                 _ => no(400),
             },
             // Without https the login travels readable: whoever listens in could publish.
@@ -587,16 +587,16 @@ fn day(now: i64) -> String {
 // ---- What a phone may read
 
 /// Files are read whole: `left` bytes, so that one small request does not ask for all of the memory.
-fn all_of(home: &Path, all: &[Value], day: &str, mut left: usize) -> Value {
+fn all_of(home: &Path, store: &Path, all: &[Value], day: &str, mut left: usize) -> Value {
     let one = |q| {
-        let a = if left > 0 { read(home, q, day) } else { Err("too much at once".into()) };
+        let a = if left > 0 { read(home, store, q, day) } else { Err("too much at once".into()) };
         left = left.saturating_sub(a.as_ref().ok().and_then(Value::as_str).map_or(0, str::len));
         told(a)
     };
     all.iter().map(one).collect()
 }
 
-fn read(home: &Path, q: &Value, day: &str) -> Answer {
+fn read(home: &Path, store: &Path, q: &Value, day: &str) -> Answer {
     let text = |k: &str| q[k].as_str().ok_or(format!("no {k}"));
     match text("what")? {
         "list" => {
@@ -622,6 +622,12 @@ fn read(home: &Path, q: &Value, day: &str) -> Answer {
             Ok(
                 json!({ "total": p.total, "free": p.free, "busy": p.busy, "all": p.all, "cores": p.cores }),
             )
+        }
+        // The PC's own graph: the phone sleeps, the PC does not. The names of the chats in that file stay here.
+        "hours" => {
+            let known = fs::read(store.join("known.json")).map_err(say)?;
+            let mut known: Value = serde_json::from_slice(&known).map_err(|e| e.to_string())?;
+            Ok(known["points"].take())
         }
         "chat" => {
             let id = text("chat")?;
@@ -1038,11 +1044,21 @@ mod tests {
     }
 
     #[test]
+    fn the_hours_of_the_pc_come_without_the_names() {
+        let k = kit("hours");
+        let c = k.sign_in();
+        assert!(k.read(&c, json!({ "what": "hours" }))["error"].is_string());
+        let known = r#"{"points":[[1,2.5,3,4,5]],"free":2,"chats":[{"title":"SECRET"}]}"#;
+        fs::write(k.top.join("store/known.json"), known).unwrap();
+        assert_eq!(k.read(&c, json!({ "what": "hours" })), json!({ "ok": [[1, 2.5, 3, 4, 5]] }));
+    }
+
+    #[test]
     fn one_request_does_not_fill_the_memory() {
         let k = kit("much");
         fs::write(k.home.join("jobs/7/big"), [b'x'; 300]).unwrap();
         let big = json!({ "what": "read", "path": "jobs/7/big", "from": 0, "most": 300 });
-        let got = all_of(&k.home, &vec![big; 5], DAY, 1000);
+        let got = all_of(&k.home, &k.top, &vec![big; 5], DAY, 1000);
         let fine = got.as_array().unwrap().iter().map(|a| a["ok"].is_string());
         assert_eq!(fine.collect::<Vec<_>>(), [true, true, true, false, false]);
     }

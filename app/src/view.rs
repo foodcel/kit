@@ -1878,14 +1878,16 @@ impl Ui {
                 continue;
             }
             for j in waits.jobs.iter().take(100) {
-                let (chat, time) = (from(&j.game, &j.chat), span(p.now - j.since));
-                let r = rect(x, at, w, self.tall(p, page, &j.title, &chat, &time));
+                let r = rect(x, at, w, if page > NARROW { ROW } else { 52.0 });
                 if y.is_some() {
+                    let whose = from(&j.game, &j.chat);
+                    let name = format!("{}, waiting, {whose}", j.title);
+                    // The line above says that they wait: on a narrow page the second line is for whose it is.
+                    let (low, chat) = if page > NARROW { ("", &*whose) } else { (&*whose, "") };
                     // Only who is seen has a time that runs.
-                    let time = if p.sees(r) { p.age(j.since) } else { time };
-                    let does = say(Icon::None, "Waiting", SOFT);
-                    let name = format!("{}, waiting, {chat}", j.title);
-                    let row = Row { title: &j.title, does, bar: None, chat: &chat, time };
+                    let time = if p.sees(r) { p.age(j.since) } else { String::new() };
+                    let does = say(Icon::None, low, SOFT);
+                    let row = Row { title: &j.title, does, bar: None, chat, time };
                     self.row(p, r, &row, None, name);
                 }
                 at += r.h;
@@ -3483,11 +3485,13 @@ mod tests {
         ui.take(data(12, false), T);
         let small = (860.0, 600.0);
         ui.scene(small, T, &Wide);
-        let on = ui.data.waiting[0].on.clone();
+        let first = &ui.data.waiting[0];
+        // Only a waiting row names game and chat in one text.
+        let (on, whose) = (first.on.clone(), from(&first.jobs[0].game, &first.jobs[0].chat));
         ui.press(&Hit::Waits(on), T);
         ui.scene(small, T, &Wide);
         let s = ui.scene(small, T + 1000, &Wide);
-        assert!(find(&s, "Waiting").is_some_and(|r| r.y < 300.0));
+        assert!(find(&s, &whose).is_some_and(|r| r.y < 300.0));
     }
 
     #[test]

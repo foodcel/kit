@@ -26,7 +26,9 @@ async function measure(now) {
   if (pc?.cpu >= 0 && now - pc.at < 10_000) return;
   const p = await ask("pc"), cpu = before && p.all > before.all ? ((p.busy - before.busy) / (p.all - before.all)) * 100 : (pc?.cpu ?? -1);
   before = p; pc = { at: now, total: p.total, used: p.total - p.free, cpu, cores: p.cores };
-  if (cpu < 0 || now - (samples.at(-1)?.[0] ?? 0) < MINUTE) return;
+  const last = samples.at(-1)?.[0] ?? 0;
+  if (cpu < 0 || now - last < MINUTE) return;
+  if (pcDay() && now - last > 2 * MINUTE) samples = (await ask("hours").catch(() => null)) ?? samples; // the phone slept, the PC did not
   samples = [...samples.filter((s) => s[0] > now - 24 * HOUR), [now, pc.used, cpu, l?.studios?.gb ?? 0, ((l?.studios?.cpu ?? 0) / p.cores) * 100].map((n) => Math.round(n * 100) / 100)];
   kept("load", samples);
 }
@@ -178,7 +180,7 @@ const OUT = (j) => (j.ended ? "" : 'data-out="none"');
 /** Two lines have no room for its name with game and chat: they get a third. About 6.6 px for a letter. */
 const long = (j) => (`${j.title}${from(j)}`.length * 6.6 > innerWidth - (opened() && innerWidth > 799 ? 360 : 0) - 100 ? "long" : "");
 /** What waits, under the list and under the wall. A click shows which jobs. */
-const queue = () => (l.waiting.length ? `<div class="waits ${ui.open ? "open" : ""}" data-key="waits">${lineUp().map(({ on, jobs, say }) => { const open = ui.open === on; return `<button class="row" data-do="waits:${esc(on)}" aria-expanded="${open}"><span class="turn ${open ? "on" : ""}">${NEXT}</span><span class="cut">${esc(say)}</span></button>${open ? jobs.slice(0, 100).map((w) => `<div class="job ${long(w)}" data-key="${w.job}"><span class="cut">${esc(w.title)}</span><span class="soft">Waiting</span><span class="soft cut chat">${esc(from(w))}</span><span class="num soft">${span(Date.now() - w.since)}</span></div>`).join("") + (jobs.length > 100 ? `<div class="none">and ${jobs.length - 100} more</div>` : "") : ""}`; }).join("")}</div>` : "");
+const queue = () => (l.waiting.length ? `<div class="waits ${ui.open ? "open" : ""}" data-key="waits">${lineUp().map(({ on, jobs, say }) => { const open = ui.open === on; return `<button class="row" data-do="waits:${esc(on)}" aria-expanded="${open}"><span class="turn ${open ? "on" : ""}">${NEXT}</span><span class="cut">${esc(say)}</span></button>${open ? jobs.slice(0, 100).map((w) => `<div class="job" data-key="${w.job}"><span class="cut">${esc(w.title)}</span><span></span><span class="soft cut chat">${esc(from(w))}</span><span class="num soft">${span(Date.now() - w.since)}</span></div>`).join("") + (jobs.length > 100 ? `<div class="none">and ${jobs.length - 100} more</div>` : "") : ""}`; }).join("")}</div>` : "");
 /** A tile keeps its place while its job runs. A place that gets free is filled by a new job, else by the last tile. */
 let seats = [], room = 0;
 function seated() {

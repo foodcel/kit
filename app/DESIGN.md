@@ -87,7 +87,7 @@ Heads: "12 running" + "36 finished this hour · 5 failed"; "24 jobs today" + "40
 - Plate x 12, w - 24, text at 24. Columns 5 : 7 : 4 of what is left after the time (72, right-aligned) and three gaps of 16: job (ink), what it does, chat (soft), time (soft). Every column is one line, cut with an ellipsis.
 - "What it does": text fills, 12, bar min(35 % of the column, 140). Ended: tick "Passed", or cross and the error, no bar; it keeps its own result until it is gone. Keeps failing: dot and "Same error 6 times".
 - Name of a game: 12 / 16, soft, 600; 8 above, 4 below (first: 0 above). 12 jobs in 4 games: 536 high.
-- Waiting line: 4 below the last row, line of 1, then 4 + 36 + 4. It sticks to the lower edge while rows scroll under it. Open: arrow turned by 90°, no longer sticky; its rows have the same columns: job, "Waiting" (soft), "game · chat", time.
+- Waiting line: 4 below the last row, line of 1, then 4 + 36 + 4. It sticks to the lower edge while rows scroll under it. Open: arrow turned by 90°, no longer sticky; its rows have the same columns: job, nothing, "game · chat", time; on a narrow page "game · chat" is the second line.
 - Finished: the same row. Second column: tick and "Passed after 2 fails" in soft, or cross and error in ink; third "game · chat". At most 200 rows.
 - Page narrower than 640 (small window, or beside the open job): row h 52, two lines. Line 1: job (at most 70 %), " · ", chat, time at the right. Line 2: what it does, bar 64 at the right. Finished and waiting: when job and "game · chat" do not fit into line 1, "game · chat" gets a third line, h 72 (the page guesses: letters x 6.6 > page - 100; measure instead).
 
