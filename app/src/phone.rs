@@ -7,9 +7,8 @@ use std::fs::{self, File};
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -122,11 +121,13 @@ impl Phone {
     pub fn phones(&self) -> Vec<Seen> {
         lock(&self.all.who).phones.iter().map(|p| p.seen.clone()).collect()
     }
-    /// Out at once. An error: the disk did not take it, and the phone would be back after a new start.
+    /// Out at once, and after a new start too: a full disk still takes the removal of the whole list, and the others
+    /// are written again within ten minutes. An error: it did not take that either.
     pub fn forget(&self, id: u64) -> Result<(), String> {
         let mut who = lock(&self.all.who);
         who.phones.retain(|p| p.seen.id != id);
         save(&self.all.store, &who.phones)
+            .or_else(|_| fs::remove_file(self.all.store.join("phones.json")).map_err(say))
     }
     pub fn state(&self) -> State {
         let (all, now) = (&self.all, (self.all.clock)());
@@ -140,10 +141,11 @@ impl Drop for Phone {
         self.all.stop.store(true, SeqCst);
         drop(lock(&self.all.busy)); // the door either waits by now, or sees `stop`
         self.all.free.notify_all();
-        // The door stands in `accept`: one more guest wakes it.
+        // The door stands in `accept`: one more guest wakes it. Not woken, it is not waited for.
         let door = SocketAddr::from((Ipv4Addr::LOCALHOST, self.port));
-        let _ = TcpStream::connect_timeout(&door, Duration::from_secs(1));
-        let _ = self.door.take().map(JoinHandle::join);
+        if TcpStream::connect_timeout(&door, Duration::from_secs(1)).is_ok() {
+            let _ = self.door.take().map(JoinHandle::join);
+        }
     }
 }
 
@@ -157,8 +159,12 @@ struct Code {
 }
 impl Code {
     fn good(&self, now: i64) -> bool {
-        self.left > 0 && now <= self.until
+        self.left > 0 && within(self.until, 3 * MINUTE, now)
     }
+}
+/// Neither over, nor made longer by a clock that was set back.
+fn within(until: i64, long: i64, now: i64) -> bool {
+    (until - long..=until).contains(&now)
 }
 struct Known {
     seen: Seen,
@@ -457,9 +463,7 @@ impl All {
                 include_str!("../phone/manifest.webmanifest"),
             ),
             (true, "/ask") => match serde_json::from_str(&a.body) {
-                Ok(Value::Array(all)) => {
-                    said(all.iter().map(|q| told(read(&self.home, q, &day))).collect())
-                }
+                Ok(Value::Array(all)) => said(all_of(&self.home, &all, &day, 60 << 20)),
                 _ => no(400),
             },
             // Without https the login travels readable: whoever listens in could publish.
@@ -547,7 +551,8 @@ impl All {
     fn once(&self, phone: u64) -> Reply {
         let Ok(value) = random().map(|r| hex(&r)) else { return no(500) };
         let (now, mut who) = ((self.clock)(), lock(&self.who));
-        who.once.retain(|o| now <= o.until);
+        who.once.retain(|o| within(o.until, MINUTE / 2, now));
+        who.once.truncate(63); // a phone that only asks for them fills nothing
         who.once.push(Once { value: value.clone(), phone, until: now + MINUTE / 2 });
         said(value.into())
     }
@@ -556,7 +561,7 @@ impl All {
         let (now, mut who) = ((self.clock)(), lock(&self.who));
         let Some(i) = who.once.iter().position(|o| same(&o.value, value)) else { return false };
         let o = who.once.swap_remove(i);
-        o.phone == phone && now <= o.until
+        o.phone == phone && within(o.until, MINUTE / 2, now)
     }
 }
 
@@ -581,6 +586,16 @@ fn day(now: i64) -> String {
 
 // ---- What a phone may read (from host.rs, without its writing)
 
+/// Files are read whole: `left` bytes, so that one small request does not ask for all of the memory.
+fn all_of(home: &Path, all: &[Value], day: &str, mut left: usize) -> Value {
+    let one = |q| {
+        let a = if left > 0 { read(home, q, day) } else { Err("too much at once".into()) };
+        left = left.saturating_sub(a.as_ref().ok().and_then(Value::as_str).map_or(0, str::len));
+        told(a)
+    };
+    all.iter().map(one).collect()
+}
+
 fn read(home: &Path, q: &Value, day: &str) -> Answer {
     let text = |k: &str| q[k].as_str().ok_or(format!("no {k}"));
     match text("what")? {
@@ -602,22 +617,27 @@ fn read(home: &Path, q: &Value, day: &str) -> Answer {
             Ok(base64(&out).into())
         }
         "picture" => picture(home, text("path")?, day),
-        "pc" => pc(),
+        "pc" => {
+            let p = data::pc().ok_or("Windows does not say")?;
+            Ok(
+                json!({ "total": p.total, "free": p.free, "busy": p.busy, "all": p.all, "cores": p.cores }),
+            )
+        }
         "chat" => {
             let id = text("chat")?;
             let fine = |r: &str| !r.is_empty() && r.bytes().all(|b| b.is_ascii_alphanumeric());
             if !id.strip_prefix("thr_").is_some_and(fine) {
                 return Err("no chat's number".into());
             }
-            let chat = room(&["thread", "show", id, "--json"])?;
+            let chat = data::room_cli(&["thread", "show", id, "--json"])?;
             // A chat without a list is a chat all the same.
-            let todos = room(&["composer", "todos", "get", "--thread", id, "--json"]);
+            let todos = data::room_cli(&["composer", "todos", "get", "--thread", id, "--json"]);
             let todos = todos.unwrap_or_default()["todos"].as_array().cloned().unwrap_or_default();
             let chat = &chat["thread"];
             Ok(json!({ "title": chat["title"], "project": chat["projectId"], "todos": todos }))
         }
         "projects" => {
-            let all = room(&["project", "list", "--json"])?;
+            let all = data::room_cli(&["project", "list", "--json"])?;
             let named = |p: &Value| Some((p["id"].as_str()?.to_owned(), p["name"].clone()));
             Ok(Value::Object(all.as_array().into_iter().flatten().filter_map(named).collect()))
         }
@@ -625,7 +645,7 @@ fn read(home: &Path, q: &Value, day: &str) -> Answer {
     }
 }
 
-/// The names in kit's folder that the page reads, and nothing else in there; nor may a link lead out of it.
+/// The names in kit's folder that the page reads, and nothing else in there; no link either, wherever it leads.
 fn shown(home: &Path, path: &str) -> Result<PathBuf, String> {
     let job = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
     let fine = match path.split('/').collect::<Vec<_>>()[..] {
@@ -637,7 +657,7 @@ fn shown(home: &Path, path: &str) -> Result<PathBuf, String> {
         return Err("not for the phone".into());
     }
     let real = fs::canonicalize(inside(home, path)?).map_err(say)?;
-    if real.starts_with(fs::canonicalize(home).map_err(say)?) {
+    if real == fs::canonicalize(home).map_err(say)?.join(path) {
         Ok(real)
     } else {
         Err("not for the phone".into())
@@ -687,67 +707,6 @@ fn picture(home: &Path, name: &str, day: &str) -> Answer {
     }
     file.take(40 << 20).read_to_end(&mut out).map_err(say)?;
     Ok(base64(&out).into())
-}
-
-fn room(args: &[&str]) -> Answer {
-    serde_json::from_str(&run("room-cli.cmd", args)?).map_err(say)
-}
-
-/// A program without a window of its own: what it printed, or what it complained about. After 20 s it is left alone,
-/// and four that hang are enough: the names stay away then, everything else goes on.
-fn run(program: &str, args: &[&str]) -> Result<String, String> {
-    static RUN: AtomicUsize = AtomicUsize::new(0);
-    let mut c = Command::new(program);
-    c.args(args).stdin(Stdio::null());
-    #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000); // CREATE_NO_WINDOW
-    if RUN.fetch_add(1, SeqCst) >= 4 {
-        RUN.fetch_sub(1, SeqCst);
-        return Err("too much at once".into());
-    }
-    let (tell, told) = mpsc::channel();
-    let went = thread::Builder::new().spawn(move || {
-        let out = c.output();
-        RUN.fetch_sub(1, SeqCst);
-        let _ = tell.send(out);
-    });
-    if went.is_err() {
-        RUN.fetch_sub(1, SeqCst);
-    }
-    let out = told.recv_timeout(Duration::from_secs(20)).map_err(|_| "no answer in 20 s")?;
-    let out = out.map_err(say)?;
-    let text = |b: &[u8]| String::from_utf8_lossy(b).trim().to_string();
-    if out.status.success() {
-        return Ok(text(&out.stdout));
-    }
-    let said = [text(&out.stderr), text(&out.stdout)].into_iter().find(|t| !t.is_empty());
-    Err(said.unwrap_or("it failed".into()))
-}
-
-/// Memory in GB, and the processors' time since the start of Windows: two of them make a share.
-#[cfg(windows)]
-fn pc() -> Answer {
-    use windows::Win32::Foundation::FILETIME;
-    use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-    use windows::Win32::System::Threading::GetSystemTimes;
-    let mut m =
-        MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
-    let [mut idle, mut kernel, mut user] = [FILETIME::default(); 3];
-    unsafe {
-        GlobalMemoryStatusEx(&mut m).map_err(say)?;
-        GetSystemTimes(Some(&mut idle), Some(&mut kernel), Some(&mut user)).map_err(say)?;
-    }
-    let gb = |b: u64| b as f64 / (1u64 << 30) as f64;
-    let ticks = |t: FILETIME| u64::from(t.dwHighDateTime) << 32 | u64::from(t.dwLowDateTime);
-    let all = ticks(kernel) + ticks(user); // the kernel's time holds the idle time
-    let cores = thread::available_parallelism().map_err(say)?.get();
-    Ok(
-        json!({ "total": gb(m.ullTotalPhys), "free": gb(m.ullAvailPhys), "busy": all - ticks(idle), "all": all, "cores": cores }),
-    )
-}
-#[cfg(not(windows))]
-fn pc() -> Answer {
-    Ok(json!({ "total": 64, "free": 32, "busy": 1, "all": 2, "cores": 8 }))
 }
 
 fn base64(bytes: &[u8]) -> String {
@@ -844,6 +803,7 @@ mod tests {
         for n in [7, 8] {
             put(&format!("jobs/{n}/asks"), br#"{"what":"publish","place":5,"file":"abc"}"#);
         }
+        put("now.json", json!({ "at": data::now() }).to_string().as_bytes());
         let clock = Arc::new(AtomicI64::new(1_798_200_000_000));
         let phone = begin(&top, &clock, origin);
         Kit { top, home, clock, port: phone.port, phone: Some(phone) }
@@ -1041,6 +1001,50 @@ mod tests {
     }
 
     #[test]
+    fn a_full_disk_does_not_let_a_thrown_out_phone_back_in() {
+        let mut k = kit("full");
+        let (a, first) = (k.sign_in(), k.phone().phones()[0].id);
+        fs::create_dir(k.top.join("store/phones.part")).unwrap(); // no new list can be written
+        assert_eq!(k.phone().forget(first), Ok(()));
+        k.phone = None;
+        k.phone = Some(begin(&k.top, &k.clock, PC));
+        k.port = k.phone().port;
+        k.post("/ask", &a, "", json!([])).nothing(401);
+    }
+
+    #[test]
+    fn a_clock_set_back_makes_nothing_longer() {
+        let k = kit("back");
+        let c = k.sign_in();
+        let (code, once) = (k.phone().code().unwrap().0, k.fresh(&c));
+        k.later(-60 * MINUTE);
+        assert!(k.phone().state().code.is_none());
+        assert!(!k.pair(&code).head.contains("Set-Cookie"));
+        k.post("/do", &c, &once, yes(7)).nothing(403);
+        assert!(!k.said(7, "yes"));
+    }
+
+    #[test]
+    fn a_yes_that_kit_would_not_hear_is_refused() {
+        let k = kit("silent");
+        let c = k.sign_in();
+        let old = json!({ "at": data::now() - 11_000 }).to_string();
+        fs::write(k.home.join("now.json"), old).unwrap();
+        assert!(k.act(&c, yes(7))["error"].as_str().unwrap().contains("does not answer"));
+        assert!(!k.said(7, "yes") && !k.said(7, "answer.part"));
+    }
+
+    #[test]
+    fn one_request_does_not_fill_the_memory() {
+        let k = kit("much");
+        fs::write(k.home.join("jobs/7/big"), [b'x'; 300]).unwrap();
+        let big = json!({ "what": "read", "path": "jobs/7/big", "from": 0, "most": 300 });
+        let got = all_of(&k.home, &vec![big; 5], DAY, 1000);
+        let fine = got.as_array().unwrap().iter().map(|a| a["ok"].is_string());
+        assert_eq!(fine.collect::<Vec<_>>(), [true, true, true, false, false]);
+    }
+
+    #[test]
     fn a_foreign_name_and_a_foreign_page_get_nothing() {
         let k = kit("foreign");
         let c = k.sign_in();
@@ -1189,7 +1193,12 @@ mod tests {
             {
                 fs::write(k.home.join("jobs").join(name), "SECRET").unwrap();
             }
-            std::os::unix::fs::symlink(k.top.join("token"), k.home.join("jobs/7/link")).unwrap();
+            let link = |to: &str, name| {
+                std::os::unix::fs::symlink(k.top.join(to), k.home.join("jobs/7").join(name))
+                    .unwrap()
+            };
+            link("token", "link");
+            link("home/token", "inner");
         }
         fs::write(k.home.join("example.json"), "SECRET").unwrap();
         for path in [
@@ -1207,6 +1216,7 @@ mod tests {
             r"jobs\..\token",
             r"jobs\7\token",
             "jobs/7/token",
+            "jobs/7/inner",
             "jobs/7/token.",
             "jobs/7/TOKEN ",
             "jobs/7/token::$DATA",
@@ -1236,7 +1246,7 @@ mod tests {
         assert_eq!(got["ok"], base64(br#""what""#));
         assert_eq!(k.read(&c, json!({ "what": "list", "path": "line" }))["ok"], json!(["7"]));
         // The page tells a file that is not there by these words.
-        let none = k.read(&c, json!({ "what": "stat", "path": "now.json" }));
+        let none = k.read(&c, json!({ "what": "stat", "path": "pause" }));
         assert!(none["error"].as_str().unwrap().contains("os error 2"));
     }
 

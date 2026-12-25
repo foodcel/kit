@@ -23,7 +23,7 @@ Object.assign(globalThis, {
   fetch: (path, o) => real(url + path, { ...o, headers: { origin: url } }),
 });
 const page = build(), script = page.slice(page.indexOf('<script type="module">') + 22, page.lastIndexOf("</script>"));
-await import(`data:text/javascript;base64,${Buffer.from(`${script}\nglobalThis.page = { ui, act, tick, draw, l: () => l, day: () => day, measured: (s) => { samples = s; }, ended: (j) => { gone = j; }, hush: () => { heard = 0; } };`).toString("base64")}`);
+await import(`data:text/javascript;base64,${Buffer.from(`${script}\nglobalThis.page = { ui, act, tick, draw, l: () => l, day: () => day, measured: (s) => { samples = s; }, ended: (j) => { gone = j; }, hush: (t = 0) => { heard = t; } };`).toString("base64")}`);
 const { ui, act, tick, draw, l, day, measured, ended, hush } = globalThis.page;
 
 function whole(name) {
@@ -58,6 +58,7 @@ test("every screen is whole", async () => {
   assert.match(says("kit is silent")[0], /No answer from kit, these results may be old/); assert.doesNotMatch(says("kit is silent")[0], /<svg|No job is failing/); assert.match(says("kit is silent")[1], / disabled>/);
   // The same when nothing else waits: then core.ts has no word for it.
   l().stale = null; hush(); assert.match(says("kit is silent, nothing waits")[1], / disabled>/);
+  hush(Date.now() + 60_000); assert.match(says("the clock was set back")[1], / disabled>/);
   await act("back");
   Object.assign(l(), { running: [], waiting: [], asks: [], kept: [], paused: true }); await Promise.resolve(); assert.match(html, /<main/);
 });

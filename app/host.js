@@ -69,8 +69,8 @@ export const readdir = (path) => ask("list", { path });
 export const readFile = async (path) => new TextDecoder().decode(bytes(await ask("read", { path, from: 0, most: 4e6 })));
 export const stat = (path) => ask("stat", { path });
 export const open = async (path) => {
-  await stat(path);
-  return { read: async (buf, _, most, from) => { const got = bytes(await ask("read", { path, from, most })); buf.set(got); return { bytesRead: got.length }; }, close: async () => {} };
+  const size = await stat(path);
+  return { stat: async () => size, read: async (buf, _, most, from) => { const got = bytes(await ask("read", { path, from, most })); buf.set(got); return { bytesRead: got.length }; }, close: async () => {} };
 };
 /** A file that answers a question is always a new one: the host sees to that itself (`flag` in core.ts). */
 export const writeFile = (path, text) => ask("write", { path, text });
@@ -78,4 +78,4 @@ export const link = (path, to) => ask("link", { path, to });
 export const rm = (path) => ask("rm", { path });
 // ---- node:path
 export const join = (...p) => p.filter(Boolean).join("/");
-export const basename = (p) => p.split(/[\\/]/).pop();
+export const basename = (p) => p.replace(/[\\/]+$/, "").split(/[\\/]/).pop();
