@@ -69,7 +69,7 @@ pub const BEFORE: &str = "after the job before: ";
 pub const TOO_MANY: &str = "Roblox lets no more than";
 /// Only the owner can help: kit touches no login and none of his settings. So begins every reason of that kind (F363).
 pub const HIS_TURN: &str = "login: the owner has to look at Roblox Studio";
-const ONLY_WINDOW: &str = "the version that is installed runs only with a window";
+const ONLY_WINDOW: &str = "it came with a window though kit had asked for none";
 /// What one Studio may take at most, so that a job that eats memory ends itself and not the PC. And so much more for each 19 MB that its
 /// place is bigger: one of 53.5 MB had promised 7.1 GB after its first minute of play, and still grew (F331).
 pub const MOST_GB: f64 = 8.0;
@@ -240,8 +240,8 @@ impl Studio {
             }
             let _ = fs::write(only_window(&folder), ONLY_WINDOW); // not empty: that would leave the time of the last try as it was
             match self::folder(home) {
-                Ok(other) if other == folder => format!("{HIS_TURN}: {why}. Open it, signed in with the usual account: it brings its own version back"),
-                Ok(_) => format!("{why}: kit takes the one before"),
+                Ok(next) if !only_window(&next).exists() => format!("{why}: kit takes another version"),
+                Ok(_) => format!("{HIS_TURN}: {why}. Open it, signed in with the account that has the early access: it brings the right version back by itself"),
                 Err(e) => format!("{why}, and {e}"),
             }
         })?;
@@ -934,6 +934,8 @@ pub fn folder(home: &Home) -> Result<PathBuf, String> {
             .and_then(|()| fs::write(&file, &switches))
             .map_err(no)?;
     }
+    // Ours never updates: while another account was signed in, one of ours put the public version on this PC and in the place of the owner's
+    let _ = fs::remove_file(to.join("RobloxStudioInstaller.exe"));
     Ok(to)
 }
 
