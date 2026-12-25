@@ -273,13 +273,22 @@ local function wear(list)
 		twin.Anchored, twin.CanCollide, twin.CanTouch, twin.CanQuery, twin.TextureID, twin.LocalTransparencyModifier, twin.Parent = true, false, false, false, it[2], was[mesh], folder
 	end
 	if not next(twins) then return end
-	local function follow() for mesh, twin in twins do twin.CFrame, mesh.LocalTransparencyModifier = mesh.CFrame, 1 end end
+	local function follow() -- the game goes on, so a mesh may move, fade or go
+		for mesh, twin in twins do
+			local now = mesh.LocalTransparencyModifier
+			if now ~= 1 then was[mesh], twin.LocalTransparencyModifier = now, now end
+			twin.CFrame, twin.Transparency, mesh.LocalTransparencyModifier = mesh.CFrame, if mesh:IsDescendantOf(game) then mesh.Transparency else 1, 1
+		end
+	end
 	local held, back = game:GetService("RunService").PreRender:Connect(follow), _G.kit_back
 	_G.kit_back = function()
 		_G.kit_back = back
 		held:Disconnect()
 		for _, folder in folders do folder:Destroy() end
-		for mesh, old in was do mesh.LocalTransparencyModifier = old end
+		for mesh, twin in twins do -- a script may have moved it elsewhere
+			twin:Destroy()
+			mesh.LocalTransparencyModifier = was[mesh]
+		end
 		if back then back() end
 	end
 	follow()

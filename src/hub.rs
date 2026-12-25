@@ -20,6 +20,7 @@ use crate::window;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
+use std::io::Read;
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -1213,7 +1214,20 @@ pub fn levels(home: &Home, call: &Call) -> Result<Vec<Vec<Part>>, String> {
 fn memory_key(call: &Call, file: &Path, parts: &[Part]) -> MemoryKey {
     let place = call.place.as_ref().map_or(call.what.clone(), |p| p.display().to_string());
     let picture = parts.iter().any(|p| matches!(p.kind, Kind::Shot { .. }));
-    (place, world(parts), window::game(parts).0.into(), picture, bytes(file))
+    (place, world(parts), window::game(parts).0.into(), picture, weight(file))
+}
+
+/// How much memory a place asks for, told in bytes of the towns that `Sizes::need` knows. It goes by the things in it, and a file says at its
+/// beginning how many those are: a town of 53.5 MB with 388,859 takes 5.1 GB, chapters of 28 to 51 MB with 3,300, big meshes and scripts,
+/// 1.4 to 2.2 (F355). So of a file with few things no more than 25 MB count.
+fn weight(file: &Path) -> u64 {
+    let (all, mut head) = (bytes(file), [0; 24]);
+    let read = fs::File::open(file).and_then(|mut f| f.read_exact(&mut head));
+    if read.is_err() || !head.starts_with(b"<roblox!") {
+        return all; // as text: nobody has counted
+    }
+    let things = u32::from_le_bytes([head[20], head[21], head[22], head[23]]);
+    (138 * u64::from(things)).max(all.min(25_000_000))
 }
 
 /// The words by which the line knows what lies open: the place's path and its size. A wrong guess costs one opening, `Studio::open` compares.
@@ -1240,6 +1254,22 @@ fn world(parts: &[Part]) -> &'static str {
 mod tests {
     use super::*;
     use crate::folder::Made;
+
+    /// Red when a file full of meshes counts as a town: jobs on the owner's chapters waited for 5.7 GB, and took 2.
+    #[test]
+    fn a_big_file_with_few_things_is_light() {
+        let file = std::env::temp_dir().join(format!("kit-weight-{}", std::process::id()));
+        let weigh = |magic: &[u8], things: u32| {
+            fs::write(&file, [magic, &[0; 6], &things.to_le_bytes()].concat()).unwrap();
+            fs::OpenOptions::new().write(true).open(&file).unwrap().set_len(51_000_000).unwrap();
+            weight(&file)
+        };
+        let binary = b"<roblox!\x89\xff\r\n\x1a\n";
+        assert_eq!([weigh(binary, 3_359), weigh(binary, 388_859)], [25_000_000, 53_662_542]);
+        assert_eq!(weigh(b"<roblox xmlns:", 3_359), 51_000_000);
+        fs::remove_file(&file).unwrap();
+        assert_eq!(weight(&file), 0);
+    }
 
     #[test]
     fn the_board_gets_the_version_out_of_what_publish_says() {

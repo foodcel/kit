@@ -75,8 +75,10 @@ struct Ear {
     warnings: u32,
     /// The images that `shot` has asked for in the place of surfaces: what Studio says of them is no word of the game.
     lent: Vec<String>,
-    /// The surfaces whose pack Studio may not fetch.
+    /// The surfaces whose pack Studio could not fetch.
     grey: Vec<String>,
+    /// The first error of a script of the game over a twin that `shot` has put there.
+    tripped: Option<String>,
     /// The name of the one player: the account's.
     player: String,
     /// Studio has just said that a script runs on and on, or that Roblox has ended it (F327). Next it says which.
@@ -606,9 +608,13 @@ impl<'a> Play<'a> {
         }
         // What did the screen show when a click or an `until` came to nothing?
         let looks = as_player(part).is_some() || error.starts_with("not true within");
-        let picture = (looks && self.studio.plays() && !self.studio.hangs)
-            .then(|| self.picture(n, true).ok());
-        let files = picture.flatten().map_or(vec![], |(_, files)| files);
+        let looks = looks && self.studio.plays() && !self.studio.hangs;
+        let files = match looks.then(|| self.picture(n, true)) {
+            // Another part follows, and nobody knows whether the camera is back
+            Some(Err(e)) if part.go_on && e.starts_with(SILENT) => return Err(Stop::Dead(e)),
+            Some(Ok((_, files))) => files,
+            _ => vec![],
+        };
         self.note(n, prints, Some(error), files, ms)
     }
 
@@ -762,8 +768,10 @@ impl Ear {
                     self.grey.push(name);
                 }
             }
-            // A twin of ours is no fault of the game that finds it
-            Line::Error(t) if t.contains(crate::shot::LENT) => {}
+            // A twin of ours is no fault of the game that finds it, but its script may have ended over it: that is said once
+            Line::Error(t) if t.contains(crate::shot::LENT) => {
+                self.tripped.get_or_insert(t);
+            }
             Line::Warning(t) if self.lent.iter().any(|url| t.contains(&format!("{url} "))) => {}
             Line::Warning(t) => {
                 self.warned = t.starts_with("Script has run for over");
@@ -799,15 +807,22 @@ impl Ear {
         None
     }
 
-    /// One line for all of them. The game is not at fault, so `noerrors` knows nothing of it.
+    /// What pictures could not show and what they did to the game, one line each. The game is not at fault, so `noerrors` knows nothing of it.
     fn grey(&self) -> String {
-        self.grey.first().map_or(String::new(), |name| {
+        let grey = self.grey.first().map(|name| {
             format!(
-                "{} surfaces are grey here, {name} the first: their texture packs belong to another login, and Studio may not \
-                fetch them. The place is not at fault",
+                "{} surfaces or more are grey here, {name} the first: Studio could not fetch their texture packs, most often because \
+                another login has made them",
                 self.grey.len()
             )
-        })
+        });
+        let tripped = self.tripped.as_ref().map(|t| {
+            format!(
+                "a script of the game met a stand-in that kit had put there for a picture, and threw: {t}. If it was a loop, it has \
+                ended: take the picture last"
+            )
+        });
+        grey.into_iter().chain(tripped).collect::<Vec<_>>().join("\n")
     }
 
     /// In a game the one player has the account's name. In what the job says he is `LocalPlayer`.
@@ -1095,6 +1110,7 @@ return 1"#;
         }
         ear.hear(no(12));
         assert_eq!((ear.warnings, &ear.errors), (0, &vec![path("Workspace")]));
+        assert!(ear.grey().contains(&path("Workspace.Camera.kit_lent")), "{}", ear.grey());
         ear.hear(no(123));
         assert_eq!((ear.warnings, ear.said.lines().count()), (1, 2));
     }
@@ -1108,7 +1124,7 @@ return 1"#;
             ear.hear(Line::Error(format!("{NO_PACK}Workspace.Cap{n}.SurfaceAppearance. (0)")));
         }
         assert!(ear.errors.is_empty() && ear.said.is_empty());
-        let said = "3 surfaces are grey here, Workspace.Cap1.SurfaceAppearance the first: ";
+        let said = "3 surfaces or more are grey here, Workspace.Cap1.SurfaceAppearance the first: ";
         assert!(ear.grey().starts_with(said), "{}", ear.grey());
     }
 

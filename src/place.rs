@@ -105,6 +105,14 @@ fn is_fixed(class: &str) -> bool {
     class.is_some_and(|c| c.tags.iter().any(|t| format!("{t:?}") == "NotCreatable"))
 }
 
+/// Does Roblox work it out from something else, so that no file holds it? Like the `Position` of a part, not that of an AlignPosition.
+pub fn is_worked_out(class: &str, name: &str) -> bool {
+    let db = rbx_reflection_database::get_bundled();
+    let classes = db.classes.get(class).into_iter().flat_map(|c| db.superclasses_iter(c));
+    let property = classes.filter_map(|c| c.properties.get(name)).next();
+    property.is_some_and(|p| format!("{:?}", p.kind).contains("DoesNotSerialize"))
+}
+
 pub fn default_of(class: &str, name: &str) -> Option<&'static Variant> {
     let db = rbx_reflection_database::get_bundled();
     // A class newer than our list has at least what every item has.
