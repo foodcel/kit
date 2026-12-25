@@ -17,7 +17,6 @@ use crate::studio::{Heard, Studio, secs};
 use crate::win;
 use crate::window::{self, Players};
 use serde_json::{Value, json};
-use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::fs;
 use std::hash::{BuildHasher, Hasher, RandomState};
@@ -111,23 +110,13 @@ fn new_lines(text: &str, from: &mut usize) -> usize {
     text[std::mem::replace(from, text.len())..].matches('\n').count()
 }
 
-fn source<'a>(job: &Folder, call: &'a Call) -> Cow<'a, str> {
-    let Ok(file) = fs::File::open(job.path("job.luau")) else { return Cow::Owned(String::new()) };
-    // Kit never edits a queued script. Keep the old read on a short file.
-    if file.metadata().is_ok_and(|m| m.len() == call.text.len() as u64) {
-        return Cow::Borrowed(&call.text);
-    }
-    Cow::Owned(std::io::read_to_string(file).unwrap_or_default())
-}
-
 impl Studio {
     /// The place is open, or the game of the job before is still held. Writes into the job's folder only. `again`: it may be played once more.
     pub fn play(&mut self, job: &Folder, call: &Call, parts: &[Part], again: bool) -> End {
         let began = Instant::now();
         self.begin();
         let name = format!("KIT{:x}", RandomState::new().build_hasher().finish());
-        let words = source(job, call);
-        let text: Vec<_> = words.lines().collect();
+        let text: Vec<_> = call.text.lines().collect();
         let ear = Ear { name, lines: text.len(), ..Ear::default() };
         let alone = self.is_alone()
             || parts.iter().any(|p| matches!(p.kind, Kind::Game { players: 0, .. }));
@@ -562,14 +551,7 @@ impl<'a> Play<'a> {
         };
         let name = if name.is_empty() { "shot" } else { name };
         let file = match to {
-            Some(to)
-                if matches!(source(self.job, self.call), Cow::Borrowed(_))
-                    && let Ok(header) = fs::read(self.job.path("call.json"))
-                    && let Ok(call) = serde_json::from_slice::<Call>(&header) =>
-            {
-                call.cwd.join(to)
-            }
-            Some(to) => self.job.call().unwrap_or_default().cwd.join(to),
+            Some(to) => self.call.cwd.join(to),
             None => self.job.path(&format!("{n}-{name}.jpg")),
         };
         file.parent().map_or(Ok(()), fs::create_dir_all).map_err(at(&file))?;
@@ -1023,26 +1005,6 @@ mod tests {
         assert_eq!((checks, ear.burnt.len(), ear.burnt[0].1), (2, 50, 1.0));
         ear.expire(|_| secs(6));
         assert!(ear.burnt.is_empty());
-    }
-
-    #[test]
-    fn a_whole_job_lends_its_text() {
-        use std::os::windows::fs::OpenOptionsExt;
-        let home = crate::folder::tests::home("play-lines");
-        let job = home.new_folder().unwrap();
-        let path = job.path("job.luau");
-        let call = Call { text: "one\r\n\ntwo".into(), ..Call::default() };
-        fs::write(&path, &call.text).unwrap();
-        let borrowed = matches!(source(&job, &call), Cow::Borrowed(_));
-        let held = fs::File::options().read(true).share_mode(0).open(&path).unwrap();
-        assert_eq!(source(&job, &call), "");
-        drop(held);
-        fs::write(&path, "one").unwrap();
-        assert_eq!(source(&job, &call), "one");
-        fs::remove_file(path).unwrap();
-        assert_eq!(source(&job, &call), "");
-        fs::remove_dir_all(home.dir).unwrap();
-        assert!(borrowed);
     }
 
     fn ear() -> Ear {
