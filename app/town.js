@@ -68,16 +68,16 @@ const WAVES = Array.from({ length: 60 }, (_, i) => `<path d="M${(i * 911) % 1500
 const SPOTS = { top: [690, 100, 720, 470], left: [70, 490, 620, 370], first: [90, 150, 470, 310], right: [1070, 600, 380, 300], mid: [735, 490, 320, 320] };
 function townOf(projects, pc, waiting, card) {
   const free = { ...SPOTS }, put = [], take = (p, spot) => { if (p && free[spot]) { put.push([p, free[spot]]); delete free[spot]; return true; } return false; };
-  const list = [...projects].sort((a, b) => b.running.length - a.running.length || b.last - a.last).slice(0, 5).sort((a, b) => (b.all || b.chats) - (a.all || a.chats));
-  const asks = list.find((p) => p.asks), stuck = list.find((p) => p.stuck && p !== asks);
+  const list = [...projects].sort((a, b) => Number(!!(b.asks || b.stuck)) - Number(!!(a.asks || a.stuck)) || b.running.length - a.running.length || b.last - a.last).slice(0, 5).sort((a, b) => (b.all || b.chats) - (a.all || a.chats));
+  const asks = list.find((p) => p.asks), stuck = list.find((p) => p === card?.project && p !== asks) ?? list.find((p) => p.stuck && p !== asks);
   take(asks, "first"); take(stuck, "mid");
   for (const p of list) if (p !== asks && p !== stuck) for (const spot of ["top", "left", "first", "right", "mid"]) if (take(p, spot)) break;
   const text = (x, y, t, c = "#a9bdc6", b = "") => `<text x="${x}" y="${y}" font-size="20.5" fill="${c}" ${b}>${t}</text>`;
   let from = null;
   const land_ = put.map(([p, [sx, sy, sw, sh]]) => {
-    const i = island(p), [x0, y0, x1, y1] = i.box, k = Math.min(1.1, sw / (x1 - x0), sh / (y1 - y0)), ox = sx + (sw - (x1 - x0) * k) / 2 - x0 * k, oy = sy + (sh - (y1 - y0) * k) / 2 - y0 * k, x = ox + i.foot[0] * k + 72, y = oy + i.foot[1] * k - 2;
+    const i = island(p), [x0, y0, x1, y1] = i.box, k = Math.min(1.1, sw / (x1 - x0), sh / (y1 - y0)), ox = sx + (sw - (x1 - x0) * k) / 2 - x0 * k, oy = sy + (sh - (y1 - y0) * k) / 2 - y0 * k, x = Math.min(1320, ox + i.foot[0] * k + 72), y = oy + i.foot[1] * k - 2;
     if (p === card?.project) from = i.spots[0] ? [ox + i.spots[0][0] * k, oy + (i.spots[0][1] - 24) * k] : [ox + i.foot[0] * k, oy + (i.foot[1] - 60) * k];
-    return `<g data-do="page:p:${esc(p.name)}" class="isle"><g transform="translate(${ox.toFixed(1)} ${oy.toFixed(1)}) scale(${k.toFixed(3)})">${i.svg}</g>${p.asks || p.stuck ? `<circle cx="${x - 15}" cy="${y - 7}" r="6" fill="#ff8a2a"/>` : ""}${text(x, y, esc(p.name), "#ededee", 'font-weight="600"')}${text(x, y + 28, p.all ? `${p.done} of ${p.all} done` : `${p.jobs} jobs today`)}</g>${p.asks ? `<g transform="translate(${x + 144} ${y - 84})">${boat()}</g>` : ""}`;
+    return `<g data-do="page:p:${esc(p.name)}" class="isle"><g transform="translate(${ox.toFixed(1)} ${oy.toFixed(1)}) scale(${k.toFixed(3)})">${i.svg}</g>${p.asks || p.stuck ? `<circle cx="${x - 15}" cy="${y - 7}" r="6" fill="#ff8a2a"/>` : ""}${text(x, y, esc(p.name), "#ededee", 'font-weight="600"')}${text(x, y + 28, p.all ? `${p.done} of ${p.all} done` : many(p.jobs, "job") + " today")}</g>${p.asks ? `<g transform="translate(${x + 144} ${y - 84})">${boat()}</g>` : ""}`;
   }).join("");
   const [bx, by] = [770, 846], tall = card?.url ? 140 : 0, box = card && `${from ? `<path d="M${bx + 125} ${by}L${from}" stroke="#ededee" stroke-width="1.6"/><circle cx="${from[0]}" cy="${from[1]}" r="5" fill="#ededee"/>` : ""}
     <g data-do="${card.go}" class="isle"><clipPath id="r"><path d="M${bx} ${by + 140}V${by + 9}a9 9 0 0 1 9 -9H${bx + 281}a9 9 0 0 1 9 9V${by + 140}Z"/></clipPath><rect x="${bx}" y="${by}" width="290" height="${tall + 68}" rx="9" fill="#1a1a1b"/>${tall ? `<image href="${card.url}" x="${bx}" y="${by}" width="290" height="140" preserveAspectRatio="xMidYMid slice" clip-path="url(#r)"/>` : ""}

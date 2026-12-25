@@ -14,4 +14,4 @@ export function build() {
   if (script.includes("</script")) throw new Error("a part holds </script");
   return read("page.html").replace("/*page*/", () => script).replace("fox.png", () => `data:image/png;base64,${readFileSync(join(here, "fox.png")).toString("base64")}`);
 }
-if (process.argv[2]) writeFileSync(process.argv[2], build());
+if (import.meta.main) writeFileSync(process.argv[2], build());
