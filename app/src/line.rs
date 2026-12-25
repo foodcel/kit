@@ -85,6 +85,10 @@ impl Line {
         self.on = on && how.is_ok();
         let kept = self.keep();
         self.done(how.and(kept));
+        // Nobody is in yet: the code is what he needs next.
+        if self.on && self.error.is_empty() && self.shown().phones.is_empty() {
+            self.code();
+        }
     }
 
     pub fn address(&mut self, text: &str) {

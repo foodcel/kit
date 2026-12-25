@@ -142,7 +142,7 @@ const stepList = (steps, at, icon = NEXT) => steps.map((t, i) => `<div class="ro
 const stuckOn = (list, j) => list.find((n) => n.key === j.key), again = (n) => n.text.replace(/ in .*/, "");
 const line = (...parts) => parts.filter(Boolean).join(" · ");
 /** What the line waits for: "memory", "the processor" ("the processor is full: 9 Studios burn 14.2 of 16"), "a free Studio" (kit says "needs 1 more Studio, 0 to give: Studio lets this PC open 12 at most, 12 are open"), else kit's own words. */
-const lacks = (w) => (l.paused ? "until you resume" : /needs [\d.]+ GB/.test(w.why) ? "for memory" : /needs \d+ more Studio/.test(w.why) ? "for a free Studio" : /^the processor/.test(w.why) ? "for the processor" : /^its Studio starts/.test(w.why) ? (w.why.includes("slow") ? "for a Studio, Roblox is slow" : "for a Studio to start") : `(${w.why})`);
+const lacks = (w) => (l.paused ? "until you resume" : /needs [\d.]+ GB/.test(w.why) ? "for memory" : /needs \d+ more Studio/.test(w.why) ? "for a free Studio" : /^the processor/.test(w.why) ? "for the processor" : /^its Studio starts/.test(w.why) ? (w.why.includes("slow") ? "for a Studio, Roblox is slow" : "for a Studio to start") : /^kit has not/.test(w.why) ? "for kit to start" : `(${w.why})`);
 /** The line, one entry for each reason: fifty jobs that wait for the same thing are one thing to read. */
 const lineUp = () => [...Map.groupBy(l.waiting, lacks)].map(([on, jobs]) => ({ on, jobs, say: `${jobs.length.toLocaleString("en")} waiting ${on}` }));
 /** The size of the window, and what a phone (or a window as narrow) has no room for: the town. */
@@ -367,10 +367,11 @@ const DO = {
   yes: () => answer("yes"), no: () => answer("no"),
 };
 let answering = false;
+const answered = new Map();
 async function answer(as) {
   const { job, what, place, file } = ui.review;
   answering = true;
-  try { await (answerFar ? answerFar(job, as === "yes", { what, place, file }) : respond("", job, as, { what, place, file })); ui.review = null; } finally { answering = false; }
+  try { await (answerFar ? answerFar(job, as === "yes", { what, place, file }) : respond("", job, as, { what, place, file })); answered.set(job, Date.now()); ui.review = null; } finally { answering = false; }
 }
 async function act(go) {
   const i = go.indexOf(":"), name = i < 0 ? go : go.slice(0, i);
@@ -408,6 +409,8 @@ const tick = () => (ticking ??= (async () => {
   if (await missed(all, now)) { all = await live("", now); if (await missed(all, now)) throw new Error("its files do not come through"); } // the last state stays
   // A Studio that keeps a game open has done its job: nothing of it runs, nothing can be stopped.
   const had = l && now - l.at < 5000 ? l.running : [];
+  // He has just answered it: kit is about to take it on, it does not wait in line.
+  all.waiting = all.waiting.filter((w) => now - (answered.get(w.job) ?? 0) > 10_000 || !/^kit has not/.test(w.why));
   l = { ...all, paused: ui.paused ?? all.paused, at: now, running: all.running.filter((j) => !j.held), kept: all.running.filter((j) => j.held) }; error = "";
   // The last three that ended stay a moment, if they left an answer. (He stopped it: it just goes.)
   const over = had.filter((j) => !l.running.some((r) => r.job === j.job) && day.runs.get(j.key)?.job === j.job).map((j) => ({ ...j, ended: now, run: day.runs.get(j.key) })); // with its result: the next run of the same job may end meanwhile

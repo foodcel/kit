@@ -942,6 +942,11 @@ impl Ui {
             }
         }
         self.stopping = self.stopping.filter(|s| !s.1);
+        // It has ended after all: that it could not be stopped is no news any more.
+        let runs = |d: &Data| d.running.iter().any(|j| Some(j.id) == self.open);
+        if runs(&old) && !runs(&data) {
+            self.says.clear();
+        }
         self.sure = self.sure.filter(|id| data.running.iter().any(|j| j.id == *id));
         self.pausing = self.pausing.filter(|p| p.0 != data.paused && now < p.1);
         if !data.games.iter().any(|g| g.name == self.only) {
@@ -1308,6 +1313,8 @@ impl Ui {
     /// How it went.
     pub fn said(&mut self, act: Act, done: Result<(), String>, now: i64) {
         let ok = done.is_ok();
+        let late = |id| self.data.running.iter().all(|j| j.id != id);
+        let late = matches!(act, Act::Stop(id) if late(id));
         match act {
             Act::Respond { .. } => {
                 self.answering = false;
@@ -1326,7 +1333,9 @@ impl Ui {
             }
             _ => {}
         }
-        if let Err(e) = done {
+        if let Err(e) = done
+            && !late
+        {
             self.says = e;
         }
     }

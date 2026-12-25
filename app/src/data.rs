@@ -853,7 +853,7 @@ impl Reader {
             let on = match whys.get(&id) {
                 _ if paused => "until you resume".into(),
                 Some(why) => lacks(why),
-                None => "(kit has not taken it yet)".into(),
+                None => "for kit to start".into(),
             };
             let (chat, game) = self.named(&call.chat);
             let job = Waiting { id, title: call.title, chat, game, since: call.sent };
@@ -1398,7 +1398,7 @@ pub fn pause(home: &Path, on: bool) -> Result<(), String> {
 pub fn stop(home: &Path, job: u64) -> Result<(), String> {
     let now = json(&home.join("now.json"))?.unwrap_or_default();
     let kit = now["exe"].as_str().filter(|p| Path::new(p).is_absolute());
-    run(kit.ok_or("kit does not run")?, &["stop", &format!("j{job}")]).map(|_| ())
+    run(kit.ok_or("kit is not running")?, &["stop", &format!("j{job}")]).map(|_| ())
 }
 
 // ---- Words
@@ -1726,7 +1726,7 @@ mod tests {
         h.says(NOW, plays(1));
         let d = h.read();
         assert_eq!(d.waiting.iter().flat_map(|w| &w.jobs).map(|j| j.id).collect::<Vec<_>>(), [2]);
-        assert_eq!(d.waiting[0].on, "(kit has not taken it yet)");
+        assert_eq!(d.waiting[0].on, "for kit to start");
     }
 
     #[test]
@@ -2268,9 +2268,9 @@ mod tests {
             pause(&h.0, on).unwrap();
             assert_eq!(h.has("pause"), on);
         }
-        is(stop(&h.0, 7), "kit does not run");
+        is(stop(&h.0, 7), "kit is not running");
         h.put("now.json", r#"{"exe":"example"}"#);
-        is(stop(&h.0, 7), "kit does not run");
+        is(stop(&h.0, 7), "kit is not running");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
