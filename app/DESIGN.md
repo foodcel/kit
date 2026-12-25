@@ -104,7 +104,7 @@ Heads: "12 running" + "36 finished this hour · 5 failed"; "24 jobs today" + "40
 
 1. Picture 360 x 202.5, at most a quarter of H, no radius, label "Last run, …". Close button 32 x 32, 16 from top and right, on bg 90 % with an edge of 1 in up.
 2. 16, title (at most 3 lines, 32 free at the right when no picture is above), "game · chat" (one line).
-3. Label "Step 4 of 5", then steps, 28 each: icon 10, 8, text. Done: tick, soft. Now: arrow, ink, plate up, x 12 to 348. To come: no icon, soft. Before the steps are read their rows are there, empty.
+3. Label "Step 4 of 5", then steps, 28 each: icon 10, 8, text. Done: tick, soft. Now: arrow, ink, plate up, x 12 to 348. To come: no icon, soft. Before the steps are read their rows are there, empty. Over nine steps: only the seven around the one it is at, "21 done" with a tick above them, "20 more" below.
    Failed, and its answer says where: the same list, cross at that step, label "Step 3 of 5". It does not say: no steps.
 4. 16, well with facts ("Runs today 7 · 2 failed"; only 7 when "Failed 7 times" stands above). Ended: label "Printed" and mono well.
 5. Foot: 12, button over the full width, 16. "Stop this job" becomes, from above: 12 px note, "Stop now" (ink), "Cancel" where "Stop this job" was; 8 between.

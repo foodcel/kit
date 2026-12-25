@@ -792,7 +792,6 @@ pub fn town(t: &Town, m: &dyn Measure) -> (Vec<Op>, Vec<Spot<Hit>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fmt::Write;
 
     /// About as wide as Segoe UI, rather wider.
     struct Wide;
@@ -987,77 +986,7 @@ mod tests {
         assert!(runs.iter().all(|r| r.1 == runs[0].1), "the same input, the same town");
         let best = runs.iter().map(|r| r.0).min().unwrap_or_default();
         println!("{} shapes in {best:?}", runs[0].1.0.len());
-        assert!(best.as_micros() < 5000, "{best:?}");
-    }
-
-    /// To look at: target/town-1180x656.svg and so on, beside what app/town.js makes.
-    #[test]
-    fn draws_an_svg() {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target");
-        std::fs::create_dir_all(&dir).unwrap();
-        for (name, t) in [
-            ("1180x656", busy(1180.0, 656.0)),
-            ("860x596", busy(860.0, 596.0)),
-            ("full", full(9, 1180.0, 656.0)),
-            ("small", full(9, 860.0, 480.0)),
-        ] {
-            std::fs::write(dir.join(format!("town-{name}.svg")), svg(&t)).unwrap();
-        }
-    }
-    fn svg(t: &Town) -> String {
-        let r = t.room;
-        let mut s = format!(
-            "<svg xmlns='http://www.w3.org/2000/svg' width='{}' height='{}' viewBox='{} {} {} {}' font-family='Segoe UI' font-size='12'>",
-            r.w, r.h, r.x, r.y, r.w, r.h
-        );
-        let ink = |c: u32| format!("#{:06x}{:02x}", c & 0xffffff, c >> 24);
-        let place = |r: &Rect| format!("x='{}' y='{}' width='{}' height='{}'", r.x, r.y, r.w, r.h);
-        let list =
-            |p: &[(f32, f32)]| p.iter().map(|(x, y)| format!("{x:.2},{y:.2} ")).collect::<String>();
-        let cut = |text: &str, w: f32, font: Type| {
-            let mut t = text.to_string();
-            while Wide.wide(&t, font) > w {
-                t.truncate(t.trim_end_matches('…').char_indices().next_back().map_or(0, |c| c.0));
-                t.push('…');
-            }
-            t.replace('&', "&amp;").replace('<', "&lt;")
-        };
-        for op in &town(t, &Wide).0 {
-            match op {
-                Op::Fill { r, round, color } => {
-                    write!(s, "<rect {} rx='{round}' fill='{}'/>", place(r), ink(*color))
-                }
-                Op::Text { r, text, font, color, .. } => write!(
-                    s,
-                    "<text x='{}' y='{}' fill='{}' font-weight='{}'>{}</text>",
-                    r.x,
-                    r.y + 12.0,
-                    ink(*color),
-                    if *font == Type::Cap { 400 } else { 600 },
-                    cut(text, r.w, *font)
-                ),
-                Op::Line { points, wide, dash, color } => write!(
-                    s,
-                    "<polyline points='{}' fill='none' stroke='{}' stroke-width='{wide}' stroke-dasharray='{dash}'/>",
-                    list(points),
-                    ink(*color)
-                ),
-                Op::Shape { points, color } => {
-                    write!(s, "<polygon points='{}' fill='{}'/>", list(points), ink(*color))
-                }
-                Op::Circle { at, radius, color } => write!(
-                    s,
-                    "<circle cx='{}' cy='{}' r='{radius}' fill='{}'/>",
-                    at.0,
-                    at.1,
-                    ink(*color)
-                ),
-                Op::Fox(r) => write!(s, "<image href='fox.png' {}/>", place(r)),
-                Op::Picture { r, none, .. } => write!(s, "<rect {} fill='{}'/>", place(r), ink(*none)),
-                _ => Ok(()),
-            }
-            .unwrap();
-        }
-        s + "</svg>"
+        // Twenty times what it takes, unoptimised and on a busy PC.
+        assert!(best.as_millis() < 40, "{best:?}");
     }
 }

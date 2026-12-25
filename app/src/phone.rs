@@ -584,7 +584,7 @@ fn day(now: i64) -> String {
     data::date(now)
 }
 
-// ---- What a phone may read (from host.rs, without its writing)
+// ---- What a phone may read
 
 /// Files are read whole: `left` bytes, so that one small request does not ask for all of the memory.
 fn all_of(home: &Path, all: &[Value], day: &str, mut left: usize) -> Value {
@@ -969,7 +969,10 @@ mod tests {
         let cookie = k.sign_in();
         for _ in 0..2 {
             k.later(KEEP);
-            assert_eq!(k.read(&cookie, json!({ "what": "list", "path": "line" }))["ok"], json!(["7"]));
+            assert_eq!(
+                k.read(&cookie, json!({ "what": "list", "path": "line" }))["ok"],
+                json!(["7"])
+            );
         }
         assert_eq!(k.phone().phones()[0].last, k.clock.load(SeqCst));
         assert!(k.get("/", &cookie).head.contains(&format!("Set-Cookie: {cookie}; Path=/")));

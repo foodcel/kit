@@ -752,10 +752,19 @@ impl Pen<'_> {
         });
         y + r.h
     }
-    /// The steps of a job; `at` counts from 1, 0: none.
-    fn steps(&mut self, x: f32, y: f32, w: f32, all: &[&str], at: usize, icon: Icon) -> f32 {
-        for (i, step) in all.iter().enumerate() {
-            let (y, is) = (y + 28.0 * i as f32, (i + 1).cmp(&at));
+    /// The steps of a job; `at` counts from 1, 0: none. Of a long list only those around it, and how many more there are.
+    fn steps(&mut self, x: f32, mut y: f32, w: f32, all: &[&str], at: usize, icon: Icon) -> f32 {
+        let shown = around(at, all.len());
+        let (before, after) = (shown.start, all.len() - shown.end);
+        if before > 0 {
+            let t = format!("{before} done");
+            self.icon(Icon::Tick, x, y + 9.0, 1.0, SOFT);
+            self.text(x + 18.0, y + 4.0, w - 18.0, &t, Type::Body, SOFT);
+            self.read(rect(x, y, w, 28.0), t);
+            y += 28.0;
+        }
+        for i in shown {
+            let (step, is) = (all[i], (i + 1).cmp(&at));
             let (icon, color) = match is {
                 std::cmp::Ordering::Less if !step.is_empty() => (Icon::Tick, SOFT),
                 std::cmp::Ordering::Equal => (icon, INK),
@@ -775,8 +784,15 @@ impl Pen<'_> {
                 };
                 self.read(rect(x, y, w, 28.0), format!("{step}{how}"));
             }
+            y += 28.0;
         }
-        y + 28.0 * all.len() as f32
+        if after > 0 {
+            let t = format!("{after} more");
+            self.text(x + 18.0, y + 4.0, w - 18.0, &t, Type::Body, SOFT);
+            self.read(rect(x, y, w, 28.0), t);
+            y += 28.0;
+        }
+        y
     }
     /// Colour, what it stands for, how much. Gives back its width.
     fn key(&mut self, x: f32, y: f32, (color, name, value): &(u32, String, String)) -> f32 {
@@ -792,6 +808,16 @@ impl Pen<'_> {
 
 // ---- Words
 
+/// Which of `n` steps are shown: all of nine, else seven, and a line for the others only when it stands for two or more.
+fn around(at: usize, n: usize) -> std::ops::Range<usize> {
+    if n <= 9 {
+        return 0..n;
+    }
+    let from = at.saturating_sub(4).min(n - 7);
+    let from = if from < 2 { 0 } else { from };
+    let to = (from + 7).min(n);
+    from..if n - to < 2 { n } else { to }
+}
 fn dots(parts: &[&str]) -> String {
     parts.iter().filter(|p| !p.is_empty()).copied().collect::<Vec<_>>().join(" · ")
 }
@@ -2162,8 +2188,8 @@ impl Ui {
         if d.load.cpu >= 0.0 && d.load.total > 0.0 {
             y += self.load(p, d, x, y, w) + 12.0;
             let mut top: Vec<&Game> = d.games.iter().filter(|g| g.ms > 0).collect();
-            let worked = top.len();
             top.retain(|g| g.name != OTHER);
+            let worked = top.len();
             top.sort_by_key(|g| std::cmp::Reverse(g.ms));
             top.truncate(5);
             let two = !top.is_empty() && w >= 652.0;
@@ -3437,6 +3463,17 @@ mod tests {
             assert_eq!((y(&first).is_some(), y(&late)), (true, y(&first)), "{page}");
             assert!(find(&late, "no coins").is_some() && find(&first, "no coins").is_some());
             assert_eq!(y(&ui.scene(SIZE, at + 2500, &Wide)), None, "{page}");
+        }
+    }
+
+    #[test]
+    fn a_long_list_shows_the_steps_around_the_one_it_is_at() {
+        let of = |at, n| (around(at, n).start, around(at, n).end);
+        assert_eq!([of(5, 5), of(9, 9), of(0, 10)], [(0, 5), (0, 9), (0, 7)]);
+        assert_eq!([of(5, 10), of(6, 20), of(25, 48)], [(0, 7), (2, 9), (21, 28)]);
+        assert_eq!([of(16, 20), of(20, 20), of(19, 20)], [(12, 20), (13, 20), (13, 20)]);
+        for at in 1..=48 {
+            assert!(around(at, 48).contains(&(at - 1)), "{at}");
         }
     }
 

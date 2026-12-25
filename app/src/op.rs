@@ -71,7 +71,6 @@ pub enum Role {
     Button,
     Tab,
     Row,
-    Picture,
     /// Only read, never pressed: a heading, a line of facts.
     Text,
 }

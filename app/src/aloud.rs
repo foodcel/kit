@@ -218,7 +218,7 @@ fn can_press(n: &Node) -> bool {
 }
 /// A button only while it is the chosen one of several.
 fn can_choose(n: &Node) -> bool {
-    matches!(n.role, Role::Tab | Role::Row | Role::Picture) || n.on
+    matches!(n.role, Role::Tab | Role::Row) || n.on
 }
 
 impl IRawElementProviderSimple_Impl for Item_Impl {
@@ -243,7 +243,6 @@ impl IRawElementProviderSimple_Impl for Item_Impl {
                 Role::Button => UIA_ButtonControlTypeId,
                 Role::Tab => UIA_TabItemControlTypeId,
                 Role::Row => UIA_ListItemControlTypeId,
-                Role::Picture => UIA_ImageControlTypeId,
                 Role::Text => UIA_TextControlTypeId,
             }
             .0

@@ -1488,24 +1488,25 @@ fn say(t: &str) -> String {
     let (w, rest) = (word(t), t[word(t).len()..].trim());
     let bare = rest.strip_prefix('"').unwrap_or(rest);
     let bare = bare.strip_suffix('"').unwrap_or(bare);
-    let until = |r: &str| {
-        let words: Vec<_> = r.split_whitespace().filter(|p| !p.starts_with("max=")).collect();
-        format!("Waits until {}", words.join(" "))
-    };
     let mut words = rest.split_whitespace();
     let (one, two) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
     match w {
         "edit" | "change" | "build" => "Edits the place".into(),
-        "until" | "waituntil" | "waitfor" => until(rest),
+        "until" | "waituntil" | "waitfor" => "Waits for a check".into(),
         "server" | "run" | "play" | "lua" | "luau" | "code" | "script" | "exec" | "eval"
         | "assert" | "check" | "expect" | "print" | "return" => {
-            rest.strip_prefix("until ").map_or("Runs a check on the server".into(), until)
+            // What it waits for is code: nothing to read for the owner.
+            let waits = rest.starts_with("until ");
+            if waits { "Waits for a check" } else { "Runs a check on the server" }.into()
         }
         "client" | "local" | "localscript" => {
             let player = one.strip_prefix("player=");
             let more = if player.is_some() { rest[one.len()..].trim_start() } else { rest };
             let who = player.unwrap_or("1");
-            more.strip_prefix("until ").map_or(format!("Runs a check as player {who}"), until)
+            if more.starts_with("until ") {
+                return "Waits for a check".into();
+            }
+            format!("Runs a check as player {who}")
         }
         "game" | "start" | "launch" => {
             let n = rest.split_whitespace().find_map(|p| p.strip_prefix("players=")?.parse().ok());
@@ -2302,9 +2303,9 @@ mod tests {
             assert_eq!(lacks(why), is);
         }
         for (step, is) in [
-            ("client player=2 until x.Value max=3s", "Waits until x.Value"),
+            ("client player=2 until x.Value max=3s", "Waits for a check"),
             ("client player=2", "Runs a check as player 2"),
-            ("server until y", "Waits until y"),
+            ("server until y", "Waits for a check"),
             ("game players=0", "Starts the game"),
             ("game", "Starts the game"),
             ("key W 200ms", "Holds W for 200 ms"),

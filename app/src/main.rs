@@ -2,15 +2,11 @@
 #![cfg_attr(not(windows), allow(dead_code))]
 #[cfg(windows)]
 mod aloud;
-#[allow(dead_code)] // until every part uses it
 mod data;
 mod line;
-#[allow(dead_code)] // until every part uses it
 mod op;
-#[allow(dead_code)] // `port`, `origin` and `https` are for whoever shows them
 mod phone;
 mod pick;
-#[allow(dead_code)] // until the window shows it
 mod town;
 mod view;
 #[cfg(windows)]
