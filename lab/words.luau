@@ -104,6 +104,9 @@ try("a heading on a dialog with a gradient", "Claim", "Daily Rewards", function(
 	Instance.new("UIGradient", put("Frame", "Dialog", nil, 600, { Size = UDim2.fromOffset(700, 60), ZIndex = 2 })).Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.5, 0), NumberSequenceKeypoint.new(1, 1) })
 	put("TextLabel", "Title", "Daily Rewards", 700, { ZIndex = 3, BackgroundTransparency = 1 }) put("TextButton", "Claim", "Claim Daily Rewards", 1000, { ZIndex = 3 })
 end)
+try("words in a picture", "PlaySinglePlayer", "PLAY SINGLE PLAYER", function(put) put("ImageButton", "PlayCoop", nil, 700) put("ImageButton", "PlaySinglePlayer", nil, 1000) end)
+try("words in a picture, and a button that says them", "Real", "Play Coop", function(put) put("ImageButton", "PlayCoop", nil, 700) put("TextButton", "Real", "Play coop", 1000) end)
+try("a sign is no other sign", nil, "+", function(put) put("ImageButton", "-", nil, 700) put("ImageButton", "_", nil, 1000) end)
 local all = `{#lines} screens, {wrong} wrong\n` .. table.concat(lines, "\n")
 assert(wrong == 0, all)
 return all

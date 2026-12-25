@@ -217,8 +217,10 @@ end
 
 -- The thing with these words and the button that must react; else nil, what is wrong, and whether the screen has no button at all yet.
 -- Exact words are 3, words inside longer ones 2, a mere Name 1; a label, and a button without words that has them as its Name, half less.
+-- In a Name spaces do not count: a button whose words are a picture is called PlaySinglePlayer (F358).
 -- A button that has the words and something over it does not give way to a lesser one: `click "Delete"` had pressed "Delete all" (F334).
 local function by_words(text)
+	local function name(s) return (string.gsub(string.lower(s), "[%s_]", "")) end
 	local want, best, hits, press, there, wrong, covered = plain(text), 0, {}, {}, {}, nil, 0
 	for _, o in ME.PlayerGui:GetDescendants() do
 		local button = (o:IsA("GuiButton") or o:IsA("TextBox")) and o
@@ -229,7 +231,7 @@ local function by_words(text)
 		local scrolls = why == CUT and o:FindFirstAncestorWhichIsA("ScrollingFrame")
 		if button and (scrolls or not why) then there[has] = true end
 		has = ` {plain(has)} `
-		local rank = if has == ` {want} ` then 3 elseif string.find(has, ` {want} `, 1, true) then 2 elseif plain(o.Name) == want then 1 else 0
+		local rank = if has == ` {want} ` then 3 elseif string.find(has, ` {want} `, 1, true) then 2 elseif name(o.Name) == name(text) then 1 else 0
 		if rank == 0 or silent and not button then continue end
 		if silent or not button then rank -= 0.5 end
 		local over = at and why and why ~= CUT
