@@ -22,7 +22,7 @@ const SHADE: u32 = 0x99000000;
 /// Lines of a graph and the column the mouse is on.
 const LINE: u32 = 0x1fffffff;
 
-/// The open job. Beside the page from `BESIDE` on, below that it lies over it.
+/// The open job, at least. Beside the page from `BESIDE` on, below that it takes its place.
 const PANE: f32 = 360.0;
 const BESIDE: f32 = 800.0;
 const HEADER: f32 = 48.0;
@@ -1173,6 +1173,15 @@ impl Ui {
         }
         if self.tight && self.view == View::Town { View::List } else { self.view }
     }
+    /// How wide the open job is: all of a small window; in a large one what a list leaves, or its share beside pictures.
+    fn pane_wide(&self) -> f32 {
+        let w = self.size.0;
+        let beside = match (self.page, self.view()) {
+            (Page::Now | Page::Player, View::Wall | View::Town) => w * 0.28,
+            _ => w - WIDE,
+        };
+        if self.covers() { w } else { beside.max(PANE) }
+    }
     fn covers(&self) -> bool {
         self.size.0 < BESIDE
     }
@@ -1657,11 +1666,11 @@ impl Ui {
         let (w, h) = p.s.size;
         let needs = self.needs(d);
         let low = h - if needs.is_empty() { 0.0 } else { FOOT };
-        let pane = self.opened(d);
-        // What the open job covers cannot be clicked under it.
+        let (pane, side) = (self.opened(d), self.pane_wide());
+        // What the open job covers is still laid out as wide as it was, but cannot be clicked.
         let (wide, seen) = match pane {
-            Some(_) if self.covers() => (w, (w - PANE).max(0.0)),
-            Some(_) => (w - PANE, w - PANE),
+            Some(_) if self.covers() => (w, 0.0),
+            Some(_) => (w - side, w - side),
             None => (w, w),
         };
         let part = rect(0.0, HEADER, wide, (low - HEADER).max(0.0));
@@ -1675,7 +1684,7 @@ impl Ui {
         }
         p.unclip();
         if let Some(job) = &pane {
-            self.pane(p, d, job, rect(w - PANE, HEADER, PANE, part.h));
+            self.pane(p, d, job, rect(w - side, HEADER, side, part.h));
         }
         self.footer(p, needs, h);
     }
@@ -2564,8 +2573,12 @@ impl Ui {
                 points.extend(run.iter().map(|b| (x(b.at + STEP / 2), y(v(b)))));
                 let before = &run[run.len().saturating_sub(2)];
                 points.push((x(z.at + STEP), y(end(z, before))));
+                let top = points[1..].to_vec();
                 points.push((x(z.at + STEP), low));
-                p.s.ops.push(Op::Shape { points, color });
+                // A quiet area under a clear line. First what lies under it is taken away.
+                p.s.ops.push(Op::Shape { points: points.clone(), color: CARD });
+                p.s.ops.push(Op::Shape { points, color: color & 0x00ff_ffff | 0x5900_0000 });
+                p.stroke(top, 2.0, 0.0, color);
             }
         }
         // Over the areas, so that a big one can be read too.
@@ -2725,9 +2738,6 @@ impl Ui {
         };
         let (x, w) = (r.x + 24.0, r.w - 48.0);
         p.fill(r, 0.0, CARD);
-        if self.covers() {
-            p.fill(rect(r.x, r.y, 1.0, r.h), 0.0, UP);
-        }
         let says = if self.says.is_empty() {
             0.0
         } else {
@@ -2759,6 +2769,8 @@ impl Ui {
             p.s.spots.insert(first.min(p.s.spots.len()), s);
         }
         let mut y = r.y + r.h - foot + 12.0;
+        // In a wide one no button as long as the page.
+        let long = if w > 432.0 { 200.0 } else { w };
         if says > 0.0 {
             p.lines(rect(x, y, w, 0.0), &self.says, Type::Body, INK, 5.0, false);
             p.read(rect(x, y, w, says - 8.0), &*self.says);
@@ -2768,15 +2780,15 @@ impl Ui {
             return;
         }
         if self.stopping.is_some_and(|s| s.0 == id) {
-            p.button(rect(x, y, w, 32.0), "Stopping", Kind::Plain, Hit::Text, true);
+            p.button(rect(x, y, long, 32.0), "Stopping", Kind::Plain, Hit::Text, true);
         } else if sure {
             // "Keep running" stands where "Stop this job" was: a double click stops nothing.
             p.text(x, y, w, "Its work so far is lost.", Type::Body, SOFT);
             p.read(rect(x, y, w, 20.0), "Its work so far is lost.");
-            p.button(rect(x, y + 28.0, w, 32.0), "Stop now", Kind::Plain, Hit::Stop(id), false);
-            p.button(rect(x, y + 68.0, w, 32.0), "Keep running", Kind::Plain, Hit::Cancel, false);
+            p.button(rect(x, y + 28.0, long, 32.0), "Stop now", Kind::Plain, Hit::Stop(id), false);
+            p.button(rect(x, y + 68.0, long, 32.0), "Keep running", Kind::Plain, Hit::Cancel, false);
         } else {
-            p.button(rect(x, y, w, 32.0), "Stop this job", Kind::Plain, Hit::Sure(id), false);
+            p.button(rect(x, y, long, 32.0), "Stop this job", Kind::Plain, Hit::Sure(id), false);
         }
     }
     /// The last run of the same job, when it failed: then its error stands above everything. A job that runs shows it only while it keeps failing.
@@ -2806,12 +2818,15 @@ impl Ui {
         };
         let known = known.filter(|o| ended.is_some_and(|r| r.id == o.id));
         let (fails, all) = (self.fails(d, open), pictures_of(d, open));
-        // A low window keeps its room for the words.
-        let high = (PANE * 9.0 / 16.0).min(p.s.size.1 / 4.0).round();
+        let page = w + 48.0;
+        // A low window keeps its room for the words, a large one is there for the picture.
+        let high = (page * 9.0 / 16.0).min(p.s.size.1 * (page / 1440.0).min(0.5)).round();
+        // With room for it the facts stand beside the steps.
+        let half = if w > 700.0 { ((w - 48.0) / 2.0).round() } else { w };
         let mut y = y;
         let mut free = 32.0;
         if fails.is_none() && !all.is_empty() {
-            p.picture(rect(x - 24.0, y, PANE, high), 0.0, &all, ended.is_some());
+            p.picture(rect(x - 24.0, y, page, high), 0.0, &all, ended.is_some());
             (y, free) = (y + high, 0.0);
         }
         y += 16.0;
@@ -2829,10 +2844,11 @@ impl Ui {
             y = p.label(x, y, w, &t);
             y = p.printed(Part::Why(last.id), x, y, w, &last.why);
             if !all.is_empty() {
-                p.picture(rect(x - 24.0, y + 16.0, PANE, high), 0.0, &all, ended.is_some());
+                p.picture(rect(x - 24.0, y + 16.0, page, high), 0.0, &all, ended.is_some());
                 y += 16.0 + high;
             }
         }
+        let steps_at = y;
         match open {
             Opened::Runs(j) => {
                 let says = match (j.of, stuck) {
@@ -2848,18 +2864,18 @@ impl Ui {
                 } else {
                     (1..=j.of.max(1)).map(|i| if i == at { &*j.does } else { "" }).collect()
                 };
-                y = p.steps(x, y, w, &steps, at, Icon::Next);
+                y = p.steps(x, y, half, &steps, at, Icon::Next);
                 if j.of == 0 && !j.steps.is_empty() {
                     y = p.label(x, y, w, "Then");
                     let steps: Vec<&str> = j.steps.iter().map(|s| &**s).collect();
-                    y = p.steps(x, y, w, &steps, 0, Icon::None);
+                    y = p.steps(x, y, half, &steps, 0, Icon::None);
                 }
             }
             Opened::Ended(_) => {
                 if let Some(o) = known.filter(|o| fails.is_some() && o.broke > 0) {
                     y = p.label(x, y, w, &format!("Step {} of {}", o.broke, o.steps.len()));
                     let steps: Vec<&str> = o.steps.iter().map(|s| &**s).collect();
-                    y = p.steps(x, y, w, &steps, o.broke, Icon::Cross);
+                    y = p.steps(x, y, half, &steps, o.broke, Icon::Cross);
                 }
             }
         }
@@ -2882,12 +2898,17 @@ impl Ui {
                 }
             }
         }
-        y = p.facts(x, y + 16.0, w, &facts);
-        if let Some(o) = known.filter(|o| !o.printed.is_empty()) {
-            y = p.label(x, y, w, "Printed");
-            y = p.printed(Part::Printed(o.id), x, y, w, &o.printed);
+        let low = y;
+        let x = x + w - half;
+        if half < w {
+            y = steps_at;
         }
-        y + 24.0
+        y = p.facts(x, y + 16.0, half, &facts);
+        if let Some(o) = known.filter(|o| !o.printed.is_empty()) {
+            y = p.label(x, y, half, "Printed");
+            y = p.printed(Part::Printed(o.id), x, y, half, &o.printed);
+        }
+        y.max(low) + 24.0
     }
 
     // ---- What needs him
