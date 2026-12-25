@@ -74,7 +74,7 @@ Keyboard: Tab reaches all that can be clicked, Enter and Space press it. Esc fir
 
 | Box | x, y, w, h | Rules |
 |---|---|---|
-| Header | 0, 0, W, 48 | tabs from x 12, padding 12, 8 apart; line under the chosen one 2 high, at y 42, as wide as its text. Right edge W - 24: Pause all (on every page), 12, switch List / Wall / Town (only in "Now") |
+| Header | 0, 0, W, 48 | tabs from x 12, padding 12, 8 apart; line under the chosen one 2 high, at y 42, as wide as its text. Tabs: Now, Roblox Player, Finished, This PC. Right edge W - 24: Pause all, 12, switch List / Wall / Town (in "Now"; "Roblox Player" has List / Wall). No room for the Town: it goes. No room for the switch (under about 590 wide): it stands at the right of the title, and the soft line gets a line of its own, 20 high, below the title |
 | Head | 24, 64, W - 48, 32 | title, 12, then one soft line on the same baseline, cut with an ellipsis; switches at the right |
 | Page | 0, 112, W, to the footer | scrolls; the head stays |
 | Open job | W - 360, 48, 360, to the footer | page gets W - 360. Under 800 wide it lies over the page, line of 1 at its left |
@@ -99,6 +99,17 @@ Heads: "12 running" + "36 finished this hour · 5 failed"; "24 jobs today" + "40
 - A tile keeps its place while its job runs. A free place goes to a new job, else to the last tile.
 - Label on a picture that is not of this run, always: "Last run, 12:34 pm" (the job has ended without a picture: "Earlier run, …"). No picture: field in well, in its middle what the job does, 14 / 20, soft (ink when it ended or keeps failing); its second line is only the game. A picture that still loads: the empty field.
 - Ended: no bar, its place stays.
+
+## Roblox Player
+
+The parts of Now, out of the other folder (`player.md`). It opens as Wall; each page keeps its own view, places and pause.
+
+- Head: "5 players open" + "4 at work · 31 finished this hour · 2 failed". Paused: "Paused" + "5 players open · 4 still at work".
+- Tile: as in Now. From 280 inside the chat stands behind the game: "Slime Shop · Shop chat · Walks to the shop".
+- A free player: "Player 3", "Open, nothing to do", since when; no bar, no "Stop this job". On the Wall behind the others at first, in the List under "Free", the last heading. Who has just ended a job is not there twice.
+- "Pause all" stops new jobs in the player only; its name for the screen reader says so.
+- Nobody is open: "No Roblox Player is open", below it one soft sentence, no switch and no "Pause all".
+- A player's job that keeps failing joins the footer on every page; "Look" opens it here. That its folder cannot be read is said only here.
 
 ## Open job (360 wide, text at 24, 312 wide)
 

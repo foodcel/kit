@@ -12,6 +12,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The game of a chat nobody knows.
 pub const OTHER: &str = "Other";
+/// Where a Roblox Player stands that is open without a job.
+pub const FREE: &str = "Free";
+/// The Roblox Player's jobs count from here on, its free players from twice that: its tool begins at 1, as kit does, and
+/// job 7 of the one is not job 7 of the other.
+const PLAYER: u64 = 1 << 40;
 /// So long a job that has ended is still shown.
 pub const STAYS: i64 = 2500;
 const MINUTE: i64 = 60_000;
@@ -25,6 +30,8 @@ pub const STEP: i64 = 5 * MINUTE;
 /// All times are in ms since 1970, world time.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Data {
+    /// Out of the Roblox Player's folder, not out of kit's.
+    pub player: bool,
     /// Why kit's folder cannot be read, for 5 seconds now or from the start: the rest is what was known before. Else "".
     pub error: String,
     pub paused: bool,
@@ -34,6 +41,8 @@ pub struct Data {
     pub running: Vec<Job>,
     /// Done, but their Studio keeps the game open. Not in `running`.
     pub held: Vec<Job>,
+    /// Roblox Players that are open without a job. Not in `running`.
+    pub free: Vec<Job>,
     /// Three at most, until `STAYS` after `at`.
     pub ended: Vec<Ended>,
     pub waiting: Vec<Waits>,
@@ -258,6 +267,17 @@ fn place(v: &Value) -> String {
         v => v.to_string(),
     }
 }
+/// The number of a job in this window, out of the one in its files; back again with `in_files`. 0: that is none.
+pub fn number(n: i64, player: bool) -> u64 {
+    let n = u64::try_from(n).ok().filter(|n| (1..PLAYER).contains(n));
+    n.map_or(0, |n| if player { PLAYER + n } else { n })
+}
+fn in_files(id: u64) -> u64 {
+    id % PLAYER
+}
+pub fn is_player(id: u64) -> bool {
+    id > PLAYER
+}
 fn or(a: String, b: &str) -> String {
     if a.is_empty() { b.into() } else { a }
 }
@@ -352,6 +372,7 @@ struct Group {
 /// Today's file: read once, then only its new end.
 #[derive(Default)]
 struct Day {
+    player: bool,
     file: PathBuf,
     zone: i64,
     read: u64,
@@ -373,7 +394,7 @@ const MOST: u64 = 1 << 20;
 impl Day {
     fn more(&mut self, file: PathBuf, zone: i64) -> std::io::Result<()> {
         if file != self.file || zone != self.zone {
-            *self = Day { file, zone, ..Default::default() };
+            *self = Day { player: self.player, file, zone, ..Default::default() };
         }
         let mut f = match File::open(&self.file) {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
@@ -381,7 +402,8 @@ impl Day {
         };
         let size = f.metadata()?.len();
         if size < self.read {
-            *self = Day { file: std::mem::take(&mut self.file), zone, ..Default::default() };
+            let file = std::mem::take(&mut self.file);
+            *self = Day { player: self.player, file, zone, ..Default::default() };
         }
         let mut new = Vec::new();
         while self.read < size {
@@ -409,7 +431,8 @@ impl Day {
     }
 
     fn add(&mut self, l: &Value) {
-        let (id, at, verdict) = (time(&l["job"]) as u64, time(&l["ended"]), text(&l["verdict"]));
+        let id = number(time(&l["job"]), self.player);
+        let (at, verdict) = (time(&l["ended"]), text(&l["verdict"]));
         if id == 0 || at <= 0 || verdict.is_empty() {
             return;
         }
@@ -420,7 +443,7 @@ impl Day {
         if !ok && verdict != "FAIL" {
             return;
         }
-        let title = or(text(&l["title"]), &format!("Job {id}"));
+        let title = or(text(&l["title"]), &format!("Job {}", in_files(id)));
         let key = key(&chat_id, l, &title);
         let ms = Some(time(&l["began"])).filter(|b| *b > 0).map_or(0, |b| (at - b).max(0));
         let hour = ((at + self.zone).div_euclid(HOUR).rem_euclid(24)) as usize;
@@ -728,6 +751,8 @@ struct Call {
 
 #[derive(Default)]
 pub struct Reader {
+    /// This is the Roblox Player's folder.
+    player: bool,
     home: PathBuf,
     /// The last whole state, and when it was read (0: never).
     last: Data,
@@ -749,6 +774,8 @@ pub struct Reader {
     opened: u64,
     /// `example.json` as it was read last.
     example: Option<(SystemTime, u64)>,
+    /// Who is open without a job, since when.
+    free: HashMap<u64, i64>,
 }
 
 impl Reader {
@@ -756,6 +783,12 @@ impl Reader {
         // An example brings its own names and hours, and never gets into those of this PC.
         let own = if home.join("example.json").exists() { None } else { own_file() };
         Self::with(home, own)
+    }
+    /// The second folder, of the tool that runs jobs in the Roblox Player (app/player.md). The same chats work in both, so
+    /// both know them by the names that this one asks for and keeps.
+    pub fn player(&self, home: PathBuf) -> Self {
+        let day = Day { player: true, ..Default::default() };
+        Reader { player: true, home, day, names: self.names.clone(), ..Default::default() }
     }
     fn with(home: PathBuf, own: Option<PathBuf>) -> Self {
         let mut r = Reader { home, own, ..Default::default() };
@@ -783,7 +816,12 @@ impl Reader {
                 let d = &mut self.last;
                 d.ended.retain(|j| now - j.at < STAYS);
                 if self.good == 0 || (now - self.good).abs() > 5000 {
-                    let title = "kit's folder cannot be read";
+                    let title = if self.player {
+                        "The Roblox Player's folder cannot be read"
+                    } else {
+                        "kit's folder cannot be read"
+                    };
+                    d.player = self.player;
                     d.needs.retain(|n| n.title != title);
                     d.needs
                         .insert(0, Need { title: title.into(), text: e.clone(), go: Go::Nowhere });
@@ -797,10 +835,12 @@ impl Reader {
 
     fn fresh(&mut self, now: i64, zone: i64, open: Option<u64>) -> Result<Data, String> {
         self.read_example();
+        let player = self.player;
         let said = json(&self.home.join("now.json"))?.unwrap_or_default();
         let mut line: Vec<u64> = match fs::read_dir(self.home.join("line")) {
             Ok(all) => all
                 .map(|f| f.map(|f| f.file_name().to_string_lossy().parse().unwrap_or(0)))
+                .map(|n| n.map(|n| number(n, player)))
                 .collect::<Result<_, _>>()
                 .map_err(|e| format!("line: {e}"))?,
             Err(e) if e.kind() == ErrorKind::NotFound => vec![],
@@ -818,7 +858,8 @@ impl Reader {
         let hub = |k: &str| if old { &[][..] } else { list(&said[k]) };
         let mut had = std::mem::take(&mut self.asked);
         let mut asking = vec![];
-        for &id in &line {
+        // Only kit asks: a publish goes through it alone.
+        for &id in if player { &[][..] } else { &line[..] } {
             let dir = self.dir(id);
             let asks = json(&dir.join("asks")).unwrap_or_else(|_| had.remove(&id));
             if let Some(a) = asks.filter(Value::is_object) {
@@ -831,8 +872,10 @@ impl Reader {
         let stuck: Vec<(String, Stuck)> =
             self.day.stuck(now).into_iter().map(|(p, s)| (p.run.key.clone(), s)).collect();
         let (mut running, mut held, mut seen) = (vec![], vec![], HashSet::new());
+        let free = if player { self.free(now, hub("studios")) } else { vec![] };
+        let of = |v: &Value| number(time(&v["job"]), player);
         for s in hub("studios").iter().filter(|s| s["state"] != "closes") {
-            let id = time(&s["job"]) as u64;
+            let id = of(s);
             if id > 0 && seen.insert(id) {
                 let job = self.job(id, s, &stuck);
                 if s["state"] == "held" { held.push(job) } else { running.push(job) }
@@ -841,11 +884,9 @@ impl Reader {
         running
             .sort_by(|a, b| in_order(&a.game, &b.game).then((a.since, a.id).cmp(&(b.since, b.id))));
 
-        let busy: HashSet<u64> = hub("studios").iter().map(|s| time(&s["job"]) as u64).collect();
-        let whys: HashMap<u64, &str> = hub("waiting")
-            .iter()
-            .map(|w| (time(&w["job"]) as u64, w["why"].as_str().unwrap_or("")))
-            .collect();
+        let busy: HashSet<u64> = hub("studios").iter().map(of).collect();
+        let whys: HashMap<u64, &str> =
+            hub("waiting").iter().map(|w| (of(w), w["why"].as_str().unwrap_or(""))).collect();
         let (mut waiting, mut stale): (Vec<Waits>, _) = (vec![], false);
         for id in line {
             let call = self.call(id);
@@ -860,7 +901,9 @@ impl Reader {
             stale |= old && !paused && now - call.sent > STALE;
             let on = match whys.get(&id) {
                 _ if paused => "until you resume".into(),
+                Some(why) if player => lacks(why).replace("Studio", "Roblox Player"),
                 Some(why) => lacks(why),
+                None if player => "for the player's tool to start".into(),
                 None => "for kit to start".into(),
             };
             let (chat, game) = self.named(&call.chat);
@@ -895,7 +938,8 @@ impl Reader {
         let mut needs = vec![];
         if let Some(t) = stale {
             let since = if t > 0 { format!("since {}, ", at(t)) } else { "".into() };
-            needs.push(nowhere("kit does not answer".into(), format!("{since}and jobs wait")));
+            let who = if player { "The Roblox Player's tool" } else { "kit" };
+            needs.push(nowhere(format!("{who} does not answer"), format!("{since}and jobs wait")));
         }
         for t in hub("trouble") {
             needs.push(nowhere(text(&t["say"]), format!("since {}", at(time(&t["since"])))));
@@ -924,11 +968,16 @@ impl Reader {
             let all = if stale.is_some() { &[][..] } else { hub("studios") };
             all.iter().map(|s| num(&s[k])).sum::<f64>()
         };
-        let free = hub("waiting").iter().find_map(|w| {
+        let stays = hub("waiting").iter().find_map(|w| {
             let (n, _) = w["why"].as_str()?.split_once(" stay free")?;
             n.rsplit(' ').next()?.parse::<f64>().ok()
         });
-        let load = self.load(now, zone, (sum("gb"), sum("cpu")), free);
+        // This PC is measured once, for both.
+        let load = if player {
+            Load::default()
+        } else {
+            self.load(now, zone, (sum("gb"), sum("cpu")), stays)
+        };
         let open = open
             .filter(|id| running.iter().all(|j| j.id != *id))
             .and_then(|id| self.open(id, finished.iter().chain(ended.iter().map(|e| &e.run))));
@@ -939,11 +988,13 @@ impl Reader {
         let busy = ids.into_iter().map(|id| self.call(id).chat).collect();
         self.want(now, busy);
         Ok(Data {
+            player,
             error: String::new(),
             paused,
             stale,
             running,
             held,
+            free,
             ended,
             waiting,
             needs,
@@ -959,7 +1010,7 @@ impl Reader {
     }
 
     fn dir(&self, id: u64) -> PathBuf {
-        self.home.join("jobs").join(id.to_string())
+        self.home.join("jobs").join(in_files(id).to_string())
     }
 
     fn call(&mut self, id: u64) -> Call {
@@ -969,7 +1020,8 @@ impl Reader {
         let v = json(&self.dir(id).join("call.json")).ok().flatten().filter(Value::is_object);
         let whole = v.is_some();
         let v = v.unwrap_or_default();
-        let (title, chat) = (or(text(&v["title"]), &format!("Job {id}")), text(&v["chat"]));
+        let (title, chat) =
+            (or(text(&v["title"]), &format!("Job {}", in_files(id))), text(&v["chat"]));
         let call = Call {
             key: key(&chat, &v, &title),
             title,
@@ -1007,12 +1059,39 @@ impl Reader {
             .map_or(("".into(), OTHER.into()), |c| (c.title.clone(), or(c.game.clone(), OTHER)))
     }
 
+    /// Who is open without a job. When it began is what the tool says, or when it was first seen so.
+    fn free(&mut self, now: i64, players: &[Value]) -> Vec<Job> {
+        let (had, mut all) = (std::mem::take(&mut self.free), vec![]);
+        for (i, s) in (1..).zip(players) {
+            let n = number(Some(time(&s["pid"])).filter(|n| *n > 0).unwrap_or(i), true);
+            let id = PLAYER + n;
+            let works = time(&s["job"]) > 0 || s["state"] == "closes";
+            if works || n == 0 || self.free.contains_key(&id) {
+                continue;
+            }
+            let said = Some(time(&s["since"])).filter(|t| *t > 0).unwrap_or(now);
+            let since = had.get(&id).map_or(said, |t| said.min(*t));
+            self.free.insert(id, since);
+            all.push(Job {
+                id,
+                title: or(text(&s["name"]), &format!("Player {i}")),
+                game: FREE.into(),
+                does: "Open, nothing to do".into(),
+                since,
+                gb: round(num(&s["gb"]), 10.0),
+                ..Default::default()
+            });
+        }
+        all
+    }
     fn job(&mut self, id: u64, s: &Value, stuck: &[(String, Stuck)]) -> Job {
         let (call, steps) = (self.call(id), self.steps(id));
         let (chat, game) = self.named(&call.chat);
         let does = match s["state"].as_str() {
+            Some("starts") if self.player => "Roblox starts",
             Some("starts") => "Studio starts",
             Some("plays") => "plays",
+            _ if self.player => "the game opens",
             _ => "the place opens",
         };
         let (at, of, does) = step(&or(text(&s["part"]), does));
@@ -1222,11 +1301,19 @@ impl Reader {
         let (mut n, mut seen) = (lock(&self.names.0), HashSet::new());
         let old =
             |id: &str, min| n.chats.get(id).is_none_or(|c| (now - c.read).abs() > min * MINUTE);
-        let queue: VecDeque<String> = all
+        let queue: Vec<String> = all
             .filter(|(id, min)| seen.insert(*id) && is_chat(id) && old(id, *min))
             .map(|(id, _)| id.clone())
             .collect();
-        n.queue = queue;
+        // One queue for both folders: the player's chats come behind kit's.
+        if !self.player {
+            n.queue.clear();
+        }
+        for id in queue {
+            if !n.queue.contains(&id) {
+                n.queue.push_back(id);
+            }
+        }
         self.names.1.notify_one();
         if n.queue.is_empty() && n.turn != self.kept {
             drop(n);
@@ -1272,7 +1359,7 @@ impl Reader {
     /// Reads once a second on a thread of its own, and the names on a second one. `tell` gets every reading.
     pub fn watch(self, zone: fn() -> i64, mut tell: impl FnMut(Data) + Send + 'static) -> Watch {
         let (watch, names) = (Watch::default(), self.names.clone());
-        if !self.home.join("example.json").exists() {
+        if !self.player && !self.home.join("example.json").exists() {
             let names = names.clone();
             std::thread::spawn(move || ask_names(&names, room_cli));
         }
@@ -1406,7 +1493,10 @@ pub fn pause(home: &Path, on: bool) -> Result<(), String> {
 pub fn stop(home: &Path, job: u64) -> Result<(), String> {
     let now = json(&home.join("now.json"))?.unwrap_or_default();
     let kit = now["exe"].as_str().filter(|p| Path::new(p).is_absolute());
-    let said = run(kit.ok_or("kit is not running")?, &["stop", &format!("j{job}")], Some(home));
+    let none = if is_player(job) { "the Roblox Player's tool" } else { "kit" };
+    let job = in_files(job);
+    let kit = kit.ok_or(format!("{none} is not running"))?;
+    let said = run(kit, &["stop", &format!("j{job}")], Some(home));
     // To kit a stopped job is a failed one, and `stop` ends as that job does: its answer tells the two apart.
     let answer = json(&home.join("jobs").join(job.to_string()).join("answer.json"));
     let stopped = answer.is_ok_and(|a| text(&a.unwrap_or_default()["why"]).starts_with("stopped"));
@@ -1424,7 +1514,8 @@ fn lacks(why: &str) -> String {
         .unwrap_or_default();
     if unit.starts_with("GB") {
         "for memory".into()
-    } else if !n.contains('.') && unit.starts_with("more Studio") {
+    } else if !n.contains('.') && ["more Studio", "more Player"].iter().any(|u| unit.starts_with(u))
+    {
         "for a free Studio".into()
     } else if why.starts_with("the processor") {
         "for the processor".into()
@@ -1565,7 +1656,7 @@ fn apart(t: &str) -> Option<String> {
     (fine && ["s", "ms"].contains(&&t[n.len()..])).then(|| format!("{n} {}", &t[n.len()..]))
 }
 
-/// The order of games: as a person counts ("Level 2" before "Level 10"), and what has no name last.
+/// The order of games: as a person counts ("Level 2" before "Level 10"), then what has no name, then free players.
 pub fn in_order(a: &str, b: &str) -> Ordering {
     fn parts(t: &str) -> Vec<(String, u64)> {
         let (mut all, mut rest) = (vec![], &*t.to_lowercase());
@@ -1578,7 +1669,8 @@ pub fn in_order(a: &str, b: &str) -> Ordering {
         }
         all
     }
-    ((a == OTHER).cmp(&(b == OTHER))).then_with(|| parts(a).cmp(&parts(b))).then_with(|| a.cmp(b))
+    let last = |t: &str| [OTHER, FREE].iter().position(|l| *l == t);
+    (last(a).cmp(&last(b))).then_with(|| parts(a).cmp(&parts(b))).then_with(|| a.cmp(b))
 }
 
 /// Year-month-day of a local time in ms (days to a date: Howard Hinnant's `civil_from_days`).
@@ -2299,6 +2391,81 @@ mod tests {
             h.put("jobs/8/answer.json", r#"{"verdict":"FAIL","why":"stopped. line 3: sent"}"#);
             assert_eq!(stop(&h.0, 8), Ok(()));
         }
+    }
+
+    #[test]
+    fn job_7_of_kit_and_job_7_of_the_roblox_player_never_mix() {
+        let (kit, player) = (Home::new(), Home::new());
+        for (h, title, step) in [(&kit, "coins", "Clicks"), (&player, "harbour", "walks")] {
+            let of = json!({ "job": 7, "title": title, "picture": h.0.join("jobs/7/a.png") });
+            h.day(&[of]);
+            h.put("jobs/7/call.json", json!({ "title": title, "chat": "thr_a" }).to_string());
+            h.put("jobs/7/job.luau", format!("--@ {step}\n"));
+            h.put("jobs/7/a.png", "");
+            h.put("jobs/7/answer.json", json!({ "parts": [{ "value": title }] }).to_string());
+        }
+        let mut a = kit.reader();
+        let mut b = a.player(player.0.clone());
+        let (k, p) = (number(7, false), number(7, true));
+        assert_eq!((k, is_player(k), is_player(p), in_files(p)), (7, false, true, 7));
+        // Whoever has the number finds only his own: his run, what it printed and its picture.
+        for (id, title, home) in [(k, "coins", &kit), (p, "harbour", &player)] {
+            let (x, y) = (a.read(NOW, 0, Some(id)), b.read(NOW, 0, Some(id)));
+            assert_eq!((x.player, y.player), (false, true));
+            assert_eq!((x.finished[0].id, y.finished[0].id), (k, p));
+            assert_ne!(x.open.is_some(), y.open.is_some());
+            let open = x.open.or(y.open).unwrap();
+            assert_eq!((open.id, &*open.printed), (id, title));
+            assert!(open.pictures.iter().all(|p| p.path.starts_with(&home.0)));
+        }
+        // Both run it at the same time.
+        for (h, r, id) in [(&kit, &mut a, k), (&player, &mut b, p)] {
+            h.says(NOW, plays(7));
+            let d = r.read(NOW, 0, None);
+            assert_eq!((d.running.len(), d.running[0].id), (1, id));
+            assert!(d.running[0].pictures.iter().all(|p| p.path.starts_with(&h.0)));
+        }
+        // Each is stopped by the program of its own folder, under the number in its files.
+        #[cfg(windows)]
+        for (h, other, id) in [(&player, &kit, p), (&kit, &player, k)] {
+            h.put("tool.cmd", "@echo %*>\"%KIT_HOME%\\told\"\r\n");
+            h.put("now.json", json!({ "exe": h.0.join("tool.cmd") }).to_string());
+            let _ = fs::remove_file(other.0.join("told"));
+            assert_eq!(stop(&h.0, id), Ok(()));
+            assert_eq!(fs::read_to_string(h.0.join("told")).unwrap().trim(), "stop j7");
+            assert!(!other.has("told"));
+        }
+        // No number of a file reaches into the other's.
+        let far = number(p as i64, false);
+        assert_eq!((far, number(-1, true), number(0, true), number(i64::MAX, true)), (0, 0, 0, 0));
+    }
+
+    #[test]
+    fn a_player_without_a_job_is_there_and_asks_nothing() {
+        let h = Home::new();
+        let free = |since| json!({ "pid": 40, "name": "Player 3", "state": "empty", "since": since, "gb": 0.84 });
+        h.asks(3, 5, "f");
+        h.job(4, NOW - 60_000);
+        let busy = json!({ "pid": 41, "state": "plays", "job": 3, "part": "2 of 3: walks to the shop", "since": NOW });
+        let nameless = json!({ "pid": 42, "state": "empty" });
+        let all =
+            json!([free(NOW - 9000), busy, nameless, { "pid": 43, "state": "closes" }, free(1)]);
+        let why = json!([{ "job": 4, "why": "needs 1 more Player, 0 to give" }]);
+        h.now(NOW, all, why);
+        let mut r = h.reader().player(h.0.clone());
+        let d = r.read(NOW, 0, None);
+        let names: Vec<_> = d.free.iter().map(|j| (&*j.title, j.since, j.gb)).collect();
+        assert_eq!(names, [("Player 3", NOW - 9000, 0.8), ("Player 3", NOW, 0.0)]);
+        assert_eq!((&*d.running[0].does, d.running[0].at), ("Walks to the shop", 2));
+        assert_eq!((d.asks.len(), d.needs.len()), (0, 0), "a publish goes through kit alone");
+        assert_eq!(d.waiting[0].on, "for a free Roblox Player");
+        // A tool that says "now" every second does not turn his clock back; who worked meanwhile begins again.
+        h.says(NOW + 5000, json!([free(NOW + 5000)]));
+        assert_eq!(r.read(NOW + 5000, 0, None).free[0].since, NOW - 9000);
+        h.says(NOW + 6000, json!([]));
+        r.read(NOW + 6000, 0, None);
+        h.says(NOW + 7000, json!([free(NOW + 7000)]));
+        assert_eq!(r.read(NOW + 7000, 0, None).free[0].since, NOW + 7000);
     }
 
     #[test]
