@@ -48,7 +48,7 @@ nav { display:flex; gap:8px; flex:1; }
 .tab:active { transform:none; }
 .tab.on { color:var(--ink); }
 .tab.on::after { content:""; position:absolute; left:12px; right:12px; bottom:4px; height:2px; background:var(--ink); transform-origin:left; }
-.pause { width:96px; padding:0; }
+.pause { min-width:112px; padding:0 12px; }
 main { flex:1; min-height:0; display:flex; position:relative; }
 .view { flex:1; min-width:0; display:flex; flex-direction:column; position:relative; container-type:inline-size; }
 .head { display:flex; align-items:center; gap:12px; min-height:32px; flex:none; margin:16px var(--edge); position:relative; z-index:2; }
@@ -88,6 +88,8 @@ footer { height:56px; flex:none; padding:0 24px; background:var(--card); }
 .pic > i { position:absolute; inset:0; background:center/cover; }
 .pic > .new { transition:opacity .22s; }
 .why { align-self:end; justify-self:start; margin:0 16px 12px; overflow-wrap:anywhere; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; overflow:hidden; }
+.old { position:absolute; inset:0; }
+.link { height:auto; padding:4px 8px; margin:-4px -8px; background:none; color:inherit; font:inherit; } .link > svg { margin-left:8px; }
 .flag { position:absolute; left:var(--at, 6px); bottom:var(--at, 6px); max-width:calc(100% - 12px); padding:2px 6px; border-radius:4px; background:#1a1a1ae6; font-size:12px; line-height:16px; }
 .wall { display:grid; grid-template-columns:repeat(var(--cols),minmax(0,1fr)); }
 .tile { padding:8px 12px; min-width:0; display:flex; flex-direction:column; }
@@ -244,7 +246,7 @@ svg text { font-family:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
   .view { flex-flow:row wrap; align-content:flex-start; overflow:hidden auto; overscroll-behavior:contain; scrollbar-width:none; }
   .head, .sum { display:contents; }
   .sum > h1 { position:sticky; top:0; z-index:2; flex:1 0 100%; padding:8px 16px; line-height:36px; background:var(--bg); }
-  body:has(.pause) .sum > h1 { padding-right:124px; }
+  body:has(.pause) .sum > h1 { padding-right:140px; }
   .view.down > .head h1 { box-shadow:0 1px 0 var(--up); }
   .sum > .soft { flex:1 0 100%; margin:-8px 0 12px; position:relative; z-index:2; padding:0 16px; font-size:14px; line-height:20px; white-space:normal; } /* nothing of it is cut: a long one takes a second line */
   .head > select, .head > .seg { flex:1; margin:0 16px 12px; }

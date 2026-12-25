@@ -46,7 +46,7 @@ One exception: the choice of game is 16 on the phone, or an iPhone zooms in. Num
 
 | Part | Box | Rules |
 |---|---|---|
-| Button | h 32, padding 16 | bg up. "Pause all" / "Resume" always 96 wide |
+| Button | h 32, padding 16 | bg up. "Pause queue" / "Resume" always as wide as the first |
 | Switch | h 32 | 2 inside, parts h 28, padding 14; chosen part: on, ink; others soft, no fill |
 | Choice of game | h 32 | padding left 12, right 32; arrow down 10 x 10, 12 from the right |
 | Icon button | 32 x 32 | no fill, soft; pointed at: ink |
@@ -74,13 +74,13 @@ Keyboard: Tab reaches all that can be clicked, Enter and Space press it. Esc fir
 
 | Box | x, y, w, h | Rules |
 |---|---|---|
-| Header | 0, 0, W, 48 | tabs from x 12, padding 12, 8 apart; line under the chosen one 2 high, at y 42, as wide as its text. Tabs: Now, Roblox Player, Finished, This PC. Right edge W - 24: Pause all, 12, switch List / Wall / Town (in "Now"; "Roblox Player" has List / Wall). No room for the Town: it goes. No room for the switch (under about 590 wide): it stands at the right of the title, and the soft line gets a line of its own, 20 high, below the title. "Pause all" always keeps its place; where nobody could be paused it is disabled |
+| Header | 0, 0, W, 48 | tabs from x 12, padding 12, 8 apart; line under the chosen one 2 high, at y 42, as wide as its text. Tabs: Now, Roblox Player, Finished, This PC. Right edge W - 24, only in Now and Roblox Player, for each holds back its own new jobs: Pause queue, 12, switch List / Wall / Town (in "Now"; "Roblox Player" has List / Wall). No room for the Town: it goes. No room for the switch (under about 590 wide): it stands at the right of the title, and the soft line gets a line of its own, 20 high, below the title. "Pause queue" always keeps its place; where nobody could be paused it is disabled |
 | Head | 24, 64, W - 48, 32 | title, 12, then one soft line on the same baseline, cut with an ellipsis; switches at the right |
 | Page | 0, 112, W, to the footer | scrolls; the head stays. As soon as it is scrolled a line of 1 in up stands at its upper edge |
 | Open job | at the right, 48 to the footer | 360 wide; in a larger window what a list leaves (W - 1180), beside Wall and Town 28 % of W. The page gets the rest. Under 800 wide it takes the page's place |
-| Footer | 0, H - 56, W, 56 | only when something needs the owner. Dot at 24, 12, title 600, 12, soft text (one line, cut; who wants to publish: "2 of its jobs still fail" or "None of its jobs fail", what the agent says only when no job has run), arrows with "1 of 2", 12, room for the widest orange button, right edge W - 24. A window up to 640 wide: title and soft text below each other, so that both can be read |
+| Footer | 0, H - 56, W, 56 | only when something waits for the owner's answer, or kit does not answer. A job that keeps failing is no question: it stands at its job, in Town and in the head. Dot at 24, 12, title 600, 12, soft text (one line, cut; who wants to publish: "2 of its jobs still fail" or "None of its jobs fail", what the agent says only when no job has run), arrows with "1 of 2", 12, room for the widest orange button, right edge W - 24. A window up to 640 wide: title and soft text below each other, so that both can be read |
 
-Heads: "12 running" + "412 finished today · 3 still failing" (the jobs nobody has repaired, the same number as in Finished; the runs that failed are only in This PC); "24 jobs today" + "409 runs today · 1 still failing"; "9.6 GB free" + "22.4 of 32 GB used · 40 waiting for a free Studio". Finished counts the runs of what the filter shows; under "Still failing" it says "2 still failing" + "of 48 jobs today" instead. Under Processor only jobs that wait for the processor are named.
+Heads: "12 running" + "412 runs today · 3 jobs still failing" (the jobs nobody has repaired, the same number as in Finished; the runs that failed are only in This PC). In Now the second half has an arrow and opens Finished, all games, Still failing: 28 high, plate 8 around it in up when pointed at; "24 jobs today" + "409 runs today · 1 still failing"; "9.6 GB free" + "22.4 of 32 GB used · 40 waiting for a free Studio". Finished counts the runs of what the filter shows; under "Still failing" it says "2 still failing" + "of 48 jobs today" instead. Under Processor only jobs that wait for the processor are named.
 
 ## List and Finished
 
@@ -101,7 +101,7 @@ Heads: "12 running" + "412 finished today · 3 still failing" (the jobs nobody h
 - Picture less than 240 wide: a title has up to two lines, and when one tile needs two, all are 20 higher.
 - Columns: 3 to 6, the fewest with which all fit into H - 112, less 56 for the footer and 45 for the waiting line. To fit, a picture gets lower than 16:9, down to 2.3 : 1, cut above and below. It stays at least 200 wide: more jobs scroll, and a page too narrow for three has two. The same beside the open job. 12 jobs at 1180 x 820: 4 columns, 3 rows, pictures 265 x 138. One job less does not change the number.
 - A tile keeps its place while its job runs. A free place goes to a new job, else to the last tile. A new job waits (2.5 s at most) until who has just ended has left: there is never one tile more for that moment.
-- A picture of an earlier run has the label "Last run" until this run takes its own, on the phone too: a time beside a stopwatch would say nothing. Pointed at, and in the open job, "Last run, 12:34 pm". The label fades in with its picture. A picture is never dimmed: a Wall of old ones would look switched off.
+- A picture this run has taken has the label "This run", on the phone too. The others are of the run before and have none: they are most of a Wall, and a label on each would be noise. Pointed at, and in the open job, they say "Last run, 12:34 pm". The label fades in with its picture. A picture is never dimmed: a Wall of old ones would look switched off.
 - No picture: field in card (pointed at: up), its words 16 from the left and 12 from below, 12 / 16, soft, at most three lines: "No picture yet", or the error if it keeps failing. A picture that still loads: field in well.
 - Ended: no bar, its place stays.
 
@@ -109,12 +109,12 @@ Heads: "12 running" + "412 finished today · 3 still failing" (the jobs nobody h
 
 The parts of Now, out of the other folder (`player.md`). It opens as Wall; each page keeps its own view, places and pause.
 
-- Head: "5 players open" + "4 at work · 214 finished today · 2 still failing". On the wall each player has a place of its own, "Player 10" after "Player 9", also while it is free; in the list the free ones come last. Paused: "Paused" + "5 players open · 4 still at work".
+- Head: "5 players open" + "4 at work · 214 runs today · 2 jobs still failing", without an arrow: Finished has only kit's jobs. On the wall each player has a place of its own, "Player 10" after "Player 9", also while it is free; in the list the free ones come last. Paused: "Paused" + "5 players open · 4 still at work".
 - Each player has a name: what the tool calls it, else "Player 1" by its place in the file. It stands before whose job it is: tile "Player 1 · Slime Shop"; list "Player 1 · Shop chat"; narrow row "Player 1 · Walks to the shop"; open job "Player 1 · Slime Shop · Shop chat".
 - A free player: the empty picture field says "Open, nothing to do", below it only "Player 3" (soft) and since when; no second line, no bar, no "Stop this job". On the Wall always the last, in the List under "Free", the last heading. Who has just ended a job is not there twice.
-- "Pause all" stops new jobs in the player only; its name for the screen reader says so. It works whenever the tool's folder is there, also with no player open; without the folder the page has neither views nor pause.
+- "Pause queue" holds back new jobs in the player only; its name for the screen reader says so. It works whenever the tool's folder is there, also with no player open; without the folder the page has neither views nor pause.
 - Nobody is open: "No Roblox Player is open", below it one soft sentence, nothing else. Now has the same kind of sentence on a day without any job.
-- A player's job that keeps failing joins the footer on every page; "Look" opens it here. That its folder cannot be read is said only here.
+- That its folder cannot be read is said only here. A title too long for one line has two, at every width.
 
 ## Open job (text at 24, 24 free at the right)
 
@@ -125,7 +125,7 @@ The parts of Now, out of the other folder (`player.md`). It opens as Wall; each 
 4. It has ended: the same quiet line in the same place, "Step 3 of 5" or "Passed at 6:48 am", at its right "Took 1:12 · 7 runs today". No box. Then label "Printed" and mono well.
 5. Foot: 12, button over the full width (200 wide where the job covers the page and is wider than 480), 16. "Stop this job" becomes, from above: "Its work so far is lost." (soft), "Stop now", "Keep running" where "Stop this job" was; 8 between. "Keep running" in up, "Stop now" only an edge of 1 in up (pointed at: filled).
 
-It failed, or keeps failing: title, label "Failed 7 times since 2:00 pm", mono well with the error, 16, picture, then 3 to 5.
+It failed, or keeps failing: title, label "Failed 7 times, 2:00 pm to 3:12 pm", mono well with the error, 16, picture, then 3 to 5.
 
 ## This PC
 
@@ -150,7 +150,7 @@ As wide as the question. Title, one sentence that says the next step, well with 
 - Words are 12 / 16 px, in a window from 1.4 times the usual size on 14 / 20, 36 right of and 14 above the lowest corner of their island; nothing ever lies under them. Under 675 x 482: only names, no second line, no card.
 - Island: name, below it "23 of 37 to-dos · 3 running"; no dot, the boat or the cloud says it. A click: Now, List, at that game; nothing runs there: Finished, that game. It is hit where it is drawn, not in the box around it. Boat: in open water beside the long shore of its own island, at the end of a pier 3.2 units long, its flag out to sea, "Publish?" in need under it; no other island comes nearer than 24. Raft: "40 waiting", opens who waits beside the Town. PC: blocks for 1/32 of the memory, the Studios' in kit; "22 of 32 GB · 42% busy".
 - Fox: at least 20 px. The first of an island builds the next house, the others are in the last ones; each stays there while its job runs. The house it builds is as high as the job is far. Ended: a tick or a cross at its head for as long as the row stays in the list. Foxes stand before all houses. Each takes clicks in a square of at least 24 px.
-- Cards: up to 5, all in open water, fewer where there is none (who has none shows it when he is pointed at), none in a small window (under 675 x 482). Of several ways to lay out the sea (free water at the left, right, above or below) the one is taken where the most games, then the most jobs get a card; the islands get at most 24 % smaller for it. Every game gets its first card before one gets its second. First the open job, then what keeps failing (dot and "Same error 6 times"), the most errors first: no cloud without its card. Then the newest picture of each game, then more pictures. 168 wide (a seventh of the room, 320 at most), bg, radius 8, frame of 4, picture 16 : 9 with radius 5, below it the job's name in one line or two; a picture that is not of this run says so below that, soft: "Last run, 5:47 am". What keeps failing never shows a picture of an earlier run. 24 from everything else where there is room, 10 at least.
+- Cards: up to 5, and one more for each of what keeps failing (3 at most), all in open water, fewer where there is none (who has none shows it when he is pointed at), none in a small window (under 675 x 482). Of several ways to lay out the sea (free water at the left, right, above or below) the one is taken where the most games, then the most jobs get a card; the islands get at most 24 % smaller for it. Every game gets its first card before one gets its second. First the open job, then what keeps failing (dot and "Same error 6 times"), the most errors first: no cloud without its card. Then the newest picture of each game, then more pictures. 168 wide (a seventh of the room, 320 at most), bg, radius 8, frame of 4, picture 16 : 9 with radius 5, below it the job's name in one line or two; a picture that is not of this run says so below that, soft: "Last run, 5:47 am". What keeps failing never shows a picture of an earlier run. 24 from everything else where there is room, 10 at least.
 - The line of a card: 1.2 wide, at most a quarter of the width long, always to the fox of that job; what keeps failing hangs at the cloud, also while it tries again, so its card stays where it is. It goes round roofs and cranes where it can, and crosses no fox but its own, no cloud, no other island, no words, no boat, no card and no other line; over the roofs of its own island it goes only when no other place is free, and never to a cloud.
 
 ## Question
@@ -169,7 +169,7 @@ Sizes here: names, buttons and steps 16 / 22, what stands second 14 / 20, labels
 
 | Box | x, y, w, h | Rules |
 |---|---|---|
-| Head | 16, t + 8, W - 32 | title 36 high, Pause all at its right (only in Now and Player: elsewhere nothing runs), below it the soft line over the full width: "40 waiting · 412 finished today · 3 still failing". Nothing of it is cut, a long one takes a second line; then 12 lower one row of its own for switches, over the full width. The title with its button stays, the soft line and the switches scroll away under it, and the line of the scroll goes over the full width. Nothing at work: no switch List / Wall |
+| Head | 16, t + 8, W - 32 | title 36 high, Pause queue at its right (only in Now and Player: elsewhere nothing runs), below it the soft line over the full width: "40 waiting · 412 runs today · 3 jobs still failing", the last one a button as in the window. Nothing of it is cut, a long one takes a second line; then 12 lower one row of its own for switches, over the full width. The title with its button stays, the soft line and the switches scroll away under it, and the line of the scroll goes over the full width. Nothing at work: no switch List / Wall |
 | Page | text at 16, plates at 4 | rows 56, two lines, as in a narrow page: name and time; what it does and its bar, or how it ended and its game. Names of games 16 / 22, 600, 16 above. The last row of Now, List and Wall, is who waits: 44 high, soft, one line, its words where the titles begin, a small arrow behind them; it scrolls with the page. The end of every page stands 24 above the bar |
 | Wall | two columns, pictures at 16, 12 apart | picture, 4, bar, 4, title (up to two lines) and at the right the time (13 / 20, soft), below it whose it is, and below that what it does (13 / 20, a line each). A row is as tall as its tallest tile. No picture: the same tile, its field in card says "No picture yet", or the error if it keeps failing |
 | Player | the same wall (first choice) or list | "Player 1 · Slime Shop" where Now has the game; in the list "Player 1 · Walks to the shop" as second line. Free ones last, in the same tile: the empty field says "Open, nothing to do", below it "Player 3" and since when, no title, no bar, no click |

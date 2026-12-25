@@ -168,8 +168,6 @@ pub struct Need {
 pub enum Go {
     Nowhere,
     Review(u64),
-    /// Its last run, and `Job::key`.
-    Job(u64, String),
 }
 
 /// A question that only the owner answers. The window keeps a copy of what it shows and hands that to `respond`.
@@ -987,15 +985,6 @@ impl Reader {
             };
             needs.push(Need { title, text, go: Go::Review(a.id) });
         }
-        for (key, s) in &stuck {
-            if let Some(Past { run, .. }) = self.day.jobs.get(key) {
-                needs.push(Need {
-                    title: format!("“{}” keeps failing", run.title),
-                    text: format!("Same error {} times in {}", s.n, span(run.at - s.since)),
-                    go: Go::Job(run.id, key.clone()),
-                });
-            }
-        }
 
         let sum = |k: &str| {
             let all = if stale.is_some() { &[][..] } else { hub("studios") };
@@ -1238,9 +1227,11 @@ impl Reader {
         // To Windows Town and town are one folder.
         let same = |f: &str| f.eq_ignore_ascii_case(&call.folder);
         let mine: Vec<&Run> = today.iter().filter(|r| same(&r.folder)).collect();
-        let mut shots: Vec<(String, Picture)> =
-            mine.iter().filter_map(|r| Some((r.title.clone(), r.picture.clone()?))).collect();
-        shots.sort_by_key(|s| Reverse(s.1.at));
+        let mut shots: Vec<_> =
+            mine.iter().filter_map(|r| Some((r.ok, r.title.clone(), r.picture.clone()?))).collect();
+        // What still fails first, if that run took one, then the newest.
+        shots.sort_by_key(|s| (s.0 || s.2.before, Reverse(s.2.at)));
+        let shots = shots.into_iter().map(|s| (s.1, s.2));
         Ask {
             id,
             title: call.title,
@@ -1265,7 +1256,7 @@ impl Reader {
                 good: mine.iter().filter(|r| r.ok && r.failed_at > since).count(),
                 running: running.iter().filter(|j| same(&j.folder)).count(),
             },
-            shots: shots.into_iter().filter(|s| s.1.path.exists()).take(3).collect(),
+            shots: shots.filter(|s| s.1.path.exists()).take(3).collect(),
         }
     }
 
@@ -1969,34 +1960,32 @@ mod tests {
         let h = Home::new();
         let fail = |min: i64| json!({ "verdict": "FAIL", "why": format!("got {min} coins\nmore"), "ended": NOW - min * MINUTE });
         let fails = [fail(50), fail(40), fail(29)];
+        let of = |d: &Data| {
+            let all = d.finished.iter().filter(|r| r.stuck.is_some());
+            all.map(|r| r.title.clone()).collect::<Vec<_>>()
+        };
         let stuck = |more: &[Value], r: &mut Reader| {
             h.day(&[&fails[..], more].concat());
-            r.read(NOW, 0, None).needs
+            of(&r.read(NOW, 0, None))
         };
         let r = &mut h.reader();
-        assert_eq!(
-            stuck(&[json!({ "place": "Other.rbxl" })], r),
-            [Need {
-                title: "“coins” keeps failing".into(),
-                text: "Same error 3 times in 21 min".into(),
-                go: Go::Job(3, "thr_a\nTown.rbxl\ncoins".into())
-            }]
-        );
+        assert_eq!(stuck(&[json!({ "place": "Other.rbxl" })], r), ["coins"]);
+        assert_eq!(r.last.needs, [], "nothing there is his to answer");
         let s = Some(Stuck { n: 3, since: NOW - 50 * MINUTE });
         assert_eq!(r.last.finished.iter().find(|r| r.id == 3).unwrap().stuck, s);
         h.put("jobs/9/call.json", r#"{"chat":"thr_a","title":"coins","place":"Town.rbxl"}"#);
         h.says(NOW, plays(9));
         assert_eq!(r.read(NOW, 0, None).running[0].stuck, s);
-        assert_eq!(r.read(NOW + 32 * MINUTE, 0, None).needs, [], "over an hour ago");
-        assert_eq!(stuck(&[json!({})], &mut h.reader()), []);
+        assert!(of(&r.read(NOW + 32 * MINUTE, 0, None)).is_empty(), "over an hour ago");
+        assert!(stuck(&[json!({})], &mut h.reader()).is_empty());
         // Another job of that chat failed later, once: it is not the one that keeps failing.
         let other =
             json!({ "title": "boats", "verdict": "FAIL", "why": "sank", "ended": NOW - MINUTE });
-        assert_eq!(stuck(&[other], &mut h.reader())[0].title, "“coins” keeps failing");
+        assert_eq!(stuck(&[other], &mut h.reader()), ["coins"]);
         // Two times, or all within a few minutes, is no pattern yet.
         for few in [&fails[1..], &[fail(3), fail(2), fail(1)]] {
             h.day(few);
-            assert_eq!(h.read().needs, []);
+            assert!(of(&h.read()).is_empty());
         }
     }
 
@@ -2205,7 +2194,8 @@ mod tests {
         );
         let failing = vec!["old".to_string()]; // before the last publish, and still
         assert_eq!(a.tests, Tests { silent: false, any: true, failing, good: 1, running: 1 });
-        assert_eq!(a.shots.iter().map(|s| &*s.0).collect::<Vec<_>>(), ["new", "old"]);
+        // What still fails before what is newer.
+        assert_eq!(a.shots.iter().map(|s| &*s.0).collect::<Vec<_>>(), ["old", "new"]);
         assert_eq!(
             (&*d.needs[0].title, &*d.needs[0].text),
             ("TOWN! wants to publish", "1 of its jobs still fails")

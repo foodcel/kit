@@ -101,13 +101,12 @@ pub enum Hit {
     Menu,
     Only(String),
     Failing(bool),
-    /// From the question to all that still fails in its game.
+    /// To all that still fails; from the question, in its game.
     Fails,
     Cpu(bool),
     /// Another need in the footer.
     Turn(String),
     Review(u64),
-    Look(u64),
     Close,
     Sure(u64),
     Cancel,
@@ -456,7 +455,7 @@ struct Pen<'a> {
 }
 impl Pen<'_> {
     fn wide(&self, t: &str, font: Type) -> f32 {
-        self.m.wide(t, font).ceil()
+        if t.is_empty() { 0.0 } else { self.m.wide(t, font).ceil() }
     }
     fn view(&self) -> Rect {
         self.view.last().copied().unwrap_or_default()
@@ -835,18 +834,23 @@ impl Pen<'_> {
     }
     /// The newest lies on the one before it, which is seen until the new one has been read.
     /// Of an earlier run: then a small plate says so, `when`, and its time after a "when, ".
-    fn picture(&mut self, r: Rect, round: f32, all: &[&Picture], when: Option<&str>) {
+    /// `says`: what stands on one of this run, and what before the time of an older one; nothing: no label.
+    fn picture(&mut self, r: Rect, round: f32, all: &[&Picture], (new, old): (&str, &str)) {
         let last = &all[all.len().saturating_sub(2)..];
         for (i, p) in last.iter().enumerate() {
             let none = if i == 0 { WELL } else { 0 };
             self.s.ops.push(Op::Picture { r, round, path: p.path.clone(), at: p.at, none });
         }
-        if let (Some(when), Some(p)) = (when, last.last().filter(|p| p.before)) {
-            let time = if when.ends_with(' ') { self.clock(p.at) } else { String::new() };
+        let says = last.last().map(|p| match (p.before, old) {
+            (false, _) => (p, new.to_string()),
+            (true, "") => (p, String::new()),
+            (true, _) => (p, format!("{old}, {}", self.clock(p.at))),
+        });
+        if let Some((p, says)) = says.filter(|s| !s.1.is_empty()) {
             // Reading a picture takes a moment: the plate does not stand on an empty field.
             let name = ("flag", p.at as u64, 0);
             let alpha = self.mv.go(name, 0.0, 1.0, MOVE, Curve::Ease, self.now);
-            self.faded((0.0, 0.0, alpha), |p| p.flag(r, &format!("{when}{time}")));
+            self.faded((0.0, 0.0, alpha), |p| p.flag(r, &says));
         }
     }
     fn flag(&mut self, r: Rect, t: &str) {
@@ -1033,9 +1037,19 @@ fn many(n: usize, one: &str) -> String {
 fn some(n: usize, what: &str) -> String {
     if n > 0 { format!("{} {what}", count(n)) } else { String::new() }
 }
+/// The runs of today, or nothing.
+fn ran(d: &Data) -> String {
+    match d.runs.iter().sum() {
+        0 => String::new(),
+        n => many(n, "run") + " today",
+    }
+}
 /// The jobs nobody has repaired yet: the same number as in Finished. The runs that failed are in This PC.
 fn broken(d: &Data) -> String {
-    some(d.finished.iter().filter(|r| !r.ok).count(), "still failing")
+    match d.finished.iter().filter(|r| !r.ok).count() {
+        0 => String::new(),
+        n => many(n, "job") + " still failing",
+    }
 }
 fn first(t: &str) -> &str {
     t.lines().next().unwrap_or("")
@@ -1072,7 +1086,6 @@ fn id(n: &Need) -> String {
     match &n.go {
         Go::Nowhere => n.title.clone(),
         Go::Review(id) => format!("review:{id}"),
-        Go::Job(run, key) => format!("job:{}:{key}", is_player(*run)),
     }
 }
 
@@ -1471,7 +1484,7 @@ impl Ui {
                     return Some(Act::Pause { on, player });
                 }
             }
-            Hit::Job(id) | Hit::Look(id) => return self.toggle(*id),
+            Hit::Job(id) => return self.toggle(*id),
             Hit::Town(hit) => match hit {
                 town::Hit::Job(id) | town::Hit::Card(id) => return self.toggle(*id),
                 town::Hit::Publish(id) => self.review(*id),
@@ -1513,11 +1526,14 @@ impl Ui {
                 return self.turn(Page::Done);
             }
             Hit::Fails => {
-                if let Some(Sheet::Ask(a)) = &self.sheet {
-                    (self.only, self.failing) = (a.game.clone(), true);
-                    self.close();
-                    return self.turn(Page::Done);
-                }
+                // Those of the game that asks, or all.
+                self.only = match &self.sheet {
+                    Some(Sheet::Ask(a)) => a.game.clone(),
+                    _ => String::new(),
+                };
+                self.failing = true;
+                self.close();
+                return self.turn(Page::Done);
             }
             Hit::Cpu(on) => self.cpu = *on,
             Hit::Turn(id) => self.need = id.clone(),
@@ -1795,7 +1811,8 @@ impl Ui {
             p.spot(r, does, Role::Tab, name.into(), on, false);
             x += r.w + 8.0;
         }
-        let end = p.s.size.0 - 24.0 - 96.0;
+        let hold = p.button_wide("Pause queue", Type::Body);
+        let end = p.s.size.0 - 24.0 - hold;
         // As on a phone: the page has no Town where it has no room, and a small window has its views beside the title.
         let room = |parts: &[(&str, Hit, bool)]| end - 12.0 - p.switch_wide(parts) >= x - 12.0;
         self.tight = false;
@@ -1803,15 +1820,16 @@ impl Ui {
         let parts = self.views();
         self.narrow = !room(&parts);
         // Without the tool there is nothing to see and nothing to pause.
-        if self.page == Page::Player && !d.there {
+        let runs = matches!(self.page, Page::Now | Page::Player);
+        if !runs || self.page == Page::Player && !d.there {
             return;
         }
-        if matches!(self.page, Page::Now | Page::Player) && !self.narrow {
+        if !self.narrow {
             p.switch("view", end - 12.0 - p.switch_wide(&parts), 8.0, &parts);
         }
-        let name = if self.paused() { "Resume" } else { "Pause all" };
+        let name = if self.paused() { "Resume" } else { "Pause queue" };
         // It keeps new jobs waiting, also before the first one comes.
-        p.button(rect(end, 8.0, 96.0, 32.0), name, Kind::Plain, Hit::Pause, false);
+        p.button(rect(end, 8.0, hold, 32.0), name, Kind::Plain, Hit::Pause, false);
         if self.page == Page::Player
             && let Some(s) = p.s.spots.last_mut()
         {
@@ -1830,13 +1848,9 @@ impl Ui {
 
     fn needs(&self, d: &Data) -> Vec<Need> {
         let mut all = self.data.needs.clone();
-        // What is wrong with the player's folder itself stands only where its players are.
-        for n in &self.player.needs {
-            match n.go {
-                Go::Nowhere if self.page == Page::Player => all.insert(0, n.clone()),
-                Go::Nowhere => {}
-                _ => all.push(n.clone()),
-            }
+        // What is wrong with the player's folder stands only where its players are.
+        if self.page == Page::Player {
+            all.splice(0..0, self.player.needs.iter().cloned());
         }
         if !self.says.is_empty() && self.opened(d).is_none() && self.sheet.is_none() {
             let (title, text) = ("That did not work".into(), self.says.clone());
@@ -1911,12 +1925,26 @@ impl Ui {
         p.text(x, y, a, title, Type::Big, INK);
         // Beside title and views there is no room for the soft line.
         let low = matches!(aside, [Aside::Switch("view", _)]) && !sub.is_empty();
-        if low {
-            p.text(x, y + 36.0, w, sub, Type::Body, soft);
-        } else {
-            p.text(x + a + 12.0, y + 10.0, room - a - 12.0, sub, Type::Body, soft);
-        }
+        let (left, top, ends) =
+            if low { (x, y + 36.0, w) } else { (x + a + 12.0, y + 10.0, room - a - 12.0) };
         p.read(rect(x, y, room, 32.0), [title, sub].join(", ").trim_end_matches(", "));
+        // What still fails opens those jobs. Finished has none of the Roblox Player's.
+        let fails = if self.page == Page::Now { broken(&self.data) } else { String::new() };
+        let own = p.wide(&fails, Type::Body);
+        let from = p.wide(sub, Type::Body) - own;
+        match sub.strip_suffix(&*fails).filter(|_| own > 0.0 && from + own + 18.0 <= ends) {
+            Some(before) => {
+                p.text(left, top, from, before, Type::Body, soft);
+                let r = rect(left + from - 8.0, top - 4.0, own + 34.0, 28.0);
+                let lit = p.lit(r, &Hit::Fails);
+                p.fill(r, 6.0, mix(UP & CLEAR, UP, lit));
+                p.text(left + from, top, own, &fails, Type::Body, mix(soft, INK, lit));
+                p.path(NEXT, left + from + own + 8.0, top + 5.0, 1.0, 0.0, soft);
+                p.ringed(r, 6.0, &Hit::Fails, false);
+                p.spot(r, Hit::Fails, Role::Button, fails, false, false);
+            }
+            None => p.text(left, top, ends, sub, Type::Body, soft),
+        }
         let (mut at, y) = if below { (x, y + 44.0) } else { (x + w - long, y) };
         for (a, wide) in aside.iter().zip(wides) {
             match a {
@@ -1960,7 +1988,7 @@ impl Ui {
             1 => "1 game stays open for the next job".into(),
             n => format!("{n} games stay open for the next job"),
         };
-        let sub = dots(&[&left, &some(d.runs.iter().sum(), "finished today"), &broken(d), &held]);
+        let sub = dots(&[&left, &ran(d), &held, &broken(d)]);
         let title = match (paused, n) {
             (true, _) => "Paused".into(),
             (false, 0) => "Nothing is running".into(),
@@ -1992,7 +2020,7 @@ impl Ui {
     fn players(&mut self, p: &mut Pen, d: &Data, part: Rect, needs: bool) {
         let (busy, paused) = (d.running.len(), self.paused());
         let open = many(busy + d.free.len(), "player") + " open";
-        let done = [some(d.runs.iter().sum(), "finished today"), broken(d)];
+        let done = [ran(d), broken(d)];
         let (title, work) = match (paused, busy + d.free.len()) {
             (true, 0) => ("Paused".into(), "New jobs wait until you resume".into()),
             (true, _) => ("Paused".into(), dots(&[&open, &some(busy, "still at work")])),
@@ -2334,7 +2362,7 @@ impl Ui {
         let title = |cols| {
             // Less the time beside it.
             let two = |j: &(&Job, _)| p.wide(&j.0.title, Type::Bold) > within(cols) - 44.0;
-            within(cols) < SMALL && all.iter().any(two)
+            (self.page == Page::Player || within(cols) < SMALL) && all.iter().any(two)
         };
         // By the width, not by the words: a step more or less moves nothing. A player and his game need both lines.
         let apart = |cols| self.page == Page::Player || within(cols) < SMALL;
@@ -2436,8 +2464,8 @@ impl Ui {
                 let y = at.y + at.h - 12.0 - low;
                 p.lines(rect(x + 16.0, y, w - 32.0, 0.0), why, Type::Cap, SOFT, 3.0, false);
             } else {
-                // The time stands beside a stopwatch: alone nobody knows what it means.
-                p.picture(at, 8.0, &all, Some(if p.over(r) { "Last run, " } else { "Last run" }));
+                // The few that are new are marked, not all the others: those say so when they are pointed at.
+                p.picture(at, 8.0, &all, ("This run", if p.over(r) { "Last run" } else { "" }));
             }
             let mut y = at.y + at.h + 4.0;
             if ended.is_none() && !free {
@@ -3075,11 +3103,11 @@ impl Ui {
         // A low window keeps its room for the words, a large one is there for the picture.
         let part = if self.covers() { 1.0 / 3.0 } else { (page / 1440.0).min(0.5) };
         let high = (page * 9.0 / 16.0).min(p.s.size.1 * part).round();
-        let when = if ended.is_some() { "Earlier run, " } else { "Last run, " };
+        let when = ("", if ended.is_some() { "Earlier run" } else { "Last run" });
         let mut y = y;
         let mut free = 32.0;
         if fails.is_none() && !all.is_empty() {
-            p.picture(rect(x - 24.0, y, page, high), 0.0, &all, Some(when));
+            p.picture(rect(x - 24.0, y, page, high), 0.0, &all, when);
             (y, free) = (y + high, 0.0);
         }
         y += 16.0;
@@ -3093,13 +3121,15 @@ impl Ui {
         p.read(rect(x, top, w, y - top), format!("{title}, {from}"));
         if let Some(last) = fails {
             let t = match stuck {
-                Some(s) => format!("Failed {} times since {}", s.n, p.clock(s.since)),
+                Some(s) => {
+                    format!("Failed {} times, {} to {}", s.n, p.clock(s.since), p.clock(last.at))
+                }
                 None => format!("Failed at {}", p.clock(last.at)),
             };
             y = p.label(x, y, w, &t);
             y = p.printed(Part::Why(last.id), x, y, w, &last.why);
             if !all.is_empty() {
-                p.picture(rect(x - 24.0, y + 16.0, page, high), 0.0, &all, Some(when));
+                p.picture(rect(x - 24.0, y + 16.0, page, high), 0.0, &all, when);
                 y += 16.0 + high;
             }
         }
@@ -3188,8 +3218,7 @@ impl Ui {
         let mut end = w - 24.0;
         let button = |n: &Need| match &n.go {
             Go::Review(id) => Some(("Review", Hit::Review(*id))),
-            Go::Job(id, _) if self.open != Some(*id) => Some(("Look", Hit::Look(*id))),
-            _ => None,
+            Go::Nowhere => None,
         };
         // The room of the widest one: the arrows stay under the mouse.
         let wide = |p: &Pen, n: &Need| button(n).map_or(0.0, |b| p.button_wide(b.0, Type::Bold));
@@ -3668,7 +3697,8 @@ mod tests {
                 Type::Big => 12.0,
                 Type::Mono => 7.0,
             };
-            text.chars().count() as f32 * each
+            // As Windows: nothing is a little wide too.
+            text.chars().count() as f32 * each + 0.1
         }
         fn high(&self, text: &str, font: Type, w: f32) -> f32 {
             let line = |l: &str| (self.wide(l, font) / w.max(1.0)).ceil().max(1.0);
@@ -3818,9 +3848,9 @@ mod tests {
                     go: Go::Review(900),
                 },
                 Need {
-                    title: format!("“{}” keeps failing", job(2, long).title),
-                    text: "Same error 6 times in 40 min".into(),
-                    go: Go::Job(1002, "key 2".into()),
+                    title: "Hat Trade wants to publish".into(),
+                    text: "None of its jobs fail".into(),
+                    go: Go::Review(901),
                 },
             ];
         }
@@ -3835,10 +3865,7 @@ mod tests {
         });
         let finished = d.finished.iter().map(|r| Run { id: of(r.id), ..r.clone() });
         d.finished = finished.collect::<Vec<_>>().into();
-        d.needs.retain_mut(|n| match &mut n.go {
-            Go::Job(id, _) => std::mem::replace(id, of(*id)) > 0,
-            _ => false,
-        });
+        d.needs.clear();
         let free = |i| Job {
             id: of(5000 + i) + of(1),
             player: format!("Player {i}"),
@@ -4429,10 +4456,10 @@ mod tests {
             (on(kit), on(player), hits(&s).contains(&&Hit::Sure(kit)), ui.page)
         };
         for view in ["", "list"] {
-            assert_eq!(ui.press(&Hit::Look(kit), T), Some(Act::Open(Some(kit))));
+            assert_eq!(ui.press(&Hit::Job(kit), T), Some(Act::Open(Some(kit))));
             assert_eq!(shown(&mut ui), (true, false, true, Page::Now), "{view}");
-            // "Look" goes to the page of the job.
-            assert_eq!(ui.press(&Hit::Look(player), T), Some(Act::Open(Some(player))));
+            // It goes to the page of the job.
+            assert_eq!(ui.press(&Hit::Job(player), T), Some(Act::Open(Some(player))));
             ui.listed = view == "list";
             assert_eq!(shown(&mut ui), (false, true, false, Page::Player), "{view}");
             ui.press(&Hit::Sure(player), T);
@@ -4443,10 +4470,10 @@ mod tests {
             assert!(hits(&ui.scene(SIZE, T, &Wide)).contains(&&Hit::Stop(player)));
             assert_eq!(ui.press(&Hit::Stop(player), T), Some(Act::Stop(player)));
             // It fails while another job is open: there it says whose failure that is.
-            ui.press(&Hit::Look(kit), T);
+            ui.press(&Hit::Job(kit), T);
             ui.said(Act::Stop(player), Err("No answer.".into()), T);
             assert!(ui.says.starts_with('“') && ui.says.ends_with("”: No answer."), "{}", ui.says);
-            ui.press(&Hit::Look(player), T);
+            ui.press(&Hit::Job(player), T);
             ui.said(Act::Stop(player), Err("No answer.".into()), T);
             assert_eq!(ui.says, "No answer.");
             ui.said(Act::Stop(player), Ok(()), T);
@@ -4517,6 +4544,8 @@ mod tests {
         assert_eq!(ui.press(&Hit::Pause, T), Some(Act::Pause { on: true, player: true }));
         let s = ui.scene(SIZE, T, &Wide);
         assert!(find(&s, "Paused").is_some());
+        // Finished has only kit's jobs: from here nothing leads there.
+        assert!(!s.spots.iter().any(|s| s.does == Hit::Fails));
         let name = s.spots.iter().find(|s| s.does == Hit::Pause).map(|s| &*s.name);
         assert_eq!(name, Some("Resume, only what runs in the Roblox Player"));
         ui.press(&Hit::Page(Page::Now), T);

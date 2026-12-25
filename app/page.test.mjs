@@ -98,7 +98,7 @@ test("the players: their own jobs, however alike the numbers", async () => {
   assert.match(wall, /3 players open/); assert.match(wall, /1 at work/);
   // Its name, or its place among all; the free ones last, in the same tile.
   assert.match(wall, /Buy a slime<.*num">0:05<.*whose">Player 2 · Slime Shop<.*Walks to the shop.*Open, nothing to do.*cut">Player 3<.*Open, nothing to do.*cut">Left door<.*1 min</s); assert.ok(free.every((p) => p.job.free)); assert.equal(wall.match(/class="pic"/g).length, 3); assert.equal(wall.match(/class="tile"[^>]*data-do/g).length, 1);
-  assert.match(wall, /aria-label="Pause all in the Roblox Player"/);
+  assert.match(wall, /aria-label="Pause queue in the Roblox Player"/);
   player().paused = true; assert.match(whole("the players, paused"), />Paused<.*>3 players open · 1 still at work</s); player().paused = false;
   await act("view:list"); assert.match(whole("the players as a list"), /Buy a slime.*who">Player 2 ·<.*Open, nothing to do.*who">Left door</s); assert.equal(ui.view, "list");
   // The job 40807 of kit and that of the player stay two.

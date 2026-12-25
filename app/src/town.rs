@@ -380,7 +380,9 @@ impl<'a> Isle<'a> {
         ((self.boat().0 + 4.7, self.d + 0.7, -0.8), (0.65, PIER, 0.2))
     }
     fn cloud(&self) -> P3 {
-        (self.w / 2.0 - 0.6, self.d / 2.0 - 0.6, 6.2)
+        // Above the highest roof.
+        let high = self.look.h.iter().fold(2.4, |a, b| f32::max(a, *b));
+        (self.w / 2.0 - 0.6, self.d / 2.0 - 0.6, high + 3.8)
     }
     fn sky(&self) -> Body {
         let (x, y, z) = self.cloud();
@@ -1456,6 +1458,8 @@ pub fn town(t: &Town, keep: &mut Keep, m: &dyn Measure, go: &mut Go) -> (Vec<Op>
     let mut fixed = vec![Body::of(&rect(room.x, room.y, room.w.min(480.0), 52.0))];
     fixed.extend(port.pcs.iter().copied().chain(port.rafts.map(|r| r.wider(CALM))));
     let cards = if small { 0 } else { CARDS };
+    // What keeps failing takes no picture its place, if there is water for both.
+    let most = if small { 0 } else { CARDS + t.cards.iter().filter(|c| c.fails).count().min(3) };
     // Water is kept free for them, whoever they belong to.
     let size = Size::of(&room, print, m);
     let slots = vec![(size.wide, size.shot + 18.0 + 3.0 * print.line); cards];
@@ -1487,7 +1491,7 @@ pub fn town(t: &Town, keep: &mut Keep, m: &dyn Measure, go: &mut Go) -> (Vec<Op>
     let hangs = |plan: &Plan, seats: &HashMap<u64, usize>| {
         let mut keep = Keep { seats: seats.clone(), ..Keep::default() };
         let (isles, fixed) = settled(plan, &mut keep.seats);
-        keep.hang(t, plan, &isles, &fixed, &size, cards);
+        keep.hang(t, plan, &isles, &fixed, &size, most);
         let games = keep.hung.iter().map(|h| &h.card.game).collect::<HashSet<_>>().len();
         (games, keep.hung.len())
     };
@@ -1502,7 +1506,7 @@ pub fn town(t: &Town, keep: &mut Keep, m: &dyn Measure, go: &mut Go) -> (Vec<Op>
     keep.gone.append(&mut keep.foxes);
     keep.gone.retain(|f| !here(f.job));
     keep.foxes = foxes;
-    keep.hang(t, &plan, &isles, &fixed, &size, cards);
+    keep.hang(t, &plan, &isles, &fixed, &size, most);
 
     // What can be clicked: the foxes above the boats, the boats above their islands.
     let spot = |shape: &[Body], does: Hit, name: String| {
@@ -1917,7 +1921,7 @@ mod tests {
 
     #[test]
     fn nothing_touches_anything_else() {
-        let mut cards = [0; CARDS + 1];
+        let mut cards = [0; CARDS + 4];
         for seed in 0..150 {
             let (mut t, mut keep) = (some(seed), Keep::default());
             for step in ["as it opens", "a job ends", "another job is opened", "a job beside it"] {
