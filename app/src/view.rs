@@ -19,6 +19,8 @@ const INK: u32 = 0xffededed;
 const KIT: u32 = 0xff86b0c2;
 const NEED: u32 = 0xffff8a2a;
 const SHADE: u32 = 0x99000000;
+/// Lines of a graph and the column the mouse is on.
+const LINE: u32 = 0x1fffffff;
 
 /// The open job. Beside the page from `BESIDE` on, below that it lies over it.
 const PANE: f32 = 360.0;
@@ -803,10 +805,41 @@ impl Pen<'_> {
         }
         y
     }
+    /// A piece of a graph or of its key. What is free is dark on dark: only its edge shows it.
+    fn block(&mut self, r: Rect, color: u32) {
+        self.fill(r, 0.0, color);
+        if color == WELL && r.w > 1.0 {
+            let r = inside(r, 0.5);
+            let (right, low) = (r.x + r.w, r.y + r.h);
+            let edge = vec![(r.x, r.y), (right, r.y), (right, low), (r.x, low), (r.x, r.y)];
+            self.stroke(edge, 1.0, 0.0, REST);
+        }
+    }
+    /// The numbers of the column `at` that the mouse is on, close beside it and inside `r`.
+    fn tip(&mut self, at: Rect, r: Rect, title: &str, all: &[(u32, String, String)]) {
+        self.fill(at, 0.0, LINE);
+        let each =
+            |k: &(u32, String, String)| self.wide(&k.1, Type::Body) + self.wide(&k.2, Type::Body);
+        let wide = all.iter().map(each).fold(self.wide(title, Type::Bold), f32::max) + 64.0;
+        let high = 20.0 * (all.len() + 1) as f32 + 16.0;
+        let right = at.x + at.w + 8.0;
+        let x = if right + wide > r.x + r.w { (at.x - 8.0 - wide).max(r.x) } else { right };
+        let y = self.mouse.map_or(r.y, |m| m.1 - high / 2.0).min(r.y + r.h - high).max(r.y);
+        let (x, y) = (x.round(), y.round());
+        self.fill(rect(x, y, wide, high), 8.0, ON);
+        self.fill(rect(x + 1.0, y + 1.0, wide - 2.0, high - 2.0), 7.0, BG);
+        self.text(x + 12.0, y + 8.0, wide - 24.0, title, Type::Bold, INK);
+        for (i, (color, name, value)) in all.iter().enumerate() {
+            let y = y + 28.0 + 20.0 * i as f32;
+            self.block(rect(x + 12.0, y + 6.0, 8.0, 8.0), *color);
+            self.text(x + 28.0, y, wide - 40.0, name, Type::Body, SOFT);
+            self.right(x + 12.0, y, wide - 24.0, value, Type::Body, INK);
+        }
+    }
     /// Colour, what it stands for, how much. Gives back its width.
     fn key(&mut self, x: f32, y: f32, (color, name, value): &(u32, String, String)) -> f32 {
         let (a, b) = (self.wide(name, Type::Body), self.wide(value, Type::Body));
-        self.fill(rect(x, y + 6.0, 8.0, 8.0), 0.0, *color);
+        self.block(rect(x, y + 6.0, 8.0, 8.0), *color);
         self.text(x + 16.0, y, a, name, Type::Body, INK);
         self.text(x + 24.0 + a, y, b, value, Type::Body, SOFT);
         let w = 16.0 + a + if value.is_empty() { 0.0 } else { 8.0 + b };
@@ -2210,34 +2243,64 @@ impl Ui {
         };
         let (_, alpha) = turned(p, ("pc", 0, 0));
         p.faded((0.0, 0.0, alpha), |p| {
-            p.rolled(Part::Page(4), area, &|p, y| self.cards(p, d, 24.0, y, area.w - 48.0) + 24.0);
+            p.rolled(Part::Page(4), area, &|p, y| {
+                self.cards(p, d, rect(24.0, y, area.w - 48.0, area.h - 24.0)) + 24.0
+            });
         });
     }
-    fn cards(&self, p: &mut Pen, d: &Data, x: f32, mut y: f32, w: f32) -> f32 {
-        if d.load.cpu >= 0.0 && d.load.total > 0.0 {
-            y += self.load(p, d, x, y, w) + 12.0;
-            let mut top: Vec<&Game> = d.games.iter().filter(|g| g.ms > 0).collect();
-            top.retain(|g| g.name != OTHER);
-            let worked = top.len();
-            top.sort_by_key(|g| std::cmp::Reverse(g.ms));
-            top.truncate(5);
-            let two = !top.is_empty() && w >= 652.0;
-            let half = if two { ((w - 12.0) / 2.0).floor() } else { w };
-            let h = 68.0 + 32.0 * top.len() as f32;
-            let first = p.dry(|p| self.hours(p, d, x, y, half, 0.0));
-            let tall = if two { first.max(h) } else { first };
-            self.hours(p, d, x, y, half, tall);
-            if !two {
-                y += tall + 12.0;
-            }
-            if !top.is_empty() {
-                let x = if two { x + w - half } else { x };
-                let all = top.len() == worked;
-                self.time(p, &top, all, rect(x, y, half, if two { tall } else { h }));
-                y += if two { tall } else { h } + 12.0;
-            }
+    /// All cards; where `r` has more room than they need, the graphs grow. Gives back where they end.
+    fn cards(&self, p: &mut Pen, d: &Data, r: Rect) -> f32 {
+        let Rect { x, mut y, w, h } = r;
+        if d.load.cpu < 0.0 || d.load.total <= 0.0 {
+            return self.way_in(p, x, y, w);
         }
-        // The iPhone's way in, one quiet row.
+        let mut top: Vec<&Game> = d.games.iter().filter(|g| g.ms > 0 && g.name != OTHER).collect();
+        let (worked, some) = (top.len(), !top.is_empty());
+        top.sort_by_key(|g| std::cmp::Reverse(g.ms));
+        // A window from 1600 on: the graph at the left over the full height, all others in a column beside it.
+        let beside = w >= 1552.0;
+        top.truncate(if beside { ((h / 2.0 - 104.0) / 56.0).max(5.0) as usize } else { 5 });
+        let col = if beside { (w * 0.32).floor() } else { w };
+        let two = !beside && some && w >= 652.0;
+        let half = if two { ((w - 12.0) / 2.0).floor() } else { col };
+        // As low as they can be, and what is left.
+        let graph = if beside { 0.0 } else { p.dry(|p| self.load(p, d, x, y, w, 0.0)) + 12.0 };
+        let runs = p.dry(|p| self.hours(p, d, x, y, half, 0.0));
+        let time = |each: f32| if some { 68.0 + each * top.len() as f32 } else { 0.0 };
+        let low = if two { runs.max(time(32.0)) } else { runs + time(32.0) };
+        let gap = if some && !two { 12.0 } else { 0.0 };
+        let more = (h - graph - low - gap - 60.0).max(0.0);
+        // Without a run there is nothing that could grow.
+        let grow = if d.runs.iter().all(|n| *n == 0) {
+            0.0
+        } else if beside {
+            1.0
+        } else {
+            0.4
+        };
+        let low = low + (more * grow).floor();
+        if beside {
+            self.load(p, d, x, y, w - col - 12.0, h.max(low + gap + 60.0));
+        } else {
+            y +=
+                self.load(p, d, x, y, w, h.max(graph + low + gap + 60.0) - low - gap - 72.0) + 12.0;
+        }
+        let x = x + w - col;
+        let (runs, time) = if two {
+            (low, low)
+        } else {
+            let time = (low / 2.0).min(time(64.0)).min(low - runs).max(time(32.0)).floor();
+            (low - time, time)
+        };
+        self.hours(p, d, x, y, half, runs);
+        if some {
+            let y = if two { y } else { y + runs + 12.0 };
+            self.time(p, &top, top.len() == worked, rect(x + col - half, y, half, time));
+        }
+        self.way_in(p, x, y + low + gap + 12.0, col)
+    }
+    /// The iPhone's way in, one quiet row.
+    fn way_in(&self, p: &mut Pen, x: f32, y: f32, w: f32) -> f32 {
         let r = rect(x, y, w, 48.0);
         p.fill(r, 8.0, CARD);
         let name = p.wide("iPhone", Type::Bold);
@@ -2248,7 +2311,7 @@ impl Ui {
                 let last = self.phone.phones.iter().map(|f| f.2).max().unwrap_or(0);
                 format!("{}, last here {} ago", many(n, "phone"), p.age(last))
             }
-            (e, ..) => e.into(),
+            (e, ..) => upper(e),
         };
         let wide = p.button_wide("Set up", Type::Body);
         p.text(x + 16.0, y + 14.0, name, "iPhone", Type::Bold, INK);
@@ -2269,13 +2332,15 @@ impl Ui {
         y + 48.0
     }
 
-    /// Memory or processor: how it is now, and today. Gives back how high the card is.
-    fn load(&self, p: &mut Pen, d: &Data, x: f32, y: f32, w: f32) -> f32 {
+    /// Memory or processor: how it is now, and today. Gives back how high the card is, at least `least`.
+    fn load(&self, p: &mut Pen, d: &Data, x: f32, y: f32, w: f32, least: f32) -> f32 {
         let (l, cpu) = (&d.load, self.cpu);
         let (all, used) = if cpu { (100.0, l.cpu.min(100.0)) } else { (l.total, l.used) };
         let studios = if cpu { l.studios_cpu } else { l.studios }.min(used);
-        let unit = |v: f64| if cpu { format!("{v:.0}%") } else { format!("{v:.1} GB") };
-        let (x, w, top) = (x + 16.0, w - 32.0, y);
+        // "+ 0.0": no Studio at all is a sum of -0.0.
+        let unit =
+            |v: f64| if cpu { format!("{:.0}%", v + 0.0) } else { format!("{:.1} GB", v + 0.0) };
+        let (x, w) = (x + 16.0, w - 32.0);
         let keys = [
             (KIT, "Studios".into(), unit(studios)),
             (REST, "Other programs".into(), unit(used - studios)),
@@ -2283,7 +2348,7 @@ impl Ui {
         ];
         // They go into a second line when they do not fit into one.
         let mut at = vec![];
-        let (mut kx, mut ky) = (0.0, 0.0);
+        let (mut kx, mut ky) = (0.0f32, 0.0f32);
         for key in &keys {
             let wide = p.dry(|p| p.key(0.0, 0.0, key));
             if kx > 0.0 && kx + wide > w {
@@ -2292,18 +2357,15 @@ impl Ui {
             at.push((kx, ky));
             kx += wide + 24.0;
         }
-        let graph = y + 112.0 + ky;
-        let short = l.bins.len() < 2;
-        let none = "The graph begins now and grows while this window is open.";
-        let low = if short { 16.0 + p.m.high(none, Type::Body, w) } else { 172.0 };
-        let h = graph + low + 16.0 - top;
+        let graph = 112.0 + ky;
+        let h = (graph + 188.0).max(least);
         p.fill(rect(x - 16.0, y, w + 32.0, h), 8.0, CARD);
         let title = if cpu { "Processor today" } else { "Memory today" };
         let wide = p.wide(title, Type::Bold);
         p.text(x, y + 16.0, wide, title, Type::Bold, INK);
         p.read(rect(x, y + 16.0, wide, 20.0), title);
         let keep = if cpu { 0.0 } else { l.stay_free };
-        if keep > 0.0 && !short {
+        if keep > 0.0 {
             let t = format!("{keep} GB stay free");
             let a = p.wide(&t, Type::Cap);
             p.text(x + w - a, y + 18.0, a, &t, Type::Cap, SOFT);
@@ -2315,31 +2377,19 @@ impl Ui {
         let strip = |v: f64| x + (w * (v / all).clamp(0.0, 1.0) as f32).round();
         let mut from = x;
         for (to, color) in [(strip(studios), KIT), (strip(used), REST), (x + w, WELL)] {
-            p.fill(rect(from, y + 52.0, to - from, 12.0), 0.0, color);
+            p.block(rect(from, y + 52.0, to - from, 12.0), color);
             from = to.max(from);
         }
-
-        let mut lit = None;
-        if short {
-            p.lines(rect(x, graph + 8.0, w, 0.0), none, Type::Body, SOFT, f32::MAX, false);
-        } else {
-            let (_, alpha) = turned(p, ("graph", u64::from(cpu), 0));
-            p.faded((0.0, 0.0, alpha), |p| {
-                lit = self.graph(p, d, rect(x, graph, w, 148.0), all, keep, &unit);
-            });
+        for (key, (a, b)) in keys.iter().zip(at) {
+            p.key(x + a, y + 76.0 + b, key);
         }
-        // The numbers under the mouse stand in the place of the key.
-        match lit {
-            Some(t) => p.right(x, graph - 35.0, w, &t, Type::Cap, SOFT),
-            None => {
-                for (key, (a, b)) in keys.iter().zip(at) {
-                    p.key(x + a, y + 76.0 + b, key);
-                }
-            }
-        }
+        let (_, alpha) = turned(p, ("graph", u64::from(cpu), 0));
+        p.faded((0.0, 0.0, alpha), |p| {
+            self.graph(p, d, rect(x, y + graph, w, h - graph - 40.0), all, keep, &unit);
+        });
         h
     }
-    /// Today in steps of five minutes; what was not measured is a gap. Gives back what is under the mouse.
+    /// Today in steps of five minutes; what was not measured is a gap.
     fn graph(
         &self,
         p: &mut Pen,
@@ -2348,23 +2398,14 @@ impl Ui {
         all: f64,
         keep: f64,
         unit: &dyn Fn(f64) -> String,
-    ) -> Option<String> {
+    ) {
         let (bins, cpu) = (&d.load.bins, self.cpu);
         let (left, low) = (r.x + 48.0, r.y + r.h);
         let wide = r.w - 48.0;
-        let begin = bins.first()?.at;
+        let begin = bins.first().map_or(p.now.div_euclid(STEP) * STEP, |b| b.at);
         let to = (p.now.div_euclid(STEP) * STEP).max(begin + HOUR);
         let x = |t: i64| left + (t - begin) as f32 / (to - begin) as f32 * wide;
         let y = |v: f64| low - (v / all).clamp(0.0, 1.0) as f32 * r.h;
-        for (i, v) in [0.0, all / 2.0, all].into_iter().enumerate() {
-            p.fill(rect(left, y(v).round(), wide, 1.0), 0.0, ON);
-            let t = match (cpu, i) {
-                (true, _) => format!("{v:.0}%"),
-                (_, 2) => format!("{v:.0} GB"),
-                _ => format!("{v:.0}"),
-            };
-            p.text(r.x, y(v).round() - 9.0, 48.0, &t, Type::Cap, SOFT);
-        }
         let values = |b: &Bin| if cpu { (b.cpu, b.studios_cpu) } else { (b.used, b.studios) };
         for run in bins.chunk_by(|a, b| b.at - a.at <= 2 * STEP) {
             for (nth, color) in [REST, KIT].into_iter().enumerate() {
@@ -2380,6 +2421,18 @@ impl Ui {
                 points.push((x(z.at + STEP), low));
                 p.s.ops.push(Op::Shape { points, color });
             }
+        }
+        // Over the areas, so that a big one can be read too.
+        let lines = if r.h < 320.0 { 2 } else { 4 };
+        for i in 0..=lines {
+            let v = all * f64::from(i) / f64::from(lines);
+            p.fill(rect(left, y(v).round(), wide, 1.0), 0.0, LINE);
+            let t = match (cpu, i == lines) {
+                (true, _) => format!("{v:.0}%"),
+                (_, true) => format!("{v:.0} GB"),
+                _ => format!("{v:.0}"),
+            };
+            p.text(r.x, y(v).round() - 9.0, 48.0, &t, Type::Cap, SOFT);
         }
         if keep > 0.0 {
             let y = y(all - keep).round() + 0.5;
@@ -2399,12 +2452,26 @@ impl Ui {
             }
             t += every;
         }
-        let at = |b: &&Bin| p.over(rect(x(b.at), r.y, x(b.at + STEP) - x(b.at), r.h));
-        let b = bins.iter().find(at)?;
-        p.fill(rect(x(b.at), r.y, x(b.at + STEP) - x(b.at), r.h), 0.0, 0x1fffffff);
-        let (used, studios) = values(b);
-        let rest = unit(used - studios);
-        Some(format!("{}: Studios {}, other programs {rest}", p.clock(b.at), unit(studios)))
+        if bins.len() < 2 {
+            let none = "The graph begins now and grows while this window is open.";
+            // Beside the first step, below the dashed line.
+            let from = x(begin + STEP) + 12.0;
+            let at = rect(from, r.y + r.h / 2.0 + 12.0, r.x + r.w - 12.0 - from, 0.0);
+            p.lines(at, none, Type::Body, SOFT, 3.0, false);
+        }
+        let column = |b: &Bin| rect(x(b.at), r.y, x(b.at + STEP) - x(b.at), r.h);
+        if let Some(b) = bins.iter().find(|b| p.over(column(b))) {
+            // Rounded first: what is shown adds up.
+            let by = if cpu { 1.0 } else { 10.0 };
+            let round = |v: f64| (v * by).round() / by;
+            let (used, studios) = (round(values(b).0), round(values(b).1));
+            let all = [
+                (KIT, "Studios".into(), unit(studios)),
+                (REST, "Other programs".into(), unit(used - studios)),
+                (WELL, "Free".into(), unit(all - used)),
+            ];
+            p.tip(column(b), r, &p.clock(b.at), &all);
+        }
     }
     /// Runs an hour. The card is as high as it has to be, at least `least`.
     fn hours(&self, p: &mut Pen, d: &Data, x: f32, y: f32, w: f32, least: f32) -> f32 {
@@ -2415,62 +2482,63 @@ impl Ui {
             (INK, format!("{} failed", count(failed)), String::new()),
         ];
         let title = "Runs an hour";
-        let name = p.wide(title, Type::Bold);
+        let long = p.wide(title, Type::Bold);
         let wides = keys.each_ref().map(|k| p.dry(|p| p.key(0.0, 0.0, k)));
         let wide = wides[0] + 24.0 + wides[1];
-        let lift = if done > 0 && name + 24.0 + wide > w { 28.0 } else { 0.0 };
+        let lift = if done > 0 && long + 24.0 + wide > w { 28.0 } else { 0.0 };
         let top = y + 52.0 + lift;
         let h = (top - y + if done > 0 { 128.0 } else { ROW } + 16.0).max(least);
         p.fill(rect(x - 16.0, y, w + 32.0, h), 8.0, CARD);
-        p.text(x, y + 16.0, name, title, Type::Bold, INK);
-        p.read(rect(x, y + 16.0, name, 20.0), title);
+        p.text(x, y + 16.0, long, title, Type::Bold, INK);
+        p.read(rect(x, y + 16.0, long, 20.0), title);
         if done == 0 {
             p.text(x, top + 8.0, w, "Nothing yet today", Type::Body, SOFT);
             return h;
         }
+        let name = |h: usize| hour(h as i64 * HOUR);
         let last = (p.now + d.zone).div_euclid(HOUR).rem_euclid(24) as usize;
         let begin = d.runs.iter().position(|n| *n > 0).unwrap_or(0).min(last);
         let all = &d.runs[begin..=last];
         let most = all.iter().copied().max().unwrap_or(0).max(1);
-        let each = ((w - 48.0) / all.len().max(6) as f32).min(48.0);
-        let (left, low) = (x + 48.0, top + 104.0);
-        p.fill(rect(left, low, w - 48.0, 1.0), 0.0, ON);
-        p.text(x, top - 1.0, 48.0, &count(most), Type::Cap, SOFT);
-        p.text(x, top + 95.0, 48.0, "0", Type::Cap, SOFT);
-        let mut lit = None;
+        // The hours share the whole width; a bar alone does not become a wall.
+        let each = (w - 48.0) / all.len() as f32;
+        let thick = (each * 0.75).min(96.0).round();
+        let names = (48.0 / each).ceil() as usize;
+        let (left, deep) = (x + 48.0, h - (top - y) - 40.0);
+        let low = top + deep;
+        let tall = |n: usize| n as f32 / most as f32 * (deep - 8.0);
         for (i, n) in all.iter().enumerate() {
             let (hour_, bad, at) = (begin + i, d.fails[begin + i], left + i as f32 * each);
-            let tall = |n: usize| n as f32 / most as f32 * 96.0;
             let up = if bad > 0 { tall(bad).max(3.0) } else { 0.0 };
             let high = tall(*n).max(up);
-            p.fill(rect(at, low - high, each - 4.0, high), 0.0, REST);
-            p.fill(rect(at, low - high, each - 4.0, up), 0.0, INK);
-            let name = hour(hour_ as i64 * HOUR);
-            if i % all.len().div_ceil(6) == 0 {
-                p.middle(
-                    rect(at + each / 2.0 - 32.0, low + 7.0, 60.0, 16.0),
-                    &name,
-                    Type::Cap,
-                    SOFT,
-                );
-            }
-            let r = rect(at - 2.0, top, each, 104.0);
-            if p.over(r) {
-                p.fill(r, 0.0, 0x1fffffff);
-                let good = count(n.saturating_sub(bad));
-                lit = Some(format!("{name}: {good} passed, {} failed", count(bad)));
+            let bar = (at + (each - thick) / 2.0).round();
+            p.fill(rect(bar, low - high, thick, high), 0.0, REST);
+            p.fill(rect(bar, low - high, thick, up), 0.0, INK);
+            if i % names == 0 {
+                let r = rect(at + each / 2.0 - 30.0, low + 7.0, 60.0, 16.0);
+                p.middle(r, &name(hour_), Type::Cap, SOFT);
             }
         }
-        match lit {
-            Some(t) => {
-                let from = if lift > 0.0 { 0.0 } else { name + 12.0 };
-                p.right(x + from, top - 35.0, w - from, &t, Type::Cap, SOFT);
-            }
-            None => {
-                p.key(x + w - wide, y + 16.0 + lift, &keys[0]);
-                p.key(x + w - wides[1], y + 16.0 + lift, &keys[1]);
-            }
+        // Round numbers, as many as have room.
+        let lines = if deep < 160.0 { 2 } else { 5 };
+        let mut steps = (0..).flat_map(|e| [1, 2, 5].map(|n| n * 10usize.pow(e)));
+        let step = steps.find(|s| most / s <= lines).unwrap_or(most);
+        for n in (0..=most).step_by(step) {
+            let y = (low - tall(n)).round();
+            p.fill(rect(left, y, w - 48.0, 1.0), 0.0, LINE);
+            p.text(x, y - 9.0, 48.0, &count(n), Type::Cap, SOFT);
         }
+        let column = |i: usize| rect(left + i as f32 * each, top, each, deep);
+        if let Some(i) = (0..all.len()).find(|i| p.over(column(*i))) {
+            let (n, bad) = (all[i], d.fails[begin + i]);
+            let all = [
+                (REST, "Passed".into(), count(n.saturating_sub(bad))),
+                (INK, "Failed".into(), count(bad)),
+            ];
+            p.tip(column(i), rect(left, top, w - 48.0, deep), &name(begin + i), &all);
+        }
+        p.key(x + w - wide, y + 16.0 + lift, &keys[0]);
+        p.key(x + w - wides[1], y + 16.0 + lift, &keys[1]);
         h
     }
     fn time(&self, p: &mut Pen, top: &[&Game], all: bool, r: Rect) {
@@ -2481,17 +2549,24 @@ impl Ui {
         p.text(x, r.y + 16.0, name, title, Type::Bold, INK);
         p.read(rect(x, r.y + 16.0, name, 20.0), title);
         let ms = top.iter().map(|g| g.ms).sum::<i64>();
-        let t = if all { format!("{} in all", span(ms)) } else { "top 5".into() };
+        let t = if all { format!("{} in all", span(ms)) } else { format!("top {}", top.len()) };
         p.right(x + name + 12.0, r.y + 18.0, w - name - 12.0, &t, Type::Cap, SOFT);
+        let each = ((r.h - 68.0) / top.len() as f32).clamp(32.0, 64.0).floor();
         for (i, g) in top.iter().enumerate() {
-            let y = r.y + 52.0 + 32.0 * i as f32;
-            p.text(x, y + 6.0, 112.0, &g.name, Type::Body, INK);
-            let bar = rect(x + 124.0, y + 14.0, w - 224.0, 4.0);
+            let (y, part) = (r.y + 52.0 + each * i as f32, g.ms as f32 / top[0].ms.max(1) as f32);
+            // With room for it the bar gets a line of its own.
+            let own = each >= 56.0;
+            let at = y + ((each - if own { 32.0 } else { 20.0 }) / 2.0).floor();
+            let (name, bar) = if own {
+                (w - 100.0, rect(x, at + 28.0, w, 4.0))
+            } else {
+                (112.0, rect(x + 124.0, at + 8.0, w - 224.0, 4.0))
+            };
+            p.text(x, at, name, &g.name, Type::Body, INK);
+            p.right(x + w - 88.0, at, 88.0, &span(g.ms), Type::Body, SOFT);
             p.fill(bar, 0.0, UP);
-            let part = g.ms as f32 / top[0].ms.max(1) as f32;
             p.fill(rect(bar.x, bar.y, bar.w * part, 4.0), 0.0, KIT);
-            p.right(x + w - 88.0, y + 6.0, 88.0, &span(g.ms), Type::Body, SOFT);
-            p.read(rect(x, y, w, 32.0), format!("{}: {}", g.name, span(g.ms)));
+            p.read(rect(x, y, w, each), format!("{}: {}", g.name, span(g.ms)));
         }
     }
 
@@ -2822,17 +2897,21 @@ impl Ui {
             ),
             Sheet::Phone => (
                 "Your iPhone".into(),
-                if self.phone.on {
-                    "Open the address on your iPhone and type in the code."
-                } else {
-                    "Copy the address that Tailscale shows for this PC, then paste it here."
+                match (self.phone.on, self.phone.address.is_empty(), self.phone.phones.is_empty()) {
+                    (false, true, _) => {
+                        "First this PC's address: copy it in Tailscale, then paste it here."
+                    }
+                    (false, false, _) => "Switch it on, and a code for your iPhone appears here.",
+                    (true, _, true) => "Open this address on your iPhone and type in the code.",
+                    _ => "Open this address on your iPhone, at home or away.",
                 },
             ),
         };
         let (left, wide) = (x + 24.0, w - 48.0);
         let body = |p: &mut Pen, top: f32| {
             let cross = rect(x + w - 48.0, top + 16.0, 32.0, 32.0);
-            p.small(cross, Icon::Cross, "Later", Hit::Back, false, false);
+            let name = if matches!(sheet, Sheet::Ask(_)) { "Later" } else { "Close" };
+            p.small(cross, Icon::Cross, name, Hit::Back, false, false);
             let mut y = top + 16.0;
             y += p.lines(rect(left, y, wide - 32.0, 0.0), &title, Type::Big, INK, 3.0, false);
             y += p.lines(rect(left, y, wide, 0.0), sentence, Type::Body, SOFT, 3.0, false);
@@ -2854,15 +2933,19 @@ impl Ui {
             match sheet {
                 Sheet::Ask(a) => self.answers(p, a, foot),
                 Sheet::Phone => {
-                    let on = self.phone.on;
-                    let (name, kind) =
-                        if on { ("Switch off", Kind::Plain) } else { ("Switch on", Kind::Strong) };
-                    let font = if on { Type::Body } else { Type::Bold };
-                    let b = p.button_wide(name, font);
+                    let (on, why) = (self.phone.on, upper(&self.phone.error));
+                    // It waits for the address: until then the bright button is "Paste address".
                     let off = !on && self.phone.address.is_empty();
+                    let name = if on { "Switch off" } else { "Switch on" };
+                    let kind = if on || off { Kind::Plain } else { Kind::Strong };
+                    let b = p.button_wide(name, Type::Bold);
                     let r = rect(foot.x + wide - b, foot.y, b, 32.0);
                     p.button(r, name, kind, Hit::Phone(!on), off);
-                    self.refusal(p, rect(foot.x, foot.y, wide - b - 8.0, 32.0), &self.phone.error);
+                    if off && why.is_empty() {
+                        let t = "Needs the address first";
+                        p.right(foot.x, foot.y + 8.0, wide - b - 12.0, t, Type::Cap, SOFT);
+                    }
+                    self.refusal(p, rect(foot.x, foot.y, wide - b - 8.0, 32.0), &why);
                 }
             }
         });
@@ -2971,17 +3054,23 @@ impl Ui {
     fn phone(&self, p: &mut Pen, x: f32, y: f32, w: f32) -> f32 {
         let f = &self.phone;
         let none = f.address.is_empty();
-        let address = if none { "none yet" } else { &f.address };
+        let address = if none { "Not here yet" } else { &f.address };
         let color = if none { SOFT } else { INK };
-        let mut y = p.facts(x, y, w, &[("Address", address.into(), Type::Body, color)]) + 8.0;
-        let wide = p.button_wide("Paste address", Type::Body);
-        p.button(rect(x, y, wide, 32.0), "Paste address", Kind::Plain, Hit::Paste, false);
-        y += 32.0;
+        let mut y = p.facts(x, y, w, &[("Address", address.into(), Type::Body, color)]);
         if !f.on {
-            return y;
+            let (name, kind) = if none {
+                ("Paste address", Kind::Strong)
+            } else {
+                ("Paste another address", Kind::Plain)
+            };
+            let wide = p.button_wide(name, Type::Bold);
+            p.button(rect(x, y + 8.0, wide, 32.0), name, kind, Hit::Paste, false);
+            // As high as with a code: the box stays where it is when he switches it on.
+            return y + 72.0;
         }
-        y = p.label(x, y, w, "Code");
-        let new = p.button_wide("New code", Type::Body);
+        let nobody = f.phones.is_empty();
+        y = p.label(x, y, w, if nobody { "Code" } else { "Code for another phone" });
+        let new = p.button_wide("New code", Type::Bold);
         let code = f.code.as_ref().filter(|c| c.1 > p.now);
         let mut left = x;
         let says = if let Some((code, until)) = code {
@@ -2995,12 +3084,14 @@ impl Ui {
             p.mv.change(until - step * 1000);
             if s > 60 { format!("{} min left", (s + 59) / 60) } else { format!("{s} s left") }
         } else {
-            "No code is valid now".into()
+            "None now".into()
         };
         p.text(left, y + 6.0, x + w - new - 12.0 - left, &says, Type::Body, SOFT);
-        p.button(rect(x + w - new, y, new, 32.0), "New code", Kind::Plain, Hit::Code, false);
+        // Nobody is in and there is no code: a new one is the next step.
+        let kind = if nobody && code.is_none() { Kind::Strong } else { Kind::Plain };
+        p.button(rect(x + w - new, y, new, 32.0), "New code", kind, Hit::Code, false);
         y += 32.0;
-        if f.phones.is_empty() {
+        if nobody {
             return y;
         }
         y = p.label(x, y, w, "Phones");
@@ -3430,6 +3521,46 @@ mod tests {
         ui.page("review", T);
         ui.scene(SIZE, T, &Wide);
         assert_eq!(ui.menu_at, rect(342.0, 120.0, 496.0, 520.0));
+    }
+
+    #[test]
+    fn this_pc_uses_the_whole_window_and_no_more() {
+        for (size, beside) in [
+            (SIZE, false),
+            ((1500.0, 1100.0), false),
+            ((700.0, 1300.0), false),
+            ((1600.0, 720.0), true),
+            ((1700.0, 1000.0), true),
+            ((2560.0, 1400.0), true),
+        ] {
+            for (n, page) in [(12, "pc"), (12, "cpu"), (0, "pc")] {
+                let mut ui = still(data(n, false));
+                ui.page(page, T);
+                let s = ui.scene(size, T, &Wide);
+                let cards: Vec<Rect> = s
+                    .ops
+                    .iter()
+                    .filter_map(|o| match o {
+                        Op::Fill { r, round: 8.0, color: CARD } => Some(*r),
+                        _ => None,
+                    })
+                    .collect();
+                let low = size.1 - 24.0 - if n > 0 { FOOT } else { 0.0 };
+                let end = |r: &Rect| r.y + r.h;
+                assert_eq!(s.scrolls[0].reach, 0.0, "{size:?} {n}");
+                assert_eq!(cards.iter().map(end).fold(0.0, f32::max), low, "{size:?} {n}");
+                assert_eq!(end(&cards[0]) == low, beside, "{size:?} {n}");
+                // The hours reach the right edge, and what the mouse is on says its numbers.
+                if n > 0 {
+                    let hours = cards[1];
+                    let last = (hours.x + hours.w - 24.0, end(&hours) - 60.0);
+                    ui.mouse(Some(last), T);
+                    let s = ui.scene(size, T, &Wide);
+                    let told = find(&s, "1,227").unwrap();
+                    assert!(told.x > hours.x && told.x < last.0 && told.y < end(&hours));
+                }
+            }
+        }
     }
 
     #[test]

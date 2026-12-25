@@ -1475,7 +1475,7 @@ fn steps(code: &str, nth: usize) -> Vec<String> {
 fn word(t: &str) -> &str {
     &t[..t.find(|c: char| !c.is_alphanumeric()).unwrap_or(t.len())]
 }
-fn upper(t: &str) -> String {
+pub fn upper(t: &str) -> String {
     let mut c = t.chars();
     c.next().map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
 }

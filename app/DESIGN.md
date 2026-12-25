@@ -7,11 +7,11 @@ Text widths decide some widths (buttons, switches): measure the text, add the pa
 
 | Name | Hex | Used for |
 |---|---|---|
-| well | #141414 | recesses: facts, errors, printed text, a picture field before its picture is read, "Free" |
+| well | #141414 | recesses: facts, errors, printed text, a picture field before its picture is read, "Free" (with an edge of 1 in rest) |
 | bg | #1a1a1a | window, header, waiting line, card in Town; at 90 % (`#1a1a1ae6`) labels and the close button on a picture |
 | card | #222222 | footer, open job, question, cards of This PC, a tile without a picture; a row or tile the mouse points at |
 | up | #303030 | buttons ("Publish anyway" too), switches, empty part of a bar, 1 px lines, edge of the close button on a picture; a row, tile or step that is selected or pressed |
-| on | #404040 | button pointed at, chosen part of a switch, empty bar on a selected row, lines of a graph, scroll thumb |
+| on | #404040 | button pointed at, chosen part of a switch, empty bar on a selected row, edge of the numbers at a graph, scroll thumb |
 | rest | #5c5c5c | other programs, passed runs in the hourly graph |
 | soft | #a3a3a3 | second-rank text and icons; in Town on the sea #a9bdc6 |
 | ink | #ededed | text, line under a tab, focus ring, failed runs in the hourly graph, "Switch on" (text on it: bg) |
@@ -20,7 +20,7 @@ Text widths decide some widths (buttons, switches): measure the text, add the pa
 | sea | #16303c | behind the Town |
 | shade | #000000 60 % | over the window while the question is open |
 
-Pointing at a graph: a column of white, 12 %. The Town's drawings keep their own colours (`town.js`), except the Studios' blocks: kit.
+Lines of a graph and the column that is pointed at: white, 12 %. The Town's drawings keep their own colours (`town.js`), except the Studios' blocks: kit.
 
 ## Type
 
@@ -115,11 +115,16 @@ It failed, or keeps failing: title, label "Failed 7 times since 2:00 pm", mono w
 
 ## This PC
 
-- Cards: x 24, w - 48, padding 16, 12 between. Title row 20 high, 16 below it.
-- Card 1 (300 high), "Memory today" / "Processor today": bar of 12: Studios (kit), other programs (rest), free (well), without gaps. 12 below it the key: swatch, 8, name, 8, value; 24 between. 16 below that the graph, 148 high, 24 for the hours below. Scale at the left, 48 wide; lines at 0, half, all. Areas from the ground line: all programs in rest, the Studios in front in kit. One point for each five minutes, in its middle, joined by straight lines. At both ends the last line goes on, just as steep, for the half step to the edge. The five minutes that still run are left out, so the edge has no notch. More than ten minutes unmeasured: a gap. Memory that stays free: dashed line 4 / 4, ink, with its key at the right of the title.
-- Cards 2 and 3 side by side from 652 inside, else below each other. Runs an hour: columns up to 96 high on a line at 104, 4 apart, at most 48 each; passed in rest, failed on top in ink, at least 3 high. Studio time: rows of 32, name 112, 12, bar 4 high, 12, time 88; at the right of its title "1 h 28 min in all", or "top 5" when not every game is shown.
+- Cards: x 24, w - 48, padding 16, 12 between. Title row 20 high, 16 below it. The heights below are the least; where the page is higher, the cards grow down to 24 above its end: 60 % for card 1, 40 % for those below it. Before the first run of the day only card 1 grows.
+- Page from 1600 wide: card 1 at the left over the full height, all others in a column at its right, 32 % of the width.
+- Card 1 (300 high), "Memory today" / "Processor today": bar of 12: Studios (kit), other programs (rest), free (well), without gaps. 12 below it the key: swatch, 8, name, 8, value; 24 between. 16 below that the graph, 148 high, 24 for the hours below. Scale at the left, 48 wide; lines at 0, half, all, from 320 high at each quarter. They lie over the areas. Areas from the ground line: all programs in rest, the Studios in front in kit. One point for each five minutes, in its middle, joined by straight lines. At both ends the last line goes on, just as steep, for the half step to the edge. The five minutes that still run are left out, so the edge has no notch. More than ten minutes unmeasured: a gap. Not ten minutes measured yet: the lines stand, with one sentence. Memory that stays free: dashed line 4 / 4, ink, with its key at the right of the title.
+- Cards 2 and 3 side by side from 652 inside, else below each other. Runs an hour: the hours from the first run to now share the whole width, columns 3/4 of their share, at most 96 wide; 96 high on a line at 104; lines at round numbers, two above 0, from 160 high up to five; passed in rest, failed on top in ink, at least 3 high. Studio time: rows of 32 to 64, name 112, 12, bar 4 high, 12, time 88; from 56 on the bar has a line of its own, 8 below the name. At the right of its title "1 h 28 min in all", or "top 5" when not every game is shown (more than five only beside card 1).
 - Last, only in the Windows app: one row of 48, "iPhone", how it stands, and "Set up", which opens its dialog. At 1180 x 760 all of it fits without scrolling.
-- Pointing at a graph: its column turns lighter and the numbers stand above it at the right, in the place of the key, at once. By finger: a tap, until the next tap elsewhere.
+- Pointing at a graph: its column turns lighter and the numbers stand beside it, at once: bg, edge of 1 in on, radius 8, padding 8 / 12; the time 600, then rows of 20 with swatch, name (soft), number (ink, right). 8 from the column, at its left where the right has no room, as high as the mouse and never outside the graph. On the phone the numbers stand above the graph in the place of the key: a tap, until the next tap elsewhere.
+
+### Your iPhone (the dialog)
+
+As wide as the question. Title, one sentence that says the next step, well with the address. One bright button, the step he is at: "Paste address"; then "Switch on", which until then is up and disabled, with "Needs the address first" at its left; switched on, "New code" while there is no code and no phone. Off and on are equally high. The address changes only while it is off.
 
 ## Town
 
