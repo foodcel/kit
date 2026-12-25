@@ -57,6 +57,8 @@ const AWAY: &str = "Roblox does not answer from this PC";
 const EMPTIED: &str = "the PC went down just after this was sent, and kit's own copy of it is empty. Right: send it again. Your files are as before";
 /// A Studio that holds less (GB) gives too little back for the work of packing it.
 const PACKS: f64 = 0.9;
+/// GB that all packed games together may have lent to others. Should each want its own back at the same moment, half of what stays free is still there.
+const LENT: f64 = 3.0;
 /// All jobs together may take so much of the disk, and so much stays free for others.
 const MOST_GB: u64 = 20;
 
@@ -395,10 +397,10 @@ pub struct Seat {
     pub gb: f64,
     /// The most it held in this job.
     pub most: f64,
-    /// A part of its job plays in a game; seconds since it last grew; it has given back what it does not touch: see `packs`.
+    /// A part of its job plays in a game; seconds since it last grew; what it held when it was packed: see `packs`.
     pub game: bool,
     pub calm: u32,
-    pub packed: bool,
+    pub was: f64,
     /// Seconds of a processor since its start, and processors it burns now.
     pub cpu: f64,
     pub burns: f64,
@@ -409,12 +411,18 @@ impl Seat {
     fn studios(&self) -> usize {
         1 + self.copies
     }
-    /// Memory is short, and its game has loaded: it touches a third of what it holds, a big town a sixth (F361). So much is what it needs from
-    /// then on, and above that it is packed once more.
+    /// Its game has loaded and touches a third of what it holds, a big town a sixth (F361): the rest can go to others. What comes back it does
+    /// touch: once more only when it has held more than it needs for a minute.
     fn packs(&self) -> bool {
         let game = self.game && self.job.as_ref().is_none_or(|j| !j.measures);
-        let more = self.gb > if self.packed { self.needs.max(PACKS) } else { PACKS };
-        game && self.calm >= 3 && more && !["starts", "ends"].contains(&self.state)
+        let (calm, needs) = if self.was > 0.0 { (60, self.needs) } else { (3, 0.0) };
+        game && self.calm >= calm
+            && self.gb > needs.max(PACKS)
+            && !["starts", "ends"].contains(&self.state)
+    }
+    /// GB that it has lent and may want back.
+    fn lent(&self) -> f64 {
+        (self.was - self.gb.max(self.needs)).max(0.0)
     }
     /// It could take any job now. One with a window can not.
     fn idle(&self) -> bool {
@@ -588,14 +596,16 @@ impl Hub {
                 let spare = (idle - was) / second.unwrap_or(1.0);
                 beside = line::beside(beside, all, spare, ours);
                 // Memory is the wall and not the processor: the biggest first, and the next one when Windows is through with it (F361)
+                let lends = LENT - st.seats.values().map(Seat::lent).sum::<f64>();
                 if spare > 2.0
                     && Instant::now() >= packs
+                    && lends > 0.5
                     && st.short(win::memory())
                     && let big = st.seats.values_mut().filter(|s| s.packs())
                     && let Some(s) = big.max_by(|a, b| a.gb.total_cmp(&b.gb))
                 {
                     packs = Instant::now() + Duration::from_secs_f64(3.0 * s.gb);
-                    (s.packed, s.needs, s.calm) = (true, s.gb * 0.4, 0);
+                    (s.was, s.needs, s.calm) = (s.gb, s.gb - (s.gb * 0.6).min(lends), 0);
                     let program = s.studio.clone();
                     threads.spawn(move || program.map(|p| p.pack()));
                 }
@@ -871,8 +881,9 @@ impl Hub {
         let seat = seat.and_then(|id| st.seats.get_mut(&id)).map(|s| {
             s.gb = s.studio.as_ref().map_or(s.gb, |p| p.gb()); // the next choice of a job goes by it
             s.most = s.most.max(s.gb);
-            (s.most, s.packed)
+            (s.most, s.was > 0.0)
         });
+        // shortcut: a packed job teaches a guess that is 0.2 to 0.5 GB too low (`gb`); leave those out when one sort is packed each time
         let (most, packed) = seat.unzip();
         let line = json!({"job": job.n, "chat": c.chat, "cwd": c.cwd, "title": c.title, "place": place, "size": size, "verdict": verdict, "why": a.why, "sent": c.sent,
                           "began": began, "ended": now_ms(), "tries": job.tries(), "gb": most, "packed": packed, "world": world, "players": players, "picture": picture,
@@ -1060,7 +1071,7 @@ impl Chair<'_> {
         st.guess.take_if(|g| g.place == w.place); // this was it
         let s = st.seats.get_mut(&self.id)?;
         (s.job, s.needs, s.most, s.since) = (Some(w), needs, s.gb, now_ms());
-        (s.calm, s.packed) = (0, false);
+        (s.calm, s.was) = (0, 0.0);
         Some(job)
     }
 
@@ -1522,8 +1533,8 @@ mod tests {
         assert!(!st.in_the_way(10, true, memory), "nobody would be left to take it");
     }
 
-    /// Red when a game is packed though it still loads, measures, or nobody lacks memory; and when one that was packed still has a claim on all it
-    /// held before: the job that waits would never begin.
+    /// Red when a game is packed though it still loads, measures, or nobody lacks memory; when one that has just taken its memory back is packed again
+    /// and again; and when one that was packed still has a claim on all it held before: the job that waits would never begin.
     #[test]
     fn a_game_gives_back_what_it_does_not_touch_when_memory_is_short() {
         let mut st = waiting(&["game"; 2]); // 1.3 GB each
@@ -1536,8 +1547,10 @@ mod tests {
         assert!(!Seat { game: false, ..plays() }.packs(), "a game that starts needs all of Edit");
         let measures = Some(Wait { measures: true, ..Wait::default() });
         assert!(!Seat { job: measures, ..plays() }.packs());
-        let packed = |gb| Seat { packed: true, job: job.clone(), ..game(gb, 2.1) };
+        let packed = |gb| Seat { was: 5.2, calm: 60, job: job.clone(), ..game(gb, 2.1) };
         assert!(!packed(1.8).packs() && packed(2.2).packs(), "once more when it has grown");
+        assert!(!Seat { calm: 59, ..packed(2.2) }.packs(), "it touches that much");
+        assert!((packed(0.9).lent() - 3.1).abs() < 0.01 && packed(5.3).lent() == 0.0);
 
         st.seats.insert(1, plays());
         assert!(!st.short((8.0, 40.0)), "0.6 it may still take, 1.3 for the next, 6 stay free");
