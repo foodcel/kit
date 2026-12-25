@@ -36,7 +36,7 @@ function workshop(ox, oy) { const l = land(ox, oy); l.box(-0.7, -0.7, -1.1, 10.4
   return l.draw(); }
 // The PC: a battery for each GB, a chimney for each core.
 function power(ox, oy) { const l = land(ox, oy); l.box(-0.7, -0.7, -1.1, 13, 6.6, 0.55, "#8e959b", -99); l.box(-0.2, -0.2, -0.55, 12, 5.6, 0.55, "#a9b0b5", -98);
-  for (let i = 0; i < 32; i++) { const x = 0.4 + (i % 8) * 0.85, y = 0.5 + Math.floor(i / 8) * 1.2, c = i < 9.6 ? "#5d666d" : i < 27.4 ? "#f2f4f5" : null; if (c) l.box(x, y, 0, 0.62, 0.8, 1.1, c); else l.line(x + y, "#33414a", 1.2, "3 3", [x, y], [x + 0.62, y], [x + 0.62, y + 0.8], [x, y + 0.8], [x, y]); }
+  for (let i = 0; i < 32; i++) { const x = 0.4 + (i % 8) * 0.85, y = 0.5 + Math.floor(i / 8) * 1.2, c = i < PC.others ? "#5d666d" : i < PC.others + PC.studios ? "#f2f4f5" : null; if (c) l.box(x, y, 0, 0.62, 0.8, 1.1, c); else l.line(x + y, "#33414a", 1.2, "3 3", [x, y], [x + 0.62, y], [x + 0.62, y + 0.8], [x, y + 0.8], [x, y]); }
   for (let i = 0; i < 16; i++) { const x = 7.7 + (i % 4) * 0.95, y = 0.5 + Math.floor(i / 4) * 1.2, h = 0.3 + 3.2 * [0.9, 0.3, 0.6, 0.2, 0.5, 0.8, 0.25, 0.4, 0.7, 0.2, 0.55, 0.3, 0.45, 0.35, 0.6, 0.15][i]; l.box(x, y, 0, 0.6, 0.6, h, "#dfe4e7"); }
   return l.draw(); }
 // A new version, tied up until the owner says yes.
