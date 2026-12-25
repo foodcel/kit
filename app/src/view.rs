@@ -2100,7 +2100,7 @@ impl Ui {
             (true, 0) => ("Paused".into(), "New jobs wait until you resume".into()),
             (true, _) => ("Paused".into(), dots(&[&open, &some(busy, "still at work")])),
             (false, 0) if !d.error.is_empty() || tests => ("Roblox Player".into(), String::new()),
-            (false, 0) => ("No Roblox Player is open".into(), String::new()),
+            (false, 0) => ("No agent is playing".into(), String::new()),
             (false, _) => (open, format!("{busy} at work")),
         };
         let nobody = self.nobody(p.now, d);
@@ -2143,7 +2143,7 @@ impl Ui {
         p.text(x + 16.0, y + 14.0, wide, name, Type::Bold, INK);
         let (left, top) = if below { (x + 16.0, y + 34.0) } else { (x + 28.0 + wide, y + 14.0) };
         p.text(left, top, right - 12.0 - left, &g.says, Type::Body, SOFT);
-        let how = if stands == Some(true) { "on" } else { "off" };
+        let how = stands.map_or("not known", |on| if on { "on" } else { "off" });
         p.read(rect(x + 16.0, y + 14.0, wide, 20.0), dots(&[&format!("{name}, {how}"), &g.says]));
         p.switch("guard", right, y + (h - 32.0) / 2.0, &parts);
         h
@@ -4650,11 +4650,11 @@ mod tests {
         ui.page("player", T);
         ui.take(none, T);
         let s = ui.scene(SIZE, T, &Wide);
-        assert!(find(&s, "No Roblox Player is open").is_some() && find(&s, &need.title).is_none());
+        assert!(find(&s, "No agent is playing").is_some() && find(&s, &need.title).is_none());
         assert!(!s.spots.iter().any(|s| matches!(s.does, Hit::Pause | Hit::View(_))));
         ui.take(broken, T);
         let s = ui.scene(SIZE, T, &Wide);
-        assert!(find(&s, "No Roblox Player is open").is_none() && find(&s, &need.title).is_some());
+        assert!(find(&s, "No agent is playing").is_none() && find(&s, &need.title).is_some());
     }
 
     #[test]
@@ -4684,9 +4684,9 @@ mod tests {
         assert_eq!(stands, Some(Hit::Guard(true)));
         assert!(find(&s, "The disk is full").is_some());
         // Test players run: then nobody says that no player is open.
-        assert!(find(&s, "No Roblox Player is open").is_some());
+        assert!(find(&s, "No agent is playing").is_some());
         ui.guard(None, is(true, 2));
-        assert!(find(&on(&mut ui).1, "No Roblox Player is open").is_none());
+        assert!(find(&on(&mut ui).1, "No agent is playing").is_none());
     }
 
     #[test]

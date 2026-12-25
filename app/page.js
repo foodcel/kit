@@ -238,7 +238,7 @@ function wall(list) {
 /** The Roblox Players that are open, however many. On the wall each has a place of its own, "Player 10" after "Player 9"; in the list the free ones come last. */
 function playing(list) {
   const { open, paused, waiting, day: d } = player, n = sum(open, (p) => !p.job.free);
-  if (!open.length && !paused) return head("No Roblox Player is open", "When an agent plays a game, you see it here.");
+  if (!open.length && !paused) return head("No agent is playing", "When an agent plays a game, you see it here.");
   const sub = paused ? (open.length ? line(`${many(open.length, "player")} open`, n ? `${n} still at work` : "") : "New jobs wait until you resume")
     : line(n ? `${n} at work` : "", waiting ? `${waiting} waiting` : "", today(d), unrepaired(player.runs));
   // As in Now, under the name of the game; the free ones last.

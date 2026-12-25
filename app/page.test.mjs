@@ -106,7 +106,7 @@ test("the players: their own jobs, however alike the numbers", async () => {
   assert.equal(ui.page, "player"); assert.equal(opened().title, "Buy a slime"); assert.match(whole("a player's job"), /<h2>Buy a slime<\/h2><div class="soft cut">Player 2 · Slime Shop.*Step 2 of 5/s); assert.equal(read_.get(busy.job.job).pictures.at(-1), "shot-10.png");
   await act("page:done"); await act(`job:${[...player().runs.values()][0]?.job ?? busy.job.job}`); assert.equal(ui.page, "player"); await act("close");
   // Nobody writes any more: no player is open, and kit's page does not mind.
-  player().open = []; assert.match(whole("no player"), /No Roblox Player is open/); assert.doesNotMatch(html, /data-do="pause"/);
+  player().open = []; assert.match(whole("no player"), /No agent is playing/); assert.doesNotMatch(html, /data-do="pause"/);
 });
 
 test("the phone's graph has no hole that the PC's own has not", async () => {
