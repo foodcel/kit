@@ -1,20 +1,20 @@
 //! What the window shows and where, as a list of things to draw, in points (96 a inch). Everything here is plain Rust.
 //! Sizes and colours are those of app/page.html.
 use crate::data::*;
-use std::path::PathBuf;
+use crate::op::*;
 
 pub const BG: u32 = 0xff1a1a1b;
 const UP: u32 = 0xff29292b;
 const HOVER: u32 = 0xff222224;
 const SEL: u32 = 0xff303033;
 const CARD: u32 = 0xff212123;
-const INK: u32 = 0xffededee;
+pub const INK: u32 = 0xffededee;
 const SOFT: u32 = 0xffa3a4a8;
 const RULE: u32 = 0xff2a2a2c;
 const NEED: u32 = 0xffff8a2a;
 const KIT: u32 = 0xff86b0c2;
 const REST: u32 = 0xff47484d;
-const ON: u32 = 0xff3d3d40;
+pub const ON: u32 = 0xff3d3d40;
 
 pub const SIZE: (f32, f32) = (1180.0, 760.0);
 const PANE: f32 = 340.0;
@@ -22,79 +22,53 @@ const LIST: f32 = 124.0;
 const ROW: f32 = 34.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Rect {
-    pub x: f32,
-    pub y: f32,
-    pub w: f32,
-    pub h: f32,
-}
-pub fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
-    Rect { x, y, w, h }
-}
-impl Rect {
-    pub fn has(&self, (x, y): (f32, f32)) -> bool {
-        x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
-    }
-}
-
-/// Size and line height, and if it is bold.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Type {
-    Cap,
-    CapBold,
-    Body,
-    Bold,
-    Big,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum Op {
-    Fill {
-        r: Rect,
-        round: f32,
-        color: u32,
-    },
-    Ring {
-        r: Rect,
-        round: f32,
-        color: u32,
-    },
-    /// `copy`: the mouse can select it.
-    Text {
-        r: Rect,
-        text: String,
-        font: Type,
-        right: bool,
-        color: u32,
-        copy: bool,
-    },
-    Path {
-        points: Vec<(f32, f32)>,
-        color: u32,
-    },
-    Picture {
-        r: Rect,
-        path: PathBuf,
-        at: Option<i64>,
-    },
-    Clip(Rect),
-    Unclip,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Hit {
     Tab(Page),
     Job(u64),
     Close,
+    /// Only read aloud.
+    Nothing,
+}
+
+/// A part of the window that scrolls. win.rs turns the wheel, draws the bar and lets it be dragged, and says `Ui::scroll`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Scroll {
+    pub view: Rect,
+    /// How high all of it is, how far it is scrolled now, and where it glides to.
+    pub whole: f32,
+    pub at: f32,
+    pub to: f32,
+    pub which: usize,
+}
+impl Scroll {
+    pub fn reach(&self) -> f32 {
+        (self.whole - self.view.h).max(0.0)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Scene {
     pub size: (f32, f32),
     pub ops: Vec<Op>,
-    pub hits: Vec<(Rect, Hit)>,
-    /// How far the list and the open job can be scrolled.
-    pub reach: (f32, f32),
+    /// The later one lies on top. What is scrolled out of sight stays in the list with a height of 0: Tab gets there, and `Ui::reveal` brings it into view.
+    pub spots: Vec<Spot<Hit>>,
+    pub scrolls: Vec<Scroll>,
+    /// When it looks different by itself, though nothing moves until then.
+    pub again: Option<i64>,
+}
+
+/// The keys that are the view's: win.rs keeps Tab, Enter, Space, the page keys and Ctrl+A and C.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Key {
+    Up,
+    Down,
+    Left,
+    Right,
+    First,
+    Last,
+    Esc,
+    NextPage,
+    PrevPage,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -147,9 +121,11 @@ pub struct Ui {
     shown: Option<(Job, i64)>,
     pane: Glide,
     rows: Vec<Row>,
-    /// What the arrow keys are on; a click hides its ring, not its place.
-    pub cursor: Option<u64>,
+    /// What Tab and the arrow keys are on; a click hides its ring (`keys`), not its place.
+    pub focus: Option<Hit>,
     pub keys: bool,
+    /// What the mouse holds down.
+    pub down: Option<Hit>,
     pub mouse: Option<(f32, f32)>,
     pub scroll: Glide,
     pub pane_scroll: Glide,
@@ -218,51 +194,74 @@ impl Ui {
             return;
         }
         if let Some(job) = job {
-            (self.shown, self.cursor) = (Some((job, 0)), id);
+            self.shown = Some((job, 0));
             self.pane_scroll = Glide::default();
         }
         self.open = id;
         self.pane.go(if id.is_some() { 1.0 } else { 0.0 }, now, self.ms(170));
     }
 
-    /// The arrow keys: from where the ring is, or from the open job.
-    pub fn step(&mut self, by: isize, height: f32, now: i64) {
+    /// What a click, Enter or a screen reader presses.
+    pub fn press(&mut self, hit: Hit, now: i64) {
+        match hit {
+            Hit::Tab(page) => self.page = page,
+            Hit::Job(id) => self.open(Some(id), now),
+            Hit::Close => self.open(None, now),
+            Hit::Nothing => {}
+        }
+    }
+
+    pub fn key(&mut self, key: Key, size: (f32, f32), now: i64) {
+        match key {
+            Key::Up => self.step(-1, size, now),
+            Key::Down => self.step(1, size, now),
+            Key::First => self.step(-9999, size, now),
+            Key::Last => self.step(9999, size, now),
+            Key::Esc => self.open(None, now),
+            Key::NextPage | Key::PrevPage => {
+                self.page = if self.page == Page::Now { Page::Pc } else { Page::Now }
+            }
+            Key::Left | Key::Right => {}
+        }
+    }
+
+    /// The page that `--page` names.
+    pub fn show(&mut self, page: &str, now: i64) {
+        match page {
+            "pc" => self.page = Page::Pc,
+            "job" => self.open(self.data.running.first().map(|j| j.id), now),
+            _ => {}
+        }
+    }
+
+    /// The arrow keys: from where the ring is.
+    fn step(&mut self, by: isize, size: (f32, f32), now: i64) {
         let n = self.data.running.len();
         if n == 0 || self.page != Page::Now {
             return;
         }
-        let was = self.cursor.and_then(|c| self.data.running.iter().position(|j| j.id == c));
+        let was = self.data.running.iter().position(|j| self.focus == Some(Hit::Job(j.id)));
         let i =
             was.map_or(if by < 0 { n - 1 } else { 0 }, |i| i.saturating_add_signed(by).min(n - 1));
-        (self.cursor, self.keys) = (Some(self.data.running[i].id), true);
-        // It comes into view, and with the first row of a group its name.
+        let hit = Hit::Job(self.data.running[i].id);
+        (self.focus, self.keys) = (Some(hit), true);
+        self.reveal(&hit, size, now);
+    }
+
+    /// Scrolls it into sight, and with the first row the name of its group.
+    pub fn reveal(&mut self, hit: &Hit, size: (f32, f32), now: i64) {
         let (tops, whole) = self.places(now);
-        if let Some(r) = self.rows.iter().position(|r| Some(r.job.id) == self.cursor) {
-            let room = height - LIST - self.waits();
-            let top = if i == 0 { 0.0 } else { tops[r] };
+        if let Some(r) = self.rows.iter().position(|r| *hit == Hit::Job(r.job.id)) {
+            let room = size.1 - LIST - self.waits();
+            let top = if r == 0 { 0.0 } else { tops[r] };
             let to = self.scroll.to.min(top).max(tops[r] + ROW - room).min((whole - room).max(0.0));
-            if to != self.scroll.to {
-                self.scroll.go(to, now, self.ms(180));
-            }
+            self.scroll(0, to, 180, now);
         }
     }
 
-    /// `reach` comes from the scene that was drawn last.
-    pub fn wheel(
-        &mut self,
-        by: f32,
-        at: (f32, f32),
-        size: (f32, f32),
-        reach: (f32, f32),
-        now: i64,
-    ) {
-        let ms = self.ms(180);
-        let (s, reach) = if self.open.is_some() && at.0 > size.0 - PANE {
-            (&mut self.pane_scroll, reach.1)
-        } else {
-            (&mut self.scroll, reach.0)
-        };
-        let to = (s.to.min(reach) + by).clamp(0.0, reach);
+    pub fn scroll(&mut self, which: usize, to: f32, ms: i64, now: i64) {
+        let ms = self.ms(ms);
+        let s = if which == 1 { &mut self.pane_scroll } else { &mut self.scroll };
         if to != s.to {
             s.go(to, now, ms);
         }
@@ -304,18 +303,18 @@ impl Ui {
         most * if i == 0 { 20.0 } else { 32.0 }
     }
 
-    pub fn scene(&self, size: (f32, f32), now: i64, wide: &dyn Fn(&str, Type) -> f32) -> Scene {
-        let mut p = Pen { s: Scene { size, ..Default::default() }, wide, fade: 1.0 };
+    pub fn scene(&self, size: (f32, f32), now: i64, m: &dyn Measure) -> Scene {
+        let mut p = Pen { s: Scene { size, ..Default::default() }, m, fade: 1.0 };
         let mut x = 24.0;
         for (page, name) in [(Page::Now, "Now"), (Page::Pc, "This PC")] {
-            let (w, on) = (wide(name, Type::Body), self.page == page);
+            let (w, on) = (m.wide(name, Type::Body), self.page == page);
             let r = rect(x - 12.0, 0.0, w + 24.0, 48.0);
             let lit = on || self.mouse.is_some_and(|m| r.has(m));
             p.text(rect(x, 14.0, w + 2.0, 20.0), name, Type::Body, if lit { INK } else { SOFT });
             if on {
                 p.fill(rect(x, 42.0, w, 2.0), 1.0, INK);
             }
-            p.s.hits.push((r, Hit::Tab(page)));
+            p.spot(r, Hit::Tab(page), Role::Tab, name, on);
             x += w + 32.0;
         }
         match self.page {
@@ -346,13 +345,14 @@ impl Ui {
         let room = h - LIST - self.waits();
         let reach = (whole - room).max(0.0);
         let scroll = self.scroll.get(now).min(reach);
-        p.s.reach.0 = reach;
         let view = rect(0.0, LIST, w, room);
+        p.s.scrolls.push(Scroll { view, whole, at: scroll, to: self.scroll.to, which: 0 });
         p.s.ops.push(Op::Clip(view));
         for (i, row) in self.rows.iter().enumerate() {
             let (y, here) = (LIST + tops[i] - scroll, row.here.get(now));
             let head = self.head(i, now);
             if y > h || y + ROW < LIST - 32.0 {
+                self.row_spot(p, row, rect(12.0, y, 0.0, 0.0));
                 continue;
             }
             if head > 0.0 {
@@ -369,10 +369,6 @@ impl Ui {
             p.fade = 1.0;
         }
         p.s.ops.push(Op::Unclip);
-        if reach > 0.0 {
-            let long = room * room / whole;
-            p.fill(rect(w - 7.0, LIST + (room - long) * scroll / reach, 4.0, long), 2.0, ON);
-        }
 
         let mut y = LIST + whole.min(room) + 8.0;
         if !d.waiting.is_empty() {
@@ -401,13 +397,6 @@ impl Ui {
             p.fill(r, 6.0, SEL);
         } else if self.mouse.is_some_and(|m| r.has(m) && view.has(m)) {
             p.fill(r, 6.0, HOVER);
-        }
-        if self.keys && self.cursor == Some(j.id) {
-            p.s.ops.push(Op::Ring {
-                r: rect(r.x + 1.0, r.y + 1.0, r.w - 2.0, r.h - 2.0),
-                round: 5.0,
-                color: INK,
-            });
         }
         let (x, y) = (r.x + 12.0, r.y + 7.0);
         let (chat, does) = (x + 5.0 * cell + 16.0, x + 9.0 * cell + 32.0);
@@ -450,8 +439,13 @@ impl Ui {
         );
         let top = r.y.max(view.y);
         let hit = rect(r.x, top, r.w, (r.y + r.h).min(view.y + view.h) - top);
-        if row.ended == 0 && hit.h > 0.0 {
-            p.s.hits.push((hit, Hit::Job(j.id)));
+        self.row_spot(p, row, rect(hit.x, hit.y, hit.w, hit.h.max(0.0)));
+    }
+    fn row_spot(&self, p: &mut Pen, row: &Row, r: Rect) {
+        let j = &row.job;
+        if row.ended == 0 {
+            let name = [&j.title, &j.chat, &j.does].map(String::as_str).join(", ");
+            p.spot(r, Hit::Job(j.id), Role::Row, &name, self.open == Some(j.id));
         }
     }
 
@@ -476,7 +470,7 @@ impl Ui {
             close.y + 7.0,
             if lit { INK } else { SOFT },
         );
-        p.s.hits.push((close, Hit::Close));
+        p.spot(close, Hit::Close, Role::Button, "Close", false);
         let game = if j.game == OTHER { "" } else { &j.game };
         let from =
             [game, &j.chat].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
@@ -526,8 +520,10 @@ impl Ui {
             y += 16.0;
             p.s.ops.push(Op::Picture {
                 r: rect(x, y, w, w * 9.0 / 16.0),
+                round: 6.0,
                 path: path.clone(),
-                at: *at,
+                at: at.unwrap_or(0),
+                none: 0xff1e1e20,
             });
             y += w * 9.0 / 16.0 + 6.0;
             let when = at
@@ -545,7 +541,8 @@ impl Ui {
             y += 26.0;
         }
         p.s.ops.push(Op::Unclip);
-        p.s.reach.1 = (y - top - view.h).max(0.0);
+        let to = self.pane_scroll.to;
+        p.s.scrolls.push(Scroll { view, whole: y - top, at: scroll, to, which: 1 });
     }
 
     fn pc(&self, p: &mut Pen) {
@@ -580,7 +577,7 @@ impl Ui {
             p.fill(rect(x, 160.0, 8.0, 8.0), 2.0, c);
             x += 16.0;
             for (t, c, gap) in [(name, INK, 8.0), (&format!("{v:.1} GB"), SOFT, 24.0)] {
-                let wide = (p.wide)(t, Type::Body);
+                let wide = p.m.wide(t, Type::Body);
                 p.text(rect(x, 154.0, wide + 2.0, 20.0), t, Type::Body, c);
                 x += wide + gap;
             }
@@ -645,7 +642,7 @@ impl Ui {
 
 struct Pen<'a> {
     s: Scene,
-    wide: &'a dyn Fn(&str, Type) -> f32,
+    m: &'a dyn Measure,
     fade: f32,
 }
 impl Pen<'_> {
@@ -668,32 +665,56 @@ impl Pen<'_> {
                 text: text.into(),
                 font,
                 right,
+                wrap: false,
                 color: self.tint(color),
                 copy,
             });
         }
     }
     fn icon(&mut self, points: &[(f32, f32)], x: f32, y: f32, color: u32) {
-        self.s
-            .ops
-            .push(Op::Path { points: points.iter().map(|p| (x + p.0, y + p.1)).collect(), color });
+        let points = points.iter().map(|p| (x + p.0, y + p.1)).collect();
+        self.s.ops.push(Op::Line { points, wide: 1.4, dash: 0.0, color });
+    }
+    fn spot(&mut self, r: Rect, does: Hit, role: Role, name: &str, on: bool) {
+        self.s.spots.push(Spot { r, does, role, name: name.into(), on, off: false });
     }
     fn head(&mut self, title: &str, sub: &str, w: f32) {
         self.text(rect(24.0, 61.0, w - 48.0, 30.0), title, Type::Big, INK);
         self.text(rect(24.0, 91.0, w - 48.0, 20.0), sub, Type::Body, SOFT);
+        self.spot(
+            rect(24.0, 61.0, w - 48.0, 50.0),
+            Hit::Nothing,
+            Role::Text,
+            &[title, sub].join(". "),
+            false,
+        );
     }
 }
 
+/// A text as it is set.
+#[derive(Clone, Copy)]
+pub struct Piece<'a> {
+    pub r: Rect,
+    pub text: &'a str,
+    pub font: Type,
+    pub right: bool,
+    pub wrap: bool,
+}
+
 /// A place in the text that can be selected: which piece, and how many UTF-16 units into it.
-pub type Spot = (usize, usize);
+pub type Mark = (usize, usize);
 
 impl Scene {
-    pub fn hit(&self, at: (f32, f32)) -> Option<Hit> {
-        self.hits.iter().find(|h| h.0.has(at)).map(|h| h.1)
+    /// What the mouse is on.
+    pub fn hit(&self, at: (f32, f32)) -> Option<&Spot<Hit>> {
+        self.spots.iter().rev().find(|s| s.role != Role::Text && s.r.has(at))
     }
-    pub fn pieces(&self) -> impl Iterator<Item = (Rect, &str, Type)> {
+    /// The texts that can be selected.
+    pub fn pieces(&self) -> impl Iterator<Item = Piece<'_>> {
         self.ops.iter().filter_map(|o| match o {
-            Op::Text { r, text, font, copy: true, .. } => Some((*r, text.as_str(), *font)),
+            Op::Text { r, text, font, right, wrap, copy: true, .. } => {
+                Some(Piece { r: *r, text, font: *font, right: *right, wrap: *wrap })
+            }
             _ => None,
         })
     }
@@ -701,12 +722,12 @@ impl Scene {
     pub fn nearest(&self, (x, y): (f32, f32)) -> Option<usize> {
         let far = |v: f32, a: f32, long: f32| (a - v).max(v - a - long).max(0.0);
         let key = |r: Rect| far(y, r.y, r.h) * 10_000.0 + far(x, r.x, r.w);
-        self.pieces().enumerate().min_by(|a, b| key(a.1.0).total_cmp(&key(b.1.0))).map(|(i, _)| i)
+        self.pieces().enumerate().min_by(|a, b| key(a.1.r).total_cmp(&key(b.1.r))).map(|(i, _)| i)
     }
     /// The selected text: a new line for each line, a space inside one.
-    pub fn copied(&self, a: Spot, b: Spot) -> String {
+    pub fn copied(&self, a: Mark, b: Mark) -> String {
         let (mut all, mut line) = (String::new(), f32::NAN);
-        for (i, (r, text, _)) in self.pieces().enumerate().skip(a.0).take(b.0 + 1 - a.0) {
+        for (i, Piece { r, text, .. }) in self.pieces().enumerate().skip(a.0).take(b.0 + 1 - a.0) {
             let units: Vec<u16> = text.encode_utf16().collect();
             let to = if i == b.0 { b.1.min(units.len()) } else { units.len() };
             let from = if i == a.0 { a.1.min(to) } else { 0 };
@@ -734,8 +755,14 @@ pub fn word_at(text: &str, at: usize) -> (usize, usize) {
 mod tests {
     use super::*;
 
-    fn wide(t: &str, _: Type) -> f32 {
-        7.0 * t.chars().count() as f32
+    struct Seven;
+    impl Measure for Seven {
+        fn wide(&self, t: &str, _: Type) -> f32 {
+            7.0 * t.chars().count() as f32
+        }
+        fn high(&self, _: &str, _: Type, _: f32) -> f32 {
+            20.0
+        }
     }
     fn data(n: u64) -> Data {
         let steps = vec!["Starts the game".to_string(), "Clicks “Buy”".into(), "Waits 5 s".into()];
@@ -773,7 +800,7 @@ mod tests {
 
     #[test]
     fn stands_where_the_picture_has_it() {
-        let s = ui(4).scene(SIZE, 6000, &wide);
+        let s = ui(4).scene(SIZE, 6000, &Seven);
         assert_eq!(
             (find(&s, "4 running").x, find(&s, "City").y, find(&s, "Job 2").y, find(&s, "Hats").y),
             (24.0, 124.0, 151.0, 224.0)
@@ -790,16 +817,16 @@ mod tests {
             ..data(4)
         };
         u.take(old.clone(), 6000);
-        let a = u.scene(SIZE, 6000, &wide);
+        let a = u.scene(SIZE, 6000, &Seven);
         u.take(old, 7000);
         assert!(!u.moves(7000));
-        assert_eq!(a, u.scene(SIZE, 7000, &wide));
+        assert_eq!(a, u.scene(SIZE, 7000, &Seven));
     }
 
     #[test]
     fn a_row_that_ends_closes_its_gap() {
         let mut u = ui(4);
-        let y = |u: &Ui, t| find(&u.scene(SIZE, t, &wide), "Hats").y;
+        let y = |u: &Ui, t| find(&u.scene(SIZE, t, &Seven), "Hats").y;
         let mut d = data(4);
         d.running.remove(0);
         u.take(d, 10_000);
@@ -813,7 +840,7 @@ mod tests {
     fn opens_slides_and_closes() {
         let mut u = ui(4);
         u.open(Some(4), 1000);
-        assert_eq!(u.scene(SIZE, 1170, &wide).pieces().next().unwrap().0.x, 860.0);
+        assert_eq!(u.scene(SIZE, 1170, &Seven).pieces().next().unwrap().r.x, 860.0);
         u.open(None, 2000);
         assert!(u.moves(2100) && u.shown.is_some());
         assert!(!u.moves(2170) && u.shown.is_none());
@@ -825,27 +852,27 @@ mod tests {
     fn keys_bring_the_row_into_view() {
         let mut u = ui(30);
         for _ in 0..40 {
-            u.step(1, SIZE.1, 7000);
+            u.key(Key::Down, SIZE, 7000);
         }
-        let s = u.scene(SIZE, 8000, &wide);
-        assert_eq!(u.cursor, Some(29));
-        assert_eq!(u.scroll.get(8000), s.reach.0);
-        assert!(s.hits.iter().any(|h| h.1 == Hit::Job(29) && h.0.h == ROW));
+        let s = u.scene(SIZE, 8000, &Seven);
+        assert_eq!(u.focus, Some(Hit::Job(29)));
+        assert_eq!(u.scroll.get(8000), s.scrolls[0].reach());
+        let high = |id| s.spots.iter().find(|s| s.does == Hit::Job(id)).unwrap().r.h;
+        // The rows above are out of sight and still in the list.
+        assert_eq!((high(29), high(2)), (ROW, 0.0));
         for _ in 0..40 {
-            u.step(-1, SIZE.1, 9000);
+            u.key(Key::Up, SIZE, 9000);
         }
-        assert_eq!((u.cursor, u.scroll.get(9999)), (Some(2), 0.0));
-        u.wheel(9999.0, (0.0, 300.0), SIZE, s.reach, 9999);
-        assert_eq!(u.scroll.to, s.reach.0);
+        assert_eq!((u.focus, u.scroll.get(9999)), (Some(Hit::Job(2)), 0.0));
     }
 
     #[test]
     fn selects_over_lines() {
         let mut u = ui(2);
         u.open(Some(2), 1000);
-        let s = u.scene(SIZE, 9000, &wide);
+        let s = u.scene(SIZE, 9000, &Seven);
         let i = s.nearest((1100.0, 176.0)).unwrap();
-        assert_eq!(s.pieces().nth(i).unwrap().1, "Clicks “Buy”");
+        assert_eq!(s.pieces().nth(i).unwrap().text, "Clicks “Buy”");
         assert_eq!(s.copied((i, 7), (i + 1, 5)), "“Buy”\r\nWaits");
         let last = s.pieces().count() - 1;
         assert!(s.copied((0, 0), (last, 99)).ends_with("Running for 8 s\r\nMemory 0.0 GB"));
@@ -866,10 +893,10 @@ mod tests {
         };
         let mut u = Ui { page: Page::Pc, ..Default::default() };
         u.take(Data { load, ..Default::default() }, 0);
-        find(&u.scene(SIZE, 0, &wide), "Above the dashed line: 2 GB that stay free");
+        find(&u.scene(SIZE, 0, &Seven), "Above the dashed line: 2 GB that stay free");
         u.mouse = Some((73.0 + 1084.0 / 12.0, 300.0));
-        find(&u.scene(SIZE, 0, &wide), "12:05 am: Studios 5.0 GB, other programs 15.0 GB");
+        find(&u.scene(SIZE, 0, &Seven), "12:05 am: Studios 5.0 GB, other programs 15.0 GB");
         u.take(Data::default(), 0);
-        u.scene((300.0, 200.0), 0, &wide);
+        u.scene((300.0, 200.0), 0, &Seven);
     }
 }

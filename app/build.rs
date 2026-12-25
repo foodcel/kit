@@ -19,5 +19,8 @@ fn main() {
         .args([format!("{dir}/build.mjs"), format!("{out}/page.html")])
         .status();
     assert!(made.is_ok_and(|s| s.success()), "node could not make the page");
-    println!("cargo:rustc-link-arg-bins={dir}/app.res");
+    // `cargo test` elsewhere has no use for it, and its linker does not know the format.
+    if std::env::var_os("CARGO_CFG_WINDOWS").is_some() {
+        println!("cargo:rustc-link-arg-bins={dir}/app.res");
+    }
 }

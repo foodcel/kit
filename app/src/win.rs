@@ -1,10 +1,15 @@
 //! The window, and how it is drawn: Direct2D draws, DirectWrite sets the text, WIC reads and writes the pictures.
+use crate::aloud;
 use crate::data::{Data, Reader};
+use crate::op::*;
 use crate::view::*;
-use std::cell::RefCell;
-use std::collections::HashMap;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
-use std::path::{Path, PathBuf};
+use std::io::Read;
+use std::mem::ManuallyDrop;
+use std::path::{Component, Path, PathBuf, Prefix};
+use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::Common::*;
@@ -18,7 +23,9 @@ use windows::Win32::System::Com::*;
 use windows::Win32::System::DataExchange::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::*;
+use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::System::Time::*;
+use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -28,7 +35,16 @@ use windows_numerics::{Matrix3x2, Vector2};
 
 const NEW_DATA: u32 = WM_APP;
 const NEW_PICTURE: u32 = WM_APP + 1;
-const LEAST: (i32, i32) = (860, 480);
+/// Look again if anything of the window can be seen. (`WM_APP` + 3 is `aloud::DO`.)
+const LOOK: u32 = WM_APP + 2;
+/// The timers: the scene changes by itself, and `LOOK` a moment later.
+const AGAIN: usize = 1;
+const SOON: usize = 2;
+const LEAST: (i32, i32) = (480, 480);
+const CLASS: PCWSTR = w!("studio-kit");
+const NAME: PCWSTR = w!("studio kit");
+/// `BG` as GDI has it: 0x00BBGGRR.
+const DARK: COLORREF = COLORREF((BG & 0xff) << 16 | (BG & 0xff00) | (BG >> 16 & 0xff));
 
 fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
@@ -42,44 +58,69 @@ fn zone() -> i64 {
 
 // ---- Text
 
+/// What a text was set with: font, wrapped, to the right, width and height as bits.
+type Look = (Type, bool, bool, u32, u32);
+
+/// Texts that are set already. A full `new` becomes `old`, and what is still used comes back from there: what is on the screen is never set twice.
+#[derive(Default)]
+struct Memory {
+    new: HashMap<String, Vec<(Look, IDWriteTextLayout)>>,
+    old: HashMap<String, Vec<(Look, IDWriteTextLayout)>>,
+    count: usize,
+}
+
+struct Font {
+    format: IDWriteTextFormat,
+    line: f32,
+    /// Above and below the base line, in points.
+    up: f32,
+    down: f32,
+}
+
 struct Fonts {
     write: IDWriteFactory,
-    /// One for each `Type`.
-    formats: Vec<IDWriteTextFormat>,
+    /// One for each `Type`, in its order.
+    all: Vec<Font>,
+    memory: RefCell<Memory>,
 }
 
 impl Fonts {
     fn new() -> Result<Self> {
         unsafe {
             let write: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
-            let mut all = None;
-            write.GetSystemFontCollection(&mut all, false)?;
-            let all = all.ok_or(E_FAIL)?;
-            // Windows 11, Windows 10, and for Wine the open font of the same widths.
-            let family = |first: &str| {
-                let there = |name: &&str| {
-                    let (mut i, mut yes) = (0, BOOL(0));
-                    all.FindFamilyName(&HSTRING::from(*name), &mut i, &mut yes).is_ok()
-                        && yes.as_bool()
-                };
-                HSTRING::from(
-                    [first, "Segoe UI", "Selawik"].into_iter().find(there).unwrap_or("Segoe UI"),
-                )
-            };
-            let (small, big) =
-                (family("Segoe UI Variable Text"), family("Segoe UI Variable Display"));
-            let mut formats = Vec::new();
-            for (name, bold, size) in [
-                (&small, false, 12.0),
-                (&small, true, 12.0),
-                (&small, false, 14.0),
-                (&small, true, 14.0),
-                (&big, true, 24.0),
+            let mut known = None;
+            write.GetSystemFontCollection(&mut known, false)?;
+            let known = known.ok_or(E_FAIL)?;
+            let mut all = Vec::new();
+            // Windows 11 has the first name, Windows 10 the second.
+            for (names, bold, size, line) in [
+                (["Segoe UI Variable Text", "Segoe UI"], false, 12.0, 16.0),
+                (["Segoe UI Variable Text", "Segoe UI"], true, 12.0, 16.0),
+                (["Segoe UI Variable Text", "Segoe UI"], false, 14.0, 20.0),
+                (["Segoe UI Variable Text", "Segoe UI"], true, 14.0, 20.0),
+                (["Segoe UI Variable Display", "Segoe UI"], true, 24.0, 32.0),
+                (["Cascadia Mono", "Consolas"], false, 12.0, 16.0),
             ] {
                 let weight =
                     if bold { DWRITE_FONT_WEIGHT_SEMI_BOLD } else { DWRITE_FONT_WEIGHT_NORMAL };
-                let f = write.CreateTextFormat(
-                    name,
+                let there = names.into_iter().find_map(|name| {
+                    let (mut i, mut yes) = (0, BOOL(0));
+                    known.FindFamilyName(&HSTRING::from(name), &mut i, &mut yes).ok()?;
+                    yes.as_bool().then_some((name, i))
+                });
+                let (name, i) = there.unwrap_or((names[1], 0));
+                let mut m = DWRITE_FONT_METRICS::default();
+                known
+                    .GetFontFamily(i)?
+                    .GetFirstMatchingFont(
+                        weight,
+                        DWRITE_FONT_STRETCH_NORMAL,
+                        DWRITE_FONT_STYLE_NORMAL,
+                    )?
+                    .GetMetrics(&mut m);
+                let points = |units: u16| units as f32 * size / m.designUnitsPerEm.max(1) as f32;
+                let format = write.CreateTextFormat(
+                    &HSTRING::from(name),
                     None,
                     weight,
                     DWRITE_FONT_STYLE_NORMAL,
@@ -87,58 +128,139 @@ impl Fonts {
                     size,
                     w!("en-us"),
                 )?;
-                f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
-                f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
-                let dots = write.CreateEllipsisTrimmingSign(&f)?;
-                f.SetTrimming(
+                format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+                let dots = write.CreateEllipsisTrimmingSign(&format)?;
+                format.SetTrimming(
                     &DWRITE_TRIMMING {
                         granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
                         ..Default::default()
                     },
                     &dots,
                 )?;
-                formats.push(f);
+                all.push(Font { format, line, up: points(m.ascent), down: points(m.descent) });
             }
-            Ok(Fonts { write, formats })
+            let fonts = Fonts { write, all, memory: Default::default() };
+            fonts.fit(1.0)?;
+            Ok(fonts)
         }
     }
 
-    fn set(&self, text: &str, font: Type, w: f32, h: f32) -> Result<IDWriteTextLayout> {
-        let units: Vec<u16> = text.encode_utf16().collect();
-        unsafe { self.write.CreateTextLayout(&units, &self.formats[font as usize], w, h) }
+    /// Puts the base line where a browser has it at this scale: the letters' height in whole pixels, in the middle of the line, half a pixel up.
+    fn fit(&self, scale: f32) -> Result<()> {
+        for f in &self.all {
+            let (up, down) = ((f.up * scale).round(), (f.down * scale).round());
+            let base = (((f.line * scale - up - down) / 2.0).floor() + up) / scale;
+            unsafe {
+                f.format.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, f.line, base)?;
+            }
+        }
+        *self.memory.borrow_mut() = Memory::default();
+        Ok(())
     }
 
-    fn wide(&self, text: &str, font: Type) -> f32 {
-        let mut m = DWRITE_TEXT_METRICS::default();
-        let _ = self.set(text, font, 9999.0, 100.0).and_then(|t| unsafe { t.GetMetrics(&mut m) });
-        m.widthIncludingTrailingWhitespace
+    fn set(&self, text: &str, look: Look) -> Result<IDWriteTextLayout> {
+        let known = |all: &mut HashMap<String, Vec<(Look, IDWriteTextLayout)>>| {
+            all.get(text)?.iter().find(|t| t.0 == look).map(|t| t.1.clone())
+        };
+        let mut m = self.memory.borrow_mut();
+        if let Some(t) = known(&mut m.new) {
+            return Ok(t);
+        }
+        let t = match known(&mut m.old) {
+            Some(t) => t,
+            None => self.make(text, look)?,
+        };
+        if m.count >= 2000 {
+            (m.old, m.count) = (std::mem::take(&mut m.new), 0);
+        }
+        m.count += 1;
+        m.new.entry(text.into()).or_default().push((look, t.clone()));
+        Ok(t)
     }
 
-    /// Where each letter begins: UTF-16 units and points from the left, and the end of the text.
-    /// DirectWrite's own HitTest functions would also do right-to-left text, but they are empty in Wine, so nobody could try them there.
-    fn edges(t: &IDWriteTextLayout) -> Vec<(usize, f32)> {
-        let (mut n, mut all) = (0, vec![(0, 0.0)]);
+    fn make(&self, text: &str, (font, wrap, right, w, h): Look) -> Result<IDWriteTextLayout> {
+        // One line stays one, also with a line break in it.
+        let units: Vec<u16> =
+            text.encode_utf16().map(|u| if !wrap && u < 32 { 32 } else { u }).collect();
         unsafe {
-            // The first call only says how many there are.
-            let _ = t.GetClusterMetrics(None, &mut n);
-            let mut m = vec![DWRITE_CLUSTER_METRICS::default(); n as usize];
-            if t.GetClusterMetrics(Some(&mut m), &mut n).is_ok() {
-                for m in m {
-                    let end = all[all.len() - 1];
-                    all.push((end.0 + m.length as usize, end.1 + m.width));
-                }
+            let format = &self.all[font as usize].format;
+            let t = self.write.CreateTextLayout(
+                &units,
+                format,
+                f32::from_bits(w),
+                f32::from_bits(h),
+            )?;
+            if wrap {
+                t.SetWordWrapping(DWRITE_WORD_WRAPPING_EMERGENCY_BREAK)?;
             }
+            if right {
+                t.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING)?;
+            }
+            Ok(t)
         }
-        all
     }
 
-    /// The place in a text that is nearest to `x`; `inside`: the letter under it, for the double click.
-    fn spot(&self, (r, text, font): (Rect, &str, Type), x: f32, inside: bool) -> usize {
-        let Ok(t) = self.set(text, font, r.w, r.h) else { return 0 };
-        let edges = Self::edges(&t);
-        let past =
-            |e: &&[(usize, f32)]| x - r.x >= if inside { e[1].1 } else { (e[0].1 + e[1].1) / 2.0 };
-        edges[edges.windows(2).take_while(past).count()].0
+    /// The text as it is drawn, and its place: one line in the middle of `r`, or from the top as many as fit.
+    fn lay(&self, p: &Piece) -> Option<(IDWriteTextLayout, Rect)> {
+        let (r, line) = (p.r, self.all[p.font as usize].line);
+        // Also false for what is no number.
+        if !(r.w > 0.0 && r.h > 0.0) {
+            return None;
+        }
+        let box_ = if p.wrap {
+            Rect { h: ((r.h + 0.5) / line).floor().max(1.0) * line, ..r }
+        } else {
+            Rect { y: r.y + (r.h - line) / 2.0, h: line, ..r }
+        };
+        let look = (p.font, p.wrap, p.right, r.w.to_bits(), box_.h.to_bits());
+        Some((self.set(p.text, look).ok()?, box_))
+    }
+
+    fn metrics(&self, text: &str, look: Look) -> DWRITE_TEXT_METRICS {
+        let mut m = DWRITE_TEXT_METRICS::default();
+        let _ = self.set(text, look).and_then(|t| unsafe { t.GetMetrics(&mut m) });
+        m
+    }
+
+    /// The place in a text that is nearest to `at`; `inside`: the letter under it, for the double click.
+    fn mark(&self, p: &Piece, at: (f32, f32), inside: bool) -> usize {
+        let Some((t, r)) = self.lay(p) else { return 0 };
+        let (mut after, mut on) = (BOOL(0), BOOL(0));
+        let mut m = DWRITE_HIT_TEST_METRICS::default();
+        let _ = unsafe { t.HitTestPoint(at.0 - r.x, at.1 - r.y, &mut after, &mut on, &mut m) };
+        (m.textPosition + if after.as_bool() && !inside { m.length } else { 0 }) as usize
+    }
+}
+
+/// Where the letters `from` to `to` stand, one place for each line and direction.
+fn places(t: &IDWriteTextLayout, from: usize, to: usize) -> Vec<DWRITE_HIT_TEST_METRICS> {
+    let mut m = vec![DWRITE_HIT_TEST_METRICS::default(); 32];
+    let (at, long, mut n) = (from as u32, to.saturating_sub(from) as u32, 0);
+    unsafe {
+        let mut done = t.HitTestTextRange(at, long, 0.0, 0.0, Some(&mut m), &mut n);
+        if n as usize > m.len() {
+            m.resize(n as usize, Default::default());
+            done = t.HitTestTextRange(at, long, 0.0, 0.0, Some(&mut m), &mut n);
+        }
+        m.truncate(if done.is_ok() { n as usize } else { 0 });
+    }
+    m
+}
+
+const ENDLESS: f32 = 1_000_000.0;
+impl Measure for Fonts {
+    fn wide(&self, text: &str, font: Type) -> f32 {
+        let line = self.all[font as usize].line;
+        let m = self.metrics(text, (font, false, false, ENDLESS.to_bits(), line.to_bits()));
+        // A little more, or the rounding of a sum cuts the text off in its own width.
+        m.widthIncludingTrailingWhitespace + 0.1
+    }
+    fn high(&self, text: &str, font: Type, w: f32) -> f32 {
+        if !(w > 0.0) {
+            return 0.0;
+        }
+        let m = self.metrics(text, (font, true, false, w.to_bits(), ENDLESS.to_bits()));
+        m.lineCount as f32 * self.all[font as usize].line
     }
 }
 
@@ -150,25 +272,60 @@ struct Pixels {
     bgra: Vec<u8>,
 }
 
-/// A picture as small as it is shown, still covering `w` x `h`: the files are up to 4,000 pixels wide.
+/// A job may put its pictures anywhere on this PC, never on another one: Windows would send that one a sign-in. And its first bytes and its size say the same as its name.
+fn is_picture(path: &Path) -> bool {
+    let here = matches!(path.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)));
+    let kind = path.extension().unwrap_or_default().to_string_lossy().to_lowercase();
+    let mut head = [0; 3];
+    here && ["jpg", "jpeg", "png"].contains(&&*kind)
+        && std::fs::File::open(path).is_ok_and(|mut f| {
+            f.metadata().is_ok_and(|m| m.is_file() && m.len() <= 40 << 20)
+                && f.read_exact(&mut head).is_ok()
+                && (head == [0xff, 0xd8, 0xff] || head == *b"\x89PN")
+        })
+}
+
+fn imaging() -> Result<IWICImagingFactory> {
+    unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
+}
+
 fn read_picture(path: &Path, w: u32, h: u32) -> Result<Pixels> {
+    let path = std::path::absolute(path).map_err(|_| Error::from(E_INVALIDARG))?;
+    if !is_picture(&path) {
+        return Err(Error::new(E_INVALIDARG, "no picture on this PC"));
+    }
+    let wic = imaging()?;
+    let path = HSTRING::from(path.as_path());
+    let file = unsafe {
+        wic.CreateDecoderFromFilename(&path, None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?
+    };
+    decode(&wic, &file, w, h)
+}
+
+fn read_fox() -> Result<Pixels> {
+    let wic = imaging()?;
     unsafe {
-        let wic: IWICImagingFactory =
-            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
-        let file = wic.CreateDecoderFromFilename(
-            &HSTRING::from(path),
-            None,
-            GENERIC_READ,
-            WICDecodeMetadataCacheOnDemand,
-        )?;
+        let bytes = wic.CreateStream()?;
+        bytes.InitializeFromMemory(include_bytes!("../fox.png"))?;
+        let file =
+            wic.CreateDecoderFromStream(&bytes, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?;
+        decode(&wic, &file, 64, 64)
+    }
+}
+
+/// A picture as small as it is shown, still covering `w` x `h`: the files are up to 4,000 pixels wide.
+fn decode(wic: &IWICImagingFactory, file: &IWICBitmapDecoder, w: u32, h: u32) -> Result<Pixels> {
+    unsafe {
         let frame = file.GetFrame(0)?;
         let (mut fw, mut fh) = (0, 0);
         frame.GetSize(&mut fw, &mut fh)?;
         let scale = (w as f64 / fw.max(1) as f64).max(h as f64 / fh.max(1) as f64);
-        let (w, h) = (
-            ((fw as f64 * scale).round() as u32).max(1),
-            ((fh as f64 * scale).round() as u32).max(1),
-        );
+        let part = |v: u32| ((v as f64 * scale).round() as u32).max(1);
+        let (w, h) = (part(fw), part(fh));
+        // A strip one pixel high would become endless.
+        if w as u64 * h as u64 > 64 << 20 {
+            return Err(E_INVALIDARG.into());
+        }
         // First the format, then the size: a scaled picture with a palette would be wrong.
         let plain = wic.CreateFormatConverter()?;
         plain.Initialize(
@@ -188,92 +345,158 @@ fn read_picture(path: &Path, w: u32, h: u32) -> Result<Pixels> {
 }
 
 /// File, when it was made, width and height on the screen.
-type Key = (PathBuf, Option<i64>, u32, u32);
+type Wanted = (PathBuf, i64, u32, u32);
 
 // ---- Drawing
 
 fn frect(r: Rect) -> D2D_RECT_F {
     D2D_RECT_F { left: r.x, top: r.y, right: r.x + r.w, bottom: r.y + r.h }
 }
+fn rounded(r: Rect, round: f32) -> D2D1_ROUNDED_RECT {
+    D2D1_ROUNDED_RECT { rect: frect(r), radiusX: round, radiusY: round }
+}
 fn color(c: u32) -> D2D1_COLOR_F {
     let part = |shift: u32| (c >> shift & 255) as f32 / 255.0;
     D2D1_COLOR_F { r: part(16), g: part(8), b: part(0), a: part(24) }
+}
+/// For Windows' high contrast: light text white, dark text (it stands on a bright button) black.
+fn loud(c: u32) -> u32 {
+    let light = (c >> 16 & 255) * 3 + (c >> 8 & 255) * 6 + (c & 255);
+    c & 0xff00_0000 | if light >= 1280 { 0xff_ffff } else { 0 }
+}
+fn vector(p: &(f32, f32)) -> Vector2 {
+    Vector2 { x: p.0, y: p.1 }
+}
+/// `k` times as large, then moved.
+fn moved(k: f32, x: f32, y: f32) -> Matrix3x2 {
+    Matrix3x2 { m11: k, m12: 0.0, m21: 0.0, m22: k, m31: x, m32: y }
 }
 const FORMAT: D2D1_PIXEL_FORMAT = D2D1_PIXEL_FORMAT {
     format: DXGI_FORMAT_B8G8R8A8_UNORM,
     alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
 };
 
+/// What is open while a scene is drawn, and for `Fade` where things stood before.
+enum Open {
+    Clip,
+    Fade { layer: bool, was: (f32, f32) },
+}
+
 /// What belongs to one graphics device: made again when the device is lost.
 struct Canvas {
     on: ID2D1RenderTarget,
+    make: ID2D1Factory,
     brush: ID2D1SolidColorBrush,
-    pictures: HashMap<Key, ID2D1Bitmap>,
+    /// With the number of the drawing that last showed it.
+    pictures: HashMap<Wanted, (ID2D1Bitmap, u64)>,
+    turn: u64,
+    fox: Option<ID2D1Bitmap>,
     scale: f32,
+    /// Windows' high contrast is on.
+    plain: bool,
 }
 
 impl Canvas {
     fn new(on: ID2D1RenderTarget, scale: f32) -> Result<Self> {
-        unsafe {
-            let brush = on.CreateSolidColorBrush(&color(!0), None)?;
-            Ok(Canvas { on, brush, pictures: HashMap::new(), scale })
-        }
+        let (brush, make) =
+            unsafe { (on.CreateSolidColorBrush(&color(!0), None)?, on.GetFactory()?) };
+        let (pictures, plain) = (HashMap::new(), high_contrast());
+        let mut c = Canvas { on, make, brush, pictures, turn: 0, fox: None, scale, plain };
+        c.fox = read_fox().and_then(|p| c.bitmap(&p)).ok();
+        Ok(c)
     }
 
-    fn key(&self, r: Rect, path: &Path, at: Option<i64>) -> Key {
-        (path.into(), at, (r.w * self.scale).round() as u32, (r.h * self.scale).round() as u32)
+    fn bitmap(&self, p: &Pixels) -> Result<ID2D1Bitmap> {
+        let dpi = 96.0 * self.scale;
+        let how = D2D1_BITMAP_PROPERTIES { pixelFormat: FORMAT, dpiX: dpi, dpiY: dpi };
+        let size = D2D_SIZE_U { width: p.w, height: p.h };
+        unsafe { self.on.CreateBitmap(size, Some(p.bgra.as_ptr().cast()), p.w * 4, &how) }
     }
 
-    fn keep(&mut self, key: Key, p: &Pixels) -> Result<()> {
-        if self.pictures.len() >= 8 {
-            self.pictures.clear();
+    fn keep(&mut self, key: Wanted, p: &Pixels) -> Result<()> {
+        if self.pictures.len() >= 32 {
+            let turn = self.turn;
+            self.pictures.retain(|_, p| p.1 == turn);
         }
-        let how = D2D1_BITMAP_PROPERTIES {
-            pixelFormat: FORMAT,
-            dpiX: 96.0 * self.scale,
-            dpiY: 96.0 * self.scale,
-        };
-        let map = unsafe {
-            self.on.CreateBitmap(
-                D2D_SIZE_U { width: p.w, height: p.h },
-                Some(p.bgra.as_ptr().cast()),
-                p.w * 4,
-                &how,
-            )?
-        };
-        self.pictures.insert(key, map);
+        let map = self.bitmap(p)?;
+        self.pictures.insert(key, (map, self.turn));
         Ok(())
     }
 
-    /// Draws all of it. Gives back the pictures that are not here yet.
-    fn draw(&self, s: &Scene, fonts: &Fonts, marked: Option<(Spot, Spot)>) -> Result<Vec<Key>> {
+    fn snap(&self, v: f32) -> f32 {
+        (v * self.scale).round() / self.scale
+    }
+    /// On whole pixels: sharp, and while it glides in step with the text on it.
+    fn whole(&self, r: Rect) -> Rect {
+        rect(self.snap(r.x), self.snap(r.y), self.snap(r.w), self.snap(r.h))
+    }
+
+    fn figure(&self, points: &[(f32, f32)], filled: bool) -> Result<ID2D1PathGeometry> {
+        let all: Vec<_> = points.iter().map(vector).collect();
+        unsafe {
+            let path = self.make.CreatePathGeometry()?;
+            let pen = path.Open()?;
+            pen.SetFillMode(D2D1_FILL_MODE_WINDING);
+            let (begin, end) = if filled {
+                (D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED)
+            } else {
+                (D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN)
+            };
+            pen.BeginFigure(all[0], begin);
+            pen.AddLines(&all[1..]);
+            pen.EndFigure(end);
+            pen.Close()?;
+            Ok(path)
+        }
+    }
+
+    /// Corners as in the page's drawings; `dash` counts in points, Direct2D in widths of the line.
+    fn stroke(&self, wide: f32, dash: f32) -> Result<ID2D1StrokeStyle> {
+        let dashes = [dash / wide; 2];
+        let mut how = D2D1_STROKE_STYLE_PROPERTIES {
+            lineJoin: D2D1_LINE_JOIN_MITER_OR_BEVEL,
+            miterLimit: 4.0,
+            ..Default::default()
+        };
+        if dash > 0.0 {
+            how.dashStyle = D2D1_DASH_STYLE_CUSTOM;
+        }
+        unsafe { self.make.CreateStrokeStyle(&how, (dash > 0.0).then_some(&dashes[..])) }
+    }
+
+    /// Draws all of it. Gives back the pictures that are not here in this size yet, and if another size of it stands in.
+    fn draw(
+        &mut self,
+        s: &Scene,
+        fonts: &Fonts,
+        marked: Option<(Mark, Mark)>,
+    ) -> Result<Vec<(Wanted, bool)>> {
+        self.turn += 1;
+        let turn = self.turn;
+        let mut pictures = std::mem::take(&mut self.pictures);
         let (on, brush) = (&self.on, &self.brush);
-        let (mut missing, mut piece) = (Vec::new(), 0);
+        let (mut missing, mut pieces) = (Vec::new(), s.pieces().enumerate());
+        let (mut open, mut by): (Vec<Open>, _) = (Vec::new(), (0.0, 0.0));
+        let paint = |c: u32| unsafe { brush.SetColor(&color(c)) };
+        // From here to EndDraw nothing gives up: what cannot be drawn is left out.
         unsafe {
             on.BeginDraw();
+            on.SetTransform(&moved(1.0, 0.0, 0.0));
             on.Clear(Some(&color(BG)));
             for op in &s.ops {
                 match op {
                     Op::Fill { r, round, color: c } => {
-                        brush.SetColor(&color(*c));
+                        paint(*c);
                         if *round > 0.0 {
-                            on.FillRoundedRectangle(
-                                &D2D1_ROUNDED_RECT {
-                                    rect: frect(*r),
-                                    radiusX: *round,
-                                    radiusY: *round,
-                                },
-                                brush,
-                            );
+                            on.FillRoundedRectangle(&rounded(self.whole(*r), *round), brush);
                         } else {
-                            // On whole pixels, so that neighbours neither blend nor leave a gap.
-                            let snap = |v: f32| (v * self.scale).round() / self.scale;
+                            // By its edges, so that neighbours neither blend nor leave a gap.
                             let f = frect(*r);
                             let mut f = D2D_RECT_F {
-                                left: snap(f.left),
-                                top: snap(f.top),
-                                right: snap(f.right),
-                                bottom: snap(f.bottom),
+                                left: self.snap(f.left),
+                                top: self.snap(f.top),
+                                right: self.snap(f.right),
+                                bottom: self.snap(f.bottom),
                             };
                             if r.h > 0.0 {
                                 f.bottom = f.bottom.max(f.top + 1.0 / self.scale);
@@ -282,98 +505,213 @@ impl Canvas {
                         }
                     }
                     Op::Ring { r, round, color: c } => {
-                        brush.SetColor(&color(*c));
-                        on.DrawRoundedRectangle(
-                            &D2D1_ROUNDED_RECT {
-                                rect: frect(*r),
-                                radiusX: *round,
-                                radiusY: *round,
-                            },
+                        paint(*c);
+                        on.DrawRoundedRectangle(&rounded(self.whole(*r), *round), brush, 2.0, None);
+                    }
+                    Op::Line { points, wide, dash, color: c } => {
+                        paint(*c);
+                        if let ([a, b], true) = (&points[..], *dash <= 0.0) {
+                            on.DrawLine(vector(a), vector(b), brush, *wide, None);
+                        } else if points.len() > 1
+                            && *wide > 0.0
+                            && let (Ok(f), Ok(how)) =
+                                (self.figure(points, false), self.stroke(*wide, *dash))
+                        {
+                            on.DrawGeometry(&f, brush, *wide, &how);
+                        }
+                    }
+                    Op::Shape { points, color: c } => {
+                        paint(*c);
+                        if points.len() > 2
+                            && let Ok(f) = self.figure(points, true)
+                        {
+                            on.FillGeometry(&f, brush, None);
+                        }
+                    }
+                    Op::Circle { at, radius, color: c } => {
+                        paint(*c);
+                        let point = vector(at);
+                        on.FillEllipse(
+                            &D2D1_ELLIPSE { point, radiusX: *radius, radiusY: *radius },
                             brush,
-                            2.0,
-                            None,
                         );
                     }
-                    Op::Path { points, color: c } => {
-                        brush.SetColor(&color(*c));
-                        for p in points.windows(2) {
-                            on.DrawLine(
-                                Vector2 { x: p[0].0, y: p[0].1 },
-                                Vector2 { x: p[1].0, y: p[1].1 },
-                                brush,
-                                1.4,
-                                None,
-                            );
-                        }
-                    }
-                    Op::Text { r, text, font, right, color: c, copy } => {
-                        let t = fonts.set(text, *font, r.w, r.h)?;
-                        if *right {
-                            t.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING)?;
-                        }
-                        if *copy {
-                            if let Some((a, b)) =
-                                marked.filter(|(a, b)| a.0 <= piece && piece <= b.0)
-                            {
-                                let from = if a.0 == piece { a.1 } else { 0 };
-                                let to =
-                                    if b.0 == piece { b.1 } else { text.encode_utf16().count() };
-                                let edges = Fonts::edges(&t);
-                                let x = |unit| {
-                                    edges.iter().find(|e| e.0 >= unit).map_or(r.w, |e| e.1.min(r.w))
-                                };
-                                if to > from {
-                                    brush.SetColor(&color(0xff2f5d73));
-                                    on.FillRectangle(
-                                        &frect(rect(r.x + x(from), r.y, x(to) - x(from), r.h)),
-                                        brush,
-                                    );
-                                }
+                    Op::Text { r, text, font, right, wrap, color: c, copy } => {
+                        let piece = Piece { r: *r, text, font: *font, right: *right, wrap: *wrap };
+                        let nth = if *copy { pieces.next().map(|p| p.0) } else { None };
+                        let Some((t, at)) = fonts.lay(&piece) else { continue };
+                        if let Some(nth) = nth
+                            && let Some((a, b)) = marked.filter(|(a, b)| a.0 <= nth && nth <= b.0)
+                        {
+                            let from = if a.0 == nth { a.1 } else { 0 };
+                            let to = if b.0 == nth { b.1 } else { text.encode_utf16().count() };
+                            paint(0xff2f5d73);
+                            for m in places(&t, from, to).iter().filter(|m| m.top < at.h) {
+                                let w = m.width.min(at.w - m.left);
+                                on.FillRectangle(
+                                    &frect(rect(at.x + m.left, at.y + m.top, w, m.height)),
+                                    brush,
+                                );
                             }
-                            piece += 1;
                         }
-                        brush.SetColor(&color(*c));
+                        paint(if self.plain { loud(*c) } else { *c });
                         on.DrawTextLayout(
-                            Vector2 { x: r.x, y: r.y },
+                            Vector2 { x: at.x, y: at.y },
                             &t,
                             brush,
                             D2D1_DRAW_TEXT_OPTIONS_CLIP,
                         );
                     }
-                    Op::Picture { r, path, at } => {
-                        let round =
-                            D2D1_ROUNDED_RECT { rect: frect(*r), radiusX: 6.0, radiusY: 6.0 };
-                        let key = self.key(*r, path, *at);
-                        if let Some(map) = self.pictures.get(&key) {
+                    Op::Picture { r, round, path, at, none } => {
+                        let r = self.whole(*r);
+                        let px = |v: f32| (v * self.scale).round() as u32;
+                        let key = (path.clone(), *at, px(r.w), px(r.h));
+                        let fits = pictures.contains_key(&key);
+                        // While another size is read, or a newer one: the one that was there last.
+                        let shown = if fits {
+                            pictures.get_mut(&key)
+                        } else {
+                            let same = pictures.iter_mut().filter(|p| p.0.0 == *path);
+                            same.map(|p| p.1).max_by_key(|p| p.1)
+                        };
+                        if !fits && key.2 > 0 && key.3 > 0 {
+                            missing.push((key, shown.is_some()));
+                        }
+                        let area = rounded(r, *round);
+                        let map = shown.and_then(|(map, last)| {
+                            *last = turn;
                             // What sticks out over the place is cut on both sides alike.
                             let size = map.GetSize();
-                            let to = Matrix3x2::translation(
-                                r.x + (r.w - size.width) / 2.0,
-                                r.y + (r.h - size.height) / 2.0,
+                            let k =
+                                if fits { 1.0 } else { (r.w / size.width).max(r.h / size.height) };
+                            let middle = |a: f32, long: f32, have: f32| {
+                                self.snap(a + (long - have * k) / 2.0)
+                            };
+                            let to = moved(
+                                k,
+                                middle(r.x, r.w, size.width),
+                                middle(r.y, r.h, size.height),
                             );
-                            let paint = on.CreateBitmapBrush(
-                                map,
-                                None,
-                                Some(&D2D1_BRUSH_PROPERTIES { opacity: 1.0, transform: to }),
-                            )?;
-                            on.FillRoundedRectangle(&round, &paint);
-                        } else {
-                            brush.SetColor(&color(0xff1e1e20));
-                            on.FillRoundedRectangle(&round, brush);
-                            missing.push(key);
+                            let how = D2D1_BRUSH_PROPERTIES { opacity: 1.0, transform: to };
+                            on.CreateBitmapBrush(&*map, None, Some(&how)).ok()
+                        });
+                        match map {
+                            Some(map) => on.FillRoundedRectangle(&area, &map),
+                            None => {
+                                paint(*none);
+                                on.FillRoundedRectangle(&area, brush);
+                            }
                         }
                     }
-                    Op::Clip(r) => on.PushAxisAlignedClip(&frect(*r), D2D1_ANTIALIAS_MODE_ALIASED),
-                    Op::Unclip => on.PopAxisAlignedClip(),
+                    Op::Fox(r) => {
+                        if let Some(fox) = &self.fox {
+                            let how = D2D1_BITMAP_INTERPOLATION_MODE_LINEAR;
+                            on.DrawBitmap(fox, Some(&frect(*r)), 1.0, how, None);
+                        }
+                    }
+                    Op::Clip(r) => {
+                        on.PushAxisAlignedClip(&frect(*r), D2D1_ANTIALIAS_MODE_ALIASED);
+                        open.push(Open::Clip);
+                    }
+                    Op::Unclip => {
+                        if open.pop_if(|o| matches!(o, Open::Clip)).is_some() {
+                            on.PopAxisAlignedClip();
+                        }
+                    }
+                    Op::Fade { alpha, dx, dy } => {
+                        // A layer takes the colour smoothing off the text in it, so there is one only while it is needed.
+                        let layer = *alpha < 1.0;
+                        open.push(Open::Fade { layer, was: by });
+                        by = (by.0 + self.snap(*dx), by.1 + self.snap(*dy));
+                        on.SetTransform(&moved(1.0, by.0, by.1));
+                        if layer {
+                            let all = D2D_RECT_F {
+                                left: f32::MIN,
+                                top: f32::MIN,
+                                right: f32::MAX,
+                                bottom: f32::MAX,
+                            };
+                            let how = D2D1_LAYER_PARAMETERS {
+                                contentBounds: all,
+                                geometricMask: ManuallyDrop::new(None),
+                                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                                maskTransform: moved(1.0, 0.0, 0.0),
+                                opacity: alpha.max(0.0),
+                                opacityBrush: ManuallyDrop::new(None),
+                                layerOptions: D2D1_LAYER_OPTIONS_NONE,
+                            };
+                            on.PushLayer(&how, None);
+                        }
+                    }
+                    Op::Unfade => {
+                        if let Some(Open::Fade { layer, was }) =
+                            open.pop_if(|o| matches!(o, Open::Fade { .. }))
+                        {
+                            if layer {
+                                on.PopLayer();
+                            }
+                            by = was;
+                            on.SetTransform(&moved(1.0, by.0, by.1));
+                        }
+                    }
                 }
             }
-            on.EndDraw(None, None)?;
+            // What a scene forgot to close; else Direct2D throws the whole picture away.
+            while let Some(o) = open.pop() {
+                match o {
+                    Open::Clip => on.PopAxisAlignedClip(),
+                    Open::Fade { layer: true, .. } => on.PopLayer(),
+                    Open::Fade { .. } => {}
+                }
+            }
+            let done = on.EndDraw(None, None);
+            self.pictures = pictures;
+            done?;
         }
         Ok(missing)
     }
 }
 
 // ---- The window
+
+/// Where the bar of a part begins, and how long it is.
+fn bar(s: &Scroll, at: f32) -> (f32, f32) {
+    let long = (s.view.h * s.view.h / s.whole).max(24.0).min(s.view.h);
+    (s.view.y + (s.view.h - long) * (at / s.reach()).clamp(0.0, 1.0), long)
+}
+
+/// The spot the focus is on. Two may do the same: then the one nearest to where it was.
+fn focused(s: &Scene, ui: &Ui, last: usize) -> Option<usize> {
+    let hit = ui.focus.as_ref()?;
+    let same = s.spots.iter().enumerate().filter(|(_, s)| s.role != Role::Text && s.does == *hit);
+    same.map(|(i, _)| i).min_by_key(|i| i.abs_diff(last))
+}
+
+/// The view's scene, with the bars and the ring on it.
+fn scene(ui: &Ui, size: (f32, f32), now: i64, fonts: &Fonts, last: usize) -> Scene {
+    let mut s = ui.scene(size, now, fonts);
+    for part in s.scrolls.iter().filter(|s| s.reach() > 0.0) {
+        let (y, long) = bar(part, part.at);
+        let r = rect(part.view.x + part.view.w - 7.0, y, 4.0, long);
+        s.ops.push(Op::Fill { r, round: 2.0, color: ON });
+    }
+    if ui.keys
+        && let Some(spot) = focused(&s, ui, last).map(|i| &s.spots[i])
+        && spot.r.w > 2.0
+        && spot.r.h > 2.0
+    {
+        let r = rect(spot.r.x + 1.0, spot.r.y + 1.0, spot.r.w - 2.0, spot.r.h - 2.0);
+        let round = if matches!(spot.role, Role::Row | Role::Picture) { 7.0 } else { 5.0 };
+        s.ops.push(Op::Ring { r, round, color: INK });
+    }
+    s
+}
+
+/// How much of the window can be seen: the reader's thread wants to know it too.
+static SEEN: AtomicU8 = AtomicU8::new(OPEN);
+const OPEN: u8 = 0;
+const COVERED: u8 = 1;
+const MINIMISED: u8 = 2;
 
 struct App {
     hwnd: HWND,
@@ -383,44 +721,96 @@ struct App {
     canvas: Option<(ID2D1HwndRenderTarget, Canvas)>,
     /// What is on the screen, or will be with the next WM_PAINT.
     scene: Scene,
+    /// Something moved when the scene was made, so another one follows.
+    moving: bool,
     /// Where the selection began and where it is now.
-    marked: Option<(Spot, Spot)>,
+    marked: Option<(Mark, Mark)>,
     marking: bool,
-    asked: Vec<Key>,
+    /// The bar that the mouse holds, and how far below its top.
+    drag: Option<(usize, f32)>,
+    /// The number of the spot the focus is on, or was on last.
+    last: usize,
+    /// When the timer rings for a scene that changes by itself.
+    alarm: Option<i64>,
+    /// Pictures that are read now, that the last drawing lacked, and that cannot be read.
+    busy: HashSet<PathBuf>,
+    wanted: Vec<Wanted>,
+    bad: HashSet<Wanted>,
+    reader: Option<std::thread::Thread>,
+    /// For the screen reader: the spots' numbers, the next one, and if it knows the scene of now.
+    ids: Vec<(i32, Hit, Role)>,
+    next: i32,
+    told: bool,
+    /// Why the last drawing did not work.
+    failed: Option<Error>,
     drawn: u64,
     count: bool,
 }
 
 impl App {
     fn scale(&self) -> f32 {
-        unsafe { GetDpiForWindow(self.hwnd) as f32 / 96.0 }
+        unsafe { GetDpiForWindow(self.hwnd).max(1) as f32 / 96.0 }
     }
     fn pixels(&self) -> D2D_SIZE_U {
         let mut r = RECT::default();
         let _ = unsafe { GetClientRect(self.hwnd, &mut r) };
         D2D_SIZE_U { width: r.right.max(1) as u32, height: r.bottom.max(1) as u32 }
     }
-    fn selection(&self) -> Option<(Spot, Spot)> {
+    fn selection(&self) -> Option<(Mark, Mark)> {
         self.marked.map(|(a, b)| (a.min(b), a.max(b))).filter(|(a, b)| a != b)
     }
     fn again(&self) {
         let _ = unsafe { InvalidateRect(Some(self.hwnd), None, false) };
     }
 
-    /// Lays the window out and asks for a drawing only when it is not what is there already.
-    fn refresh(&mut self) {
+    /// Lays the window out. True when that is not what is on the screen already.
+    fn lay(&mut self) -> bool {
         let (now, px, scale) = (now(), self.pixels(), self.scale());
-        let moves = self.ui.moves(now);
-        let scene =
-            self.ui.scene((px.width as f32 / scale, px.height as f32 / scale), now, &|t, f| {
-                self.fonts.wide(t, f)
-            });
-        if scene.pieces().count() != self.scene.pieces().count() {
+        self.moving = self.ui.moves(now);
+        let size = (px.width as f32 / scale, px.height as f32 / scale);
+        let new = scene(&self.ui, size, now, &self.fonts, self.last);
+        if let Some(i) = focused(&new, &self.ui, self.last) {
+            self.last = i;
+        }
+        if new.pieces().count() != self.scene.pieces().count() {
             (self.marked, self.marking) = (None, false);
         }
-        if moves || scene != self.scene {
-            self.scene = scene;
+        if new.again != self.alarm {
+            self.alarm = new.again;
+            unsafe {
+                let _ = match self.alarm {
+                    Some(at) => {
+                        let ms = (at - now).clamp(16, 3_600_000) as u32;
+                        SetTimer(Some(self.hwnd), AGAIN, ms, None) != 0
+                    }
+                    None => KillTimer(Some(self.hwnd), AGAIN).is_ok(),
+                };
+            }
+        }
+        let changed = new != self.scene;
+        if changed {
+            (self.scene, self.told) = (new, false);
+        }
+        changed || self.moving || self.failed.is_some()
+    }
+    fn refresh(&mut self) {
+        if SEEN.load(Relaxed) == OPEN && self.lay() {
             self.again();
+        }
+    }
+
+    /// Finds out if anything of the window can be seen, and rests or wakes up.
+    fn look(&mut self) {
+        let is = match unsafe { IsIconic(self.hwnd) }.as_bool() {
+            true => MINIMISED,
+            false if covered(self.hwnd) => COVERED,
+            false => OPEN,
+        };
+        if SEEN.swap(is, Relaxed) != is && is == OPEN {
+            if let Some(t) = &self.reader {
+                t.unpark();
+            }
+            self.refresh();
         }
     }
 
@@ -428,23 +818,38 @@ impl App {
         let mut ps = PAINTSTRUCT::default();
         unsafe { BeginPaint(self.hwnd, &mut ps) };
         // The size may have changed without a message that got through.
-        self.refresh();
+        self.lay();
         let done = self.draw();
         let _ = unsafe { EndPaint(self.hwnd, &ps) };
         match done {
             Ok(()) => {
                 self.drawn += 1;
+                self.failed = None;
+                let px = self.pixels();
+                PAINTED.set((px.width as i32, px.height as i32));
                 // EndDraw waited for the display, so this goes on at its pace.
-                if self.ui.moves(now()) {
+                if self.moving {
                     self.again();
                 }
             }
             Err(e) => {
-                let had = self.canvas.take().is_some();
-                self.asked.clear();
-                // A lost device is made again at once; anything else, or a second failure, with the next change.
-                if had && e.code() == D2DERR_RECREATE_TARGET {
+                self.canvas = None;
+                // A lost device is made again at once; anything else, or a second failure, within a second.
+                if self.failed.is_none() && e.code() == D2DERR_RECREATE_TARGET {
                     self.again();
+                }
+                self.failed = Some(e);
+            }
+        }
+    }
+
+    /// The smoothing the owner has set for this display.
+    fn smooth(&self) {
+        if let Some((on, _)) = &self.canvas {
+            unsafe {
+                let screen = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST);
+                if let Ok(p) = self.fonts.write.CreateMonitorRenderingParams(screen) {
+                    on.SetTextRenderingParams(&p);
                 }
             }
         }
@@ -453,124 +858,252 @@ impl App {
     fn draw(&mut self) -> Result<()> {
         let (size, scale) = (self.pixels(), self.scale());
         if self.canvas.as_ref().is_none_or(|c| c.1.scale != scale) {
-            unsafe {
-                let how = D2D1_RENDER_TARGET_PROPERTIES {
-                    dpiX: 96.0 * scale,
-                    dpiY: 96.0 * scale,
-                    ..Default::default()
-                };
-                let on = self.d2d.CreateHwndRenderTarget(
-                    &how,
-                    &D2D1_HWND_RENDER_TARGET_PROPERTIES {
-                        hwnd: self.hwnd,
-                        pixelSize: size,
-                        ..Default::default()
-                    },
-                )?;
-                // The smoothing the owner has set for this display.
-                if let Ok(p) = self.fonts.write.CreateMonitorRenderingParams(MonitorFromWindow(
-                    self.hwnd,
-                    MONITOR_DEFAULTTONEAREST,
-                )) {
-                    on.SetTextRenderingParams(&p);
-                }
-                self.canvas = Some((on.clone(), Canvas::new(on.cast()?, scale)?));
-            }
+            let dpi = 96.0 * scale;
+            let how = D2D1_RENDER_TARGET_PROPERTIES { dpiX: dpi, dpiY: dpi, ..Default::default() };
+            let to = D2D1_HWND_RENDER_TARGET_PROPERTIES {
+                hwnd: self.hwnd,
+                pixelSize: size,
+                ..Default::default()
+            };
+            let on = unsafe { self.d2d.CreateHwndRenderTarget(&how, &to)? };
+            self.fonts.fit(scale)?;
+            self.canvas = Some((on.clone(), Canvas::new(on.cast()?, scale)?));
+            self.smooth();
         }
         let marked = self.selection();
-        let (on, canvas) = self.canvas.as_ref().unwrap();
+        let Some((on, canvas)) = &mut self.canvas else { return Ok(()) };
         unsafe {
             let was = on.GetPixelSize();
             if (was.width, was.height) != (size.width, size.height) {
                 on.Resize(&size)?;
             }
         }
-        for key in canvas.draw(&self.scene, &self.fonts, marked)? {
-            self.ask(key);
-        }
+        let missing = canvas.draw(&self.scene, &self.fonts, marked)?;
+        // What stands in is good enough until nothing moves any more.
+        let now = missing.into_iter().filter(|(_, stands_in)| !(self.moving && *stands_in));
+        self.wanted = now.map(|m| m.0).collect();
+        self.ask();
         Ok(())
     }
 
-    /// Reads a picture on a thread of its own: a big one takes a tenth of a second.
-    fn ask(&mut self, key: Key) {
-        if self.asked.contains(&key) {
-            return;
+    /// Reads the wanted pictures on threads of their own: a big one takes a tenth of a second. The next ones follow when one is there.
+    fn ask(&mut self) {
+        for key in &self.wanted {
+            if self.busy.len() >= 3 {
+                return;
+            }
+            if self.bad.contains(key) || !self.busy.insert(key.0.clone()) {
+                continue;
+            }
+            let (key, hwnd) = (key.clone(), self.hwnd.0 as isize);
+            std::thread::spawn(move || {
+                let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+                let got = read_picture(&key.0, key.2, key.3).ok();
+                post(hwnd, NEW_PICTURE, (key, got));
+            });
         }
-        self.asked.push(key.clone());
-        let hwnd = self.hwnd.0 as isize;
-        std::thread::spawn(move || unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-            let got = read_picture(&key.0, key.2, key.3).ok();
-            post(hwnd, NEW_PICTURE, (key, got));
-        });
     }
 
-    fn spot(&self, at: (f32, f32), inside: bool) -> Option<Spot> {
+    fn mark(&self, at: (f32, f32), inside: bool) -> Option<Mark> {
         let i = self.scene.nearest(at)?;
-        Some((i, self.fonts.spot(self.scene.pieces().nth(i)?, at.0, inside)))
+        Some((i, self.fonts.mark(&self.scene.pieces().nth(i)?, at, inside)))
     }
     fn on_text(&self, at: (f32, f32)) -> bool {
-        self.scene.hit(at).is_none() && self.scene.pieces().any(|p| p.0.has(at))
+        self.scene.hit(at).is_none() && self.scene.pieces().any(|p| p.r.has(at))
+    }
+    /// Between the texts and close around them a selection can begin too.
+    fn near_text(&self, (x, y): (f32, f32)) -> bool {
+        let all = self.scene.pieces().map(|p| p.r);
+        let around = all.reduce(|a, b| {
+            let (left, top) = (a.x.min(b.x), a.y.min(b.y));
+            let (right, low) = ((a.x + a.w).max(b.x + b.w), (a.y + a.h).max(b.y + b.h));
+            rect(left, top, right - left, low - top)
+        });
+        around.is_some_and(|r| rect(r.x - 20.0, r.y - 20.0, r.w + 40.0, r.h + 40.0).has((x, y)))
     }
 
-    fn press(&mut self, at: (f32, f32), twice: bool) {
-        self.ui.keys = false;
-        self.marked = None;
-        match self.scene.hit(at) {
-            Some(Hit::Tab(page)) => self.ui.page = page,
-            Some(Hit::Job(id)) => self.ui.open(Some(id), now()),
-            Some(Hit::Close) => self.ui.open(None, now()),
-            None if self.scene.pieces().next().is_some_and(|p| at.0 >= p.0.x - 20.0) => {
-                if twice {
-                    let word = self
-                        .spot(at, true)
-                        .and_then(|s| Some((s.0, word_at(self.scene.pieces().nth(s.0)?.1, s.1))));
-                    self.marked = word.map(|(i, (a, b))| ((i, a), (i, b)));
-                } else {
-                    self.marked = self.spot(at, false).map(|s| (s, s));
-                    self.marking = self.marked.is_some();
-                    unsafe { SetCapture(self.hwnd) };
-                }
+    fn mouse_down(&mut self, at: (f32, f32), twice: bool) {
+        (self.ui.keys, self.marked) = (false, None);
+        let on_bar = |s: &&Scroll| {
+            let v = s.view;
+            s.reach() > 0.0 && rect(v.x + v.w - 12.0, v.y, 12.0, v.h).has(at)
+        };
+        if let Some(s) = self.scene.scrolls.iter().rev().find(on_bar) {
+            let (y, long) = bar(s, s.at);
+            // Beside the bar: its middle comes to the mouse.
+            let held = if at.1 >= y && at.1 < y + long { at.1 - y } else { long / 2.0 };
+            self.drag = Some((s.which, held));
+            self.drag_to(at.1);
+        } else if let Some(spot) = self.scene.hit(at) {
+            if !spot.off {
+                (self.ui.focus, self.ui.down) = (Some(spot.does.clone()), Some(spot.does.clone()));
             }
-            None => {}
+        } else if self.near_text(at) {
+            if twice {
+                self.marked = self.mark(at, true).and_then(|(i, unit)| {
+                    let (a, b) = word_at(self.scene.pieces().nth(i)?.text, unit);
+                    Some(((i, a), (i, b)))
+                });
+            } else {
+                self.marked = self.mark(at, false).map(|m| (m, m));
+                self.marking = self.marked.is_some();
+            }
         }
+        unsafe { SetCapture(self.hwnd) };
         self.again();
     }
 
-    fn key(&mut self, key: VIRTUAL_KEY) {
+    fn drag_to(&mut self, y: f32) {
+        if let Some((which, held)) = self.drag
+            && let Some(s) = self.scene.scrolls.iter().find(|s| s.which == which)
+        {
+            let room = s.view.h - bar(s, s.at).1;
+            let to = (y - held - s.view.y) / room.max(1.0) * s.reach();
+            self.scroll(*s, to, 0);
+        }
+    }
+
+    /// The mouse let go, or something else took it.
+    fn mouse_up(&mut self, at: Option<(f32, f32)>) {
+        (self.drag, self.marking) = (None, false);
+        let down = self.ui.down.take();
+        // Only where it went down: who slides off has thought better of it.
+        if let Some(spot) = at.and_then(|at| self.scene.hit(at))
+            && !spot.off
+            && down.as_ref() == Some(&spot.does)
+        {
+            let does = spot.does.clone();
+            self.ui.press(does, now());
+        }
+    }
+
+    fn scroll(&mut self, s: Scroll, to: f32, ms: i64) {
+        // Ends on a whole pixel.
+        let scale = self.scale();
+        let to = (to.clamp(0.0, s.reach()) * scale).round() / scale;
+        self.ui.scroll(s.which, to, ms, now());
+    }
+    /// The part under the mouse, the innermost first.
+    fn part(&self, at: Option<(f32, f32)>) -> Option<Scroll> {
+        let at = at?;
+        self.scene.scrolls.iter().rev().find(|s| s.reach() > 0.0 && s.view.has(at)).copied()
+    }
+
+    fn wheel(&mut self, turn: i16, at: (f32, f32)) {
+        let Some(s) = self.part(Some(at)) else { return };
+        let mut lines = 3u32;
+        system(SPI_GETWHEELSCROLLLINES, 0, &mut lines);
+        // Three lines a notch are 100 points, as in a browser. "One page a notch" comes as the biggest number.
+        let notch = if lines == u32::MAX { s.view.h - 40.0 } else { lines as f32 * 100.0 / 3.0 };
+        // A touchpad sends many small parts of a notch and glides by itself: that is only smoothed.
+        let ms = if turn % 120 == 0 { 180 } else { 60 };
+        self.scroll(s, s.to - turn as f32 / 120.0 * notch, ms);
+    }
+
+    /// Tab: the next spot, or the first again.
+    fn tab(&mut self, back: bool) {
+        let here = focused(&self.scene, &self.ui, self.last);
+        let spots = self.scene.spots.iter().enumerate();
+        let mut stops = spots.filter(|(_, s)| s.role != Role::Text && !s.off).map(|(i, _)| i);
+        let stops: Vec<usize> = stops.by_ref().collect();
+        // When the one it was on is gone, the next one has its number now.
+        let next = if back {
+            stops.iter().rev().find(|i| **i < here.unwrap_or(self.last)).or(stops.last())
+        } else {
+            let from = here.map_or(self.last, |i| i + 1);
+            stops.iter().find(|i| **i >= from).or(stops.first())
+        };
+        if let Some(i) = next.copied() {
+            self.focus(i);
+        }
+    }
+    fn focus(&mut self, i: usize) {
+        let Some(spot) = self.scene.spots.get(i) else { return };
+        let hit = spot.does.clone();
+        self.ui.reveal(&hit, self.scene.size, now());
+        (self.ui.focus, self.ui.keys, self.last) = (Some(hit), true, i);
+    }
+    fn press_focused(&mut self) {
+        // After a click the ring is hidden: the first press only shows where it would go.
+        if !std::mem::replace(&mut self.ui.keys, true) {
+            return;
+        }
+        let i = focused(&self.scene, &self.ui, self.last);
+        if let Some(spot) = i.and_then(|i| self.scene.spots.get(i)).filter(|s| !s.off) {
+            let does = spot.does.clone();
+            self.ui.press(does, now());
+        }
+    }
+
+    fn key(&mut self, key: VIRTUAL_KEY, repeats: bool) {
         let held = |k: VIRTUAL_KEY| unsafe { GetKeyState(k.0 as i32) } < 0;
-        let high = self.scene.size.1;
-        match key {
-            VK_UP => self.ui.step(-1, high, now()),
-            VK_DOWN => self.ui.step(1, high, now()),
-            VK_HOME => self.ui.step(-9999, high, now()),
-            VK_END => self.ui.step(9999, high, now()),
-            VK_RETURN if self.ui.page == Page::Now => self.ui.open(self.ui.cursor, now()),
-            VK_ESCAPE => self.ui.open(None, now()),
-            VK_TAB if held(VK_CONTROL) => {
-                self.ui.page = if self.ui.page == Page::Now { Page::Pc } else { Page::Now }
+        let (size, now) = (self.scene.size, now());
+        let key = match key {
+            VK_UP => Key::Up,
+            VK_DOWN => Key::Down,
+            VK_LEFT => Key::Left,
+            VK_RIGHT => Key::Right,
+            VK_HOME => Key::First,
+            VK_END => Key::Last,
+            VK_ESCAPE => Key::Esc,
+            VK_TAB if held(VK_CONTROL) && held(VK_SHIFT) => Key::PrevPage,
+            VK_TAB if held(VK_CONTROL) => Key::NextPage,
+            VK_TAB => return self.tab(held(VK_SHIFT)),
+            VK_RETURN | VK_SPACE if !repeats => return self.press_focused(),
+            VK_PRIOR | VK_NEXT => {
+                let first = || self.scene.scrolls.iter().find(|s| s.reach() > 0.0).copied();
+                if let Some(s) = self.part(self.ui.mouse).or_else(first) {
+                    let page = s.view.h - 40.0;
+                    self.scroll(s, s.to + if key == VK_NEXT { page } else { -page }, 180);
+                }
+                return;
             }
             VK_A if held(VK_CONTROL) => {
-                let last = self
-                    .scene
-                    .pieces()
-                    .enumerate()
-                    .last()
-                    .map(|(i, p)| (i, p.1.encode_utf16().count()));
-                self.marked = last.map(|l| ((0, 0), l));
-                self.again();
+                let last = self.scene.pieces().enumerate().last();
+                let end = last.map(|(i, p)| (i, p.text.encode_utf16().count()));
+                self.marked = end.map(|end| ((0, 0), end));
+                return self.again();
             }
             VK_C if held(VK_CONTROL) => {
                 if let Some((a, b)) = self.selection() {
                     let _ = copy(self.hwnd, &self.scene.copied(a, b));
                 }
+                return;
             }
-            _ => {}
+            _ => return,
+        };
+        self.ui.key(key, size, now);
+    }
+
+    /// What the screen reader gets, when it does not have it yet. A spot that stays keeps its number.
+    fn nodes(&mut self) -> Option<(Vec<aloud::Node>, Option<i32>, f32)> {
+        if self.told {
+            return None;
         }
+        self.told = true;
+        let mut old: Vec<_> = std::mem::take(&mut self.ids).into_iter().map(Some).collect();
+        let mut nodes = Vec::new();
+        for (i, s) in self.scene.spots.iter().enumerate() {
+            let same = |o: &Option<(i32, Hit, Role)>| matches!(o, Some(o) if o.1 == s.does && o.2 == s.role);
+            let at = if old.get(i).is_some_and(same) { Some(i) } else { old.iter().position(same) };
+            let id = at.and_then(|i| old[i].take()).map_or_else(
+                || {
+                    self.next += 1;
+                    self.next
+                },
+                |o| o.0,
+            );
+            self.ids.push((id, s.does.clone(), s.role));
+            let (r, role, name) = (s.r, s.role, s.name.clone());
+            nodes.push(aloud::Node { id, r, role, name, on: s.on, off: s.off });
+        }
+        let focus = focused(&self.scene, &self.ui, self.last).map(|i| self.ids[i].0);
+        Some((nodes, focus, self.scale()))
     }
 }
 
 fn copy(hwnd: HWND, text: &str) -> Result<()> {
+    let text = text.replace("\r\n", "\n").replace('\n', "\r\n");
     let units: Vec<u16> = text.encode_utf16().chain([0]).collect();
     unsafe {
         OpenClipboard(Some(hwnd))?;
@@ -604,48 +1137,160 @@ fn post<T>(hwnd: isize, message: u32, what: T) {
     }
 }
 
-thread_local! { static APP: RefCell<Option<App>> = const { RefCell::new(None) }; }
+/// One of Windows' settings; what cannot be read stays as it is.
+fn system<T>(what: SYSTEM_PARAMETERS_INFO_ACTION, size: u32, to: &mut T) {
+    let to = Some((to as *mut T).cast());
+    let _ = unsafe { SystemParametersInfoW(what, size, to, Default::default()) };
+}
+fn still() -> bool {
+    let mut on = BOOL(1);
+    system(SPI_GETCLIENTAREAANIMATION, 0, &mut on);
+    !on.as_bool()
+}
+fn high_contrast() -> bool {
+    let size = size_of::<HIGHCONTRASTW>() as u32;
+    let mut h = HIGHCONTRASTW { cbSize: size, ..Default::default() };
+    system(SPI_GETHIGHCONTRAST, size, &mut h);
+    h.dwFlags.contains(HCF_HIGHCONTRASTON)
+}
+
+fn dwm<T: Default>(hwnd: HWND, what: DWMWINDOWATTRIBUTE) -> Option<T> {
+    let mut v = T::default();
+    unsafe { DwmGetWindowAttribute(hwnd, what, (&raw mut v).cast(), size_of::<T>() as u32) }
+        .ok()?;
+    Some(v)
+}
+fn set_dwm(hwnd: HWND, what: DWMWINDOWATTRIBUTE, v: u32) {
+    let _ = unsafe { DwmSetWindowAttribute(hwnd, what, (&raw const v).cast(), 4) };
+}
+
+/// True when the window is on another desktop, or when one solid window hides all of it. Several that hide it together are not noticed: it goes on, that is all.
+fn covered(hwnd: HWND) -> bool {
+    let hidden = |w| dwm::<u32>(w, DWMWA_CLOAKED).unwrap_or(0);
+    unsafe {
+        if GetForegroundWindow() == hwnd {
+            return false;
+        }
+        // 1: by this program itself, only while it starts.
+        if hidden(hwnd) > 1 {
+            return true;
+        }
+        let Some(me) = dwm::<RECT>(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS) else { return false };
+        let clear = (WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOREDIRECTIONBITMAP).0;
+        let mut over = hwnd;
+        // The order may change while it is walked through, so there is an end to it.
+        for _ in 0..1000 {
+            let Ok(next) = GetWindow(over, GW_HWNDPREV) else { return false };
+            over = next;
+            if IsWindowVisible(over).as_bool()
+                && !IsIconic(over).as_bool()
+                && GetWindowLongPtrW(over, GWL_EXSTYLE) as u32 & clear == 0
+                && let Some(r) = dwm::<RECT>(over, DWMWA_EXTENDED_FRAME_BOUNDS)
+                && r.left <= me.left
+                && r.top <= me.top
+                && r.right >= me.right
+                && r.bottom >= me.bottom
+                && hidden(over) == 0
+                // No region: a window with one has holes or corners.
+                && GetWindowRgnBox(over, &mut RECT::default()).0 == 0
+            {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+thread_local! {
+    static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+    /// How much of the inside is drawn, in pixels.
+    static PAINTED: Cell<(i32, i32)> = const { Cell::new((0, 0)) };
+}
+/// `None` inside of itself: Windows calls the window again from some of its own functions. Those calls get the default answer.
+fn with<T>(f: impl FnOnce(&mut App) -> T) -> Option<T> {
+    APP.with(|app| app.try_borrow_mut().ok().and_then(|mut app| app.as_mut().map(f)))
+}
+
+/// Tells the screen reader, if there is one, what is new.
+fn tell_aloud(hwnd: HWND) {
+    if aloud::asked()
+        && let Some((nodes, focus, scale)) = with(App::nodes).flatten()
+    {
+        aloud::tell(hwnd, nodes, focus, scale);
+    }
+}
+
+/// Another window came to the front, was moved, or was minimised.
+unsafe extern "system" fn other(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
+    with(|app| {
+        app.look();
+        if SEEN.load(Relaxed) == COVERED {
+            // Who closes is still there for a moment.
+            unsafe { SetTimer(Some(app.hwnd), SOON, 150, None) };
+        }
+    });
+}
 
 extern "system" fn window(hwnd: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    // Windows calls this again from inside some of its own functions. Those calls find the app taken and get the default answer.
-    let done = APP.with(|app| {
-        app.try_borrow_mut().ok().and_then(|mut app| handle(app.as_mut()?, message, w, l))
-    });
-    match (done, message) {
-        (Some(r), _) => LRESULT(r),
-        (None, WM_ERASEBKGND) => LRESULT(1),
-        (None, WM_DPICHANGED) => unsafe {
-            // Outside of the app's borrow, because it sends messages of its own.
-            let r = *(l.0 as *const RECT);
-            let _ = SetWindowPos(
-                hwnd,
-                None,
-                r.left,
-                r.top,
-                r.right - r.left,
-                r.bottom - r.top,
-                SWP_NOZORDER | SWP_NOACTIVATE,
-            );
-            LRESULT(0)
-        },
-        (None, WM_GETMINMAXINFO) => unsafe {
-            let info = &mut *(l.0 as *mut MINMAXINFO);
-            let scale = GetDpiForWindow(hwnd) as i32;
-            info.ptMinTrackSize = POINT { x: LEAST.0 * scale / 96, y: LEAST.1 * scale / 96 };
-            LRESULT(0)
-        },
-        (None, WM_DESTROY) => unsafe {
-            PostQuitMessage(0);
-            LRESULT(0)
-        },
-        _ => unsafe { DefWindowProcW(hwnd, message, w, l) },
+    if message == WM_GETOBJECT && aloud::wants(l) {
+        tell_aloud(hwnd);
+        return aloud::answer(hwnd, w, l);
+    }
+    let done = with(|app| handle(app, message, w, l)).flatten();
+    tell_aloud(hwnd);
+    if let Some(r) = done {
+        return LRESULT(r);
+    }
+    unsafe {
+        match message {
+            // Only what is new at the edges: over the picture it would flicker.
+            WM_ERASEBKGND => {
+                let ((right, low), mut r) = (PAINTED.get(), RECT::default());
+                let _ = GetClientRect(hwnd, &mut r);
+                let dc = HDC(w.0 as *mut c_void);
+                SetDCBrushColor(dc, DARK);
+                for r in [RECT { left: right, ..r }, RECT { top: low, ..r }] {
+                    if r.left < r.right && r.top < r.bottom {
+                        FillRect(dc, &r, HBRUSH(GetStockObject(DC_BRUSH).0));
+                    }
+                }
+                LRESULT(1)
+            }
+            WM_DPICHANGED => {
+                // Outside of the app's borrow, because it sends messages of its own.
+                let r = *(l.0 as *const RECT);
+                let (w, h, how) =
+                    (r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+                let _ = SetWindowPos(hwnd, None, r.left, r.top, w, h, how);
+                LRESULT(0)
+            }
+            WM_GETMINMAXINFO => {
+                let info = &mut *(l.0 as *mut MINMAXINFO);
+                let dpi = GetDpiForWindow(hwnd) as i32;
+                info.ptMinTrackSize = POINT { x: LEAST.0 * dpi / 96, y: LEAST.1 * dpi / 96 };
+                LRESULT(0)
+            }
+            // The PC goes down: this program ends without a WM_DESTROY.
+            WM_ENDSESSION if w.0 != 0 => {
+                save_place(hwnd);
+                LRESULT(0)
+            }
+            WM_DESTROY => {
+                save_place(hwnd);
+                aloud::end(hwnd);
+                PostQuitMessage(0);
+                LRESULT(0)
+            }
+            _ => DefWindowProcW(hwnd, message, w, l),
+        }
     }
 }
 
 /// `None`: Windows does the usual.
 fn handle(app: &mut App, message: u32, w: WPARAM, l: LPARAM) -> Option<isize> {
     let scale = app.scale();
-    let point = |l: LPARAM| ((l.0 as i16) as f32 / scale, ((l.0 >> 16) as i16) as f32 / scale);
+    let point = |x: i32, y: i32| (x as f32 / scale, y as f32 / scale);
+    let (x, y) = ((l.0 as i16) as i32, ((l.0 >> 16) as i16) as i32);
     match message {
         WM_PAINT => {
             app.paint();
@@ -655,21 +1300,46 @@ fn handle(app: &mut App, message: u32, w: WPARAM, l: LPARAM) -> Option<isize> {
             let data = unsafe { Box::from_raw(l.0 as *mut Data) };
             app.ui.take(*data, now());
             // Pictures that could not be read, half written ones too, get another try.
-            app.asked.clear();
+            app.bad.clear();
+            app.ask();
             if app.count {
                 eprintln!("{} drawings", app.drawn);
             }
+            app.look();
         }
         NEW_PICTURE => {
-            let (key, got) = *unsafe { Box::from_raw(l.0 as *mut (Key, Option<Pixels>)) };
-            if let (Some(p), Some((_, canvas))) = (got, &mut app.canvas)
-                && canvas.keep(key, &p).is_ok()
-            {
+            let (key, got) = *unsafe { Box::from_raw(l.0 as *mut (Wanted, Option<Pixels>)) };
+            app.busy.remove(&key.0);
+            let kept = match (got, &mut app.canvas) {
+                (Some(p), Some((_, canvas))) => canvas.keep(key.clone(), &p).is_ok(),
+                _ => false,
+            };
+            if kept {
                 app.again();
+            } else {
+                app.bad.insert(key);
+                app.ask();
+            }
+        }
+        LOOK => app.look(),
+        WM_TIMER => {
+            let _ = unsafe { KillTimer(Some(app.hwnd), w.0) };
+            if w.0 == AGAIN {
+                app.alarm = None;
+            } else {
+                app.look();
+            }
+        }
+        aloud::DO => {
+            if let Some(i) = app.ids.iter().position(|n| n.0 == w.0 as i32) {
+                app.focus(i);
+                if l.0 == 0 {
+                    app.press_focused();
+                }
             }
         }
         WM_MOUSEMOVE => {
-            let at = point(l);
+            let at = point(x, y);
             if app.ui.mouse.is_none() {
                 let mut t = TRACKMOUSEEVENT {
                     cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
@@ -680,8 +1350,9 @@ fn handle(app: &mut App, message: u32, w: WPARAM, l: LPARAM) -> Option<isize> {
                 let _ = unsafe { TrackMouseEvent(&mut t) };
             }
             app.ui.mouse = Some(at);
+            app.drag_to(at.1);
             if app.marking
-                && let (Some(to), Some(m)) = (app.spot(at, false), &mut app.marked)
+                && let (Some(to), Some(m)) = (app.mark(at, false), &mut app.marked)
                 && m.1 != to
             {
                 m.1 = to;
@@ -689,49 +1360,41 @@ fn handle(app: &mut App, message: u32, w: WPARAM, l: LPARAM) -> Option<isize> {
             }
         }
         WM_MOUSELEAVE => app.ui.mouse = None,
-        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => app.press(point(l), message == WM_LBUTTONDBLCLK),
-        WM_LBUTTONUP | WM_CAPTURECHANGED => {
-            if std::mem::take(&mut app.marking) && message == WM_LBUTTONUP {
-                let _ = unsafe { ReleaseCapture() };
-            }
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+            app.mouse_down(point(x, y), message == WM_LBUTTONDBLCLK)
         }
+        WM_LBUTTONUP => {
+            app.mouse_up(Some(point(x, y)));
+            let _ = unsafe { ReleaseCapture() };
+        }
+        WM_CAPTURECHANGED => app.mouse_up(None),
         WM_MOUSEWHEEL => {
-            let mut lines = 3u32;
-            let _ = unsafe {
-                SystemParametersInfoW(
-                    SPI_GETWHEELSCROLLLINES,
-                    0,
-                    Some((&raw mut lines).cast()),
-                    Default::default(),
-                )
-            };
-            // Three lines a notch are 100 points, as in a browser. "One page a notch" comes as the biggest number.
-            let notch = if lines == u32::MAX {
-                app.scene.size.1 - 200.0
-            } else {
-                lines as f32 * 100.0 / 3.0
-            };
-            let by = -((w.0 >> 16) as i16) as f32 / 120.0 * notch;
-            if app.ui.page == Page::Now {
-                app.ui.wheel(
-                    by,
-                    app.ui.mouse.unwrap_or_default(),
-                    app.scene.size,
-                    app.scene.reach,
-                    now(),
-                );
-            }
+            // This one message counts from the corner of the screen.
+            let mut p = POINT { x, y };
+            let _ = unsafe { ScreenToClient(app.hwnd, &mut p) };
+            app.wheel((w.0 >> 16) as i16, point(p.x, p.y));
         }
-        WM_KEYDOWN => app.key(VIRTUAL_KEY(w.0 as u16)),
+        // Bit 30: it was down already.
+        WM_KEYDOWN => app.key(VIRTUAL_KEY(w.0 as u16), l.0 >> 30 & 1 == 1),
         WM_SETCURSOR if l.0 as u16 as u32 == HTCLIENT => {
             let text = app.marking || app.ui.mouse.is_some_and(|m| app.on_text(m));
             unsafe { SetCursor(LoadCursorW(None, if text { IDC_IBEAM } else { IDC_ARROW }).ok()) };
             return Some(1);
         }
-        WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
+        WM_SIZE | WM_ACTIVATE | WM_EXITSIZEMOVE => {
+            app.look();
+            if message == WM_EXITSIZEMOVE {
+                app.smooth();
+            }
+            app.refresh();
+            return None;
+        }
+        WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_THEMECHANGED => {
             app.ui.still = still();
-            // Made again with the smoothing that is set now.
-            app.canvas = None;
+            if let Some((_, canvas)) = &mut app.canvas {
+                canvas.plain = high_contrast();
+            }
+            app.smooth();
             app.again();
             return None;
         }
@@ -741,29 +1404,139 @@ fn handle(app: &mut App, message: u32, w: WPARAM, l: LPARAM) -> Option<isize> {
     Some(0)
 }
 
-fn still() -> bool {
-    let mut on = BOOL(1);
-    let _ = unsafe {
-        SystemParametersInfoW(
-            SPI_GETCLIENTAREAANIMATION,
-            0,
-            Some((&raw mut on).cast()),
-            Default::default(),
-        )
-    };
-    !on.as_bool()
+// ---- The start
+
+pub fn tell(text: &str) {
+    unsafe { MessageBoxW(None, &HSTRING::from(text), NAME, MB_ICONERROR) };
+}
+
+/// The file that keeps where the window was.
+fn place_file() -> Option<PathBuf> {
+    let local = std::env::var_os("LOCALAPPDATA").filter(|d| !d.is_empty())?;
+    Some(PathBuf::from(local).join("studio-kit").join("window"))
+}
+
+fn save_place(hwnd: HWND) {
+    const LONG: usize = size_of::<WINDOWPLACEMENT>();
+    let mut place = WINDOWPLACEMENT { length: LONG as u32, ..Default::default() };
+    if let Some(file) = place_file()
+        && unsafe { GetWindowPlacement(hwnd, &mut place) }.is_ok()
+    {
+        // Only numbers, without gaps between them.
+        let bytes: [u8; LONG] = unsafe { std::mem::transmute(place) };
+        let _ = file.parent().map(std::fs::create_dir_all);
+        let _ = std::fs::write(file, bytes);
+    }
+}
+
+fn old_place() -> Option<WINDOWPLACEMENT> {
+    const LONG: usize = size_of::<WINDOWPLACEMENT>();
+    let bytes: [u8; LONG] = std::fs::read(place_file()?).ok()?.try_into().ok()?;
+    let mut p: WINDOWPLACEMENT = unsafe { std::mem::transmute(bytes) };
+    let r = p.rcNormalPosition;
+    let sane = |a: i32, b: i32| (-100_000..100_000).contains(&a) && (a + 1..100_000).contains(&b);
+    if !sane(r.left, r.right) || !sane(r.top, r.bottom) {
+        return None;
+    }
+    let large = p.showCmd == SW_SHOWMAXIMIZED.0 as u32
+        || p.showCmd == SW_SHOWMINIMIZED.0 as u32 && p.flags.contains(WPF_RESTORETOMAXIMIZED);
+    p.length = LONG as u32;
+    p.flags = Default::default();
+    p.showCmd = if large { SW_SHOWMAXIMIZED } else { SW_SHOWNORMAL }.0 as u32;
+    Some(p)
+}
+
+/// The part of the nearest screen that the taskbar leaves.
+fn screen(hwnd: HWND) -> Option<RECT> {
+    let mut m = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    unsafe { GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut m) }
+        .as_bool()
+        .then_some(m.rcWork)
+}
+
+/// Shows the window where it was, or the first time in the middle; all of it on a screen that is there.
+fn show(hwnd: HWND) -> Result<()> {
+    unsafe {
+        let old = old_place();
+        if let Some(p) = &old {
+            SetWindowPlacement(hwnd, p)?;
+        }
+        if !IsZoomed(hwnd).as_bool()
+            && let Some(s) = screen(hwnd)
+        {
+            // The scale is known only now that the window is on a display.
+            let dpi = GetDpiForWindow(hwnd);
+            let mut r = RECT::default();
+            if old.is_some() {
+                GetWindowRect(hwnd, &mut r)?;
+            } else {
+                let px = |v: f32| (v * dpi as f32 / 96.0) as i32;
+                (r.right, r.bottom) = (px(SIZE.0), px(SIZE.1));
+                let none = Default::default();
+                AdjustWindowRectExForDpi(&mut r, WS_OVERLAPPEDWINDOW, false, none, dpi)?;
+            }
+            // Windows' frame has an edge that nobody sees; that much may hang over.
+            let over = if old.is_some() { 16 * dpi as i32 / 96 } else { 0 };
+            let fit = |at: i32, long: i32, from: i32, to: i32| {
+                let long = long.min(to - from + 2 * over);
+                (at.min(to + over - long).max(from - over), long)
+            };
+            let (w, h) = (r.right - r.left, r.bottom - r.top);
+            let (mut x, mut y) = (r.left, r.top);
+            if old.is_none() {
+                (x, y) = ((s.left + s.right - w) / 2, (s.top + s.bottom - h) / 2);
+            }
+            let ((x, w), (y, h)) = (fit(x, w, s.left, s.right), fit(y, h, s.top, s.bottom));
+            if old.is_none() || (x, y, w, h) != (r.left, r.top, r.right - r.left, r.bottom - r.top)
+            {
+                SetWindowPos(hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE)?;
+            }
+        }
+        if old.is_none() {
+            let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
+        }
+        Ok(())
+    }
+}
+
+/// Brings the window of an earlier start to the front. False when there is none.
+fn front() -> bool {
+    unsafe {
+        // It may be starting itself at this moment.
+        for _ in 0..30 {
+            if let Ok(hwnd) = FindWindowW(CLASS, None)
+                && IsWindowVisible(hwnd).as_bool()
+            {
+                // Not waiting for it: it may hang.
+                if IsIconic(hwnd).as_bool() {
+                    let _ = ShowWindowAsync(hwnd, SW_RESTORE);
+                }
+                let _ = SetForegroundWindow(hwnd);
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        false
+    }
 }
 
 pub fn run(home: PathBuf, count: bool) -> Result<()> {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        // Held until the program ends. The error is read at once, before another call sets its own.
+        let one = CreateMutexW(None, false, w!("Local\\studio-kit"));
+        if one.is_ok() && GetLastError() == ERROR_ALREADY_EXISTS && front() {
+            return Ok(());
+        }
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
         let me = GetModuleHandleW(None)?.into();
         let class = WNDCLASSW {
             style: CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS,
             lpfnWndProc: Some(window),
             hInstance: me,
-            lpszClassName: w!("studio-kit"),
+            hIcon: LoadIconW(Some(me), PCWSTR(1 as _)).unwrap_or_default(),
+            hbrBackground: CreateSolidBrush(DARK),
+            lpszClassName: CLASS,
             ..Default::default()
         };
         if RegisterClassW(&class) == 0 {
@@ -771,8 +1544,8 @@ pub fn run(home: PathBuf, count: bool) -> Result<()> {
         }
         let hwnd = CreateWindowExW(
             Default::default(),
-            w!("studio-kit"),
-            w!("studio kit"),
+            CLASS,
+            NAME,
             WS_OVERLAPPEDWINDOW,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
@@ -783,93 +1556,101 @@ pub fn run(home: PathBuf, count: bool) -> Result<()> {
             Some(me),
             None,
         )?;
-        let dark = BOOL(1);
-        let _ =
-            DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, (&raw const dark).cast(), 4);
+        set_dwm(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, 1);
+        // Windows 10 does not know this one; there the dark mode is all.
+        set_dwm(hwnd, DWMWA_CAPTION_COLOR, DARK.0);
 
-        // The scale is known only now that the window is on a display.
-        let dpi = GetDpiForWindow(hwnd);
-        let mut r = RECT {
-            right: SIZE.0 as i32 * dpi as i32 / 96,
-            bottom: SIZE.1 as i32 * dpi as i32 / 96,
-            ..Default::default()
-        };
-        AdjustWindowRectExForDpi(&mut r, WS_OVERLAPPEDWINDOW, false, Default::default(), dpi)?;
-        let mut screen =
-            MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-        let (mut w, mut h) = (r.right - r.left, r.bottom - r.top);
-        let mut place = (0, 0);
-        if GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut screen).as_bool()
-        {
-            let s = screen.rcWork;
-            (w, h) = (w.min(s.right - s.left), h.min(s.bottom - s.top));
-            place = ((s.left + s.right - w) / 2, (s.top + s.bottom - h) / 2);
-        }
-        SetWindowPos(hwnd, None, place.0, place.1, w, h, SWP_NOZORDER | SWP_NOACTIVATE)?;
-
-        // Filled before it shows: no empty window first.
         let mut reader = Reader::new(home);
         let mut ui = Ui::default();
         ui.still = still();
         ui.take(reader.read(now(), zone()), now());
-        let app = App {
+        APP.set(Some(App {
             hwnd,
             ui,
             d2d: D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?,
             fonts: Fonts::new()?,
             canvas: None,
             scene: Scene::default(),
+            moving: false,
             marked: None,
             marking: false,
-            asked: Vec::new(),
+            drag: None,
+            last: 0,
+            alarm: None,
+            busy: HashSet::new(),
+            wanted: Vec::new(),
+            bad: HashSet::new(),
+            reader: None,
+            ids: Vec::new(),
+            next: 0,
+            told: false,
+            failed: None,
             drawn: 0,
             count,
-        };
-        APP.set(Some(app));
+        }));
+
+        // For Windows it is open, for the eye not before the first picture is on it: a hidden window would throw that picture away.
+        set_dwm(hwnd, DWMWA_CLOAK, 1);
+        show(hwnd)?;
+        let _ = UpdateWindow(hwnd);
+        if let Some(e) = with(|app| app.failed.take()).flatten() {
+            return Err(e);
+        }
+        let _ = DwmFlush();
+        set_dwm(hwnd, DWMWA_CLOAK, 0);
+        let _ = SetForegroundWindow(hwnd);
+
         let to = hwnd.0 as isize;
-        std::thread::spawn(move || {
+        let thread = std::thread::spawn(move || {
             loop {
-                std::thread::sleep(Duration::from_secs(1));
-                post(to, NEW_DATA, reader.read(now(), zone()));
+                // Woken early when the window can be seen again.
+                match SEEN.load(Relaxed) {
+                    MINIMISED => std::thread::park(),
+                    _ => std::thread::park_timeout(Duration::from_secs(1)),
+                }
+                match SEEN.load(Relaxed) {
+                    OPEN => post(to, NEW_DATA, reader.read(now(), zone())),
+                    COVERED => {
+                        let _ = PostMessageW(Some(HWND(to as _)), LOOK, WPARAM(0), LPARAM(0));
+                    }
+                    _ => {}
+                }
             }
         });
-        let _ = ShowWindow(hwnd, SW_SHOWDEFAULT);
+        with(|app| {
+            app.reader = Some(thread.thread().clone());
+            app.look();
+        });
+        // Whoever comes to the front or goes may uncover the window: 3 to 23 are those events, none of them frequent.
+        let (from, to) = (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND);
+        let hook = SetWinEventHook(from, to, None, Some(other), 0, 0, WINEVENT_OUTOFCONTEXT);
         let mut m = MSG::default();
         while GetMessageW(&mut m, None, 0, 0).0 > 0 {
             DispatchMessageW(&m);
         }
+        let _ = UnhookWinEvent(hook);
         APP.set(None);
+        drop(one);
         Ok(())
     }
 }
 
 /// The same drawing into a picture file, with no window at all.
-pub fn shot(home: PathBuf, file: &str, page: &str, scale: f32) -> Result<()> {
+pub fn shot(home: PathBuf, file: &Path, page: &str, size: (f32, f32), scale: f32) -> Result<()> {
     unsafe {
         CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
         let (now, fonts) = (now(), Fonts::new()?);
+        fonts.fit(scale)?;
         let mut ui = Ui::default();
-        (ui.still, ui.page) = (true, if page == "pc" { Page::Pc } else { Page::Now });
+        ui.still = true;
         ui.take(Reader::new(home).read(now, zone()), now);
-        if page == "job" {
-            ui.open(
-                Some(
-                    ui.data
-                        .running
-                        .first()
-                        .ok_or_else(|| Error::new(E_FAIL, "no job runs, so none can be opened"))?
-                        .id,
-                ),
-                now,
-            );
-        }
+        ui.show(page, now);
         ui.moves(now);
-        let scene = ui.scene(SIZE, now, &|t, f| fonts.wide(t, f));
+        let scene = scene(&ui, size, now, &fonts, 0);
 
         let d2d: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
-        let wic: IWICImagingFactory =
-            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
-        let (w, h) = ((SIZE.0 * scale).round() as u32, (SIZE.1 * scale).round() as u32);
+        let wic = imaging()?;
+        let (w, h) = ((size.0 * scale).round() as u32, (size.1 * scale).round() as u32);
         let map = wic.CreateBitmap(w, h, &GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad)?;
         let how = D2D1_RENDER_TARGET_PROPERTIES {
             pixelFormat: FORMAT,
@@ -881,7 +1662,7 @@ pub fn shot(home: PathBuf, file: &str, page: &str, scale: f32) -> Result<()> {
         // Not the display's smoothing: colour fringes are wrong on any other screen, and the design's pictures have none.
         on.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
         let mut canvas = Canvas::new(on, scale)?;
-        for key in canvas.draw(&scene, &fonts, None)? {
+        for (key, _) in canvas.draw(&scene, &fonts, None)? {
             match read_picture(&key.0, key.2, key.3) {
                 Ok(p) => canvas.keep(key, &p)?,
                 Err(e) => eprintln!("studio kit: {}: {e}", key.0.display()),
