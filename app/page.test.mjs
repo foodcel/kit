@@ -15,7 +15,7 @@ for (const n of [40807, 40800]) cpSync(join(home, jobs(n)), join(theirs, jobs(n)
 for (const d of ["line", "days"]) mkdirSync(join(theirs, d));
 writeFileSync(join(theirs, jobs(40807), "call.json"), JSON.stringify({ ...read(join(home, jobs(40807), "call.json")), title: "Buy a slime" }));
 writeFileSync(join(theirs, jobs(40807), "shot-2.png"), ""); writeFileSync(join(theirs, jobs(40807), "shot-10.png"), "");
-const alive = () => writeFileSync(join(theirs, "now.json"), JSON.stringify({ at: Date.now(), waiting: [], trouble: [], studios: [{ pid: 1, state: "plays", job: 40807, part: "2 of 5: walks to the shop", since: Date.now() - 5000, gb: 1, cpu: 0 }, { pid: 2, state: "empty", since: 0, gb: 1, cpu: 0 }] }));
+const alive = () => writeFileSync(join(theirs, "now.json"), JSON.stringify({ at: Date.now(), waiting: [], trouble: [], studios: [{ pid: 3, name: "Left door", state: "empty", since: Date.now() - 61_000, gb: 1, cpu: 0 }, { pid: 1, state: "plays", job: 40807, part: "2 of 5: walks to the shop", since: Date.now() - 5000, gb: 1, cpu: 0 }, { pid: 2, state: "empty", since: 0, gb: 1, cpu: 0 }] }));
 const host = spawn(process.execPath, [here("look.mjs"), home, "4187"], { env: { ...process.env, KIT_PLAYER_HOME: theirs } });
 await new Promise((up) => host.stdout.once("data", up));
 after(() => { host.kill(); rmSync(join(home, ".."), { recursive: true, force: true }); });
@@ -30,7 +30,8 @@ Object.assign(globalThis, {
   fetch: (path, o) => real(url + path, { ...o, headers: { origin: url } }),
 });
 const page = build(), script = page.slice(page.indexOf('<script type="module">') + 22, page.lastIndexOf("</script>"));
-await import(`data:text/javascript;base64,${Buffer.from(`${script}\nglobalThis.page = { ui, act, tick, draw, l: () => l, day: () => day, measured: (s) => { samples = s; }, ended: (j) => { gone = j; }, hush: (t = 0) => { heard = t; }, player: () => player, readPlayers: () => reading, opened, jobs };`).toString("base64")}`);
+const start = (mark) => import(`data:text/javascript;base64,${Buffer.from(`${script}\n// ${mark}\nglobalThis.page = { ui, act, tick, draw, l: () => l, day: () => day, measured: (s) => { samples = s; }, samples: () => samples, ended: (j) => { gone = j; }, hush: (t = 0) => { heard = t; }, player: () => player, readPlayers: () => reading, opened, jobs };`).toString("base64")}`);
+await start("the window");
 const { ui, act, tick, draw, l, day, measured, ended, hush, player, readPlayers, opened, jobs: read_ } = globalThis.page;
 
 function whole(name) {
@@ -49,7 +50,10 @@ test("every screen is whole", async () => {
   await act(`job:${job.job}`); await act(`sure:${job.job}`); assert.match(whole("open job"), /Its work so far is lost.*Stop now.*Keep running/s); assert.doesNotMatch(whole("open job"), />(Close|Cancel)</); await act("close");
   ended([{ ...job, job: 1, ended: Date.now(), run: { ...bad, job: 1, key: job.key } }]); assert.match(whole("its own result"), new RegExp(`data-key="1".*?${bad.why.split(/["']/)[0]}`, "s")); whole("a job that has just ended"); ended([]);
   l().waiting = [1, 2, 3].map((n) => ({ ...job, job: 900 + n, why: "needs 1 more Studio, 0 to give: Studio lets this PC open 12 at most, 12 are open" }));
-  ui.open = "for a free Studio"; assert.match(whole("the line"), /3 waiting for a free Studio/);
+  // Who waits is one line, however many reasons there are, and opens like a job.
+  const said = () => /data-do="waits"[^>]*><span class="cut">(.*?)<\/span>/.exec(whole("the line"))[1]; assert.equal(said(), "3 waiting for a free Studio");
+  l().waiting[2].why = "needs 9 GB of memory, 2.1 to give and 2 stay free; 3 at work"; l().waiting[1].why = "waits for the first job on the same place"; assert.equal(said(), "3 waiting · 1 for a free Studio · 1 for a first job on the same place · 1 for memory");
+  await act("waits"); l().waiting = [1, 2, 3].map((n) => ({ ...job, job: 900 + n, why: "needs 1 more Studio, 0 to give" })); assert.match(whole("the line, open"), /<aside.*3 waiting<\/h2><div class="soft">for a free Studio<.*data-key="903"/s); await act("close");
   for (const v of ["wall", "town"]) { await act(`view:${v}`); whole(v); }
   await act("page:done"); whole("finished"); await act("failing:1"); await act(`job:${bad.job}`); assert.match(whole("a failed job"), /Failed (at|\d+ times)/);
   await act("page:pc"); whole("this PC, new");
@@ -60,7 +64,9 @@ test("every screen is whole", async () => {
   for (const r of mine()) r.ok = true;
   assert.match(says("all pass")[0], /<svg.*No job is failing/); assert.match(says("all pass")[1], /class="yes".*>Publish</);
   const old = mine()[0]; Object.assign(old, { ok: false, failed_at: 1 }); day().published.push({ to: place, at: Date.now(), why: "version 45" });
-  assert.match(says("failed before the last publish, and still")[0], /1 job still fails/); assert.match(says("still fails")[1], /class="" .*>Publish anyway</);
+  assert.match(says("failed before the last publish, and still")[0], /1 job still fails/); assert.match(says("still fails")[1], /class="edge" .*>Publish anyway</);
+  // The bar and the sheet tell our own result, before what the agent says.
+  assert.match(html, /<footer.*?<b>Publish Slime Shop\?<\/b><span class="soft">1 job still fails</s); assert.ok(html.indexOf('class="tests"') < html.indexOf("Agent says"));
   old.ok = true; l().stale = Date.now();
   assert.match(says("kit is silent")[0], /No answer from kit, these results may be old/); assert.doesNotMatch(says("kit is silent")[0], /<svg|No job is failing/); assert.match(says("kit is silent")[1], / disabled>/);
   // The same when nothing else waits: then core.ts has no word for it.
@@ -78,15 +84,28 @@ test("every screen is whole", async () => {
 
 test("the players: their own jobs, however alike the numbers", async () => {
   alive(); await tick(); await readPlayers(); await act("page:player"); await readPlayers();
-  const [busy, free] = player().open, wall = whole("the players");
-  assert.equal(player().open.length, 2); assert.match(wall, /2 players open/); assert.match(wall, /1 at work/); assert.match(wall, /Buy a slime.*Walks to the shop/s); assert.match(wall, /Player 2.*Open, nothing to do/s); assert.equal(free.job, undefined);
+  const [busy, ...free] = player().open, wall = whole("the players");
+  assert.match(wall, /3 players open/); assert.match(wall, /1 at work/);
+  // Its name, or its place among all; the free ones last, in the same tile.
+  assert.match(wall, /who">Player 2<.*Buy a slime.*Player 2 · Slime Shop ·.*Walks to the shop.*who">Left door<.*Open, nothing to do.*1 min.*who">Player 3<.*Open, nothing to do/s); assert.ok(free.every((p) => p.job.free)); assert.equal(wall.match(/class="pic"/g).length, 3); assert.equal(wall.match(/class="tile"[^>]*data-do/g).length, 1);
   assert.match(wall, /aria-label="Pause all in the Roblox Player"/);
-  player().paused = true; assert.match(whole("the players, paused"), />Paused<.*>2 players open · 1 still at work</s); player().paused = false;
-  await act("view:list"); assert.match(whole("the players as a list"), /Open, nothing to do/); assert.equal(ui.view, "list");
+  player().paused = true; assert.match(whole("the players, paused"), />Paused<.*>3 players open · 1 still at work</s); player().paused = false;
+  await act("view:list"); assert.match(whole("the players as a list"), /Buy a slime.*who">Player 2 ·<.*Open, nothing to do.*who">Left door</s); assert.equal(ui.view, "list");
   // The job 40807 of kit and that of the player stay two.
   assert.notEqual(busy.job.job, 40807); await act(`job:${busy.job.job}`); await tick();
-  assert.equal(ui.page, "player"); assert.equal(opened().title, "Buy a slime"); assert.match(whole("a player's job"), /<h2>Buy a slime<\/h2>.*Step 2 of 5/s); assert.equal(read_.get(busy.job.job).pictures.at(-1), "shot-10.png");
+  assert.equal(ui.page, "player"); assert.equal(opened().title, "Buy a slime"); assert.match(whole("a player's job"), /<h2>Buy a slime<\/h2><div class="soft cut">Player 2 · Slime Shop.*Step 2 of 5/s); assert.equal(read_.get(busy.job.job).pictures.at(-1), "shot-10.png");
   await act("page:done"); await act(`job:${[...player().runs.values()][0]?.job ?? busy.job.job}`); assert.equal(ui.page, "player"); await act("close");
   // Nobody writes any more: no player is open, and kit's page does not mind.
   player().open = []; assert.match(whole("no player"), /No Roblox Player is open/); assert.doesNotMatch(html, /data-do="pause"/);
+});
+
+test("the phone's graph has no hole that the PC's own has not", async () => {
+  // Its copy of the last start: two hours missing, and an end so fresh that nothing seems to lack. The first time the PC's hours do not come.
+  const now = Date.now(), point = (ago) => [now - ago * 60_000, 20, 40, 3, 12], day = new Date(now - new Date(now).getTimezoneOffset() * 60_000).toISOString().slice(0, 10), head = { get: () => `${Date.now()} ${day}` };
+  store.load = JSON.stringify([point(130), point(1)]); let asked = 0;
+  document.querySelector = (q) => (q === "meta[name=kit-phone]" ? { content: head.get() } : nothing); document.getElementById = () => null;
+  const one = (q) => (q.what !== "hours" ? fetchOne(q) : asked++ ? { ok: Array.from({ length: 130 }, (_, i) => point(130 - i)) } : { error: "os error 32" }), fetchOne = async (q) => (await real(`${url}/ask`, { method: "POST", body: JSON.stringify(q), headers: { origin: url } })).json();
+  globalThis.fetch = async (_, o) => { const all = await Promise.all(JSON.parse(o.body).map(one)); return { ok: true, status: 200, headers: head, json: async () => all }; };
+  await start("the phone"); const phone = globalThis.page; await phone.tick(); assert.equal(phone.samples().length, 2);
+  await new Promise((r) => setTimeout(r, 300)); await phone.tick(); assert.equal(asked, 2); assert.ok(phone.samples().length >= 130);
 });

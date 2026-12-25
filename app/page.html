@@ -7,7 +7,7 @@
 :root { --well:#141414; --bg:#1a1a1a; --card:#222222; --up:#303030; --on:#404040; --rest:#5c5c5c; --soft:#a3a3a3; --ink:#ededed; --kit:#86b0c2; --need:#ff8a2a; --sea:#16303c; --edge:24px; --above:env(safe-area-inset-top,0px); --below:env(safe-area-inset-bottom,0px); --out:cubic-bezier(.2,.8,.2,1);
   color-scheme:dark; background:var(--bg); color:var(--ink); font:14px/20px "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif; user-select:none; -webkit-user-select:none; -webkit-text-size-adjust:100%; -webkit-tap-highlight-color:transparent; -webkit-touch-callout:none; touch-action:manipulation; overscroll-behavior:none; cursor:default; }
 * { box-sizing:border-box; margin:0; }
-body { height:100dvh; display:flex; flex-direction:column; overflow:hidden; }
+body { height:100dvh; padding:0 env(safe-area-inset-right,0px) var(--below) env(safe-area-inset-left,0px); display:flex; flex-direction:column; overflow:hidden; } /* an iPhone on its side keeps clear of its camera */
 h1, h2 { font:600 24px/32px "Segoe UI Variable Display","Segoe UI",system-ui,sans-serif; }
 b { font-weight:600; }
 .row { display:flex; align-items:center; gap:12px; }
@@ -19,7 +19,6 @@ svg { flex:none; }
 .num { font-variant-numeric:tabular-nums; }
 .cap { font-size:12px; line-height:16px; color:var(--soft); }
 .copy { user-select:text; -webkit-user-select:text; cursor:text; }
-.more { margin-left:12px; }
 .none { padding:8px 0; color:var(--soft); }
 .page:not(.pc) .none { padding:8px 12px; }
 .dot { width:8px; height:8px; border-radius:50%; background:var(--need); flex:none; }
@@ -27,6 +26,9 @@ button, select { font:inherit; color:var(--ink); background:var(--up); border:0;
 select { appearance:none; padding:0 32px 0 12px; background:var(--up) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' fill='none' stroke='%23a3a3a3' stroke-width='1.4'%3E%3Cpath d='M1 3L5 7L9 3'/%3E%3C/svg%3E") right 12px center no-repeat; }
 button:active { transform:scale(.97); }
 button:disabled { opacity:.4; pointer-events:none; }
+/* What cannot be taken back has only an edge: the safe button leads. */
+.edge { background:none; box-shadow:inset 0 0 0 1px var(--up); }
+.edge:active { background:var(--up); }
 .yes { background:var(--need); color:#1d0f02; font-weight:600; }
 .bare { background:none; width:32px; padding:0; color:var(--soft); display:grid; place-items:center; }
 :focus-visible { outline:2px solid var(--ink); outline-offset:-2px; }
@@ -53,11 +55,11 @@ main { flex:1; min-height:0; display:flex; position:relative; }
 .sum { display:flex; align-items:baseline; gap:0 12px; flex:1; min-width:0; }
 .sum h1 { flex:none; max-width:100%; }
 .page { flex:1; min-height:0; padding:0 calc(var(--edge) - 12px) 24px; overflow:hidden auto; scroll-behavior:smooth; overscroll-behavior:contain; scrollbar-width:thin; scrollbar-color:var(--on) transparent; }
-.live { padding-bottom:0; }
 footer { height:56px; flex:none; padding:0 24px; background:var(--card); }
+.need > .soft { margin-left:12px; }
 
-/* One plate for all that can be opened: a row, a tile, a line of waiting jobs, a step. */
-.job, .tile, .waits > button, .step { border-radius:8px; }
+/* One plate for all that can be opened: a row, a tile, the line of who waits, a step. */
+.job, .tile, .waits, .step { border-radius:8px; }
 [aria-current=true], .step.now { background:var(--up); }
 .job { display:grid; grid-template-columns:minmax(0,5fr) minmax(0,7fr) minmax(0,4fr) 72px; column-gap:16px; align-items:center; height:36px; padding:0 12px; }
 .job > :last-child { text-align:right; }
@@ -70,45 +72,44 @@ footer { height:56px; flex:none; padding:0 24px; background:var(--card); }
 /* The name first, then what it does. Only what fails is as loud. */
 .does { min-width:0; color:var(--soft); }
 .loud { color:var(--ink); }
-.job .game { display:none; color:var(--soft); }
-.does > :first-child { flex:1; min-width:0; }
+.job .game, .job .who { display:none; color:var(--soft); }
+.does > :not(.who, .bar, .game) { flex:1; min-width:0; }
 .does .bar { width:min(35%, 140px); }
 .tile[data-gone] .bar { visibility:hidden; }
 .end > svg { transition:transform .22s var(--out); }
-/* What waits stays in sight below the jobs, however many run. Opened, it is a part of the page. */
-.waits { margin-top:4px; padding:4px 0; border-top:1px solid var(--up); background:var(--bg); position:sticky; bottom:0; z-index:1; }
-.waits.open { position:static; }
-.waits > button { width:100%; height:36px; padding:0 12px; background:none; color:var(--soft); text-align:left; }
-.waits > button:active { transform:none; }
-.turn { display:grid; transition:transform .22s var(--out); }
-.turn.on { transform:rotate(90deg); }
+/* Who waits: the last row of the page, its words where the titles begin. */
+.waits { display:flex; align-items:center; gap:8px; width:100%; height:36px; margin-top:8px; padding:0 12px; background:none; color:var(--soft); text-align:left; }
+.waits:active { transform:none; }
 
-/* A picture: the newest lies on the one before it and fades in over it. Without one the field is dark and says what the job does. */
+/* A picture: the newest lies on the one before it and fades in over it. Without one the field is dark. */
 .pic { aspect-ratio:16/9; width:100%; flex:none; position:relative; overflow:hidden; border-radius:8px; background:var(--up); display:grid; place-items:center; }
 .pic > i { position:absolute; inset:0; background:center/cover; }
 .pic > .new { transition:opacity .22s; }
-.pic > .cut { max-width:calc(100% - 24px); }
-.flag { position:absolute; left:8px; bottom:8px; max-width:calc(100% - 16px); padding:4px 8px; border-radius:4px; background:#1a1a1ae6; font-size:12px; line-height:16px; }
+.why { padding:0 12px; text-align:center; overflow-wrap:anywhere; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; overflow:hidden; }
+.flag { position:absolute; left:var(--at, 8px); bottom:var(--at, 8px); max-width:calc(100% - 16px); padding:4px 8px; border-radius:4px; background:#1a1a1ae6; font-size:12px; line-height:16px; }
 .wall { display:grid; grid-template-columns:repeat(var(--cols),minmax(0,1fr)); }
 .tile { padding:8px 12px; min-width:0; display:flex; flex-direction:column; }
 .tile > .bar { margin:4px 0; }
-.words { display:grid; grid-template-columns:minmax(0,1fr) auto; column-gap:12px; }
-.words > .cap { grid-column:1 / -1; }
-.tile .cap { gap:4px; }
-.tile .game { flex:none; white-space:nowrap; }
+.words { display:grid; grid-template:"title when" "what what" / minmax(0,1fr) auto; column-gap:12px; }
+.words > b { grid-area:title; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.words > .when { grid-area:when; }
+.words > .what { grid-area:what; gap:4px; }
+.words > .who { display:none; }
+.what > .game { flex:none; white-space:nowrap; }
 .tile .loud { color:var(--ink); }
 .wall .pic { background:var(--card); }
-/* No picture yet: a calm card says it in words, as tall as its neighbours. */
-.calm { flex:1; padding:12px; border-radius:8px; background:var(--card); display:flex; flex-direction:column; gap:4px; }
-.calm > .row:last-child { margin-top:auto; gap:12px; }
-.calm .bar { flex:1; }
 [data-free] { color:var(--soft); }
+[data-free] .bar { visibility:hidden; }
 
 /* The open job. Its picture goes from edge to edge; the button to close lies on it. */
 .pane { width:360px; flex:none; background:var(--card); display:flex; flex-direction:column; position:relative; z-index:3; }
 .shut { position:absolute; top:16px; right:16px; z-index:1; }
 .shut:has(+ .in > .pic:first-child) { background:#1a1a1ae6; color:var(--ink); border:1px solid var(--up); }
 .in { flex:1; min-height:0; overflow:hidden auto; scrollbar-width:none; padding-bottom:24px; }
+.top { padding-bottom:12px; }
+.top + .in { container-type:inline-size; } /* its rows are those of a narrow page */
+.in > .job, .in > .label, .in > .none { padding:0 24px; }
+.in > .label:first-child { margin-top:0; }
 .in > .pic { border-radius:0; max-height:25dvh; } /* a low window keeps its room for the words */
 .in > .pic:not(:first-child) { margin-top:16px; }
 .about { padding:0 24px; }
@@ -124,7 +125,7 @@ footer { height:56px; flex:none; padding:0 24px; background:var(--card); }
 /* "Stop now" stands above, and "Keep running" where "Stop this job" was: a double click stops nothing. */
 .foot { padding:12px 24px 16px; display:grid; gap:8px; }
 
-/* The question. Its height is known when it opens: the tests have room for three lines, the pictures their frames, a refusal the place beside the buttons. */
+/* The question. First what kit itself knows, then the facts and what the agent says. Its height is known when it opens: the tests have room for three lines, the pictures their frames, a refusal the place beside the buttons. */
 .shade { position:fixed; inset:0; background:#0009; z-index:5; display:grid; place-items:center; transition:opacity .14s; }
 .box { width:496px; max-width:calc(100vw - 24px); max-height:calc(100dvh - 24px); overflow:auto; background:var(--card); border-radius:8px; padding:0 24px; display:flex; flex-direction:column; position:relative; }
 .box > * { flex:none; }
@@ -133,9 +134,10 @@ footer { height:56px; flex:none; padding:0 24px; background:var(--card); }
 .tests { height:60px; margin-top:16px; overflow:hidden; }
 .tests > .row { align-items:start; }
 .tests svg { margin-top:5px; }
+.tests:has(svg) > .soft { padding-left:18px; }
 .two-lines { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; }
 .shots { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; margin-top:12px; }
-.shots .pic { aspect-ratio:9/5; margin-bottom:4px; } /* 144 x 80 */
+.shots .pic { aspect-ratio:9/5; margin-bottom:4px; --at:4px; } /* 144 x 80 */
 .shots .two-lines { font-size:12px; line-height:16px; }
 .act { position:sticky; bottom:0; background:var(--card); justify-content:flex-end; gap:8px; margin-top:auto; padding:24px 0; }
 .act > [data-do=yes] { min-width:136px; } /* "Publish anyway" moves nothing */
@@ -173,8 +175,8 @@ svg text { font-family:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
   button:hover, select:hover { background-color:var(--on); }
   .yes:hover { background:#ff9c4a; }
   .bare:hover, .seg button:hover, .tab:hover { color:var(--ink); }
-  .seg button:hover, .tab:hover, .waits > button:hover { background:none; }
-  :is(.job[data-do], .tile, .waits > button):not([aria-current=true]):hover { background:var(--card); }
+  .seg button:hover, .tab:hover { background:none; }
+  :is(.job, .tile, .waits)[data-do]:not([aria-current=true]):hover { background:var(--card); }
   .isle:hover text:first-of-type { text-decoration:underline; }
   .fox:hover { transform:scale(1.25); }
   .at:hover text { opacity:1; }
@@ -182,7 +184,7 @@ svg text { font-family:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
   .row:has(+ .graph .at:hover) > :not(b) { opacity:0; }
 }
 @media (hover:none) { [data-do], .at, .page { cursor:pointer; } } /* an iPhone sends no click for what does not look clickable */
-:is(.job[data-do], .tile, .waits > button):not([aria-current=true]):active { background:var(--up); }
+:is(.job, .tile, .waits)[data-do]:not([aria-current=true]):active { background:var(--up); }
 
 /* Movement, only transform and opacity: what comes fades in at its place, what goes fades out, what gets another place glides there (glide() in page.js). Times and the question's own words never move. */
 .page, .graph, .need { transition:opacity .14s; }
@@ -210,7 +212,8 @@ svg text { font-family:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
   .job > .does { grid-area:2 / 1 / 3 / 3; }
   .job > .whose { display:none; }
   .job > :last-child { grid-area:1 / 2; }
-  .job .game { display:block; }
+  .job .game, .job .who { display:block; }
+  .job .who { flex:none; margin-right:-8px; }
   .job .game:not(:first-child) { max-width:40%; }
   .does .bar { width:64px; }
 }
@@ -233,34 +236,45 @@ svg text { font-family:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
   .sum { flex:1 0 100%; flex-wrap:wrap; }
   .sum > h1 { line-height:36px; }
   body:has(.pause) .sum > h1 { max-width:calc(100% - 108px); }
-  .sum > .soft { flex:1 0 100%; font-size:14px; line-height:20px; }
+  .sum > .soft { flex:1 0 100%; font-size:14px; line-height:20px; white-space:normal; } /* nothing of it is cut: a long one takes a second line */
   .head > select, .head > .seg { flex:1; }
   .seg { border-radius:8px; }
   .seg button { height:32px; padding:0 12px; flex:1; font-size:14px; white-space:nowrap; }
+  .seg button::before { inset:-6px 0; }
   .seg .on::after { border-radius:6px; }
+  /* 44 px for each arrow, 8 between all that can be touched. The number lies over the arrows' empty inner halves and takes no touch, or the text would have no room. */
   footer { height:64px; padding:0 16px; gap:8px; }
-  footer .more { display:none; }
-  footer .tight { gap:0; font-size:14px; }
-  footer .bare { width:32px; }
-  .need { font-size:14px; line-height:20px; white-space:normal; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; }
+  footer .tight { gap:0; font-size:13px; margin-left:-8px; }
+  footer .bare { justify-items:start; padding:0 10px; }
+  .count + .bare { justify-items:end; }
+  .count { min-width:38px; margin:0 -15px; text-align:center; pointer-events:none; white-space:nowrap; z-index:1; }
+  footer .yes { padding:0 10px; min-width:76px; } /* "Look" as wide as "Review", or none: the arrows stay under the finger */
+  footer .tight:last-child { margin-right:84px; }
+  .need { font-size:14px; line-height:20px; }
+  .need > * { display:block; overflow:hidden; text-overflow:ellipsis; }
+  .need > .soft { margin:0; }
 
   .job { height:56px; }
   .job > :last-child, .does { font-size:14px; line-height:20px; }
   .group > h2 { font-size:16px; line-height:22px; padding-top:16px; }
-  .waits > button { height:44px; font-size:14px; }
+  .waits { height:44px; font-size:14px; }
 
   .page:has(.wall) { padding-left:10px; padding-right:10px; }
-  .wall + .waits { margin-left:-6px; margin-right:-6px; }
+  .wall + .waits { width:calc(100% + 12px); margin-left:-6px; margin-right:-6px; }
+  /* A title is whole, on two lines if it must. All tiles are as tall as the tallest; what one has to spare is empty below its words. */
+  .wall { grid-auto-rows:1fr; }
   .tile { padding:8px 6px; }
-  .words, .calm { font-size:14px; line-height:20px; }
-  .words > b { grid-column:1 / -1; }
-  .words > .num { grid-area:2 / 2; font-size:13px; line-height:18px; }
-  .words > .row { grid-column:1; }
-  .words:has(.loud) > .num { display:none; } /* the error needs the whole line */
-  .words > .loud { grid-column:1 / -1; }
-  .tile .game { display:none; }
-  .tile .flag { left:6px; bottom:6px; padding:2px 6px; font-size:11px; line-height:14px; }
-  .calm { padding:10px 12px 12px; }
+  .words { grid-template:"title title" "what when" / minmax(0,1fr) auto; font-size:14px; line-height:20px; }
+  .words:has(.who) { grid-template:"who when" "title title" "what what" / minmax(0,1fr) auto; }
+  .words > .who { display:block; grid-area:who; }
+  .words > b { white-space:normal; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow-wrap:anywhere; }
+  .words > .when { font-size:13px; }
+  .words > .what { font-size:14px; line-height:20px; }
+  .words:not(:has(.who)):has(.loud) { grid-template:"title title" "what what" / minmax(0,1fr) auto; } /* the error needs the whole line */
+  .words:not(:has(.who)):has(.loud) > .when { display:none; }
+  .what > .game { display:none; }
+  .wall .flag { --at:6px; padding:2px 6px; font-size:11px; line-height:14px; }
+  .shots .flag { padding:2px 6px; font-size:11px; line-height:14px; }
 
   /* The key of the bar: three names, each with its number below. */
   .keys > .tight { font-size:14px; line-height:20px; }
@@ -276,12 +290,14 @@ svg text { font-family:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
   .shut, .shut:has(+ .in > .pic:first-child) { top:16px; right:16px; width:32px; height:32px; border:0; border-radius:50%; background:var(--up); color:var(--ink); }
   .shut::before { inset:-8px; }
   .in:last-child { padding-bottom:calc(16px + var(--below)); }
-  .about { padding:0 16px; }
+  .about, .in > .job, .in > .label, .in > .none { padding:0 16px; }
+  .about.top { padding:0 16px 12px; }
   .about > h2, .box > h2 { font-size:22px; line-height:28px; margin-top:20px; }
   .pic + .about > h2 { margin-top:16px; }
-  .about:first-child > h2, .box > h2 { padding-right:44px; }
+  .about:first-child > h2, .top > h2, .box > h2 { padding-right:44px; }
   .about > .soft, .box > .soft, .well, .tests { font-size:14px; line-height:20px; }
   .step { height:32px; }
+  .tests { height:auto; }
   .out { font-size:12px; line-height:17px; max-height:200px; }
   .foot { padding:12px 16px calc(12px + var(--below)); }
   .foot button, .act button { height:48px; border-radius:10px; }
