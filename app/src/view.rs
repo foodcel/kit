@@ -1,6 +1,45 @@
-//! A stand-in with the types and calls that win.rs is written for, until the real screens are here. It shows the running jobs as plain rows.
+//! The screens, as a list of things to draw and of places to click: DESIGN.md in Rust. What a click does and every word are app/page.js's.
+//! Plain Rust: win.rs draws it, and tells it of the mouse, the keys and new data.
 use crate::data::*;
 use crate::op::*;
+use crate::town;
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::rc::Rc;
+
+const WELL: u32 = 0xff141414;
+const BG: u32 = 0xff1a1a1a;
+const VEIL: u32 = 0xe61a1a1a;
+const CARD: u32 = 0xff222222;
+const UP: u32 = 0xff303030;
+const ON: u32 = 0xff404040;
+const REST: u32 = 0xff5c5c5c;
+const SOFT: u32 = 0xffa3a3a3;
+const INK: u32 = 0xffededed;
+const KIT: u32 = 0xff86b0c2;
+const NEED: u32 = 0xffff8a2a;
+const SHADE: u32 = 0x99000000;
+
+/// The open job. Beside the page from `BESIDE` on, below that it lies over it.
+const PANE: f32 = 360.0;
+const BESIDE: f32 = 800.0;
+const HEADER: f32 = 48.0;
+const FOOT: f32 = 56.0;
+/// A page as narrow as this puts what a job does under its name.
+const NARROW: f32 = 640.0;
+/// How long things move.
+const MOVE: i64 = 220;
+const FADE: i64 = 140;
+const LEAVE: i64 = 110;
+const HOUR: i64 = 3_600_000;
+const ROW: f32 = 36.0;
+
+const TICK: &[(f32, f32)] = &[(1.0, 5.5), (4.0, 8.0), (9.0, 2.0)];
+const NEXT: &[(f32, f32)] = &[(3.0, 1.0), (7.0, 5.0), (3.0, 9.0)];
+const BACK: &[(f32, f32)] = &[(7.0, 1.0), (3.0, 5.0), (7.0, 9.0)];
+const DOWN: &[(f32, f32)] = &[(1.0, 3.0), (5.0, 7.0), (9.0, 3.0)];
+
+// ---- What the window sees
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Scene {
@@ -16,10 +55,53 @@ pub struct Scroll {
     pub at: f32,
     pub reach: f32,
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Page {
+    #[default]
+    Now,
+    Done,
+    Pc,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum View {
+    #[default]
+    List,
+    Wall,
+    Town,
+}
 #[derive(Clone, Debug, PartialEq)]
 pub enum Hit {
-    Job(u64),
+    Page(Page),
+    View(View),
     Pause,
+    Job(u64),
+    Town(town::Hit),
+    /// The jobs that wait for this.
+    Waits(String),
+    /// The choice of game, and one of it ("": all).
+    Menu,
+    Only(String),
+    Failing(bool),
+    Cpu(bool),
+    /// Another need in the footer.
+    Turn(String),
+    Review(u64),
+    Look(u64),
+    Close,
+    Sure(u64),
+    Cancel,
+    Stop(u64),
+    /// All around a question or an open list.
+    Shade,
+    Back,
+    Answer(bool),
+    SetUp,
+    Phone(bool),
+    Paste,
+    Code,
+    Forget(u64),
+    /// Only read aloud.
+    Text,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Key {
@@ -34,21 +116,24 @@ pub enum Key {
     NextPage,
     LastPage,
 }
-#[allow(dead_code)] // the real screens make all of them
 #[derive(Clone, Debug, PartialEq)]
 pub enum Act {
     Open(Option<u64>),
-    Respond { ask: Ask, yes: bool },
+    Respond {
+        ask: Ask,
+        yes: bool,
+    },
     Pause(bool),
     Stop(u64),
+    /// `kept()` is to be written down.
     Keep,
     Phone(bool),
+    /// "": what the clipboard holds.
     Address(String),
     Code,
     Forget(u64),
 }
 /// The iPhone's way in, as the window fills it in.
-#[allow(dead_code)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Phone {
     pub on: bool,
@@ -58,128 +143,3404 @@ pub struct Phone {
     pub error: String,
 }
 
+// ---- Movement
+
+#[derive(Clone, Copy, Debug)]
+enum Curve {
+    Out,
+    Ease,
+    In,
+}
+impl Curve {
+    /// CSS's cubic-bezier.
+    fn at(self, t: f32) -> f32 {
+        let [x1, y1, x2, y2] = match self {
+            Curve::Out => [0.2, 0.8, 0.2, 1.0],
+            Curve::Ease => [0.25, 0.1, 0.25, 1.0],
+            Curve::In => [0.42, 0.0, 1.0, 1.0],
+        };
+        let part = |a: f32, b: f32, s: f32| {
+            let l = 1.0 - s;
+            3.0 * l * l * s * a + 3.0 * l * s * s * b + s * s * s
+        };
+        let (mut low, mut high) = (0.0, 1.0);
+        for _ in 0..16 {
+            let mid = (low + high) / 2.0;
+            if part(x1, x2, mid) < t { low = mid } else { high = mid }
+        }
+        part(y1, y2, (low + high) / 2.0)
+    }
+}
+
+/// How far something is that began then and takes so long, 0 to 1.
+fn share(since: i64, ms: i64, now: i64) -> f32 {
+    if ms <= 0 { 1.0 } else { ((now - since) as f32 / ms as f32).clamp(0.0, 1.0) }
+}
+
+/// A number on its way.
+#[derive(Clone, Copy, Debug)]
+struct Glide {
+    from: f32,
+    to: f32,
+    since: i64,
+    ms: i64,
+    curve: Curve,
+}
+impl Glide {
+    fn at(v: f32) -> Self {
+        Glide { from: v, to: v, since: 0, ms: 0, curve: Curve::Out }
+    }
+    fn go(&mut self, to: f32, ms: i64, curve: Curve, now: i64) {
+        *self = Glide { from: self.get(now), to, since: now, ms, curve };
+    }
+    fn get(&self, now: i64) -> f32 {
+        let t = share(self.since, self.ms, now);
+        if t >= 1.0 { self.to } else { self.from + (self.to - self.from) * self.curve.at(t) }
+    }
+}
+
+/// What moves: a word for what it is, whose, and which number of it.
+type Name = (&'static str, u64, u8);
+fn hash(of: impl Hash) -> u64 {
+    let mut h = DefaultHasher::new();
+    of.hash(&mut h);
+    h.finish()
+}
+
+/// A part that scrolls. Another page or another job begins at its top.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Part {
+    Page(u64),
+    Pane(u64),
+    Why(u64),
+    Printed(u64),
+    Sheet,
+    Menu,
+}
+struct Roll {
+    at: Glide,
+    r: Rect,
+    reach: f32,
+}
+
+/// All that is on its way. What a scene does not name any more is forgotten.
+struct Moves {
+    all: HashMap<Name, (Glide, u64)>,
+    rolls: HashMap<Part, (Roll, u64)>,
+    /// The parts of the last scene's `scrolls`.
+    order: Vec<Part>,
+    /// Counts the scenes.
+    turn: u64,
+    /// Until then something moves. 0: the last scene shows how it stays.
+    until: i64,
+    /// When the scene changes by itself next.
+    next: Option<i64>,
+    /// Everything is at its place at once: the system wants no movement, or the window has another size.
+    still: bool,
+    /// The button that is held, and how far it is pressed.
+    pressed: Option<Hit>,
+    press: Glide,
+}
+impl Default for Moves {
+    fn default() -> Self {
+        Moves {
+            all: HashMap::new(),
+            rolls: HashMap::new(),
+            order: vec![],
+            turn: 0,
+            until: 0,
+            next: None,
+            still: false,
+            pressed: None,
+            press: Glide::at(0.0),
+        }
+    }
+}
+impl Moves {
+    fn ends(&mut self, at: i64) {
+        self.until = self.until.max(at);
+    }
+    fn change(&mut self, at: i64) {
+        self.next = Some(self.next.map_or(at, |n| n.min(at)));
+    }
+    /// Was it in the last scene?
+    fn had(&self, name: Name) -> bool {
+        self.all.contains_key(&name)
+    }
+    /// Its number now, while it goes to `v`. What is new begins at `from`.
+    fn go(&mut self, name: Name, from: f32, v: f32, ms: i64, curve: Curve, now: i64) -> f32 {
+        let ms = if self.still { 0 } else { ms };
+        let turn = self.turn;
+        let new = if ms > 0 { from } else { v };
+        let (g, seen) = self.all.entry(name).or_insert((Glide::at(new), turn));
+        *seen = turn;
+        if g.to != v || ms == 0 {
+            g.go(v, ms, curve, now);
+        }
+        let (at, end) = (g.get(now), g.since + g.ms);
+        if end > now {
+            self.ends(end);
+        }
+        at
+    }
+    fn to(&mut self, name: Name, v: f32, now: i64) -> f32 {
+        self.go(name, v, v, MOVE, Curve::Out, now)
+    }
+    /// How far from (x, y) it stands now, and how strong: what has another place glides there, and what is new comes from 8 below. `fresh`: this page was there before; else everything stands where it belongs.
+    fn place(
+        &mut self,
+        (kind, id): (&'static str, u64),
+        at: (f32, f32),
+        fresh: bool,
+        now: i64,
+    ) -> (f32, f32, f32) {
+        let (ms, new) = if fresh { (MOVE, !self.had((kind, id, 0))) } else { (0, false) };
+        let low = if new { 8.0 } else { 0.0 };
+        let x = self.go((kind, id, 0), at.0, at.0, ms, Curve::Out, now);
+        let y = self.go((kind, id, 1), at.1 + low, at.1, ms, Curve::Out, now);
+        let from = if new { 0.0 } else { 1.0 };
+        let alpha = self.go((kind, id, 2), from, 1.0, ms, Curve::Ease, now);
+        (x - at.0, y - at.1, alpha)
+    }
+    /// A part scrolls to `to`; the next scene keeps it within its reach.
+    fn roll(&mut self, part: Part, to: f32, ms: i64, now: i64) {
+        let (ms, turn) = (if self.still { 0 } else { ms }, self.turn);
+        let new = || (Roll { at: Glide::at(0.0), r: Rect::default(), reach: f32::MAX }, turn);
+        let roll = &mut self.rolls.entry(part).or_insert_with(new).0;
+        let to = to.clamp(0.0, roll.reach);
+        if to != roll.at.to {
+            roll.at.go(to, ms, Curve::Out, now);
+        }
+        self.ends(now + ms);
+    }
+}
+
+// ---- The pen: what every screen draws with
+
+fn both(a: Rect, b: Rect) -> Rect {
+    let (x, y) = (a.x.max(b.x), a.y.max(b.y));
+    let (w, h) = ((a.x + a.w).min(b.x + b.w) - x, (a.y + a.h).min(b.y + b.h) - y);
+    rect(x, y, w.max(0.0), h.max(0.0))
+}
+/// `by` further in on every side.
+fn inside(r: Rect, by: f32) -> Rect {
+    rect(r.x + by, r.y + by, r.w - 2.0 * by, r.h - 2.0 * by)
+}
+fn high(font: Type) -> f32 {
+    match font {
+        Type::Cap | Type::CapBold | Type::Mono => 16.0,
+        Type::Body | Type::Bold => 20.0,
+        Type::Big => 32.0,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Icon {
+    None,
+    Tick,
+    Cross,
+    Next,
+    Dot,
+}
+impl Icon {
+    /// With the space after it.
+    fn wide(self) -> f32 {
+        match self {
+            Icon::None => 0.0,
+            Icon::Dot => 16.0,
+            _ => 18.0,
+        }
+    }
+}
+/// How a job stands, in one line.
+struct Say {
+    icon: Icon,
+    text: String,
+    color: u32,
+    /// It has just ended: its icon grows.
+    grows: Option<u64>,
+}
+fn say(icon: Icon, text: impl Into<String>, color: u32) -> Say {
+    Say { icon, text: text.into(), color, grows: None }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Plain,
+    /// Orange: the owner is needed.
+    Yes,
+    /// Bright: the one that is meant, without a need.
+    Strong,
+}
+
+struct Pen<'a> {
+    s: Scene,
+    m: &'a dyn Measure,
+    mv: Moves,
+    now: i64,
+    zone: i64,
+    /// `None` too while something lies over what is drawn.
+    mouse: Option<(f32, f32)>,
+    focus: Option<Hit>,
+    /// The ring is only for the keyboard.
+    ring: bool,
+    /// What is left by the clips.
+    view: Vec<Rect>,
+    /// The parts that scroll, from the outside in.
+    parts: Vec<Part>,
+    /// The focus has to come into sight; where it was found, and what can be seen there.
+    reveal: bool,
+    want: Option<(Part, Rect, Rect)>,
+    /// It is on its way out: no clicks.
+    mute: bool,
+}
+impl Pen<'_> {
+    fn wide(&self, t: &str, font: Type) -> f32 {
+        self.m.wide(t, font).ceil()
+    }
+    fn view(&self) -> Rect {
+        self.view.last().copied().unwrap_or_default()
+    }
+    fn sees(&self, r: Rect) -> bool {
+        both(r, self.view()).h > 0.0
+    }
+    fn over(&self, r: Rect) -> bool {
+        self.mouse.is_some_and(|m| both(r, self.view()).has(m))
+    }
+    fn held(&self, does: &Hit, r: Rect) -> bool {
+        self.mv.pressed.as_ref() == Some(does) && self.over(r)
+    }
+    fn clock(&self, t: i64) -> String {
+        clock(t + self.zone)
+    }
+    /// How long it is since then, and when that reads differently.
+    fn age(&mut self, since: i64) -> String {
+        let s = ((self.now - since).max(0) + 500) / 1000;
+        let next = if s < 60 { s + 1 } else { (s / 60 + 1) * 60 };
+        self.mv.change(since + next * 1000 - 500);
+        span(self.now - since)
+    }
+
+    fn fill(&mut self, r: Rect, round: f32, color: u32) {
+        if r.w > 0.0 && r.h > 0.0 {
+            self.s.ops.push(Op::Fill { r, round, color });
+        }
+    }
+    fn put(&mut self, r: Rect, text: &str, font: Type, color: u32) -> &mut Self {
+        if !text.is_empty() && r.w > 0.0 {
+            let text = text.to_string();
+            let (right, wrap, copy) = (false, false, false);
+            self.s.ops.push(Op::Text { r, text, font, right, wrap, color, copy });
+        }
+        self
+    }
+    /// One line, cut at `w`.
+    fn text(&mut self, x: f32, y: f32, w: f32, text: &str, font: Type, color: u32) {
+        self.put(rect(x, y, w, high(font)), text, font, color);
+    }
+    /// It ends at `x` + `w`.
+    fn right(&mut self, x: f32, y: f32, w: f32, t: &str, font: Type, color: u32) {
+        let n = self.s.ops.len();
+        self.text(x, y, w, t, font, color);
+        if let Some(Op::Text { right, .. }) = self.s.ops.get_mut(n) {
+            *right = true;
+        }
+    }
+    /// Its middle is the middle of `r`.
+    fn middle(&mut self, r: Rect, t: &str, font: Type, color: u32) {
+        let w = self.wide(t, font).min(r.w);
+        let (x, y) = (r.x + (r.w - w) / 2.0, r.y + (r.h - high(font)) / 2.0);
+        self.text(x.round(), y, w, t, font, color);
+    }
+    /// As many lines as it takes, `most` of them; gives back how high it is.
+    fn lines(&mut self, at: Rect, t: &str, font: Type, color: u32, most: f32, can: bool) -> f32 {
+        let h = self.m.high(t, font, at.w).clamp(high(font), most * high(font));
+        let n = self.s.ops.len();
+        self.put(Rect { h, ..at }, t, font, color);
+        if let Some(Op::Text { wrap, copy, .. }) = self.s.ops.get_mut(n) {
+            (*wrap, *copy) = (true, can);
+        }
+        h
+    }
+    fn stroke(&mut self, points: Vec<(f32, f32)>, wide: f32, dash: f32, color: u32) {
+        self.s.ops.push(Op::Line { points, wide, dash, color });
+    }
+    /// 10 x 10 at (x, y), `k` times as large and turned by `turn` quarters around its middle.
+    fn path(&mut self, path: &[(f32, f32)], x: f32, y: f32, k: f32, turn: f32, color: u32) {
+        let (sin, cos) = (turn * std::f32::consts::FRAC_PI_2).sin_cos();
+        let at = |&(a, b): &(f32, f32)| {
+            let (a, b) = ((a - 5.0) * k, (b - 5.0) * k);
+            (x + 5.0 + a * cos - b * sin, y + 5.0 + a * sin + b * cos)
+        };
+        self.stroke(path.iter().map(at).collect(), 1.4 * k, 0.0, color);
+    }
+    fn icon(&mut self, icon: Icon, x: f32, y: f32, k: f32, color: u32) {
+        match icon {
+            Icon::None => {}
+            Icon::Tick => self.path(TICK, x, y, k, 0.0, color),
+            Icon::Next => self.path(NEXT, x, y, k, 0.0, color),
+            Icon::Cross => {
+                self.path(&[(1.0, 1.0), (9.0, 9.0)], x, y, k, 0.0, color);
+                self.path(&[(9.0, 1.0), (1.0, 9.0)], x, y, k, 0.0, color);
+            }
+            Icon::Dot => {
+                self.s.ops.push(Op::Circle { at: (x + 4.0, y + 5.0), radius: 4.0, color: NEED })
+            }
+        }
+    }
+    /// An icon and one line after it.
+    fn say(&mut self, x: f32, y: f32, w: f32, s: &Say, font: Type) {
+        let k = match s.grows {
+            Some(id) => self.mv.go(("tick", id, 0), 0.3, 1.0, MOVE, Curve::Out, self.now),
+            None => 1.0,
+        };
+        self.icon(s.icon, x, y + (high(font) - 10.0) / 2.0, k, s.color);
+        self.text(x + s.icon.wide(), y, w - s.icon.wide(), &s.text, font, s.color);
+    }
+
+    fn clip(&mut self, r: Rect) {
+        self.s.ops.push(Op::Clip(r));
+        self.view.push(both(r, self.view()));
+    }
+    fn unclip(&mut self) {
+        self.s.ops.push(Op::Unclip);
+        self.view.pop();
+    }
+    /// All that `body` draws is moved and this strong; what is at its place needs nothing.
+    fn faded(&mut self, (dx, dy, alpha): (f32, f32, f32), body: impl FnOnce(&mut Self)) {
+        if (dx, dy, alpha) == (0.0, 0.0, 1.0) {
+            return body(self);
+        }
+        self.s.ops.push(Op::Fade { alpha, dx, dy });
+        body(self);
+        self.s.ops.push(Op::Unfade);
+    }
+    /// How high something gets, without drawing it.
+    fn dry(&mut self, body: impl FnOnce(&mut Self) -> f32) -> f32 {
+        let (ops, spots, scrolls) =
+            (self.s.ops.len(), self.s.spots.len(), (self.s.scrolls.len(), self.mv.order.len()));
+        let want = self.want;
+        let h = body(self);
+        self.s.ops.truncate(ops);
+        self.s.spots.truncate(spots);
+        self.s.scrolls.truncate(scrolls.0);
+        self.mv.order.truncate(scrolls.1);
+        self.want = want;
+        h
+    }
+    /// `long` points of something, seen through `r`: how far it is scrolled.
+    fn scrolled(&mut self, part: Part, r: Rect, long: f32) -> f32 {
+        let (now, ms) = (self.now, if self.mv.still { 0 } else { MOVE });
+        let (reach, turn) = ((long - r.h).max(0.0).round(), self.mv.turn);
+        let new = || (Roll { at: Glide::at(0.0), r, reach }, turn);
+        let (roll, seen) = self.mv.rolls.entry(part).or_insert_with(new);
+        (roll.r, roll.reach, *seen) = (r, reach, turn);
+        // The end came nearer: what is seen glides down with it.
+        if roll.at.to > reach {
+            roll.at.go(reach, ms, Curve::Out, now);
+        }
+        let (at, end) = (roll.at.get(now), roll.at.since + roll.at.ms);
+        if end > now {
+            self.mv.ends(end);
+        }
+        if !self.mute {
+            self.s.scrolls.push(Scroll { r: both(r, self.view()), at: at.min(reach), reach });
+            self.mv.order.push(part);
+        }
+        at.round()
+    }
+    /// A part that scrolls: `body` draws from this y on and says where it ends.
+    fn rolled(&mut self, part: Part, r: Rect, body: &dyn Fn(&mut Self, f32) -> f32) {
+        let long = self.dry(|p| body(p, 0.0));
+        let at = self.scrolled(part, r, long);
+        self.clip(r);
+        self.parts.push(part);
+        body(self, r.y - at);
+        self.parts.pop();
+        self.unclip();
+    }
+
+    /// Something that can be clicked, or only read.
+    fn spot(&mut self, r: Rect, does: Hit, role: Role, name: String, on: bool, off: bool) {
+        if self.mute {
+            return;
+        }
+        if self.reveal
+            && role != Role::Text
+            && self.focus.as_ref() == Some(&does)
+            && let Some(part) = self.parts.last()
+        {
+            self.want = Some((*part, r, self.view()));
+        }
+        let (mut seen, view) = (both(r, self.view()), self.view());
+        // What is scrolled away keeps its turn, without a place of its own.
+        if seen.h == 0.0 {
+            seen.y = seen.y.min(view.y + view.h);
+        }
+        self.s.spots.push(Spot { r: seen, does, role, name, on, off });
+    }
+    fn read(&mut self, r: Rect, name: impl Into<String>) {
+        self.spot(r, Hit::Text, Role::Text, name.into(), false, false);
+    }
+    /// The ring of the focus: 2 inside of the box, or 2 outside of a filled button.
+    fn ringed(&mut self, r: Rect, round: f32, does: &Hit, out: bool) {
+        if self.ring && !self.mute && self.focus.as_ref() == Some(does) {
+            let by = if out { -3.0 } else { 1.0 };
+            let (r, round) = (inside(r, by), (round - by).max(0.0));
+            self.s.ops.push(Op::Ring { r, round, color: INK });
+        }
+    }
+    /// The plate under what can be opened.
+    fn plate(&mut self, r: Rect, does: &Hit, on: bool) {
+        if on || self.held(does, r) {
+            self.fill(r, 8.0, UP);
+        } else if self.over(r) {
+            self.fill(r, 8.0, CARD);
+        }
+        self.ringed(r, 8.0, does, false);
+    }
+
+    fn button(&mut self, r: Rect, name: &str, kind: Kind, does: Hit, off: bool) {
+        let lit = !off && self.over(r);
+        let (color, ink, font) = match kind {
+            Kind::Plain => (if lit { ON } else { UP }, INK, Type::Body),
+            Kind::Yes => (if lit { 0xffff9c4a } else { NEED }, 0xff1d0f02, Type::Bold),
+            Kind::Strong => (if lit { 0xffffffff } else { INK }, BG, Type::Bold),
+        };
+        let small = if self.mv.pressed.as_ref() == Some(&does) && !self.mv.still {
+            self.mv.press.get(self.now) * 0.015
+        } else {
+            0.0
+        };
+        self.faded((0.0, 0.0, if off { 0.4 } else { 1.0 }), |p| {
+            let (w, h) = (r.w * small, r.h * small);
+            p.fill(rect(r.x + w, r.y + h, r.w - 2.0 * w, r.h - 2.0 * h), 6.0, color);
+            p.middle(r, name, font, ink);
+        });
+        self.ringed(r, 6.0, &does, kind != Kind::Plain);
+        self.spot(r, does, Role::Button, name.into(), false, off);
+    }
+    fn button_wide(&self, name: &str, font: Type) -> f32 {
+        self.wide(name, font) + 32.0
+    }
+    /// 32 x 32 with only an icon. `on`: it lies on a picture.
+    fn small(&mut self, r: Rect, path: Icon, name: &str, does: Hit, off: bool, on: bool) {
+        let lit = !off && self.over(r);
+        if on {
+            self.fill(r, 6.0, VEIL);
+            // The edge, 1 wide: a `Ring` would be 2.
+            let (r, c) = (inside(r, 0.5), 5.5);
+            let mut edge = vec![];
+            for (n, (x, y)) in [
+                (r.x + r.w - c, r.y + c),
+                (r.x + r.w - c, r.y + r.h - c),
+                (r.x + c, r.y + r.h - c),
+                (r.x + c, r.y + c),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                for i in 0..=6 {
+                    let a = (n as f32 - 1.0 + i as f32 / 6.0) * std::f32::consts::FRAC_PI_2;
+                    edge.push((x + c * a.cos(), y + c * a.sin()));
+                }
+            }
+            edge.push(edge[0]);
+            self.stroke(edge, 1.0, 0.0, UP);
+        } else if lit {
+            self.fill(r, 6.0, ON);
+        }
+        let color = if on || lit { INK } else { SOFT };
+        let (x, y) = (r.x + (r.w - 10.0) / 2.0, r.y + (r.h - 10.0) / 2.0);
+        self.faded((0.0, 0.0, if off { 0.4 } else { 1.0 }), |p| match (path, &does) {
+            // The one before is the next one from the other side.
+            (Icon::Next, _) if name.ends_with("before") => p.path(BACK, x, y, 1.0, 0.0, color),
+            _ => p.icon(path, x, y, 1.0, color),
+        });
+        self.ringed(r, 6.0, &does, false);
+        self.spot(r, does, Role::Button, name.into(), false, off);
+    }
+
+    /// Several of which one is chosen. The plate under it slides.
+    fn switch(&mut self, key: &'static str, x: f32, y: f32, parts: &[(&str, Hit, bool)]) {
+        let w = self.switch_wide(parts);
+        self.fill(rect(x, y, w, 32.0), 6.0, UP);
+        let mut at = x + 2.0;
+        let mut rs = vec![];
+        for (name, _, on) in parts {
+            let r = rect(at, y + 2.0, self.wide(name, Type::Body) + 28.0, 28.0);
+            if *on {
+                let left = self.mv.to((key, 0, 0), r.x, self.now);
+                let wide = self.mv.to((key, 0, 1), r.w, self.now);
+                self.fill(rect(left, r.y, wide, r.h), 4.0, ON);
+            }
+            at += r.w;
+            rs.push(r);
+        }
+        for (r, (name, does, on)) in rs.into_iter().zip(parts) {
+            let color = if *on || self.over(r) { INK } else { SOFT };
+            self.middle(r, name, Type::Body, color);
+            self.ringed(r, 4.0, does, false);
+            self.spot(r, does.clone(), Role::Button, name.to_string(), *on, false);
+        }
+    }
+    fn switch_wide(&self, parts: &[(&str, Hit, bool)]) -> f32 {
+        4.0 + parts.iter().map(|p| self.wide(p.0, Type::Body) + 28.0).sum::<f32>()
+    }
+
+    /// One piece for each step, filled up to the middle of the one it is at.
+    fn bar(&mut self, r: Rect, id: u64, (at, of): (usize, usize), on: bool) {
+        let n = if of > 12 { 1 } else { of.max(1) };
+        let full = (at as f32 - 0.5).max(0.0) / of.max(1) as f32 * r.w;
+        let full = self.mv.to(("bar", id, 0), full, self.now);
+        let each = (r.w + 2.0) / n as f32;
+        for i in 0..n {
+            let (a, b) = ((each * i as f32).round(), (each * (i + 1) as f32).round() - 2.0);
+            self.fill(rect(r.x + a, r.y, b - a, r.h), 0.0, if on { ON } else { UP });
+            self.fill(rect(r.x + a, r.y, full.min(b) - a, r.h), 0.0, KIT);
+        }
+    }
+    /// The newest lies on the one before it, which is seen until the new one has been read.
+    fn picture(&mut self, r: Rect, round: f32, all: &[&Picture], ended: bool) {
+        let last = &all[all.len().saturating_sub(2)..];
+        for (i, p) in last.iter().enumerate() {
+            let none = if i == 0 { WELL } else { 0 };
+            self.s.ops.push(Op::Picture { r, round, path: p.path.clone(), at: p.at, none });
+        }
+        if let Some(p) = last.last().filter(|p| p.before) {
+            let when = if ended { "Earlier" } else { "Last" };
+            let t = format!("{when} run, {}", self.clock(p.at));
+            let w = (self.wide(&t, Type::Cap) + 16.0).min(r.w - 16.0);
+            let flag = rect(r.x + 8.0, r.y + r.h - 32.0, w, 24.0);
+            self.fill(flag, 4.0, VEIL);
+            self.text(flag.x + 8.0, flag.y + 4.0, w - 16.0, &t, Type::Cap, INK);
+        }
+    }
+
+    fn label(&mut self, x: f32, y: f32, w: f32, t: &str) -> f32 {
+        self.text(x, y + 16.0, w, t, Type::Cap, SOFT);
+        self.read(rect(x, y + 16.0, w, 16.0), t);
+        y + 40.0
+    }
+    /// Names and values in a well.
+    fn facts(&mut self, x: f32, y: f32, w: f32, all: &[(&str, String, Type, u32)]) -> f32 {
+        let wide = w - 24.0 - 112.0;
+        let tall = |p: &Self, t: &str, f| p.m.high(t, f, wide).max(20.0) + 4.0;
+        let h: f32 = all.iter().map(|f| tall(self, &f.1, f.2)).sum::<f32>() + 16.0;
+        self.fill(rect(x, y, w, h), 8.0, WELL);
+        let mut at = y + 8.0;
+        for (name, value, font, color) in all {
+            let r = rect(x + 124.0, at + 2.0, wide, 20.0);
+            self.text(x + 12.0, at + 2.0, 108.0, name, Type::Body, SOFT);
+            self.lines(r, value, *font, *color, f32::MAX, true);
+            let h = tall(self, value, *font);
+            // A running time would be told anew every second.
+            let said = if *name == "Running for" { String::new() } else { format!(": {value}") };
+            self.read(rect(x + 12.0, at, w - 24.0, h), format!("{name}{said}"));
+            at += h;
+        }
+        y + h
+    }
+    /// All of a text, as it was printed.
+    fn printed(&mut self, part: Part, x: f32, y: f32, w: f32, t: &str) -> f32 {
+        let r = rect(x, y, w, (self.m.high(t, Type::Mono, w - 24.0).max(16.0) + 16.0).min(176.0));
+        self.fill(r, 8.0, WELL);
+        self.read(r, t);
+        self.rolled(part, r, &|p, y| {
+            let at = rect(x + 12.0, y + 8.0, w - 24.0, 0.0);
+            y + 16.0 + p.lines(at, t, Type::Mono, INK, f32::MAX, true)
+        });
+        y + r.h
+    }
+    /// The steps of a job; `at` counts from 1, 0: none.
+    fn steps(&mut self, x: f32, y: f32, w: f32, all: &[&str], at: usize, icon: Icon) -> f32 {
+        for (i, step) in all.iter().enumerate() {
+            let (y, is) = (y + 28.0 * i as f32, (i + 1).cmp(&at));
+            let (icon, color) = match is {
+                std::cmp::Ordering::Less if !step.is_empty() => (Icon::Tick, SOFT),
+                std::cmp::Ordering::Equal => (icon, INK),
+                _ => (Icon::None, SOFT),
+            };
+            if is.is_eq() {
+                self.fill(rect(x - 12.0, y, w + 24.0, 28.0), 8.0, UP);
+            }
+            self.icon(icon, x, y + 9.0, 1.0, color);
+            self.text(x + 18.0, y + 4.0, w - 18.0, step, Type::Body, color);
+            if !step.is_empty() {
+                let how = match icon {
+                    Icon::Tick => ", done",
+                    Icon::Next => ", now",
+                    Icon::Cross => ", failed",
+                    _ => "",
+                };
+                self.read(rect(x, y, w, 28.0), format!("{step}{how}"));
+            }
+        }
+        y + 28.0 * all.len() as f32
+    }
+    /// Colour, what it stands for, how much. Gives back its width.
+    fn key(&mut self, x: f32, y: f32, (color, name, value): &(u32, String, String)) -> f32 {
+        let (a, b) = (self.wide(name, Type::Body), self.wide(value, Type::Body));
+        self.fill(rect(x, y + 6.0, 8.0, 8.0), 0.0, *color);
+        self.text(x + 16.0, y, a, name, Type::Body, INK);
+        self.text(x + 24.0 + a, y, b, value, Type::Body, SOFT);
+        let w = 16.0 + a + if value.is_empty() { 0.0 } else { 8.0 + b };
+        self.read(rect(x, y, w, 20.0), format!("{name} {value}").trim_end());
+        w
+    }
+}
+
+// ---- Words
+
+fn dots(parts: &[&str]) -> String {
+    parts.iter().filter(|p| !p.is_empty()).copied().collect::<Vec<_>>().join(" · ")
+}
+/// "1,204"
+fn count(n: usize) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+/// "1 job", "2 jobs"
+fn many(n: usize, one: &str) -> String {
+    format!("{} {one}{}", count(n), if n == 1 { "" } else { "s" })
+}
+/// "7 failed", or nothing.
+fn some(n: usize, what: &str) -> String {
+    if n > 0 { format!("{} {what}", count(n)) } else { String::new() }
+}
+fn first(t: &str) -> &str {
+    t.lines().next().unwrap_or("")
+}
+fn lower(t: &str) -> String {
+    let mut c = t.chars();
+    c.next().map_or(String::new(), |f| f.to_lowercase().chain(c).collect())
+}
+/// Game and chat; a chat nobody knows has neither.
+fn from(game: &str, chat: &str) -> String {
+    dots(&[if game == OTHER { "" } else { game }, chat])
+}
+fn line_up(d: &Data) -> impl Iterator<Item = (&str, String)> {
+    d.waiting.iter().map(|w| (&*w.on, format!("{} waiting {}", count(w.jobs.len()), w.on)))
+}
+/// By what a need is known, whatever its number of tries.
+fn id(n: &Need) -> String {
+    match &n.go {
+        Go::Nowhere => n.title.clone(),
+        Go::Review(id) => format!("review:{id}"),
+        Go::Job(_, key) => format!("job:{key}"),
+    }
+}
+
+// ---- The screens
+
+/// What lies over the window.
+#[derive(Clone, Debug, PartialEq)]
+enum Sheet {
+    /// What he answers is what he was shown: a copy, whatever the job's file says by then.
+    Ask(Ask),
+    Phone,
+}
+/// Where the page has to scroll to.
+enum Jump {
+    Waits,
+    Game(String),
+}
+/// The open job.
+enum Opened<'a> {
+    Runs(&'a Job),
+    Ended(&'a Run),
+}
+/// Right of the title.
+enum Aside<'a> {
+    Menu,
+    Switch(&'static str, Vec<(&'a str, Hit, bool)>),
+}
+struct Row<'a> {
+    title: &'a str,
+    does: Say,
+    /// Whose bar, at which step, of how many.
+    bar: Option<(u64, (usize, usize))>,
+    chat: &'a str,
+    time: String,
+}
+type AtWork<'a> = Vec<(&'a Job, Option<&'a Ended>)>;
+
 #[derive(Default)]
 pub struct Ui {
-    data: Data,
-    focus: Option<Hit>,
-    down: Option<Hit>,
-    mouse: Option<(f32, f32)>,
-    open: Option<u64>,
-    at: f32,
-    reach: f32,
-    said: String,
     pub still: bool,
     pub phone: Phone,
+    data: Rc<Data>,
+    known: bool,
+    size: (f32, f32),
+    mv: Moves,
+    page: Page,
+    view: View,
+    /// The header has no room for the Town.
+    tight: bool,
+    open: Option<u64>,
+    sure: Option<u64>,
+    /// And if kit has said that it did.
+    stopping: Option<(u64, bool)>,
+    /// What he has just chosen, until kit's folder says the same: a reading from before does not turn it back.
+    pausing: Option<(bool, i64)>,
+    /// Which need the footer shows.
+    need: String,
+    waits: String,
+    failing: bool,
+    only: String,
+    cpu: bool,
+    /// Why his last click did not work.
+    says: String,
+    menu: bool,
+    menu_at: Rect,
+    sheet: Option<Sheet>,
+    leaving: Option<(Sheet, i64)>,
+    answering: bool,
+    /// Where the focus was before a sheet or a list opened.
+    before: Option<Hit>,
+    focus: Option<Hit>,
+    ring: bool,
+    reveal: bool,
+    /// The first and the last one that Tab reaches in a sheet.
+    ends: Option<(Hit, Hit)>,
+    jump: Option<Jump>,
+    mouse: Option<(f32, f32)>,
+    /// The Wall: who has which place, and for how many it has room.
+    seats: Vec<u64>,
+    room: usize,
+    /// Who was stopped or lost, since when, and where he stood.
+    lost: Vec<(Job, i64, (f32, f32))>,
+    /// The footer that was there last, and since when it goes.
+    feet: Option<(Vec<Need>, Option<i64>)>,
+    isles: Vec<town::Game>,
+    card: Option<town::Card>,
+    town: Option<(town::Town, Vec<Op>, Vec<Spot<town::Hit>>)>,
 }
 
 impl Ui {
-    pub fn take(&mut self, data: Data, _: i64) {
-        self.data = data;
-    }
-    pub fn moves(&mut self, _: i64) -> bool {
-        false
-    }
-    pub fn wake(&self, now: i64) -> Option<i64> {
-        (!self.data.running.is_empty()).then_some((now / 1000 + 1) * 1000)
-    }
-    pub fn scene(&mut self, size: (f32, f32), now: i64, m: &dyn Measure) -> Scene {
-        let mut s = Scene { size, ..Default::default() };
-        let text = |r, text: String, font, color, copy| Op::Text {
-            r,
-            text,
-            font,
-            right: false,
-            wrap: false,
-            color,
-            copy,
-        };
-        let title = format!("{} running", self.data.running.len());
-        let r = rect(24.0, 24.0, m.wide(&title, Type::Big), 32.0);
-        s.ops.push(text(r, title.clone(), Type::Big, 0xffededed, true));
-        let none = Hit::Job(0);
-        s.spots.push(Spot { r, does: none, role: Role::Text, name: title, on: false, off: false });
-        let say = if self.data.paused { "Resume" } else { "Pause all" };
-        let r = rect(size.0 - 120.0, 24.0, 96.0, 32.0);
-        s.ops.push(Op::Fill { r, round: 6.0, color: 0xff303030 });
-        let label = rect(r.x + 16.0, r.y + 6.0, r.w - 16.0, 20.0);
-        s.ops.push(text(label, say.into(), Type::Body, 0xffededed, false));
-        let (does, name) = (Hit::Pause, say.into());
-        s.spots.push(Spot { r, does, role: Role::Button, name, on: false, off: false });
-        s.ops.push(text(
-            rect(24.0, 64.0, size.0 - 48.0, 20.0),
-            self.said.clone(),
-            Type::Body,
-            0xffa3a3a3,
-            true,
-        ));
+    // ---- What comes in
 
-        let view = rect(0.0, 96.0, size.0, (size.1 - 96.0).max(0.0));
-        self.reach = (36.0 * self.data.running.len() as f32 - view.h).max(0.0);
-        self.at = self.at.min(self.reach);
-        s.scrolls.push(Scroll { r: view, at: self.at, reach: self.reach });
-        s.ops.push(Op::Clip(view));
-        for (i, j) in self.data.running.iter().enumerate() {
-            let r = rect(12.0, view.y + 36.0 * i as f32 - self.at, size.0 - 24.0, 36.0);
-            let (does, on) = (Hit::Job(j.id), self.open == Some(j.id));
-            let top = r.y.max(view.y);
-            let seen = rect(r.x, top, r.w, (r.y + r.h - top).max(0.0));
-            let lit = self.down.as_ref() == Some(&does) || self.mouse.is_some_and(|m| seen.has(m));
-            if on || lit {
-                s.ops.push(Op::Fill { r, round: 8.0, color: 0xff303030 });
+    pub fn take(&mut self, data: Data, now: i64) {
+        let old = std::mem::take(&mut self.data);
+        // Who left no result just goes, but not from one moment to the next.
+        self.lost.retain(|l| now - l.1 < LEAVE);
+        let kind = if self.view() == View::Wall { "tile" } else { "row" };
+        for j in &old.running {
+            let there = |n| self.mv.all.get(&(kind, j.id, n)).map(|g| g.0.to);
+            if let (Some(x), Some(y)) = (there(0), there(1))
+                && data.running.iter().all(|r| r.id != j.id)
+                && data.ended.iter().all(|e| e.job.id != j.id)
+            {
+                self.lost.push((j.clone(), now, (x, y)));
             }
-            let line = format!("{} · {} · {}", j.title, j.does, span(now - j.since));
-            let place = rect(24.0, r.y + 8.0, size.0 - 48.0, 20.0);
-            s.ops.push(text(place, line, Type::Body, 0xffededed, false));
-            let name = format!("{}, {}", j.title, j.does);
-            s.spots.push(Spot { r: seen, does, role: Role::Row, name, on, off: false });
         }
-        s.ops.push(Op::Unclip);
-        if let Some(spot) = s.spots.iter().find(|s| Some(&s.does) == self.focus.as_ref()) {
-            let r = rect(spot.r.x + 1.0, spot.r.y + 1.0, spot.r.w - 2.0, spot.r.h - 2.0);
-            s.ops.push(Op::Ring { r, round: 7.0, color: 0xffededed });
+        self.stopping = self.stopping.filter(|s| !s.1);
+        self.sure = self.sure.filter(|id| data.running.iter().any(|j| j.id == *id));
+        self.pausing = self.pausing.filter(|p| p.0 != data.paused && now < p.1);
+        if !data.games.iter().any(|g| g.name == self.only) {
+            self.only.clear();
         }
-        s
-    }
-    pub fn press(&mut self, hit: &Hit, _: i64) -> Option<Act> {
-        match hit {
-            Hit::Job(id) => {
-                self.open = Some(*id);
-                Some(Act::Open(self.open))
+        if data.games.len() < 2 {
+            self.menu = false;
+        }
+        let gone = match &mut self.sheet {
+            Some(Sheet::Ask(a)) => {
+                let same = |n: &&Ask| {
+                    (n.id, &n.file, &n.place, &n.what) == (a.id, &a.file, &a.place, &a.what)
+                };
+                match data.asks.iter().find(same) {
+                    Some(n) => {
+                        // How the tests stand goes on; the pictures stay those it opened with.
+                        (a.tests, a.published) = (n.tests.clone(), n.published.clone());
+                        false
+                    }
+                    None => true,
+                }
             }
-            Hit::Pause => Some(Act::Pause(!self.data.paused)),
+            _ => false,
+        };
+        if gone {
+            self.close(now);
+        }
+        (self.isles, self.card) = town_of(&data);
+        self.data = Rc::new(data);
+        self.known = true;
+        if self.open.is_some() && self.opened(&self.data.clone()).is_none() {
+            self.shut();
         }
     }
-    pub fn down(&mut self, hit: Option<&Hit>, _: i64) {
-        self.down = hit.cloned();
+
+    /// Something is on its way, or due: draw again.
+    pub fn moves(&mut self, now: i64) -> bool {
+        self.mv.until > 0 || self.mv.next.is_some_and(|t| t <= now)
     }
-    pub fn key(&mut self, key: Key, _: i64) -> Option<Act> {
-        (key == Key::Escape && self.open.take().is_some()).then_some(Act::Open(None))
+    pub fn wake(&self, _: i64) -> Option<i64> {
+        self.mv.next
     }
+
+    pub fn mouse(&mut self, at: Option<(f32, f32)>, _: i64) {
+        self.mouse = at;
+    }
+    pub fn down(&mut self, hit: Option<&Hit>, now: i64) {
+        if hit.is_some() {
+            self.mv.pressed = hit.cloned();
+        }
+        let to = if hit.is_some() { 1.0 } else { 0.0 };
+        if self.mv.press.to != to {
+            self.mv.press.go(to, 100, Curve::Ease, now);
+            self.mv.ends(now + 100);
+        }
+        if hit.is_none() && self.still {
+            self.mv.pressed = None;
+        }
+    }
+    pub fn wheel(&mut self, at: (f32, f32), by: f32, now: i64) {
+        // The innermost that can still go there.
+        let can = |p: &&Part| {
+            self.mv
+                .rolls
+                .get(p)
+                .is_some_and(|(r, _)| r.r.has(at) && (r.at.to + by).clamp(0.0, r.reach) != r.at.to)
+        };
+        if let Some(part) = self.mv.order.iter().rev().find(can).copied() {
+            self.go(part, by, now);
+        }
+    }
+    fn go(&mut self, part: Part, by: f32, now: i64) {
+        if let Some((r, _)) = self.mv.rolls.get(&part) {
+            let to = (r.at.to + by).clamp(0.0, r.reach);
+            self.mv.roll(part, to, MOVE, now);
+        }
+    }
+    /// The bar of a part is dragged: it is there at once.
+    pub fn scroll(&mut self, n: usize, to: f32, now: i64) {
+        if let Some(part) = self.mv.order.get(n).copied() {
+            self.mv.roll(part, to, 0, now);
+        }
+    }
+
+    /// Tab went there (`Some`), or the mouse clicked somewhere.
     pub fn focus(&mut self, hit: Option<Hit>) {
-        self.focus = hit;
+        self.ring = hit.is_some();
+        self.reveal = hit.is_some();
+        // All around a sheet is only for the mouse: Tab goes on to the other end.
+        self.focus = match (hit, &self.ends) {
+            (Some(Hit::Shade), Some((first, last))) => {
+                Some(if self.focus.as_ref() == Some(first) { last } else { first }.clone())
+            }
+            (hit, _) => hit,
+        };
     }
     pub fn focused(&self) -> Option<&Hit> {
         self.focus.as_ref()
     }
-    pub fn mouse(&mut self, at: Option<(f32, f32)>, _: i64) {
-        self.mouse = at;
-    }
-    pub fn wheel(&mut self, _: (f32, f32), by: f32, _: i64) {
-        self.at = (self.at + by).clamp(0.0, self.reach);
-    }
-    pub fn scroll(&mut self, _: usize, to: f32, _: i64) {
-        self.at = to;
-    }
-    pub fn said(&mut self, _: Act, done: Result<(), String>, _: i64) {
-        self.said = done.err().unwrap_or_default();
-    }
+
     pub fn kept(&self) -> String {
-        String::new()
+        match self.view {
+            View::List => "list",
+            View::Wall => "wall",
+            View::Town => "town",
+        }
+        .into()
     }
-    pub fn keep(&mut self, _: &str) {}
-    pub fn page(&mut self, name: &str, _: i64) {
-        if name == "job" {
-            self.open = self.data.running.first().map(|j| j.id);
+    pub fn keep(&mut self, text: &str) {
+        self.view = match text.trim() {
+            "wall" => View::Wall,
+            "town" => View::Town,
+            _ => View::List,
+        };
+    }
+
+    // ---- What he does
+
+    fn view(&self) -> View {
+        if self.tight && self.view == View::Town { View::List } else { self.view }
+    }
+    fn covers(&self) -> bool {
+        self.size.0 < BESIDE
+    }
+    fn paused(&self) -> bool {
+        self.pausing.map_or(self.data.paused, |p| p.0)
+    }
+    fn opened<'a>(&self, d: &'a Data) -> Option<Opened<'a>> {
+        let id = self.open.filter(|_| self.page != Page::Pc)?;
+        let ended = || d.finished.iter().chain(d.ended.iter().map(|e| &e.run)).find(|r| r.id == id);
+        d.running
+            .iter()
+            .find(|j| j.id == id)
+            .map(Opened::Runs)
+            .or_else(|| ended().map(Opened::Ended))
+    }
+    fn row_hit(&self, id: u64) -> Hit {
+        match (self.page, self.view()) {
+            (Page::Now, View::Town) => Hit::Town(town::Hit::Job(id)),
+            _ => Hit::Job(id),
+        }
+    }
+    /// A click on the open job closes it.
+    fn toggle(&mut self, id: u64) -> Option<Act> {
+        if self.open == Some(id) {
+            return self.shut();
+        }
+        (self.open, self.sure) = (Some(id), None);
+        if self.page == Page::Pc {
+            self.page = Page::Now;
+        }
+        // Where it covers the page the focus goes into it, beside the list it stays there.
+        if self.covers() {
+            self.focus = Some(Hit::Close);
+        }
+        Some(Act::Open(self.open))
+    }
+    fn shut(&mut self) -> Option<Act> {
+        self.sure = None;
+        let id = self.open.take()?;
+        if self.covers() || self.focus == Some(Hit::Close) {
+            self.focus = Some(self.row_hit(id));
+        }
+        Some(Act::Open(None))
+    }
+    fn turn(&mut self, page: Page) -> Option<Act> {
+        self.page = page;
+        self.sure = None;
+        self.open.take().map(|_| Act::Open(None))
+    }
+    /// Opens a sheet, the focus on its cross.
+    fn show(&mut self, sheet: Sheet) {
+        self.before = self.focus.take();
+        self.focus = self.before.is_some().then_some(Hit::Back);
+        (self.sheet, self.leaving, self.answering) = (Some(sheet), None, false);
+    }
+    fn close(&mut self, now: i64) {
+        if let Some(sheet) = self.sheet.take() {
+            self.leaving = Some((sheet, now));
+            self.focus = self.before.take();
+        }
+    }
+    fn review(&mut self, id: u64) {
+        if let Some(ask) = self.data.asks.iter().find(|a| a.id == id).cloned() {
+            self.show(Sheet::Ask(ask));
+        }
+    }
+
+    /// A click, or Enter or Space on what has the focus.
+    pub fn press(&mut self, hit: &Hit, now: i64) -> Option<Act> {
+        // One answer at a time: the question stays until it is written.
+        if self.answering {
+            return None;
+        }
+        self.says.clear();
+        match hit {
+            Hit::Page(page) => return self.turn(*page),
+            Hit::View(view) => {
+                self.view = *view;
+                self.turn(Page::Now);
+                return Some(Act::Keep);
+            }
+            Hit::Pause if self.pausing.is_none_or(|p| p.1 < i64::MAX) => {
+                self.pausing = Some((!self.paused(), i64::MAX));
+                return self.pausing.map(|p| Act::Pause(p.0));
+            }
+            Hit::Job(id) | Hit::Look(id) => return self.toggle(*id),
+            Hit::Town(hit) => match hit {
+                town::Hit::Job(id) | town::Hit::Card(id) => return self.toggle(*id),
+                town::Hit::Publish(id) => self.review(*id),
+                town::Hit::Pc => return self.turn(Page::Pc),
+                town::Hit::Waiting => {
+                    self.view = View::List;
+                    self.turn(Page::Now);
+                    return Some(Act::Keep);
+                }
+                town::Hit::Game(name) => {
+                    let Some(first) = self.data.running.iter().find(|j| j.game == *name) else {
+                        (self.only, self.failing) = (name.clone(), false);
+                        return self.turn(Page::Done);
+                    };
+                    (self.view, self.jump) = (View::List, Some(Jump::Game(name.clone())));
+                    self.focus = Some(Hit::Job(first.id));
+                    self.turn(Page::Now);
+                    return Some(Act::Keep);
+                }
+            },
+            Hit::Waits(on) => {
+                if self.waits == *on {
+                    self.waits.clear();
+                } else {
+                    (self.waits, self.jump) = (on.clone(), Some(Jump::Waits));
+                }
+            }
+            Hit::Menu => {
+                self.menu = true;
+                self.before = Some(Hit::Menu);
+                (self.focus, self.reveal) = (Some(Hit::Only(self.only.clone())), true);
+            }
+            Hit::Only(name) => {
+                let act = if *name == self.only { None } else { self.turn(Page::Done) };
+                self.only = name.clone();
+                self.fold();
+                return act;
+            }
+            Hit::Failing(on) => {
+                self.failing = *on;
+                return self.turn(Page::Done);
+            }
+            Hit::Cpu(on) => self.cpu = *on,
+            Hit::Turn(id) => self.need = id.clone(),
+            Hit::Review(id) => self.review(*id),
+            Hit::Close => return self.shut(),
+            Hit::Sure(id) => {
+                self.sure = Some(*id);
+                // It stands in the same place: a second Enter stops nothing.
+                self.focus = self.focus.take().map(|_| Hit::Cancel);
+            }
+            Hit::Cancel => {
+                let id = self.sure.take();
+                self.focus = self.focus.take().and(id).map(Hit::Sure);
+            }
+            Hit::Stop(id) => {
+                (self.sure, self.stopping) = (None, Some((*id, false)));
+                return Some(Act::Stop(*id));
+            }
+            Hit::Shade if self.menu => {
+                if !self.mouse.is_some_and(|m| self.menu_at.has(m)) {
+                    self.fold();
+                }
+            }
+            Hit::Shade => {
+                let over = self.mouse.is_some_and(|m| self.menu_at.has(m));
+                if !over {
+                    self.close(now);
+                }
+            }
+            Hit::Back => self.close(now),
+            Hit::Answer(yes) => {
+                if let Some(Sheet::Ask(ask)) = &self.sheet
+                    && !(*yes && ask.tests.silent)
+                {
+                    self.answering = true;
+                    return Some(Act::Respond { ask: ask.clone(), yes: *yes });
+                }
+            }
+            Hit::SetUp => self.show(Sheet::Phone),
+            Hit::Phone(on) => return Some(Act::Phone(*on)),
+            Hit::Paste => return Some(Act::Address(String::new())),
+            Hit::Code => return Some(Act::Code),
+            Hit::Forget(id) => return Some(Act::Forget(*id)),
+            Hit::Pause | Hit::Text => {}
+        }
+        None
+    }
+    /// The list of games closes.
+    fn fold(&mut self) {
+        self.menu = false;
+        self.focus = self.before.take();
+    }
+
+    /// What no focused spot has taken.
+    pub fn key(&mut self, key: Key, now: i64) -> Option<Act> {
+        if self.menu {
+            let names = self.names();
+            let at = names.iter().position(|n| self.focus == Some(Hit::Only(n.clone())));
+            let to = match (key, at) {
+                (Key::Escape, _) => {
+                    self.fold();
+                    return None;
+                }
+                (Key::Enter, Some(i)) => return self.press(&Hit::Only(names[i].clone()), now),
+                (Key::Up, Some(i)) => i.saturating_sub(1),
+                (Key::Down, Some(i)) => (i + 1).min(names.len() - 1),
+                (Key::PageUp | Key::Home, _) => 0,
+                (Key::PageDown | Key::End, _) => names.len() - 1,
+                (Key::Up | Key::Down, None) => 0,
+                _ => return None,
+            };
+            (self.focus, self.reveal) = (Some(Hit::Only(names[to].clone())), true);
+            return None;
+        }
+        let part = if self.sheet.is_some() {
+            Some(Part::Sheet)
+        } else {
+            let pane = self.open.filter(|_| self.covers() || self.focus == Some(Hit::Close));
+            pane.map(Part::Pane)
+                .filter(|p| self.mv.order.contains(p))
+                .or_else(|| self.mv.order.iter().copied().find(|p| matches!(p, Part::Page(_))))
+        };
+        let page = part.and_then(|p| self.mv.rolls.get(&p)).map_or(0.0, |r| r.0.r.h - 40.0);
+        let by = match key {
+            Key::Escape if self.sheet.is_some() => {
+                if self.answering {
+                    return None;
+                }
+                self.says.clear();
+                self.close(now);
+                return None;
+            }
+            Key::Escape if self.sure.is_some() => return self.press(&Hit::Cancel, now),
+            Key::Escape => return self.shut(),
+            Key::NextPage | Key::LastPage if self.sheet.is_some() => return None,
+            Key::NextPage | Key::LastPage => {
+                let all = [Page::Now, Page::Done, Page::Pc];
+                let step = if key == Key::NextPage { 1 } else { 2 };
+                return self.turn(all[(self.page as usize + step) % 3]);
+            }
+            Key::Down if self.focus == Some(Hit::Menu) => return self.press(&Hit::Menu, now),
+            Key::Enter => return None,
+            Key::Up => -40.0,
+            Key::Down => 40.0,
+            Key::PageUp => -page.max(40.0),
+            Key::PageDown => page.max(40.0),
+            Key::Home => f32::MIN,
+            Key::End => f32::MAX,
+        };
+        if let Some(part) = part {
+            self.go(part, by, now);
+        }
+        None
+    }
+
+    /// How it went.
+    pub fn said(&mut self, act: Act, done: Result<(), String>, now: i64) {
+        let ok = done.is_ok();
+        match act {
+            Act::Respond { .. } => {
+                self.answering = false;
+                if ok {
+                    self.close(now);
+                }
+            }
+            Act::Pause(on) => self.pausing = ok.then_some((on, now + 3000)),
+            Act::Stop(id) => {
+                if self.stopping.is_some_and(|s| s.0 == id) {
+                    self.stopping = ok.then_some((id, true));
+                }
+                if ok && self.open == Some(id) {
+                    self.shut();
+                }
+            }
+            _ => {}
+        }
+        if let Err(e) = done {
+            self.says = e;
+        }
+    }
+
+    /// For `--shot`. What is to be read for it comes back as `Act::Open`.
+    pub fn page(&mut self, name: &str, now: i64) -> Option<Act> {
+        let d = self.data.clone();
+        (self.page, self.sheet, self.menu) = (Page::Now, None, false);
+        let mut open = None;
+        match name {
+            "wall" => self.view = View::Wall,
+            "town" => self.view = View::Town,
+            "done" => self.page = Page::Done,
+            "failing" | "fail" => {
+                (self.page, self.failing) = (Page::Done, true);
+                let bad = d.finished.iter().filter(|r| !r.ok);
+                open = bad.max_by_key(|r| r.stuck.is_some()).map(|r| r.id);
+                open = open.filter(|_| name == "fail");
+            }
+            "donejob" => {
+                self.page = Page::Done;
+                open = d.finished.first().map(|r| r.id);
+            }
+            "pc" | "cpu" => (self.page, self.cpu) = (Page::Pc, name == "cpu"),
+            "phone" => {
+                self.page = Page::Pc;
+                self.show(Sheet::Phone);
+            }
+            _ => self.view = View::List,
+        }
+        match name {
+            "job" | "stop" => open = d.running.first().map(|j| j.id),
+            "review" => {
+                if let Some(a) = d.asks.first() {
+                    self.review(a.id);
+                }
+            }
+            "queue" => {
+                if let Some(w) = d.waiting.first() {
+                    self.waits.clear();
+                    self.press(&Hit::Waits(w.on.clone()), now);
+                }
+            }
+            _ => {}
+        }
+        self.open = open;
+        self.sure = open.filter(|_| name == "stop");
+        open.map(|id| Act::Open(Some(id)))
+    }
+
+    // ---- What is seen
+
+    pub fn scene(&mut self, size: (f32, f32), now: i64, m: &dyn Measure) -> Scene {
+        let d = self.data.clone();
+        let mut mv = std::mem::take(&mut self.mv);
+        if now >= mv.until {
+            mv.until = 0;
+        }
+        mv.still = self.still || size != self.size;
+        (mv.next, mv.turn, self.size) = (None, mv.turn + 1, size);
+        mv.order.clear();
+        self.lost.retain(|l| now - l.1 < LEAVE && !self.still);
+        self.leaving = self.leaving.take().filter(|l| now - l.1 < LEAVE && !self.still);
+        let mut p = Pen {
+            s: Scene { size, ..Default::default() },
+            m,
+            mv,
+            now,
+            zone: d.zone,
+            mouse: self.mouse.filter(|_| self.sheet.is_none() && !self.menu),
+            focus: self.focus.clone(),
+            ring: self.ring,
+            view: vec![rect(0.0, 0.0, size.0, size.1)],
+            parts: vec![],
+            reveal: self.reveal,
+            want: None,
+            mute: false,
+        };
+        self.header(&mut p, &d);
+        if self.known {
+            self.body(&mut p, &d);
+        }
+        self.over(&mut p, &d);
+
+        if let Some((part, r, view)) = p.want {
+            let at = p.mv.rolls.get(&part).map_or(0.0, |x| x.0.at.get(now));
+            // The least that brings it into sight, above all its upper edge.
+            let low = (r.y + r.h - view.y - view.h).max(0.0).min((r.y - view.y).max(0.0));
+            let by = if r.y < view.y { r.y - view.y } else { low };
+            if by != 0.0 {
+                p.mv.roll(part, at + by, MOVE, now);
+            }
+        }
+        self.reveal = false;
+        let is = |h: &Hit| p.s.spots.iter().any(|s| s.role != Role::Text && !s.off && s.does == *h);
+        self.focus = self.focus.take().filter(is);
+        let turn = p.mv.turn;
+        p.mv.all.retain(|_, g| g.1 == turn);
+        p.mv.rolls.retain(|_, r| r.1 == turn);
+        self.mv = p.mv;
+        p.s
+    }
+
+    /// Tabs at the left; the views and the pause at the right.
+    fn header(&mut self, p: &mut Pen, d: &Data) {
+        let mut x = 12.0;
+        for (page, name) in [(Page::Now, "Now"), (Page::Done, "Finished"), (Page::Pc, "This PC")] {
+            let (w, does, on) = (p.wide(name, Type::Body), Hit::Page(page), self.page == page);
+            let r = rect(x, 0.0, w + 24.0, HEADER);
+            let color = if on || p.over(r) { INK } else { SOFT };
+            p.text(x + 12.0, 14.0, w, name, Type::Body, color);
+            if on {
+                let left = p.mv.to(("tab", 0, 0), x + 12.0, p.now);
+                let wide = p.mv.to(("tab", 0, 1), w, p.now);
+                p.fill(rect(left, 42.0, wide, 2.0), 0.0, INK);
+            }
+            p.ringed(r, 0.0, &does, false);
+            p.spot(r, does, Role::Tab, name.into(), on, false);
+            x += r.w + 8.0;
+        }
+        let end = p.s.size.0 - 24.0 - 96.0;
+        let is = |v| self.view == v;
+        let mut parts = vec![
+            ("List", Hit::View(View::List), is(View::List)),
+            ("Wall", Hit::View(View::Wall), is(View::Wall)),
+            ("Town", Hit::View(View::Town), is(View::Town)),
+        ];
+        // As on a phone: the page has no Town where it has no room.
+        self.tight = end - 12.0 - p.switch_wide(&parts) < x - 12.0;
+        if self.tight {
+            parts.pop();
+            parts[0].2 |= is(View::Town);
+        }
+        if self.page == Page::Now {
+            p.switch("view", end - 12.0 - p.switch_wide(&parts), 8.0, &parts);
+        }
+        let name = if self.pausing.map_or(d.paused, |x| x.0) { "Resume" } else { "Pause all" };
+        p.button(rect(end, 8.0, 96.0, 32.0), name, Kind::Plain, Hit::Pause, false);
+    }
+
+    fn needs(&self, d: &Data) -> Vec<Need> {
+        let mut all = d.needs.clone();
+        if !self.says.is_empty() && self.opened(d).is_none() && self.sheet.is_none() {
+            let (title, text) = ("That did not work".into(), self.says.clone());
+            let at = usize::from(!d.error.is_empty()).min(all.len());
+            all.insert(at, Need { title, text, go: Go::Nowhere });
+        }
+        all
+    }
+
+    fn body(&mut self, p: &mut Pen, d: &Data) {
+        let (w, h) = p.s.size;
+        let needs = self.needs(d);
+        let low = h - if needs.is_empty() { 0.0 } else { FOOT };
+        let pane = self.opened(d);
+        // What the open job covers cannot be clicked under it.
+        let (wide, seen) = match pane {
+            Some(_) if self.covers() => (w, (w - PANE).max(0.0)),
+            Some(_) => (w - PANE, w - PANE),
+            None => (w, w),
+        };
+        let part = rect(0.0, HEADER, wide, (low - HEADER).max(0.0));
+        p.clip(rect(0.0, HEADER, seen, part.h));
+        match self.page {
+            Page::Now => self.now(p, d, part, pane.is_some() && !self.covers(), !needs.is_empty()),
+            Page::Done => self.finished(p, d, part),
+            Page::Pc => self.pc(p, d, part),
+        }
+        p.unclip();
+        if let Some(job) = &pane {
+            self.pane(p, d, job, rect(w - PANE, HEADER, PANE, part.h));
+        }
+        self.footer(p, needs, h);
+    }
+
+    /// Title, a soft line on the same base line, switches at the right or, where they have no room, below. Gives back the page under it.
+    fn head(
+        &mut self,
+        p: &mut Pen,
+        part: Rect,
+        title: &str,
+        sub: &str,
+        aside: &[Aside],
+        soft: u32,
+    ) -> Rect {
+        let (x, y, w) = (24.0, part.y + 16.0, part.w - 48.0);
+        let games = self.names().iter().map(|n| p.wide(menu(n), Type::Body)).fold(0.0, f32::max);
+        let one = |a: &Aside| match a {
+            Aside::Menu => (games + 44.0).min(240.0),
+            Aside::Switch(_, parts) => p.switch_wide(parts),
+        };
+        let wides: Vec<f32> = aside.iter().map(one).collect();
+        let long = wides.iter().sum::<f32>() + 12.0 * wides.len().saturating_sub(1) as f32;
+        let below = !aside.is_empty() && part.w <= NARROW && 280.0 + 12.0 + long > w;
+        let room = if aside.is_empty() || below { w } else { w - long - 12.0 };
+        let a = p.wide(title, Type::Big).min(room);
+        p.text(x, y, a, title, Type::Big, INK);
+        p.text(x + a + 12.0, y + 10.0, room - a - 12.0, sub, Type::Body, soft);
+        p.read(rect(x, y, room, 32.0), [title, sub].join(", ").trim_end_matches(", "));
+        let (mut at, y) = if below { (x, y + 44.0) } else { (x + w - long, y) };
+        for (a, wide) in aside.iter().zip(wides) {
+            match a {
+                Aside::Switch(key, parts) => p.switch(key, at, y, parts),
+                Aside::Menu => {
+                    let r = rect(at, y, wide, 32.0);
+                    p.fill(r, 6.0, if p.over(r) || self.menu { ON } else { UP });
+                    let name = menu(&self.only);
+                    p.text(at + 12.0, y + 6.0, wide - 44.0, name, Type::Body, INK);
+                    p.path(DOWN, at + wide - 22.0, y + 11.0, 1.0, 0.0, SOFT);
+                    p.ringed(r, 6.0, &Hit::Menu, false);
+                    let name = format!("Game: {name}");
+                    p.spot(r, Hit::Menu, Role::Button, name, false, false);
+                    if self.menu {
+                        self.menu_at = r;
+                    }
+                }
+            }
+            at += wide + 12.0;
+        }
+        let top = y + 48.0;
+        rect(0.0, top, part.w, (part.y + part.h - top).max(0.0))
+    }
+    fn names(&self) -> Vec<String> {
+        let games = self.data.games.iter().map(|g| g.name.clone());
+        std::iter::once(String::new()).chain(games).collect()
+    }
+
+    // ---- Now
+
+    fn now(&mut self, p: &mut Pen, d: &Data, part: Rect, beside: bool, needs: bool) {
+        let (n, paused, view) = (d.running.len(), self.paused(), self.view());
+        let hour = (p.now + d.zone).div_euclid(HOUR).rem_euclid(24) as usize;
+        let left = match (paused, n) {
+            (false, _) => String::new(),
+            (true, 0) => "New jobs wait until you resume".into(),
+            (true, n) => format!("{n} still running"),
+        };
+        let held = match d.held.len() {
+            0 => String::new(),
+            1 => "1 game stays open for the next job".into(),
+            n => format!("{n} games stay open for the next job"),
+        };
+        let sub = dots(&[
+            &left,
+            &some(d.runs[hour], "finished this hour"),
+            &some(d.fails[hour], "failed"),
+            &held,
+        ]);
+        let title = match (paused, n) {
+            (true, _) => "Paused".into(),
+            (false, 0) => "Nothing is running".into(),
+            (false, n) => format!("{n} running"),
+        };
+        if view == View::Town {
+            self.town(p, d, part);
+            self.head(p, part, &title, &sub, &[], 0xffa9bdc6);
+            return;
+        }
+        let area = self.head(p, part, &title, &sub, &[], SOFT);
+        match view {
+            View::Wall => self.wall(p, d, area, beside, needs),
+            _ => self.list(p, d, area),
+        }
+    }
+
+    /// Who runs, and for a moment who has just ended.
+    fn at_work<'a>(&self, now: i64, d: &'a Data) -> AtWork<'a> {
+        let ended = d.ended.iter().filter(|e| now - e.at < STAYS).map(|e| (&e.job, Some(e)));
+        let mut all: AtWork = d.running.iter().map(|j| (j, None)).chain(ended).collect();
+        all.sort_by_key(|(j, _)| (j.since, j.id));
+        all
+    }
+    /// How strong somebody who ended still is.
+    fn going(&self, p: &mut Pen, ended: Option<&Ended>) -> f32 {
+        let Some(e) = ended else { return 1.0 };
+        let (fades, gone) = (e.at + STAYS - 200, e.at + STAYS);
+        p.mv.change(gone);
+        if self.still || p.now < fades {
+            if !self.still {
+                p.mv.change(fades);
+            }
+            return 1.0;
+        }
+        p.mv.ends(gone);
+        1.0 - Curve::In.at(share(fades, 200, p.now))
+    }
+    fn stand(&self, j: &Job, ended: Option<&Ended>) -> Say {
+        if self.stopping.is_some_and(|s| s.0 == j.id) {
+            return say(Icon::None, "Stopping", SOFT);
+        }
+        match (ended, &j.stuck) {
+            (Some(e), _) if e.run.ok => Say { grows: Some(j.id), ..say(Icon::Tick, "Passed", INK) },
+            (Some(e), _) => Say { grows: Some(j.id), ..say(Icon::Cross, first(&e.run.why), INK) },
+            (None, Some(s)) => say(Icon::Dot, format!("Same error {} times", s.n), INK),
+            _ => say(Icon::None, &*j.does, INK),
+        }
+    }
+    /// How long it has run, or ran.
+    fn age(&self, p: &mut Pen, j: &Job, ended: Option<&Ended>) -> String {
+        ended.map_or_else(|| p.age(j.since), |e| span(e.at - j.since))
+    }
+    /// For the screen reader, without the time: it would say every second.
+    fn aloud(&self, j: &Job, says: &Say, ended: bool) -> String {
+        let step =
+            if j.of > 0 && !ended { format!("step {} of {}", j.at, j.of) } else { String::new() };
+        let all = [j.title.clone(), lower(&says.text), step, j.chat.clone()];
+        all.into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(", ")
+    }
+
+    fn row(&self, p: &mut Pen, r: Rect, row: &Row, does: Option<Hit>, name: String) {
+        if !p.sees(r) {
+            // Tab reaches it all the same.
+            let role = if does.is_some() { Role::Row } else { Role::Text };
+            return p.spot(r, does.unwrap_or(Hit::Text), role, name, false, false);
+        }
+        let on = matches!(does, Some(Hit::Job(id)) if self.open == Some(id));
+        if let Some(does) = &does {
+            p.plate(r, does, on);
+        }
+        let (x, w) = (r.x + 12.0, r.w - 24.0);
+        if r.h == ROW {
+            let part = (w - 72.0 - 48.0).max(0.0) / 16.0;
+            let b = (x + 5.0 * part + 16.0).round();
+            let c = (x + 12.0 * part + 32.0).round();
+            let y = r.y + 8.0;
+            p.text(x, y, (5.0 * part).floor(), row.title, Type::Body, INK);
+            let mut long = c - 16.0 - b;
+            if let Some((id, steps)) = row.bar {
+                let wide = (long * 0.35).min(140.0).round();
+                p.bar(rect(b + long - wide, y + 8.0, wide, 4.0), id, steps, on);
+                long -= wide + 12.0;
+            }
+            p.say(b, y, long, &row.does, Type::Body);
+            p.text(c, y, (4.0 * part).floor(), row.chat, Type::Body, SOFT);
+            p.right(x + w - 72.0, y, 72.0, &row.time, Type::Body, SOFT);
+        } else {
+            let (y, time) = (r.y + 6.0, p.wide(&row.time, Type::Body));
+            let (room, three) = (w - time - 12.0, r.h > 52.0);
+            let title = p.wide(row.title, Type::Body);
+            let title = title.min(if three { room } else { room.min((w * 0.7).floor()) });
+            p.text(x, y, title, row.title, Type::Body, INK);
+            p.right(x + w - time, y, time, &row.time, Type::Body, SOFT);
+            if three {
+                p.text(x, y + 40.0, w, row.chat, Type::Body, SOFT);
+            } else if !row.chat.is_empty() {
+                let chat = format!("· {}", row.chat);
+                p.text(x + title + 4.0, y, room - title - 4.0, &chat, Type::Body, SOFT);
+            }
+            let mut long = w;
+            if let Some((id, steps)) = row.bar {
+                p.bar(rect(x + w - 64.0, y + 28.0, 64.0, 4.0), id, steps, on);
+                long -= 76.0;
+            }
+            p.say(x, y + 20.0, long, &row.does, Type::Body);
+        }
+        let role = if does.is_some() { Role::Row } else { Role::Text };
+        p.spot(r, does.unwrap_or(Hit::Text), role, name, on, false);
+    }
+    /// How high a row gets that names game and chat: on a narrow page they need a third line when they do not fit beside the job.
+    fn tall(&self, p: &Pen, page: f32, title: &str, chat: &str, time: &str) -> f32 {
+        if page > NARROW {
+            return ROW;
+        }
+        let w = page - 48.0;
+        let (a, b) = (p.wide(title, Type::Body), p.wide(&format!("· {chat}"), Type::Body));
+        let fits = a <= w * 0.7 && a + 4.0 + b + 12.0 + p.wide(time, Type::Body) <= w;
+        if fits || chat.is_empty() { 52.0 } else { 72.0 }
+    }
+    fn job_row(&self, p: &mut Pen, r: Rect, j: &Job, ended: Option<&Ended>) {
+        let does = self.stand(j, ended);
+        let name = self.aloud(j, &does, ended.is_some());
+        let time = self.age(p, j, ended);
+        let bar = (j.of > 0 && ended.is_none()).then_some((j.id, (j.at, j.of)));
+        let row = Row { title: &j.title, does, bar, chat: &j.chat, time };
+        self.row(p, r, &row, Some(Hit::Job(j.id)), name);
+    }
+
+    fn list(&mut self, p: &mut Pen, d: &Data, area: Rect) {
+        let (fresh, alpha) = turned(p, ("list", 0, 0));
+        let mut jobs = self.at_work(p.now, d);
+        jobs.sort_by(|a, b| in_order(&a.0.game, &b.0.game));
+        let named = jobs.iter().any(|j| j.0.game != OTHER);
+        let tall = if area.w <= NARROW { 52.0 } else { ROW };
+        let (mut y, mut names, mut rows) = (0.0, vec![], vec![]);
+        for group in jobs.chunk_by(|a, b| a.0.game == b.0.game) {
+            let game = &group[0].0.game;
+            if named {
+                y += if y > 0.0 { 8.0 } else { 0.0 };
+                // It goes with the last one of its jobs.
+                let last = group.iter().map(|j| j.1).max_by_key(|e| e.map_or(i64::MAX, |e| e.at));
+                names.push((game, y, last.flatten()));
+                y += 20.0;
+            }
+            for (job, ended) in group {
+                rows.push((*job, *ended, y));
+                y += tall;
+            }
+        }
+        let part = Part::Page(1);
+        let jump = self.jump.take();
+        if let Some(Jump::Game(game)) = &jump
+            && let Some(n) = names.iter().find(|n| n.0 == game)
+        {
+            p.mv.roll(part, n.1, MOVE, p.now);
+        }
+        let w = area.w - 24.0;
+        p.faded((0.0, 0.0, alpha), |p| {
+            self.live(p, d, area, part, y, matches!(jump, Some(Jump::Waits)), fresh, &|p, top| {
+                for (game, y, last) in &names {
+                    let (dx, dy, a) = p.mv.place(("name", hash(game)), (0.0, *y), fresh, p.now);
+                    let a = a * self.going(p, *last);
+                    p.faded((dx, dy, a), |p| {
+                        p.text(24.0, top + y, w - 24.0, game, Type::CapBold, SOFT);
+                    });
+                    p.read(rect(24.0, top + y, w - 24.0, 16.0), *game);
+                }
+                for (job, ended, y) in &rows {
+                    let (dx, dy, a) = p.mv.place(("row", job.id), (12.0, *y), fresh, p.now);
+                    let a = a * self.going(p, *ended);
+                    p.faded((dx, dy, a), |p| {
+                        self.job_row(p, rect(12.0, top + y, w, tall), job, *ended);
+                    });
+                }
+                self.ghosts(p, |p, job, (x, y)| {
+                    self.job_row(p, rect(x, top + y, w, tall), job, None);
+                });
+            });
+        });
+    }
+    /// Who was stopped or lost fades where he stood.
+    fn ghosts(&self, p: &mut Pen, draw: impl Fn(&mut Pen, &Job, (f32, f32))) {
+        let mute = std::mem::replace(&mut p.mute, true);
+        for (job, since, at) in &self.lost {
+            p.mv.ends(since + LEAVE);
+            let alpha = 1.0 - Curve::In.at(share(*since, LEAVE, p.now));
+            p.faded((0.0, 0.0, alpha), |p| draw(p, job, *at));
+        }
+        p.mute = mute;
+    }
+
+    /// A page of jobs, `long` points high, and below it who waits: at the lower edge while the jobs scroll, or opened as a part of the page.
+    #[allow(clippy::too_many_arguments)]
+    fn live(
+        &self,
+        p: &mut Pen,
+        d: &Data,
+        area: Rect,
+        part: Part,
+        long: f32,
+        jump: bool,
+        fresh: bool,
+        body: &dyn Fn(&mut Pen, f32),
+    ) {
+        let open = d.waiting.iter().position(|w| w.on == self.waits);
+        let tall = if d.waiting.is_empty() { 0.0 } else { self.waiting(p, d, area.w, None) };
+        if let Some(i) = open.filter(|_| jump) {
+            p.mv.roll(part, long + 9.0 + ROW * i as f32, MOVE, p.now);
+        }
+        let all = if tall > 0.0 { long + 4.0 + tall } else { long };
+        let at = p.scrolled(part, area, all);
+        let low = area.y + area.h;
+        // Where its line stands: it sticks to the lower edge, however far the jobs are scrolled.
+        let y = (area.y + long + 4.0).min(low - tall).max(area.y);
+        let glide = match open {
+            None if tall > 0.0 => {
+                p.mv.place(("waits", 0), (0.0, y), fresh && p.mv.had(("waits", 0, 0)), p.now).1
+            }
+            _ => 0.0,
+        };
+        let sticks = tall > 0.0 && open.is_none();
+        let end = if sticks { (y + glide).min(low) } else { low };
+        p.clip(rect(area.x, area.y, area.w, (end - area.y).max(0.0)));
+        p.parts.push(part);
+        body(p, area.y - at);
+        if open.is_some() {
+            self.waiting(p, d, area.w, Some(area.y + long + 4.0 - at));
+        }
+        p.parts.pop();
+        p.unclip();
+        if sticks {
+            p.clip(rect(area.x, end, area.w, (low - end).max(0.0)));
+            p.faded((0.0, glide, 1.0), |p| {
+                self.waiting(p, d, area.w, Some(y));
+            });
+            p.unclip();
+        }
+    }
+    /// One line for each thing that is waited for: fifty jobs that wait for the same are one thing to read. Draws from `y` on, or only says how high it is.
+    fn waiting(&self, p: &mut Pen, d: &Data, page: f32, y: Option<f32>) -> f32 {
+        let (x, w) = (12.0, page - 24.0);
+        let top = y.unwrap_or_default();
+        let mut at = top + 5.0;
+        if y.is_some() {
+            p.fill(rect(x, top, w, 1.0), 0.0, UP);
+        }
+        for (waits, (on, name)) in d.waiting.iter().zip(line_up(d)) {
+            let open = self.waits == on;
+            let r = rect(x, at, w, ROW);
+            if y.is_some() {
+                let does = Hit::Waits(on.into());
+                p.plate(r, &does, false);
+                let to = if open { 1.0 } else { 0.0 };
+                let turn = p.mv.to(("turn", hash(on), 0), to, p.now);
+                p.path(NEXT, x + 12.0, at + 13.0, 1.0, turn, SOFT);
+                p.text(x + 34.0, at + 8.0, w - 46.0, &name, Type::Body, SOFT);
+                p.spot(r, does, Role::Button, name, open, false);
+            }
+            at += ROW;
+            if !open {
+                continue;
+            }
+            for j in waits.jobs.iter().take(100) {
+                let (chat, time) = (from(&j.game, &j.chat), span(p.now - j.since));
+                let r = rect(x, at, w, self.tall(p, page, &j.title, &chat, &time));
+                if y.is_some() {
+                    // Only who is seen has a time that runs.
+                    let time = if p.sees(r) { p.age(j.since) } else { time };
+                    let does = say(Icon::None, "Waiting", SOFT);
+                    let name = format!("{}, waiting, {chat}", j.title);
+                    let row = Row { title: &j.title, does, bar: None, chat: &chat, time };
+                    self.row(p, r, &row, None, name);
+                }
+                at += r.h;
+            }
+            if waits.jobs.len() > 100 {
+                if y.is_some() {
+                    let more = format!("and {} more", count(waits.jobs.len() - 100));
+                    p.text(x + 12.0, at + 8.0, w - 24.0, &more, Type::Body, SOFT);
+                }
+                at += ROW;
+            }
+        }
+        at + 4.0 - top
+    }
+
+    /// Who runs keeps his place. A place that gets free is filled by a new job, else by the last one.
+    fn seated(&mut self, all: &AtWork) {
+        let is = |id: &u64| all.iter().any(|j| j.0.id == *id);
+        let mut come: std::collections::VecDeque<u64> =
+            all.iter().map(|j| j.0.id).filter(|id| !self.seats.contains(id)).collect();
+        for seat in &mut self.seats {
+            if !is(seat) {
+                *seat = come.pop_front().unwrap_or(0);
+            }
+        }
+        self.seats.extend(come);
+        while let Some(i) = self.seats.iter().position(|s| *s == 0) {
+            self.seats.swap_remove(i);
+        }
+    }
+    fn wall(&mut self, p: &mut Pen, d: &Data, area: Rect, beside: bool, needs: bool) {
+        let all = self.at_work(p.now, d);
+        self.seated(&all);
+        // One job less does not change the size.
+        let n = all.len();
+        if n > self.room || n + 1 < self.room {
+            self.room = n;
+        }
+        // Three to six in a row: the fewest with which all fit, while a picture stays 200 wide.
+        let w = area.w - 24.0;
+        let most = ((w / 224.0) as usize).clamp(1, 6);
+        let line = if d.waiting.is_empty() { 0.0 } else { 49.0 };
+        let high = p.s.size.1 - 112.0 - line - if needs { FOOT } else { 0.0 };
+        let tile = |cols: usize| (w / cols as f32 - 24.0) * 9.0 / 16.0 + 64.0;
+        let mut cols = most.min(3);
+        while cols < most && self.room.div_ceil(cols) as f32 * tile(cols) > high {
+            cols += 1;
+        }
+        // With other columns, or another width, the tiles would fly over each other: it is a new page then.
+        let (fresh, alpha) = turned(p, ("wall", cols as u64 * 2 + u64::from(beside), 0));
+        let (each, tall) = (w / cols as f32, tile(cols));
+        let seat = |i: usize| {
+            let (x, y) = ((i % cols) as f32, (i / cols) as f32);
+            let (a, b) = ((12.0 + x * each).round(), (12.0 + (x + 1.0) * each).round());
+            let (c, e) = ((y * tall).round(), ((y + 1.0) * tall).round());
+            rect(a, c, b - a, e - c)
+        };
+        let find = |id: &u64| all.iter().find(|j| j.0.id == *id);
+        let tiles: Vec<_> = self.seats.iter().filter_map(find).enumerate().collect();
+        let jump = matches!(self.jump.take(), Some(Jump::Waits));
+        let long = (tiles.len().div_ceil(cols) as f32 * tall).round();
+        p.faded((0.0, 0.0, alpha), |p| {
+            self.live(p, d, area, Part::Page(2), long, jump, fresh, &|p, top| {
+                for (i, (job, ended)) in &tiles {
+                    let r = seat(*i);
+                    let (dx, dy, a) = p.mv.place(("tile", job.id), (r.x, r.y), fresh, p.now);
+                    let a = a * self.going(p, *ended);
+                    p.faded((dx, dy, a), |p| {
+                        self.tile(p, rect(r.x, top + r.y, r.w, r.h), job, *ended);
+                    });
+                }
+                self.ghosts(p, |p, job, (x, y)| {
+                    self.tile(p, rect(x, top + y, seat(0).w, seat(0).h), job, None);
+                });
+            });
+        });
+    }
+    fn tile(&self, p: &mut Pen, r: Rect, j: &Job, ended: Option<&Ended>) {
+        let mut says = self.stand(j, ended);
+        let (does, on) = (Hit::Job(j.id), self.open == Some(j.id));
+        let name = self.aloud(j, &says, ended.is_some());
+        if p.sees(r) {
+            p.plate(r, &does, on);
+            let (x, w, pic) = (r.x + 12.0, r.w - 24.0, r.h - 64.0);
+            let at = rect(x, r.y + 8.0, w, pic);
+            if says.icon == Icon::None {
+                says.color = SOFT;
+            }
+            let all = pictures(j, ended);
+            if all.is_empty() {
+                p.fill(at, 8.0, WELL);
+                let icon = says.icon.wide();
+                let wide = (p.wide(&says.text, Type::Body) + icon).min(w - 24.0);
+                let left = (x + (w - wide) / 2.0).round();
+                p.say(left, (at.y + (pic - 20.0) / 2.0).round(), wide, &says, Type::Body);
+            } else {
+                p.picture(at, 8.0, &all, ended.is_some());
+            }
+            let mut y = at.y + pic + 4.0;
+            if ended.is_none() {
+                p.bar(rect(x, y, w, 4.0), j.id, (j.at, j.of), on);
+            }
+            y += 8.0;
+            let time = self.age(p, j, ended);
+            let wide = p.wide(&time, Type::Body);
+            p.text(x, y, w - wide - 12.0, &j.title, Type::Bold, INK);
+            p.right(x + w - wide, y, wide, &time, Type::Body, SOFT);
+            y += 20.0;
+            if all.is_empty() {
+                p.text(x, y, w, &j.game, Type::Cap, SOFT);
+            } else {
+                // When both do not fit, both give way alike.
+                let game = format!("{} ·", j.game);
+                let a = p.wide(&game, Type::Cap);
+                let b = p.wide(&says.text, Type::Cap) + says.icon.wide();
+                let k = ((w - 4.0) / (a + b)).min(1.0);
+                let a = (a * k).floor();
+                p.text(x, y, a, &game, Type::Cap, SOFT);
+                p.say(x + a + 4.0, y, (w - a - 4.0).min(b), &says, Type::Cap);
+            }
+        }
+        p.spot(r, does, Role::Row, name, on, false);
+    }
+
+    /// The Town is only made again when something of it is new.
+    fn town(&mut self, p: &mut Pen, d: &Data, room: Rect) {
+        let l = &d.load;
+        let (total, cpu) = (l.total.max(1.0), l.cpu.max(0.0));
+        let part = |v: f64| (v / total).clamp(0.0, 1.0) as f32;
+        let pc = town::Pc {
+            other: part(l.used - l.studios),
+            studios: part(l.studios),
+            cpu: (cpu / 10.0).round() as f32 / 10.0,
+            say: format!("{:.0} of {total:.0} GB · {cpu:.0}% busy", l.used),
+        };
+        // The same rule as for every click: the last one lies on top.
+        let over = p.mouse.filter(|m| p.view().has(*m)).and_then(|m| {
+            let (.., spots) = self.town.as_ref()?;
+            spots.iter().rev().find(|s| s.r.has(m)).map(|s| s.does.clone())
+        });
+        let new = town::Town {
+            room,
+            games: self.isles.clone(),
+            pc,
+            waiting: d.waiting.iter().map(|w| w.jobs.len()).sum(),
+            card: self.card.clone(),
+            open: self.open,
+            over,
+        };
+        if self.town.as_ref().is_none_or(|t| t.0 != new) {
+            let (ops, spots) = town::town(&new, p.m);
+            self.town = Some((new, ops, spots));
+        }
+        let Some((_, ops, spots)) = &self.town else { return };
+        let is = |t: &town::Hit| Hit::Town(t.clone());
+
+        // When it gets another room it glides there: how large it is drawn now, and where it begins.
+        let k = (room.w / 1500.0).min(room.h / 1072.0).max(0.001);
+        let o = (room.x + (room.w - 1500.0 * k) / 2.0, room.y + (room.h - 1072.0 * k) / 2.0);
+        let z = p.mv.to(("town", 0, 0), k, p.now) / k;
+        let at = (p.mv.to(("town", 0, 1), o.0, p.now), p.mv.to(("town", 0, 2), o.1, p.now));
+        let there = (z, at) == (1.0, o);
+        let by = |q: (f32, f32)| (at.0 + (q.0 - o.0) * z, at.1 + (q.1 - o.1) * z);
+        p.clip(room);
+        for (i, op) in ops.iter().enumerate() {
+            // The first one is the sea: it is there already.
+            let op = if there || i == 0 { op.clone() } else { zoomed(op, z, &by) };
+            let Op::Fox(r) = op else {
+                p.s.ops.push(op);
+                continue;
+            };
+            let Op::Fox(own) = ops[i] else { continue };
+            // Whose fox it is: town.rs puts his place for clicks around his face.
+            let (x, y) = (own.x + own.w / 2.0, own.y + own.h / 2.0);
+            let job = spots.iter().find_map(|s| match s.does {
+                town::Hit::Job(id)
+                    if (s.r.x + s.r.w / 2.0 - x).abs() < 1.0
+                        && (s.r.y + s.r.h / 2.0 - y).abs() < own.h / 3.0 =>
+                {
+                    Some(id)
+                }
+                _ => None,
+            });
+            let new = job.is_some_and(|id| !p.mv.had(("fox", id, 0)));
+            let (mut dy, mut alpha) = (0.0, 1.0);
+            if let Some(id) = job {
+                let from = if new { (-8.0 * k, 0.0) } else { (0.0, 1.0) };
+                dy = p.mv.go(("fox", id, 0), from.0, 0.0, MOVE, Curve::Out, p.now);
+                alpha = p.mv.go(("fox", id, 1), from.1, 1.0, MOVE, Curve::Ease, p.now);
+            }
+            p.faded((0.0, dy, alpha), |p| p.s.ops.push(Op::Fox(r)));
+        }
+        for s in spots {
+            let does = is(&s.does);
+            p.ringed(inside(s.r, -2.0), 8.0, &does, false);
+            p.spot(s.r, does, s.role, s.name.clone(), s.on, s.off);
+        }
+        p.unclip();
+    }
+
+    // ---- Finished
+
+    fn finished(&mut self, p: &mut Pen, d: &Data, part: Rect) {
+        if d.runs.iter().all(|n| *n == 0) {
+            self.head(p, part, "Nothing has finished today", "", &[], SOFT);
+            return;
+        }
+        let all: Vec<&Run> =
+            d.finished.iter().filter(|r| self.only.is_empty() || r.game == self.only).collect();
+        let bad = all.iter().filter(|r| !r.ok).count();
+        let shown: Vec<&Run> = all.iter().copied().filter(|r| !self.failing || !r.ok).collect();
+        let title = match (self.failing, bad) {
+            (true, 0) => "Nothing is failing".into(),
+            (true, n) => format!("{} still failing", count(n)),
+            _ => format!("{} today", many(all.len(), "job")),
+        };
+        let runs = format!("{} today", many(shown.iter().map(|r| r.n).sum(), "run"));
+        let failing =
+            if self.failing { "".into() } else { format!("{} still failing", count(bad)) };
+        let game = d.games.iter().find(|g| g.name == self.only && g.all > 0);
+        let todos = game.map(|g| format!("{} of {} done", g.done, many(g.all, "to-do")));
+        let sub = dots(&[&runs, &failing, &todos.unwrap_or_default()]);
+        let which = vec![
+            ("All", Hit::Failing(false), !self.failing),
+            ("Still failing", Hit::Failing(true), self.failing),
+        ];
+        let mut aside = vec![Aside::Switch("failing", which)];
+        if d.games.len() > 1 {
+            aside.insert(0, Aside::Menu);
+        }
+        let area = self.head(p, part, &title, &sub, &aside, SOFT);
+
+        let (fresh, alpha) = turned(p, ("done", 0, 0));
+        let w = area.w - 24.0;
+        let (mut y, mut rows) = (0.0, vec![]);
+        for r in shown.iter().take(200) {
+            let (chat, time) = (from(&r.game, &r.chat), p.clock(r.at));
+            let h = self.tall(p, area.w, &r.title, &chat, &time);
+            rows.push((*r, chat, time, y, h));
+            y += h;
+        }
+        let more = shown.len().saturating_sub(200);
+        p.faded((0.0, 0.0, alpha), |p| {
+            p.rolled(Part::Page(3), area, &|p, top| {
+                for (r, chat, time, y, h) in &rows {
+                    let does = if r.ok {
+                        let after = format!("Passed after {}", many(r.failed, "fail"));
+                        say(Icon::Tick, if r.failed > 0 { &after } else { "Passed" }, SOFT)
+                    } else {
+                        say(Icon::Cross, first(&r.why), INK)
+                    };
+                    let how =
+                        if r.ok { lower(&does.text) } else { format!("failed: {}", does.text) };
+                    let name = format!("{}, {how}, {chat}, {time}", r.title);
+                    let row = Row { title: &r.title, does, bar: None, chat, time: time.clone() };
+                    let moved = p.mv.place(("done", hash(&r.key)), (12.0, *y), fresh, p.now);
+                    p.faded(moved, |p| {
+                        self.row(p, rect(12.0, top + y, w, *h), &row, Some(Hit::Job(r.id)), name);
+                    });
+                }
+                if more > 0 {
+                    let t = format!("and {} more", count(more));
+                    p.text(24.0, top + y + 8.0, w - 24.0, &t, Type::Body, SOFT);
+                    return top + y + ROW + 24.0;
+                }
+                top + y + 24.0
+            });
+        });
+    }
+
+    // ---- This PC
+
+    fn pc(&mut self, p: &mut Pen, d: &Data, part: Rect) {
+        let l = &d.load;
+        let area = if l.cpu < 0.0 || l.total <= 0.0 {
+            self.head(p, part, "This PC", "Measuring", &[], SOFT)
+        } else {
+            let which = vec![
+                ("Memory", Hit::Cpu(false), !self.cpu),
+                ("Processor", Hit::Cpu(true), self.cpu),
+            ];
+            let (title, used) = if self.cpu {
+                (format!("{:.0}% busy", l.cpu), format!("{} cores", l.cores))
+            } else {
+                let used = format!("{:.1} of {:.0} GB used", l.used, l.total);
+                (format!("{:.1} GB free", l.total - l.used), used)
+            };
+            let mut sub = vec![used];
+            let waits = line_up(d).filter(|w| !self.cpu || w.0 == "for the processor");
+            sub.extend(waits.map(|w| w.1));
+            let sub = dots(&sub.iter().map(|s| &**s).collect::<Vec<_>>());
+            self.head(p, part, &title, &sub, &[Aside::Switch("cpu", which)], SOFT)
+        };
+        let (_, alpha) = turned(p, ("pc", 0, 0));
+        p.faded((0.0, 0.0, alpha), |p| {
+            p.rolled(Part::Page(4), area, &|p, y| self.cards(p, d, 24.0, y, area.w - 48.0) + 24.0);
+        });
+    }
+    fn cards(&self, p: &mut Pen, d: &Data, x: f32, mut y: f32, w: f32) -> f32 {
+        if d.load.cpu >= 0.0 && d.load.total > 0.0 {
+            y += self.load(p, d, x, y, w) + 12.0;
+            let mut top: Vec<&Game> = d.games.iter().filter(|g| g.ms > 0).collect();
+            let worked = top.len();
+            top.retain(|g| g.name != OTHER);
+            top.sort_by_key(|g| std::cmp::Reverse(g.ms));
+            top.truncate(5);
+            let two = !top.is_empty() && w >= 652.0;
+            let half = if two { ((w - 12.0) / 2.0).floor() } else { w };
+            let h = 68.0 + 32.0 * top.len() as f32;
+            let first = p.dry(|p| self.hours(p, d, x, y, half, 0.0));
+            let tall = if two { first.max(h) } else { first };
+            self.hours(p, d, x, y, half, tall);
+            if !two {
+                y += tall + 12.0;
+            }
+            if !top.is_empty() {
+                let x = if two { x + w - half } else { x };
+                let all = top.len() == worked;
+                self.time(p, &top, all, rect(x, y, half, if two { tall } else { h }));
+                y += if two { tall } else { h } + 12.0;
+            }
+        }
+        // The iPhone's way in, one quiet row.
+        let r = rect(x, y, w, 64.0);
+        p.fill(r, 8.0, CARD);
+        let name = p.wide("iPhone", Type::Bold);
+        let says = match (&*self.phone.error, self.phone.on, self.phone.phones.len()) {
+            ("", false, _) => "Off".into(),
+            ("", true, 0) => "On, no phone yet".into(),
+            ("", true, n) => {
+                let last = self.phone.phones.iter().map(|f| f.2).max().unwrap_or(0);
+                format!("{}, last here {} ago", many(n, "phone"), p.age(last))
+            }
+            (e, ..) => e.into(),
+        };
+        let wide = p.button_wide("Set up", Type::Body);
+        p.text(x + 16.0, y + 22.0, name, "iPhone", Type::Bold, INK);
+        let left = x + 28.0 + name;
+        p.text(left, y + 22.0, x + w - 28.0 - wide - left, &says, Type::Body, SOFT);
+        // Without the time, which would be told anew each time it changes.
+        p.read(
+            rect(x + 16.0, y + 22.0, name, 20.0),
+            if self.phone.on { "iPhone, on" } else { "iPhone, off" },
+        );
+        p.button(
+            rect(x + w - 16.0 - wide, y + 16.0, wide, 32.0),
+            "Set up",
+            Kind::Plain,
+            Hit::SetUp,
+            false,
+        );
+        y + 64.0
+    }
+
+    /// Memory or processor: how it is now, and today. Gives back how high the card is.
+    fn load(&self, p: &mut Pen, d: &Data, x: f32, y: f32, w: f32) -> f32 {
+        let (l, cpu) = (&d.load, self.cpu);
+        let (all, used) = if cpu { (100.0, l.cpu.min(100.0)) } else { (l.total, l.used) };
+        let studios = if cpu { l.studios_cpu } else { l.studios }.min(used);
+        let unit = |v: f64| if cpu { format!("{v:.0}%") } else { format!("{v:.1} GB") };
+        let (x, w, top) = (x + 16.0, w - 32.0, y);
+        let keys = [
+            (KIT, "Studios".into(), unit(studios)),
+            (REST, "Other programs".into(), unit(used - studios)),
+            (WELL, "Free".into(), unit(all - used)),
+        ];
+        // They go into a second line when they do not fit into one.
+        let mut at = vec![];
+        let (mut kx, mut ky) = (0.0, 0.0);
+        for key in &keys {
+            let wide = p.dry(|p| p.key(0.0, 0.0, key));
+            if kx > 0.0 && kx + wide > w {
+                (kx, ky) = (0.0, ky + 28.0);
+            }
+            at.push((kx, ky));
+            kx += wide + 24.0;
+        }
+        let graph = y + 112.0 + ky;
+        let short = l.bins.len() < 2;
+        let none = "The graph begins now and grows while this window is open.";
+        let low = if short { 16.0 + p.m.high(none, Type::Body, w) } else { 184.0 };
+        let h = graph + low + 16.0 - top;
+        p.fill(rect(x - 16.0, y, w + 32.0, h), 8.0, CARD);
+        let title = if cpu { "Processor today" } else { "Memory today" };
+        let wide = p.wide(title, Type::Bold);
+        p.text(x, y + 16.0, wide, title, Type::Bold, INK);
+        p.read(rect(x, y + 16.0, wide, 20.0), title);
+        let keep = if cpu { 0.0 } else { l.stay_free };
+        if keep > 0.0 && !short {
+            let t = format!("{keep} GB stay free");
+            let a = p.wide(&t, Type::Cap);
+            p.text(x + w - a, y + 18.0, a, &t, Type::Cap, SOFT);
+            let at = x + w - a - 24.0;
+            for i in 0..3 {
+                p.fill(rect(at + 6.0 * i as f32, y + 25.5, 4.0, 1.0), 0.0, INK);
+            }
+        }
+        let strip = |v: f64| x + (w * (v / all).clamp(0.0, 1.0) as f32).round();
+        let mut from = x;
+        for (to, color) in [(strip(studios), KIT), (strip(used), REST), (x + w, WELL)] {
+            p.fill(rect(from, y + 52.0, to - from, 12.0), 0.0, color);
+            from = to.max(from);
+        }
+
+        let mut lit = None;
+        if short {
+            p.lines(rect(x, graph + 8.0, w, 0.0), none, Type::Body, SOFT, f32::MAX, false);
+        } else {
+            let (_, alpha) = turned(p, ("graph", u64::from(cpu), 0));
+            p.faded((0.0, 0.0, alpha), |p| {
+                lit = self.graph(p, d, rect(x, graph, w, 160.0), all, keep, &unit);
+            });
+        }
+        // The numbers under the mouse stand in the place of the key.
+        match lit {
+            Some(t) => p.right(x, graph - 35.0, w, &t, Type::Cap, SOFT),
+            None => {
+                for (key, (a, b)) in keys.iter().zip(at) {
+                    p.key(x + a, y + 76.0 + b, key);
+                }
+            }
+        }
+        h
+    }
+    /// Today in steps of five minutes; what was not measured is a gap. Gives back what is under the mouse.
+    fn graph(
+        &self,
+        p: &mut Pen,
+        d: &Data,
+        r: Rect,
+        all: f64,
+        keep: f64,
+        unit: &dyn Fn(f64) -> String,
+    ) -> Option<String> {
+        let (bins, cpu) = (&d.load.bins, self.cpu);
+        let (left, low) = (r.x + 48.0, r.y + r.h);
+        let wide = r.w - 48.0;
+        let begin = bins.first()?.at;
+        let to = (p.now.div_euclid(STEP) * STEP).max(begin + HOUR);
+        let x = |t: i64| left + (t - begin) as f32 / (to - begin) as f32 * wide;
+        let y = |v: f64| low - (v / all).clamp(0.0, 1.0) as f32 * r.h;
+        for (i, v) in [0.0, all / 2.0, all].into_iter().enumerate() {
+            p.fill(rect(left, y(v).round(), wide, 1.0), 0.0, ON);
+            let t = match (cpu, i) {
+                (true, _) => format!("{v:.0}%"),
+                (_, 2) => format!("{v:.0} GB"),
+                _ => format!("{v:.0}"),
+            };
+            p.text(r.x, y(v).round() - 9.0, 48.0, &t, Type::Cap, SOFT);
+        }
+        let values = |b: &Bin| if cpu { (b.cpu, b.studios_cpu) } else { (b.used, b.studios) };
+        for run in bins.chunk_by(|a, b| b.at - a.at <= 2 * STEP) {
+            for (nth, color) in [REST, KIT].into_iter().enumerate() {
+                let v = |b: &Bin| if nth == 0 { values(b).0 } else { values(b).1 };
+                let (a, z) = (&run[0], &run[run.len() - 1]);
+                // Both ends go on as steep as they came.
+                let end = |e: &Bin, next: &Bin| (v(e) + (v(e) - v(next)) / 2.0).max(0.0);
+                let mut points =
+                    vec![(x(a.at), low), (x(a.at), y(end(a, run.get(1).unwrap_or(a))))];
+                points.extend(run.iter().map(|b| (x(b.at + STEP / 2), y(v(b)))));
+                let before = &run[run.len().saturating_sub(2)];
+                points.push((x(z.at + STEP), y(end(z, before))));
+                points.push((x(z.at + STEP), low));
+                p.s.ops.push(Op::Shape { points, color });
+            }
+        }
+        if keep > 0.0 {
+            let y = y(all - keep).round() + 0.5;
+            p.stroke(vec![(left, y), (left + wide, y)], 1.0, 4.0, INK);
+        }
+        let hours = (to - begin) as f32 / HOUR as f32;
+        let every = HOUR * (hours / (r.w / 80.0).clamp(1.0, 8.0)).ceil().max(1.0) as i64;
+        let mut t = (begin + d.zone + HOUR - 1).div_euclid(HOUR) * HOUR - d.zone;
+        while t <= to {
+            if x(t) > left + 16.0 && x(t) < left + wide - 16.0 {
+                p.middle(
+                    rect(x(t) - 30.0, low + 7.0, 60.0, 16.0),
+                    &hour(t + d.zone),
+                    Type::Cap,
+                    SOFT,
+                );
+            }
+            t += every;
+        }
+        let at = |b: &&Bin| p.over(rect(x(b.at), r.y, x(b.at + STEP) - x(b.at), r.h));
+        let b = bins.iter().find(at)?;
+        p.fill(rect(x(b.at), r.y, x(b.at + STEP) - x(b.at), r.h), 0.0, 0x1fffffff);
+        let (used, studios) = values(b);
+        let rest = unit(used - studios);
+        Some(format!("{}: Studios {}, other programs {rest}", p.clock(b.at), unit(studios)))
+    }
+    /// Runs an hour. The card is as high as it has to be, at least `least`.
+    fn hours(&self, p: &mut Pen, d: &Data, x: f32, y: f32, w: f32, least: f32) -> f32 {
+        let (x, w) = (x + 16.0, w - 32.0);
+        let (done, failed) = (d.runs.iter().sum::<usize>(), d.fails.iter().sum::<usize>());
+        let keys = [
+            (REST, format!("{} passed", count(done.saturating_sub(failed))), String::new()),
+            (INK, format!("{} failed", count(failed)), String::new()),
+        ];
+        let title = "Runs an hour";
+        let name = p.wide(title, Type::Bold);
+        let wides = keys.each_ref().map(|k| p.dry(|p| p.key(0.0, 0.0, k)));
+        let wide = wides[0] + 24.0 + wides[1];
+        let lift = if done > 0 && name + 24.0 + wide > w { 28.0 } else { 0.0 };
+        let top = y + 52.0 + lift;
+        let h = (top - y + if done > 0 { 128.0 } else { ROW } + 16.0).max(least);
+        p.fill(rect(x - 16.0, y, w + 32.0, h), 8.0, CARD);
+        p.text(x, y + 16.0, name, title, Type::Bold, INK);
+        p.read(rect(x, y + 16.0, name, 20.0), title);
+        if done == 0 {
+            p.text(x, top + 8.0, w, "Nothing yet today", Type::Body, SOFT);
+            return h;
+        }
+        let last = (p.now + d.zone).div_euclid(HOUR).rem_euclid(24) as usize;
+        let begin = d.runs.iter().position(|n| *n > 0).unwrap_or(0).min(last);
+        let all = &d.runs[begin..=last];
+        let most = all.iter().copied().max().unwrap_or(0).max(1);
+        let each = ((w - 48.0) / all.len().max(6) as f32).min(48.0);
+        let (left, low) = (x + 48.0, top + 104.0);
+        p.fill(rect(left, low, w - 48.0, 1.0), 0.0, ON);
+        p.text(x, top - 1.0, 48.0, &count(most), Type::Cap, SOFT);
+        p.text(x, top + 95.0, 48.0, "0", Type::Cap, SOFT);
+        let mut lit = None;
+        for (i, n) in all.iter().enumerate() {
+            let (hour_, bad, at) = (begin + i, d.fails[begin + i], left + i as f32 * each);
+            let tall = |n: usize| n as f32 / most as f32 * 96.0;
+            let up = if bad > 0 { tall(bad).max(3.0) } else { 0.0 };
+            let high = tall(*n).max(up);
+            p.fill(rect(at, low - high, each - 4.0, high), 0.0, REST);
+            p.fill(rect(at, low - high, each - 4.0, up), 0.0, INK);
+            let name = hour(hour_ as i64 * HOUR);
+            if i % all.len().div_ceil(6) == 0 {
+                p.middle(
+                    rect(at + each / 2.0 - 32.0, low + 7.0, 60.0, 16.0),
+                    &name,
+                    Type::Cap,
+                    SOFT,
+                );
+            }
+            let r = rect(at - 2.0, top, each, 104.0);
+            if p.over(r) {
+                p.fill(r, 0.0, 0x1fffffff);
+                let good = count(n.saturating_sub(bad));
+                lit = Some(format!("{name}: {good} passed, {} failed", count(bad)));
+            }
+        }
+        match lit {
+            Some(t) => {
+                let from = if lift > 0.0 { 0.0 } else { name + 12.0 };
+                p.right(x + from, top - 35.0, w - from, &t, Type::Cap, SOFT);
+            }
+            None => {
+                p.key(x + w - wide, y + 16.0 + lift, &keys[0]);
+                p.key(x + w - wides[1], y + 16.0 + lift, &keys[1]);
+            }
+        }
+        h
+    }
+    fn time(&self, p: &mut Pen, top: &[&Game], all: bool, r: Rect) {
+        let (x, w) = (r.x + 16.0, r.w - 32.0);
+        p.fill(r, 8.0, CARD);
+        let title = "Studio time by game";
+        let name = p.wide(title, Type::Bold);
+        p.text(x, r.y + 16.0, name, title, Type::Bold, INK);
+        p.read(rect(x, r.y + 16.0, name, 20.0), title);
+        let ms = top.iter().map(|g| g.ms).sum::<i64>();
+        let t = if all { format!("{} in all", span(ms)) } else { "top 5".into() };
+        p.right(x + name + 12.0, r.y + 18.0, w - name - 12.0, &t, Type::Cap, SOFT);
+        for (i, g) in top.iter().enumerate() {
+            let y = r.y + 52.0 + 32.0 * i as f32;
+            p.text(x, y + 6.0, 112.0, &g.name, Type::Body, INK);
+            let bar = rect(x + 124.0, y + 14.0, w - 224.0, 4.0);
+            p.fill(bar, 0.0, UP);
+            let part = g.ms as f32 / top[0].ms.max(1) as f32;
+            p.fill(rect(bar.x, bar.y, bar.w * part, 4.0), 0.0, KIT);
+            p.right(x + w - 88.0, y + 6.0, 88.0, &span(g.ms), Type::Body, SOFT);
+            p.read(rect(x, y, w, 32.0), format!("{}: {}", g.name, span(g.ms)));
+        }
+    }
+
+    // ---- The open job
+
+    fn pane(&self, p: &mut Pen, d: &Data, open: &Opened, r: Rect) {
+        let (id, running) = match open {
+            Opened::Runs(j) => (j.id, true),
+            Opened::Ended(e) => (e.id, false),
+        };
+        let (x, w) = (r.x + 24.0, r.w - 48.0);
+        p.fill(r, 0.0, CARD);
+        if self.covers() {
+            p.fill(rect(r.x, r.y, 1.0, r.h), 0.0, UP);
+        }
+        let says = if self.says.is_empty() {
+            0.0
+        } else {
+            p.m.high(&self.says, Type::Body, w).min(100.0) + 8.0
+        };
+        let sure = running && self.sure == Some(id);
+        let buttons = if sure {
+            96.0
+        } else if running {
+            32.0
+        } else {
+            -8.0
+        };
+        let foot = if running || says > 0.0 { 28.0 + says + buttons } else { 0.0 };
+        let view = rect(r.x, r.y, r.w, (r.h - foot).max(0.0));
+        let first = p.s.spots.len();
+        let on = self.shows(d, open).is_some();
+        // The pane itself stands at once, what is in it slides in.
+        let dx = p.mv.go(("pane", id, 0), 24.0, 0.0, MOVE, Curve::Out, p.now);
+        p.clip(view);
+        p.faded((dx, 0.0, 1.0), |p| {
+            p.rolled(Part::Pane(id), view, &|p, y| self.words(p, d, open, x, y, w));
+        });
+        p.unclip();
+        let cross = rect(r.x + r.w - 48.0, r.y + 16.0, 32.0, 32.0);
+        p.small(cross, Icon::Cross, "Close", Hit::Close, false, on);
+        // Tab meets it first.
+        if let Some(s) = p.s.spots.pop() {
+            p.s.spots.insert(first.min(p.s.spots.len()), s);
+        }
+        let mut y = r.y + r.h - foot + 12.0;
+        if says > 0.0 {
+            p.lines(rect(x, y, w, 0.0), &self.says, Type::Body, INK, 5.0, false);
+            p.read(rect(x, y, w, says - 8.0), &*self.says);
+            y += says;
+        }
+        if !running {
+            return;
+        }
+        if self.stopping.is_some_and(|s| s.0 == id) {
+            p.button(rect(x, y, w, 32.0), "Stopping", Kind::Plain, Hit::Text, true);
+        } else if sure {
+            // "Cancel" stands where "Stop this job" was: a double click stops nothing.
+            p.text(x, y, w, "Its work so far is lost.", Type::Cap, SOFT);
+            p.read(rect(x, y, w, 16.0), "Its work so far is lost.");
+            p.button(rect(x, y + 24.0, w, 32.0), "Stop now", Kind::Strong, Hit::Stop(id), false);
+            p.button(rect(x, y + 64.0, w, 32.0), "Cancel", Kind::Plain, Hit::Cancel, false);
+        } else {
+            p.button(rect(x, y, w, 32.0), "Stop this job", Kind::Plain, Hit::Sure(id), false);
+        }
+    }
+    /// The last run of the same job, when it failed: then its error stands above everything. A job that runs shows it only while it keeps failing.
+    fn fails<'a>(&self, d: &'a Data, open: &Opened<'a>) -> Option<&'a Run> {
+        match open {
+            Opened::Runs(j) => {
+                j.stuck.as_ref()?;
+                d.finished.iter().find(|r| r.key == j.key && !r.ok)
+            }
+            Opened::Ended(r) => Some(*r).filter(|r| !r.ok),
+        }
+    }
+    /// The pictures at the top, if that is where they are.
+    fn shows<'a>(&self, d: &'a Data, open: &Opened<'a>) -> Option<Vec<&'a Picture>> {
+        let all = pictures_of(d, open);
+        (!all.is_empty() && self.fails(d, open).is_none()).then_some(all)
+    }
+    fn words(&self, p: &mut Pen, d: &Data, open: &Opened, x: f32, y: f32, w: f32) -> f32 {
+        let known = d.open.as_ref();
+        let (title, game, chat, folder, ended) = match open {
+            Opened::Runs(j) => (&j.title, &j.game, &j.chat, &j.folder, None),
+            Opened::Ended(r) => (&r.title, &r.game, &r.chat, &r.folder, Some(*r)),
+        };
+        let stuck = match open {
+            Opened::Runs(j) => j.stuck.as_ref(),
+            Opened::Ended(r) => r.stuck.as_ref(),
+        };
+        let known = known.filter(|o| ended.is_some_and(|r| r.id == o.id));
+        let (fails, all) = (self.fails(d, open), pictures_of(d, open));
+        // A low window keeps its room for the words.
+        let high = (PANE * 9.0 / 16.0).min(p.s.size.1 / 4.0).round();
+        let mut y = y;
+        let mut free = 32.0;
+        if fails.is_none() && !all.is_empty() {
+            p.picture(rect(x - 24.0, y, PANE, high), 0.0, &all, ended.is_some());
+            (y, free) = (y + high, 0.0);
+        }
+        y += 16.0;
+        let from = Some(from(game, chat)).filter(|f| !f.is_empty()).unwrap_or(folder.clone());
+        let top = y;
+        y += p.lines(rect(x, y, w - free, 0.0), title, Type::Big, INK, 3.0, false);
+        p.text(x, y, w, &from, Type::Body, SOFT);
+        y += 20.0;
+        p.read(rect(x, top, w, y - top), format!("{title}, {from}"));
+        if let Some(last) = fails {
+            let t = match stuck {
+                Some(s) => format!("Failed {} times since {}", s.n, p.clock(s.since)),
+                None => format!("Failed at {}", p.clock(last.at)),
+            };
+            y = p.label(x, y, w, &t);
+            y = p.printed(Part::Why(last.id), x, y, w, &last.why);
+            if !all.is_empty() {
+                p.picture(rect(x - 24.0, y + 16.0, PANE, high), 0.0, &all, ended.is_some());
+                y += 16.0 + high;
+            }
+        }
+        match open {
+            Opened::Runs(j) => {
+                let says = match (j.of, stuck) {
+                    (0, _) => "Now".into(),
+                    (of, None) => format!("Step {} of {of}", j.at),
+                    (of, _) => format!("Trying again, step {} of {of}", j.at),
+                };
+                y = p.label(x, y, w, &says);
+                let at = j.at.max(1);
+                // Until its steps are read the ones to come have their empty rows: nothing below them moves.
+                let steps: Vec<&str> = if j.of > 0 && j.steps.len() == j.of {
+                    j.steps.iter().map(|s| &**s).collect()
+                } else {
+                    (1..=j.of.max(1)).map(|i| if i == at { &*j.does } else { "" }).collect()
+                };
+                y = p.steps(x, y, w, &steps, at, Icon::Next);
+                if j.of == 0 && !j.steps.is_empty() {
+                    y = p.label(x, y, w, "Then");
+                    let steps: Vec<&str> = j.steps.iter().map(|s| &**s).collect();
+                    y = p.steps(x, y, w, &steps, 0, Icon::None);
+                }
+            }
+            Opened::Ended(_) => {
+                if let Some(o) = known.filter(|o| fails.is_some() && o.broke > 0) {
+                    y = p.label(x, y, w, &format!("Step {} of {}", o.broke, o.steps.len()));
+                    let steps: Vec<&str> = o.steps.iter().map(|s| &**s).collect();
+                    y = p.steps(x, y, w, &steps, o.broke, Icon::Cross);
+                }
+            }
+        }
+        let mut facts = vec![];
+        let mut fact = |name, value| facts.push((name, value, Type::Body, INK));
+        match open {
+            Opened::Runs(j) => {
+                fact("Running for", p.age(j.since));
+                fact("Memory", format!("{:.1} GB", j.gb));
+            }
+            Opened::Ended(r) => {
+                if r.ok {
+                    fact("Passed", p.clock(r.at));
+                }
+                fact("Took", span(r.ms));
+                if r.n > 1 {
+                    let failed =
+                        if stuck.is_some() { String::new() } else { some(r.failed, "failed") };
+                    fact("Runs today", dots(&[&count(r.n), &failed]));
+                }
+            }
+        }
+        y = p.facts(x, y + 16.0, w, &facts);
+        if let Some(o) = known.filter(|o| !o.printed.is_empty()) {
+            y = p.label(x, y, w, "Printed");
+            y = p.printed(Part::Printed(o.id), x, y, w, &o.printed);
+        }
+        y + 24.0
+    }
+
+    // ---- What needs him
+
+    fn footer(&mut self, p: &mut Pen, needs: Vec<Need>, h: f32) {
+        let moved = if needs.is_empty() {
+            let Some((_, since)) = &mut self.feet else { return };
+            let since = *since.get_or_insert(p.now);
+            let part = Curve::In.at(share(since, LEAVE, p.now));
+            if part >= 1.0 || self.still {
+                self.feet = None;
+                return;
+            }
+            p.mv.ends(since + LEAVE);
+            (0.0, 8.0 * part, 1.0 - part)
+        } else {
+            self.feet = Some((needs, None));
+            let dy = p.mv.go(("foot", 0, 0), 12.0, 0.0, MOVE, Curve::Out, p.now);
+            (0.0, dy, p.mv.go(("foot", 0, 1), 0.0, 1.0, MOVE, Curve::Ease, p.now))
+        };
+        let Some((needs, gone)) = &self.feet else { return };
+        let mute = std::mem::replace(&mut p.mute, gone.is_some());
+        p.faded(moved, |p| self.need(p, needs, h - FOOT));
+        p.mute = mute;
+    }
+    fn need(&self, p: &mut Pen, all: &[Need], y: f32) {
+        // By its name, not by its place in the row: what he looks at stays there when something else comes.
+        let at = all.iter().position(|n| id(n) == self.need).unwrap_or(0);
+        let Some(n) = all.get(at) else { return };
+        let w = p.s.size.0;
+        p.fill(rect(0.0, y, w, FOOT), 0.0, CARD);
+        p.icon(Icon::Dot, 24.0, y + 23.0, 1.0, NEED);
+        let mut end = w - 24.0;
+        let button = match &n.go {
+            Go::Review(id) => Some(("Review", Hit::Review(*id))),
+            Go::Job(id, _) if self.open != Some(*id) => Some(("Look", Hit::Look(*id))),
+            _ => None,
+        };
+        let button = button.map(|(name, does)| {
+            let wide = p.button_wide(name, Type::Bold);
+            end -= wide + 12.0;
+            (rect(end + 12.0, y + 12.0, wide, 32.0), name, does)
+        });
+        let turn = (all.len() > 1).then(|| {
+            let t = format!("{} of {}", at + 1, all.len());
+            let wide = p.wide(&t, Type::Body);
+            end -= wide + 80.0 + 12.0;
+            (end + 12.0, wide, t)
+        });
+        let id_ = id(n);
+        let alpha = p.mv.go(("need", hash(&id_), 0), 0.3, 1.0, FADE, Curve::Ease, p.now);
+        p.faded((0.0, 0.0, alpha), |p| {
+            let title = p.wide(&n.title, Type::Bold).min(end - 44.0);
+            p.text(44.0, y + 18.0, title, &n.title, Type::Bold, INK);
+            let left = 44.0 + title + 12.0;
+            p.text(left, y + 18.0, end - left, &n.text, Type::Body, SOFT);
+        });
+        p.read(rect(44.0, y + 18.0, end - 44.0, 20.0), format!("{}, {}", n.title, n.text));
+        if let Some((x, wide, t)) = turn {
+            let to = |i: Option<usize>| i.and_then(|i| all.get(i)).map(id);
+            let (before, after) = (to(at.checked_sub(1)), to(Some(at + 1)));
+            let (r, off) = (rect(x, y + 12.0, 32.0, 32.0), before.is_none());
+            let does = Hit::Turn(before.unwrap_or_default());
+            p.small(r, Icon::Next, "The one before", does, off, false);
+            p.text(x + 40.0, y + 18.0, wide, &t, Type::Body, SOFT);
+            let (r, off) = (rect(x + 48.0 + wide, y + 12.0, 32.0, 32.0), after.is_none());
+            let does = Hit::Turn(after.unwrap_or_default());
+            p.small(r, Icon::Next, "The next one", does, off, false);
+        }
+        if let Some((r, name, does)) = button {
+            p.button(r, name, Kind::Yes, does, false);
+        }
+    }
+
+    // ---- What lies over the window
+
+    fn over(&mut self, p: &mut Pen, d: &Data) {
+        self.ends = None;
+        if self.menu || self.sheet.is_some() {
+            // Nothing under it can be clicked, scrolled or reached with Tab.
+            p.s.spots.clear();
+            p.s.scrolls.clear();
+            p.mv.order.clear();
+            p.mouse = self.mouse;
+            let all = rect(0.0, 0.0, p.s.size.0, p.s.size.1);
+            p.spot(all, Hit::Shade, Role::Button, "Close".into(), false, false);
+        }
+        if self.menu {
+            self.list_of_games(p);
+        } else if let Some(sheet) = self.sheet.clone() {
+            let alpha = p.mv.go(("sheet", 0, 0), 0.0, 1.0, FADE, Curve::Ease, p.now);
+            self.menu_at = self.sheet(p, d, &sheet, alpha);
+        } else if let Some((sheet, since)) = &self.leaving {
+            let alpha = 1.0 - Curve::In.at(share(*since, LEAVE, p.now));
+            p.mv.ends(since + LEAVE);
+            p.mute = true;
+            self.sheet(p, d, sheet, alpha);
+            p.mute = false;
+        }
+        let mut stops = p.s.spots.iter().filter(|s| s.role != Role::Text && !s.off).skip(1);
+        if self.menu || self.sheet.is_some() {
+            self.ends =
+                stops.next().map(|a| (a.does.clone(), stops.last().unwrap_or(a).does.clone()));
+        }
+    }
+
+    fn list_of_games(&mut self, p: &mut Pen) {
+        let (names, b) = (self.names(), self.menu_at);
+        let widest = names.iter().map(|n| p.wide(menu(n), Type::Body)).fold(0.0, f32::max);
+        let w = (widest + 58.0).max(b.w).min(p.s.size.0 - 48.0);
+        let y = b.y + 36.0;
+        let h = (names.len() as f32 * 32.0 + 8.0).min(p.s.size.1 - y - 8.0);
+        let r = rect(b.x.min(p.s.size.0 - 24.0 - w), y, w, h);
+        p.fill(r, 8.0, ON);
+        p.fill(inside(r, 1.0), 7.0, UP);
+        let (this, only) = (&*self, &self.only);
+        p.rolled(Part::Menu, inside(r, 4.0), &|p, y| {
+            for (i, name) in names.iter().enumerate() {
+                let r = rect(r.x + 4.0, y + 32.0 * i as f32, r.w - 8.0, 32.0);
+                let (does, on) = (Hit::Only(name.clone()), name == only);
+                if p.over(r) || this.focus.as_ref() == Some(&does) {
+                    p.fill(r, 4.0, ON);
+                }
+                p.text(r.x + 8.0, r.y + 6.0, r.w - 34.0, menu(name), Type::Body, INK);
+                if on {
+                    p.icon(Icon::Tick, r.x + r.w - 18.0, r.y + 11.0, 1.0, INK);
+                }
+                p.spot(r, does, Role::Row, menu(name).into(), on, false);
+            }
+            y + 32.0 * names.len() as f32
+        });
+    }
+
+    /// The box of a question: title, sentence, what `body` draws, and buttons that stay when a low window lets the rest scroll. Gives back its place.
+    fn sheet(&self, p: &mut Pen, d: &Data, sheet: &Sheet, alpha: f32) -> Rect {
+        let (w, h) = (496f32.min(p.s.size.0 - 24.0), p.s.size.1);
+        let x = ((p.s.size.0 - w) / 2.0).round();
+        let (title, sentence) = match sheet {
+            Sheet::Ask(a) => (
+                match &*a.what {
+                    "publish" => format!("Publish {}?", a.called),
+                    "draft" => format!("Save {} on Roblox?", a.called),
+                    _ => format!("Run {} in Roblox's cloud?", a.called),
+                },
+                match &*a.what {
+                    "publish" => "Players get it at once. You can't take it back from here.",
+                    "draft" => "Players do not get it.",
+                    _ => "It runs on Roblox's own machines, not on this PC.",
+                },
+            ),
+            Sheet::Phone => (
+                "Your iPhone".into(),
+                if self.phone.on {
+                    "Open the address on your iPhone and type in the code."
+                } else {
+                    "Copy the address that Tailscale shows for this PC, then paste it here."
+                },
+            ),
+        };
+        let (left, wide) = (x + 24.0, w - 48.0);
+        let body = |p: &mut Pen, top: f32| {
+            let cross = rect(x + w - 48.0, top + 16.0, 32.0, 32.0);
+            p.small(cross, Icon::Cross, "Later", Hit::Back, false, false);
+            let mut y = top + 16.0;
+            y += p.lines(rect(left, y, wide - 32.0, 0.0), &title, Type::Big, INK, 3.0, false);
+            y += p.lines(rect(left, y, wide, 0.0), sentence, Type::Body, SOFT, 3.0, false);
+            let r = rect(left, top + 16.0, wide, y - top - 16.0);
+            p.read(r, format!("{title} {sentence}"));
+            match sheet {
+                Sheet::Ask(a) => self.question(p, d, a, left, y + 16.0, wide),
+                Sheet::Phone => self.phone(p, left, y + 16.0, wide),
+            }
+        };
+        let tall = p.dry(|p| body(p, 0.0)) + 80.0;
+        let tall = tall.min(h - 24.0);
+        let r = rect(x, ((h - tall) / 2.0).round(), w, tall);
+        p.faded((0.0, 0.0, alpha), |p| {
+            p.fill(rect(0.0, 0.0, p.s.size.0, h), 0.0, SHADE);
+            p.fill(r, 8.0, CARD);
+            p.rolled(Part::Sheet, rect(r.x, r.y, r.w, r.h - 80.0), &body);
+            let foot = rect(left, r.y + r.h - 56.0, wide, 32.0);
+            match sheet {
+                Sheet::Ask(a) => self.answers(p, a, foot),
+                Sheet::Phone => {
+                    let on = self.phone.on;
+                    let (name, kind) =
+                        if on { ("Switch off", Kind::Plain) } else { ("Switch on", Kind::Strong) };
+                    let font = if on { Type::Body } else { Type::Bold };
+                    let b = p.button_wide(name, font);
+                    let off = !on && self.phone.address.is_empty();
+                    let r = rect(foot.x + wide - b, foot.y, b, 32.0);
+                    p.button(r, name, kind, Hit::Phone(!on), off);
+                    self.refusal(p, rect(foot.x, foot.y, wide - b - 8.0, 32.0), &self.phone.error);
+                }
+            }
+        });
+        r
+    }
+    /// Why it did not work, left of the buttons.
+    fn refusal(&self, p: &mut Pen, r: Rect, why: &str) {
+        if why.is_empty() {
+            return;
+        }
+        let h = p.m.high(why, Type::Cap, r.w - 16.0).clamp(16.0, 32.0);
+        p.icon(Icon::Dot, r.x, r.y + 11.0, 1.0, NEED);
+        let at = rect(r.x + 16.0, r.y + (32.0 - h) / 2.0, r.w - 16.0, 0.0);
+        p.lines(at, why, Type::Cap, SOFT, 2.0, false);
+        p.read(r, why);
+    }
+    fn answers(&self, p: &mut Pen, a: &Ask, r: Rect) {
+        let go = match &*a.what {
+            "publish" => "Publish",
+            "draft" => "Save it",
+            _ => "Run it",
+        };
+        let (no, anyway) = (format!("Don't {}", go.to_lowercase()), format!("{go} anyway"));
+        let bad = !a.tests.failing.is_empty();
+        // As wide in every state: nothing moves under the mouse.
+        let yes = p.button_wide(&anyway, Type::Body).max(136.0);
+        let wide = p.button_wide(&no, Type::Body);
+        let x = r.x + r.w - yes;
+        self.refusal(p, rect(r.x, r.y, x - 8.0 - wide - 8.0 - r.x, 32.0), &self.says);
+        p.button(
+            rect(x - 8.0 - wide, r.y, wide, 32.0),
+            &no,
+            Kind::Plain,
+            Hit::Answer(false),
+            false,
+        );
+        let (name, kind) = if bad { (&*anyway, Kind::Plain) } else { (go, Kind::Yes) };
+        p.button(rect(x, r.y, yes, 32.0), name, kind, Hit::Answer(true), a.tests.silent);
+    }
+    fn question(&self, p: &mut Pen, _: &Data, a: &Ask, x: f32, y: f32, w: f32) -> f32 {
+        let chat = if a.chat.is_empty() { "an unknown chat" } else { &a.chat };
+        let last = a.published.as_ref().map(|(at, what)| {
+            format!("{}, {}", if what.is_empty() { "today" } else { what }, p.clock(*at))
+        });
+        let asked = format!("{chat}, {} ago", p.age(a.since));
+        let mut facts = vec![
+            ("Version", a.title.clone(), Type::Bold, INK),
+            ("Last published", last.unwrap_or("not today".into()), Type::Body, INK),
+            ("Place", a.place.clone(), Type::Body, INK),
+            ("Asked by", asked, Type::Body, INK),
+        ];
+        if !a.say.is_empty() {
+            facts.push(("Agent says", a.say.clone(), Type::Body, SOFT));
+        }
+        let y = p.facts(x, y, w, &facts) + 16.0;
+
+        // Always 60 high.
+        let t = &a.tests;
+        let n = t.failing.len();
+        let fail = if n > 0 {
+            let how = if n == 1 { "fails" } else { "fail" };
+            format!("{} still {how}: {}", many(n, "job"), t.failing.join(", "))
+        } else {
+            String::new()
+        };
+        let (icon, says) = match (t.silent, n > 0, t.any) {
+            (true, ..) => (Icon::None, "No answer from kit, these results may be old"),
+            (_, true, _) => (Icon::Cross, &*fail),
+            (.., true) => (Icon::Tick, "No job is failing"),
+            _ => (Icon::None, "No job has run today"),
+        };
+        p.icon(icon, x, y + 5.0, 1.0, INK);
+        let r = rect(x + icon.wide(), y, w - icon.wide(), 0.0);
+        let high = p.lines(r, says, Type::Body, INK, 2.0, false);
+        let good = match t.good {
+            0 => String::new(),
+            1 => "1 failed before and passes now".into(),
+            n => format!("{n} failed before and pass now"),
+        };
+        let more =
+            dots(&[if t.silent { &*fail } else { "" }, &good, &some(t.running, "still running")]);
+        p.text(x, y + high, w, &more, Type::Body, SOFT);
+        p.read(rect(x, y, w, 60.0), dots(&[says, &more]));
+        let mut y = y + 60.0;
+
+        if !a.shots.is_empty() {
+            y += 12.0;
+            let each = ((w - 16.0) / 3.0).floor();
+            let high = (each * 5.0 / 9.0).round();
+            for (i, (title, picture)) in a.shots.iter().take(3).enumerate() {
+                let x = x + (each + 8.0) * i as f32;
+                let (r, time) = (rect(x, y, each, high), p.clock(picture.at));
+                let (path, at) = (picture.path.clone(), picture.at);
+                p.s.ops.push(Op::Picture { r, round: 8.0, path, at, none: WELL });
+                let wide = p.wide(&time, Type::Cap);
+                p.text(x, y + high + 4.0, each - wide - 4.0, title, Type::Cap, SOFT);
+                p.right(x + each - wide, y + high + 4.0, wide, &time, Type::Cap, SOFT);
+                p.read(r, format!("Picture: {title}, {time}"));
+            }
+            y += high + 20.0;
+        }
+        y
+    }
+    fn phone(&self, p: &mut Pen, x: f32, y: f32, w: f32) -> f32 {
+        let f = &self.phone;
+        let none = f.address.is_empty();
+        let address = if none { "none yet" } else { &f.address };
+        let color = if none { SOFT } else { INK };
+        let mut y = p.facts(x, y, w, &[("Address", address.into(), Type::Body, color)]) + 8.0;
+        let wide = p.button_wide("Paste address", Type::Body);
+        p.button(rect(x, y, wide, 32.0), "Paste address", Kind::Plain, Hit::Paste, false);
+        y += 32.0;
+        if !f.on {
+            return y;
+        }
+        y = p.label(x, y, w, "Code");
+        let new = p.button_wide("New code", Type::Body);
+        let code = f.code.as_ref().filter(|c| c.1 > p.now);
+        let mut left = x;
+        let says = if let Some((code, until)) = code {
+            let wide = p.wide(code, Type::Big);
+            p.lines(rect(x, y, wide, 0.0), code, Type::Big, INK, 1.0, true);
+            p.read(rect(x, y, wide, 32.0), format!("Code {code}"));
+            left += wide + 12.0;
+            // Rounded up: "1 min left" until there is none.
+            let s = (until - p.now + 999) / 1000;
+            let step = if s > 60 { (s - 1) / 60 * 60 } else { s - 1 };
+            p.mv.change(until - step * 1000);
+            if s > 60 { format!("{} min left", (s + 59) / 60) } else { format!("{s} s left") }
+        } else {
+            "No code is valid now".into()
+        };
+        p.text(left, y + 6.0, x + w - new - 12.0 - left, &says, Type::Body, SOFT);
+        p.button(rect(x + w - new, y, new, 32.0), "New code", Kind::Plain, Hit::Code, false);
+        y += 32.0;
+        if f.phones.is_empty() {
+            return y;
+        }
+        y = p.label(x, y, w, "Phones");
+        let remove = p.button_wide("Remove", Type::Body);
+        for (i, (id, name, last)) in f.phones.iter().enumerate() {
+            let y = y + 40.0 * i as f32;
+            let (room, ago) = (w - remove - 12.0, format!("{} ago", p.age(*last)));
+            let wide = p.wide(&ago, Type::Body).min(room);
+            let long = p.wide(name, Type::Body).min(room - wide - 12.0);
+            p.text(x, y + 6.0, long, name, Type::Body, INK);
+            p.text(x + long + 12.0, y + 6.0, wide, &ago, Type::Body, SOFT);
+            let (r, first) = (rect(x + w - remove, y, remove, 32.0), p.s.spots.len());
+            p.button(r, "Remove", Kind::Plain, Hit::Forget(*id), false);
+            // Read aloud it says which one.
+            if let Some(s) = p.s.spots.get_mut(first) {
+                s.name = format!("Remove {name}");
+            }
+        }
+        y + 40.0 * f.phones.len() as f32 - 8.0
+    }
+}
+
+/// Is this page still the one of the scene before, and how strong is it: a new one is never an empty frame.
+fn turned(p: &mut Pen, name: Name) -> (bool, f32) {
+    let had = p.mv.had(name);
+    (had, p.mv.go(name, 0.3, 1.0, FADE, Curve::Ease, p.now))
+}
+/// What the choice calls a game.
+fn menu(name: &str) -> &str {
+    if name.is_empty() { "All games" } else { name }
+}
+/// A running or ended job's pictures, its own ones last.
+fn pictures<'a>(j: &'a Job, ended: Option<&'a Ended>) -> Vec<&'a Picture> {
+    let own = ended.and_then(|e| e.run.picture.as_ref()).filter(|p| !p.before);
+    let (before, new): (Vec<_>, Vec<_>) = j.pictures.iter().partition(|p| p.before);
+    before.into_iter().chain(own).chain(new).collect()
+}
+fn pictures_of<'a>(d: &'a Data, open: &Opened<'a>) -> Vec<&'a Picture> {
+    match open {
+        Opened::Runs(j) => pictures(j, None),
+        Opened::Ended(r) => match d.open.as_ref().filter(|o| o.id == r.id) {
+            Some(o) => o.pictures.iter().collect(),
+            // Its folder has not been read yet.
+            None => r.picture.iter().collect(),
+        },
+    }
+}
+
+/// The games as the Town has them, and the card of the job that keeps failing.
+fn town_of(d: &Data) -> (Vec<town::Game>, Option<town::Card>) {
+    let job = |j: &Job| town::Job { id: j.id, title: j.title.clone(), fails: j.stuck.is_some() };
+    let game = |g: &Game| town::Game {
+        name: g.name.clone(),
+        done: g.done,
+        all: g.all,
+        chats: g.chats,
+        jobs: g.runs,
+        last: d.finished.iter().filter(|r| r.game == g.name).map(|r| r.at).max().unwrap_or(0),
+        running: d.running.iter().filter(|j| j.game == g.name).map(job).collect(),
+        asks: g.asks.and_then(|id| {
+            let ask = d.asks.iter().find(|a| a.id == id)?;
+            Some(town::Ask { job: id, what: ask.what.clone() })
+        }),
+        stuck: g.stuck.is_some(),
+    };
+    let card = d.games.iter().find_map(|g| {
+        let run = d.finished.iter().find(|r| Some(&r.key) == g.stuck.as_ref())?;
+        let stuck = run.stuck.as_ref()?;
+        // While it tries again its fox is there, and the line goes to that one.
+        let now = d.running.iter().find(|j| j.key == run.key);
+        Some(town::Card {
+            job: now.map_or(run.id, |j| j.id),
+            game: g.name.clone(),
+            title: run.title.clone(),
+            say: format!("Same error {} times", stuck.n),
+            picture: run.picture.as_ref().map(|p| (p.path.clone(), p.at)),
+        })
+    });
+    (d.games.iter().map(game).collect(), card)
+}
+
+/// The Town's drawing `z` times as large, each point where `by` puts it. Words keep their size.
+fn zoomed(op: &Op, z: f32, by: &dyn Fn((f32, f32)) -> (f32, f32)) -> Op {
+    let all = |points: &[(f32, f32)]| points.iter().map(|p| by(*p)).collect::<Vec<_>>();
+    let place = |r: &Rect| {
+        let (x, y) = by((r.x, r.y));
+        rect(x, y, r.w * z, r.h * z)
+    };
+    let mut op = op.clone();
+    match &mut op {
+        Op::Fill { r, round, .. } | Op::Ring { r, round, .. } | Op::Picture { r, round, .. } => {
+            (*r, *round) = (place(r), *round * z);
+        }
+        Op::Text { r, .. } => (r.x, r.y) = by((r.x, r.y)),
+        Op::Line { points, wide, dash, .. } => {
+            (*points, *wide, *dash) = (all(points), *wide * z, *dash * z);
+        }
+        Op::Shape { points, .. } => *points = all(points),
+        Op::Circle { at, radius, .. } => (*at, *radius) = (by(*at), *radius * z),
+        Op::Fox(r) | Op::Clip(r) => *r = place(r),
+        Op::Unclip | Op::Fade { .. } | Op::Unfade => {}
+    }
+    op
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// About as wide as Segoe UI.
+    struct Wide;
+    impl Measure for Wide {
+        fn wide(&self, text: &str, font: Type) -> f32 {
+            let each = match font {
+                Type::Cap => 5.8,
+                Type::CapBold => 6.2,
+                Type::Body => 6.6,
+                Type::Bold => 7.0,
+                Type::Big => 12.0,
+                Type::Mono => 7.0,
+            };
+            text.chars().count() as f32 * each
+        }
+        fn high(&self, text: &str, font: Type, w: f32) -> f32 {
+            let line = |l: &str| (self.wide(l, font) / w.max(1.0)).ceil().max(1.0);
+            text.split('\n').map(line).sum::<f32>() * high(font)
+        }
+    }
+    const T: i64 = 1_800_000_000_000;
+    const SIZE: (f32, f32) = (1180.0, 760.0);
+    const PAGES: [&str; 14] = [
+        "list", "wall", "town", "done", "failing", "pc", "cpu", "job", "fail", "review", "stop",
+        "queue", "donejob", "phone",
+    ];
+
+    fn job(id: u64, long: bool) -> Job {
+        let more = if long {
+            " and this name never seems to come to its end".repeat(4)
+        } else {
+            "".into()
+        };
+        let games = ["City", "Hat Trade", "Rounds", "Slime Shop"];
+        let steps =
+            ["Starts the game", "Clicks “Buy”", "Holds W for 5 s", "Waits 5 s", "Takes a picture"];
+        let picture = Picture { path: "a.png".into(), at: T - HOUR, before: true };
+        Job {
+            id,
+            key: format!("key {id}"),
+            title: format!("Job {id}{more}"),
+            chat: format!("Chat {}{more}", id % 7),
+            game: format!("{}{more}", games[id as usize % 4]),
+            folder: "shop".into(),
+            does: format!("{}{more}", steps[id as usize % 5]),
+            at: id as usize % 5 + 1,
+            of: 5,
+            steps: steps.map(|s| format!("{s}{more}")).into(),
+            since: T - 30_000 - id as i64 * 1000,
+            gb: 1.4,
+            stuck: (id == 2).then_some(Stuck { n: 6, since: T - HOUR }),
+            pictures: if id % 3 == 0 { vec![] } else { vec![picture] },
+        }
+    }
+    fn run(j: &Job, ok: bool) -> Run {
+        Run {
+            id: j.id + 1000,
+            key: j.key.clone(),
+            title: j.title.clone(),
+            chat: j.chat.clone(),
+            game: j.game.clone(),
+            folder: j.folder.clone(),
+            at: T - 60_000 * j.id as i64,
+            ms: 19_000,
+            ok,
+            why: if ok {
+                "".into()
+            } else {
+                format!("expected 120 coins, got {}\nin line 3", j.does)
+            },
+            n: 7,
+            failed: 3,
+            failed_at: T - HOUR,
+            stuck: j.stuck.clone().filter(|_| !ok),
+            picture: j.pictures.first().cloned(),
+        }
+    }
+    fn ask() -> Ask {
+        let shot = Picture { path: "b.png".into(), at: T - HOUR, before: false };
+        Ask {
+            id: 900,
+            title: "Slime Shop, version 46".into(),
+            chat: "Shop chat".into(),
+            game: "Slime Shop".into(),
+            called: "Slime Shop".into(),
+            what: "publish".into(),
+            place: "81234567890".into(),
+            say: "212 changes since version 45".into(),
+            file: "abc".into(),
+            since: T - 240_000,
+            published: Some((T - 5 * HOUR, "version 43".into())),
+            tests: Tests { any: true, good: 2, running: 1, ..Default::default() },
+            shots: vec![("Pet walks through the door".into(), shot); 3],
+        }
+    }
+    fn data(n: u64, long: bool) -> Data {
+        let mut running: Vec<Job> = (1..=n).map(|id| job(id, long)).collect();
+        running.sort_by(|a, b| in_order(&a.game, &b.game).then(a.since.cmp(&b.since)));
+        let finished: Vec<Run> = (1..=n * 5).map(|id| run(&job(id, long), id % 5 != 2)).collect();
+        let mut games: Vec<Game> = vec![];
+        for j in &running {
+            if games.iter().all(|g| g.name != j.game) {
+                let ids = running.iter().filter(|r| r.game == j.game).map(|r| r.id).collect();
+                let name = j.game.clone();
+                games.push(Game {
+                    name,
+                    chats: 3,
+                    runs: 31,
+                    ms: 900_000,
+                    done: 9,
+                    all: 17,
+                    running: ids,
+                    ..Default::default()
+                });
+            }
+        }
+        let wait = |id| Waiting {
+            id,
+            title: job(id, long).title,
+            chat: job(id, long).chat,
+            game: job(id, long).game,
+            since: T - 31_000,
+        };
+        let mut d = Data { finished: finished.into(), games, running, ..Default::default() };
+        d.load = Load {
+            total: 32.0,
+            used: 22.4,
+            cpu: 42.0,
+            cores: 16,
+            studios: 12.4,
+            studios_cpu: 11.0,
+            stay_free: 2.0,
+            bins: vec![],
+        };
+        d.load.bins = (0..60)
+            .map(|i| Bin {
+                at: T.div_euclid(STEP) * STEP - (61 - i) * STEP,
+                used: 20.0 + (i % 7) as f64,
+                cpu: 40.0,
+                studios: 5.0,
+                studios_cpu: 11.0,
+            })
+            .collect();
+        if n > 0 {
+            d.waiting = vec![
+                Waits {
+                    on: "for a free Studio".into(),
+                    jobs: (500..500 + n * 3).map(wait).collect(),
+                },
+                Waits { on: "for memory".into(), jobs: vec![wait(700)] },
+            ];
+            (d.runs, d.fails) = ([1234; 24], [7; 24]);
+            d.asks = vec![ask()];
+            d.needs = vec![
+                Need {
+                    title: "Slime Shop wants to publish".into(),
+                    text: job(1, long).title,
+                    go: Go::Review(900),
+                },
+                Need {
+                    title: format!("“{}” keeps failing", job(2, long).title),
+                    text: "Same error 6 times in 40 min".into(),
+                    go: Go::Job(1002, "key 2".into()),
+                },
+            ];
+        }
+        d
+    }
+    fn still(d: Data) -> Ui {
+        let mut ui = Ui { still: true, ..Default::default() };
+        ui.take(d, T);
+        ui
+    }
+    /// The place of a text, where it is seen.
+    fn find(s: &Scene, t: &str) -> Option<Rect> {
+        seen(s).into_iter().find(|x| x.1 == t).map(|x| x.0)
+    }
+    fn hits(s: &Scene) -> Vec<&Hit> {
+        s.spots.iter().filter(|s| s.role != Role::Text).map(|s| &s.does).collect()
+    }
+
+    /// Every text that is seen, as far as its letters go, and all of its own place. What a box covers that lies over the window is gone.
+    fn seen(s: &Scene) -> Vec<(Rect, String, Rect, Rect)> {
+        let mut all: Vec<(Rect, String, Rect, Rect)> = vec![];
+        let (mut clips, mut moves) = (vec![rect(0.0, 0.0, s.size.0, s.size.1)], vec![(0.0, 0.0)]);
+        for op in &s.ops {
+            let (by, clip) = (*moves.last().unwrap(), *clips.last().unwrap());
+            let moved = |r: Rect| rect(r.x + by.0, r.y + by.1, r.w, r.h);
+            match op {
+                Op::Clip(r) => clips.push(both(moved(*r), clip)),
+                Op::Unclip => drop(clips.pop()),
+                Op::Fade { dx, dy, .. } => moves.push((by.0 + dx, by.1 + dy)),
+                Op::Unfade => drop(moves.pop()),
+                Op::Fill { color: SHADE, .. } => all.clear(),
+                // The list of games.
+                Op::Fill { r, color: ON, round: 8.0 } => {
+                    all.retain(|t| both(t.0, *r).w * both(t.0, *r).h == 0.0)
+                }
+                Op::Text { r, text, font, right, wrap, .. } => {
+                    let r = moved(*r);
+                    let w = if *wrap { r.w } else { Wide.wide(text, *font).min(r.w) };
+                    let x = if *right { r.x + r.w - w } else { r.x };
+                    let ink = both(rect(x, r.y, w, r.h), clip);
+                    if ink.w > 0.0 && ink.h > 0.0 {
+                        all.push((ink, text.clone(), r, clip));
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert_eq!((clips.len(), moves.len()), (1, 1), "something is not closed");
+        all
+    }
+
+    #[test]
+    fn nothing_lies_outside_its_place_or_over_something_else() {
+        std::thread::scope(|all| {
+            for size in [(480.0, 480.0), (860.0, 600.0), SIZE, (2560.0, 1400.0)] {
+                all.spawn(move || {
+                    for (n, long) in [
+                        (0, false),
+                        (3, false),
+                        (3, true),
+                        (12, false),
+                        (12, true),
+                        (60, false),
+                        (60, true),
+                    ] {
+                        let d = data(n, long);
+                        for page in PAGES {
+                            for menu in [false, true] {
+                                let mut ui = still(d.clone());
+                                ui.phone = Phone {
+                                    on: long,
+                                    address: "https://pc.name.ts.net".into(),
+                                    code: Some(("123456".into(), T + 90_000)),
+                                    phones: vec![(1, job(1, long).title, T)],
+                                    error: job(1, long).title,
+                                };
+                                ui.page(page, T);
+                                if menu && (ui.page != Page::Done || n == 0) {
+                                    continue;
+                                }
+                                let mut s = ui.scene(size, T, &Wide);
+                                if menu {
+                                    ui.press(&Hit::Menu, T);
+                                    s = ui.scene(size, T, &Wide);
+                                }
+                                let at = format!(
+                                    "{page} {size:?}, {n} jobs, long: {long}, menu: {menu}"
+                                );
+                                let texts = seen(&s);
+                                for (i, (ink, text, r, clip)) in texts.iter().enumerate() {
+                                    assert!(
+                                        r.x >= clip.x - 0.1 && r.x + ink.w <= clip.x + clip.w + 0.1
+                                            || size.0 < BESIDE && ui.open.is_some(),
+                                        "{at}: “{text}” {r:?} sticks out of {clip:?}"
+                                    );
+                                    for (other, t, ..) in &texts[..i] {
+                                        let b = both(*ink, *other);
+                                        assert!(
+                                            b.w < 0.6 || b.h < 0.6,
+                                            "{at}: “{text}” {ink:?} lies over “{t}” {other:?}"
+                                        );
+                                    }
+                                }
+                                for x in &s.spots {
+                                    let r = x.r;
+                                    assert!(
+                                        r.x >= 0.0
+                                            && r.y >= 0.0
+                                            && r.x + r.w <= size.0
+                                            && r.y + r.h <= size.1,
+                                        "{at}: {x:?}"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    #[test]
+    fn the_design_s_own_numbers() {
+        let mut ui = still(data(12, false));
+        let s = ui.scene(SIZE, T, &Wide);
+        // DESIGN.md: 12 jobs in 4 games are 536 high; the plate at 12, text at 24, columns 5 : 7 : 4.
+        let place = |t| find(&s, t).map(|r| (r.x, r.y));
+        assert_eq!(place("City"), Some((24.0, 112.0)));
+        let rows: Vec<Rect> =
+            s.spots.iter().filter(|s| matches!(s.does, Hit::Job(_))).map(|s| s.r).collect();
+        assert_eq!((rows[0], rows.len()), (rect(12.0, 132.0, 1156.0, 36.0), 12));
+        assert_eq!(rows[11].y + 36.0 - 112.0, 536.0);
+        assert_eq!(find(&s, "Holds W for 5 s").map(|r| r.x), Some(356.0));
+        assert_eq!(place("2 of 2").or(place("1 of 2")).map(|p| p.1), Some(722.0));
+        // 5 columns, pictures 207 x 116.5.
+        ui.page("wall", T);
+        let s = ui.scene(SIZE, T, &Wide);
+        let tiles: Vec<Rect> =
+            s.spots.iter().filter(|s| matches!(s.does, Hit::Job(_))).map(|s| s.r).collect();
+        assert_eq!((tiles[0].y, tiles[4].y, tiles[5].y), (112.0, 112.0, 293.0));
+        // The question: 496 x 488 in the middle.
+        ui.page("review", T);
+        ui.scene(SIZE, T, &Wide);
+        assert_eq!(ui.menu_at, rect(342.0, 136.0, 496.0, 488.0));
+    }
+
+    #[test]
+    fn the_question() {
+        let mut d = data(3, false);
+        let mut places = vec![];
+        for (silent, failing) in [(false, 0), (false, 2), (true, 0), (true, 2)] {
+            for said in [false, true] {
+                let mut a = ask();
+                a.tests.silent = silent;
+                a.tests.failing = vec!["Two players trade a hat".into(); failing];
+                d.asks = vec![a.clone()];
+                let mut ui = still(d.clone());
+                ui.press(&Hit::Review(900), T);
+                if said {
+                    let act = Act::Respond { ask: a.clone(), yes: false };
+                    ui.said(act, Err("the job no longer asks".into()), T);
+                }
+                let s = ui.scene(SIZE, T, &Wide);
+                let yes = s.spots.iter().find(|s| s.does == Hit::Answer(true)).unwrap();
+                let no = s.spots.iter().find(|s| s.does == Hit::Answer(false)).unwrap();
+                places.push((yes.r, no.r, ui.menu_at));
+                assert_eq!((yes.off, no.off), (silent, false));
+                assert_eq!(yes.name, if failing > 0 { "Publish anyway" } else { "Publish" });
+                assert_eq!(said, find(&s, "the job no longer asks").is_some());
+                let act = ui.press(&Hit::Answer(true), T);
+                assert_eq!(act, (!silent).then_some(Act::Respond { ask: a, yes: true }));
+                // One answer at a time.
+                assert_eq!(ui.press(&Hit::Answer(false), T).is_none(), !silent);
+            }
+        }
+        assert!(places.iter().all(|p| *p == places[0]), "{places:?}");
+    }
+
+    #[test]
+    fn the_question_closes_when_another_one_stands_there() {
+        let mut ui = still(data(3, false));
+        ui.press(&Hit::Review(900), T);
+        let mut d = data(3, false);
+        d.asks[0].tests.failing.push("Old save loads".into());
+        d.asks[0].shots.clear();
+        ui.take(d.clone(), T);
+        // How the tests stand goes on, the pictures stay.
+        assert!(
+            matches!(&ui.sheet, Some(Sheet::Ask(a)) if a.tests.failing.len() == 1 && a.shots.len() == 3)
+        );
+        d.asks[0].file = "another".into();
+        ui.take(d, T);
+        assert_eq!(ui.sheet, None);
+        ui.press(&Hit::Review(900), T);
+        ui.take(Data { asks: vec![], ..data(3, false) }, T);
+        assert_eq!(ui.press(&Hit::Answer(true), T), None);
+        assert_eq!(ui.sheet, None);
+    }
+
+    #[test]
+    fn who_ends_stays_a_moment_with_his_result() {
+        for page in ["list", "wall"] {
+            let mut ui = Ui::default();
+            ui.take(data(3, false), T);
+            ui.page(page, T);
+            ui.scene(SIZE, T, &Wide);
+            ui.scene(SIZE, T + 1000, &Wide);
+            let mut d = data(3, false);
+            let gone = d.running.remove(0);
+            let hit = Hit::Job(gone.id);
+            let at = T + 2000;
+            let run = Run { ok: false, why: "no coins".into(), ..run(&gone, false) };
+            d.ended = vec![Ended { job: gone, at, run }];
+            ui.take(d, at);
+            let y = |s: &Scene| s.spots.iter().find(|s| s.does == hit).map(|s| s.r.y);
+            let first = ui.scene(SIZE, at, &Wide);
+            assert_eq!(ui.wake(at).map(|t| t <= at + 1000), Some(true));
+            let late = ui.scene(SIZE, at + 2499, &Wide);
+            assert!(ui.moves(at + 2499), "{page}: it fades");
+            assert_eq!((y(&first).is_some(), y(&late)), (true, y(&first)), "{page}");
+            assert!(find(&late, "no coins").is_some() && find(&first, "no coins").is_some());
+            assert_eq!(y(&ui.scene(SIZE, at + 2500, &Wide)), None, "{page}");
+        }
+    }
+
+    #[test]
+    fn escape_takes_back_stop_first() {
+        let mut ui = still(data(3, false));
+        assert_eq!(ui.press(&Hit::Job(1), T), Some(Act::Open(Some(1))));
+        ui.press(&Hit::Sure(1), T);
+        assert!(hits(&ui.scene(SIZE, T, &Wide)).contains(&&Hit::Stop(1)));
+        assert_eq!(ui.key(Key::Escape, T), None);
+        let s = ui.scene(SIZE, T, &Wide);
+        assert!(hits(&s).contains(&&Hit::Sure(1)) && !hits(&s).contains(&&Hit::Stop(1)));
+        assert_eq!(ui.key(Key::Escape, T), Some(Act::Open(None)));
+        assert_eq!(ui.key(Key::Escape, T), None);
+    }
+
+    #[test]
+    fn movement_ends_where_stillness_is() {
+        for size in [SIZE, (700.0, 600.0)] {
+            for page in PAGES {
+                let (mut a, mut b) = (Ui::default(), still(data(12, false)));
+                a.take(data(12, false), T);
+                a.scene(size, T, &Wide);
+                b.scene(size, T, &Wide);
+                for ui in [&mut a, &mut b] {
+                    ui.page(page, T);
+                    ui.scene(size, T, &Wide);
+                    let mut d = data(14, false);
+                    d.running.retain(|j| j.id != 3);
+                    d.running.iter_mut().for_each(|j| j.at = 5);
+                    ui.take(d, T + 100);
+                }
+                let mut now = T + 100;
+                while a.moves(now) || now == T + 100 {
+                    a.scene(size, now, &Wide);
+                    now += 16;
+                    assert!(now < T + 1000, "{page} never rests");
+                }
+                b.scene(size, now, &Wide);
+                now += 16;
+                let (a, b) = (a.scene(size, now, &Wide), b.scene(size, now, &Wide));
+                assert_eq!(a.spots, b.spots, "{page}");
+                let differs = a.ops.iter().zip(&b.ops).find(|x| x.0 != x.1);
+                assert_eq!(
+                    (differs, a.ops.len(), a.scrolls),
+                    (None, b.ops.len(), b.scrolls),
+                    "{page}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_keyboard_reaches_and_shows_everything() {
+        let mut ui = still(data(60, false));
+        let s = ui.scene(SIZE, T, &Wide);
+        let last = s.spots.iter().rev().find(|s| matches!(s.does, Hit::Job(_))).unwrap();
+        assert_eq!(last.r.h, 0.0);
+        let does = last.does.clone();
+        ui.focus(Some(does.clone()));
+        ui.scene(SIZE, T, &Wide);
+        let s = ui.scene(SIZE, T, &Wide);
+        assert_eq!(s.spots.iter().find(|s| s.does == does).map(|s| s.r.h), Some(36.0));
+        assert!(s.ops.iter().any(|o| matches!(o, Op::Ring { .. })));
+        // No time in a name, or a screen reader would talk every second.
+        let j = &ui.data.running[0];
+        let name = format!("{}, {}, step {} of 5, {}", j.title, lower(&j.does), j.at, j.chat);
+        assert!(s.spots.iter().any(|s| s.name == name));
+        // A sheet keeps Tab inside, and gives the focus back.
+        ui.focus(Some(Hit::Review(900)));
+        ui.press(&Hit::Review(900), T);
+        let s = ui.scene(SIZE, T, &Wide);
+        assert_eq!((ui.focused(), s.scrolls.len()), (Some(&Hit::Back), 1));
+        ui.focus(Some(Hit::Shade));
+        assert_eq!(ui.focused(), Some(&Hit::Answer(true)));
+        ui.focus(Some(Hit::Shade));
+        assert_eq!(ui.focused(), Some(&Hit::Back));
+        ui.key(Key::Escape, T);
+        ui.scene(SIZE, T, &Wide);
+        assert_eq!(ui.focused(), Some(&Hit::Review(900)));
+        // The choice of game: arrows, Enter.
+        ui.page("done", T);
+        ui.scene(SIZE, T, &Wide);
+        ui.press(&Hit::Menu, T);
+        ui.scene(SIZE, T, &Wide);
+        ui.key(Key::Down, T);
+        ui.key(Key::Down, T);
+        ui.scene(SIZE, T, &Wide);
+        ui.key(Key::Enter, T);
+        ui.scene(SIZE, T, &Wide);
+        assert_eq!((&*ui.only, ui.menu, ui.focused()), ("Hat Trade", false, Some(&Hit::Menu)));
+    }
+
+    #[test]
+    fn a_pause_is_not_turned_back_by_an_older_reading() {
+        let mut ui = still(data(3, false));
+        assert_eq!(ui.press(&Hit::Pause, T), Some(Act::Pause(true)));
+        assert_eq!(ui.press(&Hit::Pause, T), None);
+        ui.said(Act::Pause(true), Ok(()), T);
+        ui.take(data(3, false), T + 10);
+        assert!(find(&ui.scene(SIZE, T, &Wide), "Paused").is_some());
+        ui.press(&Hit::Pause, T);
+        ui.said(Act::Pause(false), Err("the disk is full".into()), T);
+        let s = ui.scene(SIZE, T, &Wide);
+        assert!(find(&s, "That did not work").is_some() && find(&s, "3 running").is_some());
+    }
+
+    #[test]
+    fn thirty_jobs_are_laid_out_in_two_milliseconds() {
+        for page in ["list", "wall"] {
+            let mut ui = still(data(30, false));
+            ui.page(page, T);
+            let once = |ui: &mut Ui| {
+                let t = std::time::Instant::now();
+                ui.scene(SIZE, T, &Wide);
+                t.elapsed()
+            };
+            // The fastest of many: the other tests run beside this one.
+            let best = (0..100).map(|_| once(&mut ui)).min().unwrap();
+            assert!(best.as_micros() < 2000, "{page}: {best:?}");
         }
     }
 }
