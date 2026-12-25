@@ -1180,6 +1180,7 @@ pub struct Ui {
     /// Whose place at the right it is, until it is closed.
     shown: Option<u64>,
     town: town::Keep,
+    strolls: bool,
 }
 
 impl Ui {
@@ -1268,8 +1269,36 @@ impl Ui {
         self.mv.next
     }
 
-    pub fn mouse(&mut self, at: Option<(f32, f32)>, _: i64) {
+    /// True when he moves the Town: that will be no click.
+    pub fn mouse(&mut self, at: Option<(f32, f32)>, now: i64) -> bool {
         self.mouse = at;
+        at.is_some_and(|at| self.town.camera.drag(at, now))
+    }
+    /// Only the water and the foxes move.
+    pub fn strolls(&self) -> bool {
+        self.strolls
+    }
+    /// The Town can be seen, nothing lies over it.
+    fn in_town(&self) -> bool {
+        let town = self.page == Page::Now && self.view() == View::Town;
+        town && self.sheet.is_none() && !self.menu && !(self.open.is_some() && self.covers())
+    }
+    /// The mouse takes hold of the Town, to move it or, `turns`, to turn it.
+    pub fn grab(&mut self, at: (f32, f32), turns: bool) {
+        if self.in_town() && self.town.camera.room.has(at) {
+            self.town.camera.grab(at, turns);
+        }
+    }
+    pub fn let_go(&mut self, now: i64) {
+        self.town.camera.free(now);
+    }
+    /// A key that moves the Town goes down or up. False: it is none.
+    pub fn steer(&mut self, key: u16, down: bool) -> bool {
+        let town = self.in_town() && self.focus != Some(Hit::Close);
+        self.town.camera.key(key, down && town) && town
+    }
+    pub fn lost_focus(&mut self) {
+        self.town.camera.let_go();
     }
     pub fn down(&mut self, hit: Option<&Hit>, now: i64) {
         if hit.is_some() {
@@ -1286,6 +1315,9 @@ impl Ui {
     }
     /// `soft`: it comes in notches. A touchpad's fingers are followed at once.
     pub fn wheel(&mut self, at: (f32, f32), by: f32, soft: bool, now: i64) {
+        if self.in_town() && self.town.camera.room.has(at) {
+            return self.town.camera.zoom(at, by);
+        }
         // The innermost that can still go there.
         let can = |p: &&Part| {
             self.mv
@@ -1489,6 +1521,8 @@ impl Ui {
                 town::Hit::Job(id) | town::Hit::Card(id) => return self.toggle(*id),
                 town::Hit::Publish(id) => self.review(*id),
                 town::Hit::Pc => return self.turn(Page::Pc),
+                town::Hit::Fly(name) => self.town.fly(name),
+                town::Hit::Whole => self.town.camera.whole(),
                 town::Hit::Waiting => return self.press(&Hit::Waits, now),
                 town::Hit::Game(name) => {
                     let Some(first) = self.data.running.iter().find(|j| j.game == *name) else {
@@ -1637,6 +1671,7 @@ impl Ui {
             }
             Key::Down if self.focus == Some(Hit::Menu) => return self.press(&Hit::Menu, now),
             Key::Enter => return None,
+            Key::Home if self.in_town() => return self.press(&Hit::Town(town::Hit::Whole), now),
             Key::Up => -40.0,
             Key::Down => 40.0,
             Key::PageUp => -page.max(40.0),
@@ -1996,7 +2031,11 @@ impl Ui {
         };
         if view == View::Town {
             self.town(p, d, part);
-            self.head(p, part, &title, &sub, &[], 0xffa9bdc6);
+            // Anything may lie under it.
+            let more = if sub.is_empty() { 24.0 } else { p.wide(&sub, Type::Body) + 60.0 };
+            let w = p.wide(&title, Type::Big) + more;
+            p.fill(rect(12.0, part.y + 12.0, w.min(part.w - 24.0), 40.0), 8.0, 0xe61a1a1a);
+            self.head(p, part, &title, &sub, &[], SOFT);
             return;
         }
         let area = self.head(p, part, &title, &sub, &self.aside(), SOFT);
@@ -2523,12 +2562,14 @@ impl Ui {
             cards,
             open: self.open,
             mouse: p.mouse.filter(|m| p.view().has(*m)),
+            now: p.now,
+            still: p.mv.still,
         };
         // On a page that has just opened everything stands where it belongs.
         let (fresh, (.., alpha)) = turned(p, ("town", 0, 0));
         let (mv, now) = (&mut p.mv, p.now);
         let ms = if fresh { MOVE } else { 0 };
-        let (ops, spots) = town::town(&new, &mut self.town, p.m, &mut |name, from, to| {
+        let (ops, spots, moves) = town::town(&new, &mut self.town, p.m, &mut |name, from, to| {
             mv.go(name, from, to, ms, Curve::Out, now)
         });
         p.clip(room);
@@ -2544,7 +2585,31 @@ impl Ui {
                 last.shape = s.shape;
             }
         }
+        // How to move it, until he has done it; then the way back.
+        let (camera, low) = (&self.town.camera, room.y + room.h - 16.0);
+        if camera.own {
+            let (name, does) = ("Whole town", Hit::Town(town::Hit::Whole));
+            let w = p.button_wide(name, Type::Body);
+            p.button(
+                rect(room.x + room.w - 16.0 - w, low - 32.0, w, 32.0),
+                name,
+                Kind::Plain,
+                does,
+                false,
+            );
+        } else if !camera.known && room.w >= 675.0 {
+            let how = "Drag to move, right-drag to turn, scroll to zoom";
+            let w = p.wide(how, Type::Cap);
+            let r = rect(room.x + room.w - 32.0 - w, low - 24.0, w + 16.0, 24.0);
+            p.fill(r, 6.0, 0xe61a1a1a);
+            p.text(r.x + 8.0, r.y + 4.0, w, how, Type::Cap, SOFT);
+        }
         p.unclip();
+        // The water and the foxes alone need no more than 30 pictures a second.
+        self.strolls = moves && !camera.moves && p.mv.until <= p.now;
+        if moves {
+            p.mv.ends(p.now + 1);
+        }
     }
 
     // ---- Finished
@@ -3630,7 +3695,6 @@ fn town_of(p: &Pen, d: &Data, work: &AtWork) -> (Vec<town::Game>, Vec<town::Card
         done: g.done,
         all: g.all,
         jobs: g.runs,
-        last: d.finished.iter().filter(|r| r.game == g.name).map(|r| r.at).max().unwrap_or(0),
         running: work.iter().filter(|(j, _)| j.game == g.name).map(job).collect(),
         asks: g.asks.and_then(|id| {
             let ask = d.asks.iter().find(|a| a.id == id)?;
@@ -4313,10 +4377,15 @@ mod tests {
                     }
                 }
                 let mut now = T + 100;
-                while a.moves(now) || now == T + 100 {
+                while a.moves(now) && !a.strolls() || now == T + 100 {
                     a.scene(size, now, &Wide);
                     now += 16;
                     assert!(now < T + 1000, "{page} never rests");
+                }
+                // While somebody works there its water and foxes go on.
+                if a.strolls() {
+                    assert_eq!(page, "town");
+                    continue;
                 }
                 b.scene(size, now, &Wide);
                 now += 16;
