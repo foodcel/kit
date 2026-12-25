@@ -749,6 +749,9 @@ struct App {
     /// Why the last drawing did not work.
     failed: Option<Error>,
     drawn: u64,
+    /// When the last picture was drawn, and when he last touched the window.
+    painted: i64,
+    touched: i64,
     count: bool,
 }
 
@@ -839,8 +842,11 @@ impl App {
         let _ = unsafe { EndPaint(self.hwnd, &ps) };
         match done {
             Ok(()) => {
-                // At most one picture for each of the display's.
+                // At most one picture for each of the display's; about 60 a second are enough for what moves while he only looks on.
+                let calm = now() - self.touched > 1000;
                 let _ = unsafe { DwmFlush() };
+                while calm && now() - self.painted < 15 && unsafe { DwmFlush() }.is_ok() {}
+                self.painted = now();
                 self.drawn += 1;
                 self.failed = None;
                 let px = self.pixels();
@@ -1357,6 +1363,9 @@ fn handle(app: &mut App, message: u32, w: WPARAM, l: LPARAM) -> Option<isize> {
     let scale = app.scale();
     let point = |x: i32, y: i32| (x as f32 / scale, y as f32 / scale);
     let (x, y) = ((l.0 as i16) as i32, ((l.0 >> 16) as i16) as i32);
+    if matches!(message, WM_KEYFIRST..=WM_KEYLAST | WM_MOUSEFIRST..=WM_MOUSELAST) {
+        app.touched = now();
+    }
     match message {
         WM_PAINT => {
             app.paint();
@@ -1688,6 +1697,8 @@ pub fn run(home: PathBuf, count: bool) -> Result<()> {
             told: false,
             failed: None,
             drawn: 0,
+            painted: 0,
+            touched: 0,
             count,
         }));
 
