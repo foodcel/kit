@@ -138,7 +138,7 @@ function needs(stuck) {
     ...(ui.says && !ui.job && !ui.review ? [{ title: "That did not work", text: ui.says }] : []),
     ...(l.stale !== null ? [{ title: "kit does not answer", text: l.stale ? `since ${clock(l.stale)}, and jobs wait` : "and jobs wait" }] : []),
     ...l.trouble.map((t) => ({ title: t.say, text: `since ${clock(t.since)}` })),
-    ...l.asks.map((a) => { const n = jobsOf(a).filter((r) => !r.ok).length; return { title: question(a), text: n ? stillFail(n) : a.say, go: `review:${a.job}`, button: "Review" }; }),
+    ...l.asks.map((a) => { const all = jobsOf(a), n = all.filter((r) => !r.ok).length; return { title: question(a), text: n ? stillFail(n) : all.length && l.stale === null ? "No job is failing" : a.say, go: `review:${a.job}`, button: "Review" }; }),
     ...stuck.map((s) => ({ title: s.run.title, text: `Same error ${s.stuck.n} times`, go: `job:${s.run.job}`, button: "Look", job: s.run.job, key: s.run.key, stuck: s.stuck })),
   ];
 }
@@ -234,7 +234,9 @@ function playing(list) {
   if (!open.length && !paused) return head("No Roblox Player is open", "When an agent plays a game, you see it here.");
   const sub = paused ? (open.length ? line(`${many(open.length, "player")} open`, n ? `${n} still at work` : "") : "New jobs wait until you resume")
     : line(n ? `${n} at work` : "", waiting ? `${waiting} waiting` : "", d?.hours[h] ? `${d.hours[h].toLocaleString("en")} finished this hour` : "", d?.fails[h] ? `${d.fails[h].toLocaleString("en")} failed` : "");
-  const body = view() === "wall" ? `<div class="wall" style="--cols:${columns(open.length, list.length ? 56 : 0)}">${open.map((p) => tile(`p${p.id}`, p.job, list, p.name)).join("")}</div>` : open.map((p) => running(p.job, list, `p${p.id}`, p.name)).join("");
+  // As in Now, under the name of the game; the free ones last.
+  const by = Map.groupBy(open, (p) => (p.job.free ? "" : gameOf(p.job.chat))), named = [...by.keys()].sort((a, b) => !a - !b || inOrder(a, b));
+  const body = view() === "wall" ? `<div class="wall" style="--cols:${columns(open.length, list.length ? 56 : 0)}">${open.map((p) => tile(`p${p.id}`, p.job, list, p.name)).join("")}</div>` : named.map((g) => `<div class="group" data-key="g:${esc(g)}"><h2>${esc(g || "Free")}</h2>${by.get(g).map((p) => running(p.job, list, `p${p.id}`, p.name)).join("")}</div>`).join("");
   return `${head(paused ? "Paused" : `${many(open.length, "player")} open`, sub, phone() ? views() : "")}<div class="page ${fresh()}" data-key="players-${view()}">${body}</div>`;
 }
 function town(list, ps) {
