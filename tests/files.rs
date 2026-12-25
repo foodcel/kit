@@ -24,11 +24,12 @@ const PROJECT: &str = r#"{
     "Workspace": {
       "$properties": { "Gravity": 100.45, "FallenPartsDestroyHeight": -500 },
       "Lamp": { "$className": "Part", "$properties": { "Transparency": 0.45, "Position": [1, 2, 3] } },
+      "Sign": { "$className": "TextLabel", "$properties": { "Position": { "UDim2": [[0.5, 0], [0, 24]] } } },
       "Maps": { "$path": "maps" },
     },
     "ReplicatedStorage": { "$path": "src/shared" }, /* two */
     "ServerScriptService": { "$path": "../outside" },
-    "Lighting": { "$properties": { "Brightness": 3 } },
+    "Lighting": { "$properties": { "Brightness": 3, "LightingStyle": "Realistic" } },
     "StarterGui": { "$properties": { "NewerThanOurList": { "Bool": true } } }
   }
 }
@@ -363,7 +364,8 @@ fn check(name: &str, hand: Hand, files: Names, folders: Names, left: Names) {
     let same = named.iter().zip(left).all(|(named, left)| named.starts_with(left));
     assert!(same && named.len() == left.len(), "{name}: {done:#}");
     let notes = texts(&done["notes"]).join(" ");
-    has(&notes, &["Workspace.Lamp: Rojo loses `Position`"]);
+    has(&notes, &["Workspace.Lamp: Rojo loses `Position`", "Lighting: Studio takes Soft"]);
+    assert!(!notes.contains("Workspace.Sign"), "{name}: {notes}");
     for (row, note) in
         [("Studio", "ReplicatedStorage.NewerToo"), ("case", "rename its file yourself")]
     {

@@ -5,7 +5,7 @@ kit do Town.rbxl <<'EOF'
 --@ server workspace.Laser.Enabled = true
 --@ server until workspace.Door.Open.Value max=20s
 --@ shot of=Workspace.Door
---@ job how far and how smooth does W carry him?
+--@ job how far and how smooth does W carry me?
 --@ client return game.Players.LocalPlayer.Character:GetPivot().Position
 --@ key W 5s measure
 --@ client
@@ -20,7 +20,7 @@ Jobs come from stdin, a file, or the call: kit do Town.rbxl '--@ tree'. In Power
 --@ lines cut a job into parts. They run in order; the first error ends the job. Luau runs at once: what comes later (a map loads, a gui appears) needs `until`. `return`, `print` and every error of the game go into the answer. A failed `assert` or a returned { ok = false } fails the job, `false` does not. R[1] is what the job's first part returned (a click or shot counts, too); locals do not cross parts.
 
 --@ job title
---@ tree  begin with it: all names, classes, values and texts, and the scripts as files
+--@ tree  alone, as first job: names, classes, values, texts, the scripts as files
 --@ edit  reads or changes the place before the game runs
 --@ server, --@ client  code in the running game; tests go here. No part needs a player? --@ game players=0 above them is 3 times faster. In client, onscreen(x) returns true if the player sees x, or false and why
 --@ server until <Luau>  waits until this is true (an error is a not yet), then runs the code under it. client too

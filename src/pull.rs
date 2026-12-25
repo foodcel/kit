@@ -321,9 +321,18 @@ impl Used {
 
     fn add_node(&mut self, file: &Path, node: &Value, at: &str) -> Result<(), String> {
         let name = file.display();
-        if !node["$properties"]["Position"].is_null() {
+        let (sets, position) = (&node["$properties"], &node["$properties"]["Position"]);
+        // Three numbers: a part's. A `Position` of the screen is a UDim2, and that one arrives
+        if position.as_array().is_some_and(|p| p.len() == 3) || !position["Vector3"].is_null() {
             let lost = "Rojo loses `Position`, so the part stands at 0, 0, 0. Write `CFrame`";
             self.notes.push(format!("{name}, {at}: {lost}"));
+        }
+        let (style, old) = (&sets["LightingStyle"], &sets["Technology"]);
+        let changed = &node["$attributes"]["RBX_LightingTechnologyUnifiedMigration"];
+        if !style.is_null() && old.is_null() && *changed != true {
+            let lost = "Studio takes Soft for a `LightingStyle` that stands alone. Write beside it";
+            let set = r#""$attributes": { "RBX_LightingTechnologyUnifiedMigration": true }"#;
+            self.notes.push(format!("{name}, {at}: {lost} {set}"));
         }
         if let Some(path) = node["$path"].as_str().or(node["$path"]["optional"].as_str()) {
             if Path::new(path).is_absolute() {
