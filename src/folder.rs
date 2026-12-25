@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fmt::Display;
 use std::fs::{self, File};
-use std::io::{self, ErrorKind, Read, Seek, Write as _};
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -345,6 +345,7 @@ impl Home {
         if let Some(last) = &last
             && let (Ok(copy), Ok(written)) = (last.metadata(), &written)
             && copy.modified().is_ok_and(|at| at == *written)
+            && !emptied(last)
             && fs::hard_link(last, to).is_ok()
         {
             return Ok(());
@@ -478,6 +479,19 @@ impl Call {
 fn number_in(key: &[u8]) -> Option<u32> {
     let v: Value = serde_json::from_slice(key).ok()?;
     v["job"].as_u64()?.try_into().ok()
+}
+
+/// The PC went down in the seconds after this file was written: its length is on the disk, its bytes, or the last of them, are zeros (F348).
+/// No file of ours begins or ends with one, and no place does.
+pub fn emptied(file: &Path) -> bool {
+    let zero = |mut f: File| {
+        let (mut first, mut last) = ([0], [0]);
+        f.read_exact(&mut first)?;
+        f.seek(SeekFrom::End(-1))?;
+        f.read_exact(&mut last)?;
+        Ok::<_, io::Error>(first == [0] || last == [0])
+    };
+    File::open(file).is_ok_and(|f| zero(f).unwrap_or(true)) // or there is nothing in it at all
 }
 
 /// The same bytes? Another size answers at once, 19 MB take about 10 ms.
@@ -705,5 +719,17 @@ pub mod tests {
         // An agent has written into our copy.
         fs::write(h.dir.join("d"), "bad").unwrap();
         assert_eq!(copy("e").0, "two");
+        // The PC went down before our copy was on the disk: its name, its size and its time are right (F348).
+        old();
+        let (at, name) =
+            (fs::metadata(&from).unwrap().modified(), stamp(&File::open(&from).unwrap()));
+        for (n, lost) in [(1, "\0\0\0"), (2, "tw\0")] {
+            assert_eq!(copy(&format!("f{n}")).0, "two");
+            let kept = h.dir.join("copies").join(name.as_ref().unwrap());
+            fs::write(&kept, lost).unwrap();
+            let set = File::options().write(true).open(&kept).unwrap();
+            set.set_modified(*at.as_ref().unwrap()).unwrap();
+            assert_eq!(copy(&format!("g{n}")).0, "two", "{lost:?}");
+        }
     }
 }

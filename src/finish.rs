@@ -5,7 +5,7 @@
 //! later, after a kill or after the owner's yes, goes on behind it. What `cloud.rs` had begun and not ended, it says itself.
 
 use crate::answer::{Answer, Ended, Verdict};
-use crate::folder::{Call, Folder, Home, Write, at, read_answer};
+use crate::folder::{Call, Folder, Home, Write, at, emptied, read_answer};
 use crate::job::{Kind, Part};
 use crate::{answer, cloud, place, pull, save};
 use std::fs;
@@ -35,7 +35,7 @@ pub fn finish(
     so_far: Answer,
     edits: bool,
 ) -> Result<bool, String> {
-    let (mut a, mut files, mut emptied) = (so_far, call.saves.clone(), vec![]);
+    let (mut a, mut files, mut bare) = (so_far, call.saves.clone(), vec![]);
     if a.verdict != Verdict::Ok {
         files.clear();
     }
@@ -45,7 +45,7 @@ pub fn finish(
     files.iter_mut().for_each(|w| w.new = Some(place.into()));
     let keeps = |p: &Part| matches!(p.kind, Kind::Diff { .. } | Kind::Publish { .. });
     if a.verdict == Verdict::Ok && (!files.is_empty() || parts.iter().any(keeps)) {
-        let whole = fs::metadata(job.path(place)).is_ok_and(|m| m.len() > 0);
+        let whole = job.has(place) && !emptied(&job.path(place));
         if !whole || edits && place != &saved {
             return Err(format!(
                 "{} is gone or empty, so nothing was saved",
@@ -85,7 +85,7 @@ pub fn finish(
                     }
                     if !dry {
                         files.extend(p.writes);
-                        emptied.extend(p.emptied);
+                        bare.extend(p.emptied);
                     }
                     say.join("\n")
                 })
@@ -132,7 +132,7 @@ pub fn finish(
         .map_err(at(&job.dir))?;
     // A refused save has another reason in its answer: then all lies as before.
     let done = job.answer().is_some_and(|now| now.why == a.why);
-    for dir in emptied.iter().filter(|_| done) {
+    for dir in bare.iter().filter(|_| done) {
         let _ = fs::remove_dir(dir); // Windows takes away an empty folder only
     }
     Ok(true)

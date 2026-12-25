@@ -172,10 +172,10 @@ pub fn beside(now: bool, all: f64, spare: f64, ours: f64) -> bool {
 }
 
 /// So many Studios of ours may be open at once. When the PC is ours, one for each processor: one at work burns one. Memory and `pays` mostly say
-/// stop before that. By day four fewer than Roblox lets this PC run (`his`: 12 here, F328): ours do not ask (`switches` in studio.rs), but the
-/// owner's own does, and it and a test of his with two players always find a place.
+/// stop before that. By day two of three that Roblox lets this PC run (`his`: 12 here, F349): ours do not ask it (`switches` in studio.rs), but the
+/// owner's own does, and it and a test of his with two players (4) always find a place.
 pub fn most(day: bool, his: usize, processors: usize) -> usize {
-    if day { his.saturating_sub(4) } else { processors }.max(4)
+    if day { processors.min(his * 2 / 3) } else { processors }.max(4)
 }
 
 /// Why a job that takes so many Studios would wait for ever by the rule of this hour. Only a game with many players does.
@@ -335,7 +335,8 @@ mod tests {
     #[test]
     fn as_many_studios_as_the_pc_carries_and_by_day_four_places_for_the_owner() {
         assert_eq!([most(true, 12, 16), most(false, 12, 16)], [8, 16], "32 GB, 16 processors");
-        assert_eq!([most(true, 24, 48), most(false, 24, 48)], [20, 48], "64 GB, 24 cores");
+        assert_eq!([most(true, 24, 48), most(false, 24, 48)], [16, 48], "64 GB, 24 cores");
+        assert_eq!([most(true, 24, 8), most(false, 24, 8)], [8, 8], "64 GB, 8 processors");
         assert_eq!([most(true, 3, 4), most(false, 3, 4)], [4, 4], "one test with two players");
         assert!(roof(7, 1, 8).is_ok() && roof(4, 4, 8).is_ok());
         assert_eq!(

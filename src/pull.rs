@@ -9,7 +9,7 @@
 //! 2.4 and 0.03 s; 4,200 files with 450 MB 8 to 10 and 0.4 s. `pull` of the first 4 s, of the last 13 s in a calm
 //! moment and 29 to 54 s on a busy PC: most of it is Rojo and the disk.
 
-use crate::folder::{Home, Write};
+use crate::folder::{Home, Write, emptied};
 use crate::{place, win};
 use serde_json::Value;
 use std::collections::{BTreeSet, HashSet};
@@ -38,6 +38,9 @@ pub fn build(home: &Home, project: &Path, out: &Path) -> Result<Vec<String>, Str
     let (key, newest) = used.key(program)?;
     let kept = home.dir.join("built");
     let name = format!("{:x}.{key:x}.rbxl", place::hash(project));
+    if emptied(&kept.join(&name)) {
+        let _ = fs::remove_file(kept.join(&name));
+    }
     if fs::hard_link(kept.join(&name), out).is_err() {
         rojo(program, "build", project, "-o", out)?;
         // Two saves within 60 ms may bear one time (F156), and somebody may have saved while Rojo was reading.

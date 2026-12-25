@@ -62,6 +62,7 @@ const BIG_MB: u64 = 4;
 const STUDIO: &str = "RobloxStudioBeta.exe";
 /// Stands before the reason when a Studio is lost to what the job before has left in it: the new one has no part in that.
 pub const BEFORE: &str = "after the job before: ";
+pub const TOO_MANY: &str = "Roblox lets no more than";
 /// What one Studio may take at most, so that a job that eats memory ends itself and not the PC. And so much more for each 19 MB that its
 /// place is bigger: one of 53.5 MB had promised 7.1 GB after its first minute of play, and still grew (F331).
 pub const MOST_GB: f64 = 8.0;
@@ -553,13 +554,14 @@ pub fn is_of(log: &str, pid: u32) -> bool {
 /// The log of the Studio that we have just started. When Roblox is slow, it names itself only after 64 s and signs in the second after.
 fn our_log(program: &Program, born: SystemTime) -> Option<PathBuf> {
     let end = Instant::now() + secs(80);
-    while Instant::now() < end && program.lives() {
-        if let Some(log) = logs_since(born - secs(1)).find(|l| is_of(&head(l), program.pid)) {
-            return Some(log);
+    loop {
+        let over = Instant::now() > end || !program.lives(); // first this: one that has ended at once has a log, too
+        let log = logs_since(born - secs(1)).find(|l| is_of(&head(l), program.pid));
+        if log.is_some() || over {
+            return log;
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    None
 }
 
 /// Why it has ended at its start: with this as its last words Roblox does not let one more run (F328). So our switch for that is of no more use.
@@ -567,7 +569,7 @@ fn too_many(log: &Path) -> Option<String> {
     let text = fs::read(log).ok()?;
     let text = String::from_utf8_lossy(&text);
     let n: usize = text.rsplit_once("Running instance count at launch ")?.1.trim().parse().ok()?;
-    Some(format!("Roblox lets no more than {} Studios run on this PC", n.saturating_sub(1)))
+    Some(format!("{TOO_MANY} {} Studios run on this PC", n.saturating_sub(1)))
 }
 
 /// So many Studios Roblox lets run on this PC, whoever started them: 2 GB for each, of three quarters of its memory (F349).

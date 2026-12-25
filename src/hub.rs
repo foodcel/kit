@@ -6,7 +6,7 @@
 
 use crate::answer::{Answer, Verdict};
 use crate::finish::{asks, finish, note, so_far, takes_time};
-use crate::folder::{Call, Folder, Home, Write, alike, append, at, list, now_ms, patient};
+use crate::folder::{Call, Folder, Home, Write, alike, append, at, emptied, list, now_ms, patient};
 use crate::job::{self, Kind, Part, starts};
 use crate::line::{self, Sizes, Wait};
 use crate::place;
@@ -18,7 +18,6 @@ use crate::window;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
-use std::io::Read;
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -160,6 +159,11 @@ impl State {
     fn roof(&self, more: usize, gone: usize) -> Result<(), String> {
         let ours: usize = self.seats.values().map(Seat::studios).sum();
         line::roof(ours.saturating_sub(gone), more, self.most)
+    }
+    /// More of ours are open than this hour allows: the owner's hours are over. Those that end just now count no more.
+    fn too_many(&self) -> bool {
+        let stay = self.seats.values().filter(|s| s.state != "ends");
+        stay.map(Seat::studios).sum::<usize>() > self.most
     }
     fn needs(&self, w: &Wait) -> f64 {
         let key = |w: &Wait| self.jobs.get(&w.n).and_then(|(_, key)| key.as_ref());
@@ -524,7 +528,9 @@ impl Hub {
             }
             // One start after the other: they wait for each other's sign-in anyway, and until then the jobs may be done.
             let starts = st.seats.values().any(|s| s.state == "starts");
-            let rest = if st.seats.is_empty() { 5 } else { 20 }; // while others work, a start that fails again and again is only a burden
+            // Roblox's own no holds until another Studio has gone: to ask often is only a burden for those that work
+            let no = st.trouble.as_ref().is_some_and(|(why, _)| why.starts_with(studio::TOO_MANY));
+            let rest = if no { 20 } else { 5 };
             if st.closed.is_none()
                 && !starts
                 && (st.trouble.is_none() || started.is_none_or(|t| t.elapsed().as_secs() >= rest))
@@ -574,13 +580,16 @@ impl Hub {
     fn look(&self, n: u32) -> Option<(Wait, Option<MemoryKey>)> {
         let job = self.home.waits(n)?;
         let c = job.call().unwrap_or_default();
+        let (saved, old) = (c.saved(), c.saves.iter().filter_map(|w| w.old.as_deref()));
+        let files = ["call.json", "job.luau", &c.copy, &saved, "played.json"].map(Path::new);
         // Sent before the PC was started: later, a file of zeros is his own
         if c.sent < now_ms().saturating_sub(win::uptime())
             && job.once().is_none()
-            && ["call.json", "job.luau", &c.copy].iter().any(|f| emptied(&job.path(f)))
+            && files.into_iter().chain(old).any(|f| emptied(&job.dir.join(f)))
         {
             let _ = job.end(&Answer::short(Verdict::Broken, EMPTIED.into()));
             self.log(&job, now_ms(), None);
+            let _ = File::create(job.path("call.json")); // its name in `same/` is a link to this: empty, and the same call makes a new job
             return None;
         }
         let (before, own) = self.parts(&c);
@@ -622,7 +631,7 @@ impl Hub {
             Ok(studio) => studio,
             Err(why) => {
                 // A reason other than the sign-in may be the job's own fault, like a screen of a size that does not exist: that costs it a try.
-                let robloxs = ["login:", "Roblox"].iter().any(|w| why.starts_with(w));
+                let robloxs = ["login:", studio::TOO_MANY].iter().any(|w| why.starts_with(w));
                 if let Some(job) = its.filter(|_| !robloxs)
                     && matches!(seat.begin(&job), Ok(Some(_)))
                 {
@@ -789,13 +798,6 @@ impl Hub {
     }
 }
 
-/// The PC went down in the seconds after this file was written: its length is on the disk, its bytes are zeros (F348).
-fn emptied(file: &Path) -> bool {
-    let mut first = [1];
-    let _ = File::open(file).and_then(|mut f| f.read(&mut first));
-    first == [0]
-}
-
 /// 41 of "version 41 is live (was 40)".
 fn version(say: &str) -> Option<u64> {
     say.split_once("version ")?.1.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
@@ -875,7 +877,8 @@ impl Chair<'_> {
             let (memory, least) = (win::memory().0 + st.back(), line::FLOOR_OF_ONE.min(st.floor()));
             let short = memory < if spare { st.floor() } else { least };
             let patience = if short { SHORT } else { EMPTY };
-            let goes = st.closed.is_some() || memory < least / 2.0 || free.elapsed() > patience;
+            let goes = st.closed.is_some() || st.too_many();
+            let goes = goes || memory < least / 2.0 || free.elapsed() > patience;
             if held.is_none()
                 && last.is_none()
                 && st.ahead(Some(self.id), win::memory()).is_some()
@@ -954,7 +957,7 @@ impl Chair<'_> {
     /// The next job for this Studio; from here on it is ours alone.
     fn take(&self, pick: impl FnOnce(&mut State) -> Option<Wait>) -> Option<Folder> {
         let mut st = self.hub.state();
-        if st.closed.is_some() {
+        if st.closed.is_some() || st.too_many() {
             return None;
         }
         let w = pick(&mut st)?;
@@ -1220,6 +1223,7 @@ fn world(parts: &[Part]) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::folder::Made;
 
     #[test]
     fn the_board_gets_the_version_out_of_what_publish_says() {
@@ -1260,29 +1264,37 @@ mod tests {
         assert_eq!(unsaid(&helper.repeat(8), 3), 0, "only five are free");
     }
 
-    /// Red when a crash of the PC is taken for a fault of his place (42 jobs of 24 Dec), or when a job plays three times for it.
+    /// Red when a crash of the PC is taken for a fault of his place (42 jobs of 24 Dec), when a job plays three times for it, or when the same call
+    /// gets that answer for ever.
     #[test]
     fn what_a_crash_of_the_pc_has_emptied_is_to_be_sent_again() {
         let dir = std::env::temp_dir().join(format!("kit-test-crash-{}", std::process::id()));
-        for part in ["line", "same", "jobs", "days"] {
-            fs::create_dir_all(dir.join(part)).unwrap();
-        }
+        let _ = fs::remove_dir_all(&dir);
         let (state, bell, quiets) = (Mutex::default(), Condvar::new(), Mutex::default());
-        let hub = Hub { home: Home { dir }, state, bell, quiets };
-        let send = |lost: &str, sent: u64| {
+        let hub = Hub { home: Home::at(dir).unwrap(), state, bell, quiets };
+        let make = |text: String, sent: u64| {
             let job = hub.home.new_folder().unwrap();
             fs::write(job.path("place.rbxl"), "<roblox!").unwrap();
-            let (copy, text) = ("place.rbxl".into(), format!("--@ edit\nreturn {}", job.n));
-            hub.home.make(&Call { copy, text, sent, ..Call::default() }, &job).unwrap();
-            if let Ok(bytes) = fs::read(job.path(lost)) {
-                fs::write(job.path(lost), vec![0; bytes.len()]).unwrap();
+            let call = Call { copy: "place.rbxl".into(), text, sent, ..Call::default() };
+            match hub.home.make(&call, &job).unwrap() {
+                Made::New(job) => Some(job),
+                Made::Same { .. } => None,
             }
-            (hub.look(job.n).is_some(), job.answer().map(|a| a.verdict))
         };
-        assert_eq!(send("nothing", 0), (true, None));
-        assert_eq!(send("place.rbxl", now_ms()), (true, None), "it was no crash: his own is empty");
-        for lost in ["place.rbxl", "job.luau", "call.json"] {
-            assert_eq!(send(lost, 0), (false, Some(Verdict::Broken)), "{lost}");
+        let send = |lost: &str, sent: u64| {
+            let text = || format!("--@ edit\nreturn \"{lost} {sent}\"");
+            let job = make(text(), sent).unwrap();
+            if !lost.is_empty() {
+                let size = fs::metadata(job.path(lost)).map_or(9, |m| m.len());
+                fs::write(job.path(lost), vec![0; size as usize]).unwrap();
+            }
+            let plays = hub.look(job.n).is_some();
+            (plays, job.answer().map(|a| a.verdict), make(text(), now_ms()).is_some())
+        };
+        assert_eq!(send("", 0), (true, None, false));
+        assert_eq!(send("place.rbxl", now_ms()), (true, None, false), "his own is empty");
+        for lost in ["place.rbxl", "job.luau", "call.json", "saved.rbxl", "played.json"] {
+            assert_eq!(send(lost, 0), (false, Some(Verdict::Broken), true), "{lost}");
         }
     }
 
@@ -1435,6 +1447,20 @@ mod tests {
         };
         assert_eq!(needs(&mut st, 5.2), None, "alone it has 6.2 + 1.6 - 3, and 0.8 of its own");
         assert_eq!(needs(&mut st, 5.7), Some(3), "it lacks 0.1 even alone");
+    }
+
+    /// Red when the Studios of the owner's hours go on by day, where his own then finds no place, or when more go than must.
+    #[test]
+    fn when_the_hours_are_over_no_more_stay_than_the_day_allows() {
+        let mut st = State { most: 8, ..State::default() };
+        let plays = || Seat { state: "plays", ..Seat::default() };
+        st.seats = (1..=16).map(|id| (id, plays())).collect();
+        for id in 1..=16 {
+            if st.too_many() {
+                st.seats.get_mut(&id).unwrap().state = "ends"; // as `work` does
+            }
+        }
+        assert_eq!(st.seats.values().filter(|s| s.state == "plays").count(), 8);
     }
 
     /// Red when each screen starts a Studio of its own, when one that plays a changed place is waited for, or when others never get their turn.
