@@ -57,6 +57,7 @@ test("every screen is whole", async () => {
   // Who waits is one line, however many reasons there are, and opens like a job.
   const said = () => /data-do="waits"[^>]*><span class="cut">(.*?)<\/span>/.exec(whole("the line"))[1]; assert.equal(said(), "3 waiting for a free Studio");
   l().waiting[2].why = "needs 9 GB of memory, 2.1 to give and 2 stay free; 3 at work"; l().waiting[1].why = "waits for the first job on the same place"; assert.equal(said(), "3 waiting · 1 for a free Studio · 1 for the same place · 1 for memory");
+  l().waiting[1].why = "waits for the first job on a big place that kit has not seen yet: j7"; assert.equal(said(), "3 waiting · 1 for a free Studio · 1 for the first job on a big new place · 1 for memory");
   await act("waits"); l().waiting = [1, 2, 3].map((n) => ({ ...job, job: 900 + n, why: "needs 1 more Studio, 0 to give" })); assert.match(whole("the line, open"), /<aside.*3 waiting<\/h2><div class="soft">for a free Studio<.*data-key="903"/s); await act("close");
   for (const v of ["wall", "town"]) { await act(`view:${v}`); whole(v); }
   await act("page:done"); whole("finished"); await act("failing:1"); await act(`job:${bad.job}`); assert.match(whole("a failed job"), /Failed (at|\d+ times)/);
@@ -71,6 +72,9 @@ test("every screen is whole", async () => {
   assert.match(says("all pass")[0], /<svg.*None of its jobs fail/); assert.match(says("all pass")[1], /class="yes".*>Publish</);
   const old = mine()[0]; Object.assign(old, { ok: false, failed_at: 1 }); day().published.push({ to: place, at: Date.now(), why: "version 45" });
   assert.match(says("failed before the last publish, and still")[0], /1 of its jobs still fails/); assert.match(says("still fails")[1], /class="edge" .*>Publish anyway</);
+  // Of many that fail as many names as fit, whole; a click shows all of them.
+  assert.match(says("one name")[0], new RegExp(`<span class="soft cut">${old.title}</span>`));
+  await act("fails"); assert.match(whole("all that still fail"), new RegExp(`1 still failing.*${old.title}`, "s")); await act("failing:"); await act("page:now"); await act(`review:${l().asks[0].job}`);
   // The bar and the sheet tell our own result, before what the agent says.
   assert.match(html, /<footer.*?<b>Publish Slime Shop\?<\/b><span class="soft">1 of its jobs still fails</s); assert.ok(html.indexOf('class="tests"') < html.indexOf("Agent said"));
   old.ok = true; l().running = runs; l().stale = Date.now();
@@ -93,7 +97,7 @@ test("the players: their own jobs, however alike the numbers", async () => {
   const [busy, ...free] = player().open, wall = whole("the players");
   assert.match(wall, /3 players open/); assert.match(wall, /1 at work/);
   // Its name, or its place among all; the free ones last, in the same tile.
-  assert.match(wall, /Buy a slime<.*num">0:05<.*whose">Player 2 · Slime Shop ·<.*Walks to the shop.*Open, nothing to do.*cut">Left door<.*1 min.*Open, nothing to do.*cut">Player 3</s); assert.ok(free.every((p) => p.job.free)); assert.equal(wall.match(/class="pic"/g).length, 3); assert.equal(wall.match(/class="tile"[^>]*data-do/g).length, 1);
+  assert.match(wall, /Buy a slime<.*num">0:05<.*whose">Player 2 · Slime Shop<.*Walks to the shop.*Open, nothing to do.*cut">Left door<.*1 min.*Open, nothing to do.*cut">Player 3</s); assert.ok(free.every((p) => p.job.free)); assert.equal(wall.match(/class="pic"/g).length, 3); assert.equal(wall.match(/class="tile"[^>]*data-do/g).length, 1);
   assert.match(wall, /aria-label="Pause all in the Roblox Player"/);
   player().paused = true; assert.match(whole("the players, paused"), />Paused<.*>3 players open · 1 still at work</s); player().paused = false;
   await act("view:list"); assert.match(whole("the players as a list"), /Buy a slime.*who">Player 2 ·<.*Open, nothing to do.*who">Left door</s); assert.equal(ui.view, "list");

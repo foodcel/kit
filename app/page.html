@@ -63,7 +63,7 @@ footer { height:56px; flex:none; padding:0 24px; background:var(--card); }
 /* One plate for all that can be opened: a row, a tile, the line of who waits, a step. */
 .job, .tile, .waits, .step { border-radius:8px; }
 [aria-current=true], .step.now { background:var(--up); }
-.job { display:grid; grid-template-columns:minmax(0,5fr) minmax(0,7fr) minmax(0,4fr) 72px; column-gap:16px; align-items:center; height:36px; padding:0 12px; }
+.job { display:grid; grid-template-columns:minmax(0,4.5fr) minmax(0,8.5fr) minmax(0,200px) 72px; column-gap:16px; align-items:center; height:36px; padding:0 12px; }
 .job > :last-child { text-align:right; }
 .group > h2 { font:600 14px/20px "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif; padding:8px 12px 0; }
 .group:first-child > h2 { padding-top:0; }
@@ -98,6 +98,7 @@ footer { height:56px; flex:none; padding:0 24px; background:var(--card); }
 .words > .what { grid-column:1 / -1; gap:4px; }
 .what > .whose { flex:none; max-width:60%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .what > .says { min-width:0; }
+.whose > i { font-style:normal; }
 .tile .loud { color:var(--ink); }
 .wall .pic { background:var(--card); }
 [data-free] { color:var(--soft); }
@@ -136,11 +137,15 @@ footer { height:56px; flex:none; padding:0 24px; background:var(--card); }
 .box > h2 { margin-top:16px; padding-right:32px; }
 .box .fact:first-child > .copy { font-weight:600; }
 .tests { height:60px; margin-top:16px; overflow:hidden; }
-.tests > .row { align-items:start; }
+.tests .row { align-items:start; }
 .tests svg { margin-top:5px; }
 .tests:has(svg) > .soft { padding-left:18px; }
+/* What still fails, by name: a click shows all of it. */
+.fails { display:block; width:calc(100% + 24px); height:auto; margin:-6px -12px; padding:6px 12px; border-radius:8px; background:none; text-align:left; font-weight:400; }
+.fails > .soft { display:block; padding-left:18px; }
+.fails svg:last-child { color:var(--soft); margin-left:2px; }
 .two-lines { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; }
-.shots { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; margin-top:12px; }
+.shots { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; margin-top:12px; }
 .shots .pic { aspect-ratio:9/5; margin-bottom:4px; --at:4px; } /* 144 x 80 */
 .shots .two-lines { font-size:12px; line-height:16px; }
 .act { position:sticky; bottom:0; background:var(--card); justify-content:flex-end; gap:8px; margin-top:auto; padding:24px 0; }
@@ -150,9 +155,7 @@ footer { height:56px; flex:none; padding:0 24px; background:var(--card); }
 .pc { padding:0 var(--edge) 24px; display:flex; flex-direction:column; gap:12px; }
 .card { flex:none; min-width:0; background:var(--card); border-radius:8px; padding:16px; }
 .card > .row:not(.time) { margin-bottom:16px; }
-.strip { height:12px; background:var(--well); box-shadow:inset 0 0 0 1px var(--on); }
 .keys { gap:8px 24px; flex-wrap:wrap; }
-.strip + .keys { margin-top:12px; }
 .keys i { width:8px; height:8px; flex:none; }
 .graph { display:block; width:100%; overflow:visible; }
 .graph .line, .graph rect { shape-rendering:crispEdges; }
@@ -278,20 +281,13 @@ svg text { font-family:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
   .words > .cap { font-size:13px; line-height:20px; }
   .words > b { white-space:normal; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow-wrap:anywhere; }
   .words > .num { padding-top:0; }
-  /* One sentence that flows on: half as wide as in the window there is no room for it on one line, and nothing of it is cut. */
-  .words > .what { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; overflow:hidden; overflow-wrap:anywhere; }
-  .what > .whose, .says, .says span { display:inline; white-space:normal; }
-  .says .dot { display:inline-block; margin:0 6px 0 2px; }
-  .says .tight:has(.dot) { display:inline-block; }
-  .says .tight:has(.dot), .says .tight:has(.dot) .cut { white-space:nowrap; }
-  .says svg { display:inline-block; margin:0 4px 0 2px; }
+  /* Half as wide as in the window: whose it is and what it does have a line each. */
+  .words > .what { display:block; }
+  .what > .whose { display:block; max-width:none; }
+  .whose > i { display:none; }
   .shots .flag { padding:2px 6px; font-size:11px; line-height:14px; }
 
-  /* The key of the bar: three names, each with its number below. */
   .keys > .tight { font-size:14px; line-height:20px; }
-  .strip + .keys { justify-content:space-between; }
-  .strip + .keys > .tight { display:grid; grid-template-columns:8px auto; gap:0 8px; }
-  .strip + .keys .num { grid-column:2; }
 
   /* A sheet is as tall as what it says, stands on the lower edge and follows the finger down (page.js). */
   .shade { place-items:end stretch; transition:background-color .22s; }
@@ -301,7 +297,7 @@ svg text { font-family:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
   .pane .in { flex:0 1 auto; border-radius:12px 12px 0 0; overscroll-behavior:contain; }
   .shut, .shut:has(+ .in > .pic:first-child) { top:16px; right:16px; width:32px; height:32px; border:0; border-radius:50%; background:var(--up); color:var(--ink); }
   .shut::before { inset:-8px; }
-  .in:last-child { padding-bottom:16px; margin-bottom:var(--below); } /* nothing runs under the iPhone's own bar */
+  .in:last-child { padding-bottom:calc(16px + var(--below)); } /* it scrolls under the iPhone's own bar and ends over it */
   .about, .in > .job, .in > .label, .in > .none { padding:0 16px; }
   .about.top { padding:0 16px 12px; }
   .about > h2, .box > h2 { font-size:22px; line-height:28px; margin-top:20px; }

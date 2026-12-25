@@ -975,7 +975,7 @@ impl Reader {
             let text = match a.tests.failing.len() {
                 0 if a.tests.any && !a.tests.silent => {
                     let far = if a.tests.running > 0 {
-                        "None fail so far"
+                        "Its jobs pass so far"
                     } else {
                         "None of its jobs fail"
                     };
@@ -1570,7 +1570,9 @@ fn lacks(why: &str) -> String {
         if why.contains("slow") { "for a Studio, Roblox is slow" } else { "for a Studio to start" }
             .into()
     } else if why.starts_with("waits for the first job") {
-        "for the same place".into()
+        // It can be another place: kit takes one big new place at a time.
+        let same = why.contains("same place");
+        if same { "for the same place" } else { "for the first job on a big new place" }.into()
     } else {
         format!("({why})")
     }
@@ -2552,6 +2554,10 @@ mod tests {
             ("its Studio starts", "for a Studio to start"),
             ("its Studio starts, Roblox is slow", "for a Studio, Roblox is slow"),
             ("waits for the first job on the same place", "for the same place"),
+            (
+                "waits for the first job on a big place that kit has not seen yet: j7",
+                "for the first job on a big new place",
+            ),
             ("needs a hand", "(needs a hand)"),
         ] {
             assert_eq!(lacks(why), is);
