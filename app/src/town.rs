@@ -52,6 +52,7 @@ pub struct Ask {
 pub struct Pc {
     pub other: f32,
     pub studios: f32,
+    /// In steps of 0.1, or the chimneys never rest.
     pub cpu: f32,
     pub say: String,
 }
@@ -258,6 +259,7 @@ struct Isle<'a> {
     built: usize,
     w: f32,
     d: f32,
+    /// Around all that is drawn, but for the tip of a crane.
     r: Rect,
     foot: (f32, f32),
     /// Who has a house, and where a click means it.
@@ -268,12 +270,12 @@ impl<'a> Isle<'a> {
     fn new(game: &'a Game, place: [f32; 4], o: (f32, f32), k: f32) -> Self {
         let look = look_of(&game.name);
         let each = game.all.div_ceil(MOST).max(1);
-        let plots =
-            if game.all > 0 { game.all.div_ceil(each) } else { game.chats.clamp(2, MOST) };
+        let plots = if game.all > 0 { game.all.div_ceil(each) } else { game.chats.clamp(2, MOST) };
         let built = if game.done < game.all { game.done / each } else { plots };
         let cols = (plots as f32 * 1.7).sqrt().ceil() as usize;
         let (w, d) = (cols as f32 * GAP + 0.9, plots.div_ceil(cols) as f32 * GAP + 0.9);
-        let high = look.h.iter().fold(0.0, |a: f32, &b| a.max(b)) + if game.stuck { 5.0 } else { 2.0 };
+        let high =
+            look.h.iter().fold(0.0, |a: f32, &b| a.max(b)) + if game.stuck { 5.0 } else { 2.0 };
         let one = Land::new((0.0, 0.0), 1.0);
         let top = one.p((-0.7, -0.7, 0.0)).1.min(one.p((1.0, 1.0, high)).1);
         let mut r = one.around((-0.7, -0.7, -1.1), w + 1.4, d + 1.4, 0.0);
@@ -281,11 +283,15 @@ impl<'a> Isle<'a> {
         let [x, y, pw, ph] = place;
         let z = (pw / r.w).min(ph / r.h).min(1.1);
         let at = (x + (pw - r.w * z) / 2.0, y + (ph - r.h * z) / 2.0);
-        let land =
-            Land::new((o.0 + (at.0 - r.x * z) * k, o.1 + (at.1 - r.y * z) * k), z * k);
+        let land = Land::new((o.0 + (at.0 - r.x * z) * k, o.1 + (at.1 - r.y * z) * k), z * k);
         let foot = land.p((w + 0.7, d + 0.7, -1.1));
-        let r = rect(o.0 + at.0 * k, o.1 + at.1 * k, r.w * z * k, r.h * z * k);
-        Isle { game, look, land, cols, plots, built, w, d, r, foot, foxes: vec![] }
+        let r = land.around((-0.7, -0.7, -1.1), w + 1.4, d + 1.4, 0.55);
+        let mut isle = Isle { game, look, land, cols, plots, built, w, d, r, foot, foxes: vec![] };
+        let tops = (0..built).map(|i| isle.solid(i).y);
+        let cloud = game.stuck.then(|| isle.sky().y);
+        let top = tops.chain(cloud).fold(r.y, f32::min);
+        isle.r = rect(r.x, top, r.w, r.y + r.h - top);
+        isle
     }
     fn at(&self, i: usize) -> (f32, f32) {
         (0.7 + (i % self.cols) as f32 * GAP, 0.7 + (i / self.cols) as f32 * GAP)
@@ -311,14 +317,17 @@ impl<'a> Isle<'a> {
     fn cloud(&self) -> (f32, f32) {
         self.land.p((self.w / 2.0 - 0.6, self.d / 2.0 - 0.6, 6.2))
     }
-    /// The first fox builds the next house, the others are in the last ones: in those where it is seen
-    /// and has a place of its own to be clicked. The one that fails chooses first.
-    fn settle(&mut self, room: &Rect, taken: &mut Vec<Rect>) {
+    fn sky(&self) -> Rect {
+        let ((x, y), s) = (self.cloud(), self.land.s);
+        rect(x - 51.0 * s, y - 34.0 * s, 94.0 * s, 51.0 * s)
+    }
+    /// The first fox builds the next house, the others are in the last ones. Where two targets lie over each other
+    /// the front one has the shared part; where it would cover the other's face, the fox takes the next house.
+    fn settle(&mut self, room: &Rect, boats: &[Rect]) {
         let game = self.game;
-        let mut jobs = game.running.iter().filter(|j| j.fails).chain(game.running.iter().filter(|j| !j.fails));
+        let mut jobs = game.running.iter();
         let (mut next, s) = (jobs.next(), self.land.s);
-        let (cx, cy) = self.cloud();
-        let cloud = rect(cx - 51.0 * s, cy - 34.0 * s, 94.0 * s, 51.0 * s);
+        let cloud = self.sky();
         for n in 0..self.plots {
             let Some(job) = next else { break };
             let i = if self.built < self.plots {
@@ -327,19 +336,19 @@ impl<'a> Isle<'a> {
                 self.plots - 1 - n
             };
             let (x, y) = self.at(i);
-            let head = (x + 1.75, y + 1.9, 11.0 / C);
-            let (at, size) = (self.land.p(head), TARGET.max(26.0 * s));
+            let (at, size) = (self.land.p((x + 1.75, y + 1.9, 11.0 / C)), TARGET.max(26.0 * s));
             let r = rect(at.0 - size / 2.0, at.1 - size / 2.0, size, size);
             if holds(room, &r)
                 && !(game.stuck && cloud.has(at))
-                && !self.front(i).iter().any(|f| behind(head, f))
-                && !taken.iter().any(|t| meet(t, &r))
+                && !boats.iter().any(|b| meet(b, &r))
+                && !self.foxes.iter().any(|f| f.2.has(at))
             {
-                taken.push(r);
                 self.foxes.push((i, job, r));
                 next = jobs.next();
             }
         }
+        // From the back to the front.
+        self.foxes.sort_by_key(|f| f.0 % self.cols + f.0 / self.cols);
     }
     fn draw(mut self, open: Option<u64>, over: Option<&Hit>, ops: &mut Vec<Op>) {
         let (look, w, d) = (self.look, self.w, self.d);
@@ -382,7 +391,7 @@ impl<'a> Isle<'a> {
         }
         for (i, job, _) in &self.foxes {
             let (x, y) = self.at(*i);
-            let (key, at, l) = (x + y + 3.2, (x + 1.75, y + 1.9, 0.0), &mut self.land);
+            let (key, at, l) = (500.0 + x + y, (x + 1.75, y + 1.9, 0.0), &mut self.land);
             if open == Some(job.id) {
                 let ((a, b), s) = (l.p(at), l.s);
                 let turn = |i: i32| (i as f32 / 24.0 * std::f32::consts::TAU).sin_cos();
@@ -410,8 +419,7 @@ fn cloud((x, y): (f32, f32), s: f32, ops: &mut Vec<Op>) {
     for (i, q) in [-38.0, -20.0, -2.0, 16.0, 32.0].into_iter().enumerate() {
         let low = (i % 2) as f32 * 8.0;
         for (a, b) in [(q, 26.0 + low), (q - 7.0, 50.0 + low)] {
-            let points =
-                vec![(x + a * s, y + b * s), (x + (a - 5.0) * s, y + (b + 14.0) * s)];
+            let points = vec![(x + a * s, y + b * s), (x + (a - 5.0) * s, y + (b + 14.0) * s)];
             ops.push(Op::Line { points, wide: 2.0 * s, dash: 0.0, color: 0xffa9c3d1 });
         }
     }
@@ -419,9 +427,8 @@ fn cloud((x, y): (f32, f32), s: f32, ops: &mut Vec<Op>) {
 
 /// The PC: 32 batteries for its memory, 16 chimneys for its processor.
 fn power(pc: &Pc, mut l: Land, ops: &mut Vec<Op>) {
-    const TALL: [f32; 16] = [
-        0.9, 0.3, 0.6, 0.2, 0.5, 0.8, 0.25, 0.4, 0.7, 0.2, 0.55, 0.3, 0.45, 0.35, 0.6, 0.15,
-    ];
+    const TALL: [f32; 16] =
+        [0.9, 0.3, 0.6, 0.2, 0.5, 0.8, 0.25, 0.4, 0.7, 0.2, 0.55, 0.3, 0.45, 0.35, 0.6, 0.15];
     let (other, all) = (share(pc.other) * 32.0, (share(pc.other) + share(pc.studios)) * 32.0);
     l.block(-99.0, (-0.7, -0.7, -1.1), (13.0, 6.6, 0.55), 0xff8e959b);
     l.block(-98.0, (-0.2, -0.2, -0.55), (12.0, 5.6, 0.55), 0xffa9b0b5);
@@ -511,7 +518,7 @@ impl Words<'_> {
         for (r, &(text, font, color)) in rs.iter_mut().zip(lines) {
             *r = moved(r, by);
             // A little air beside the next one.
-            self.solid.push(rect(r.x - 6.0, r.y, r.w + 12.0, r.h));
+            self.solid.push(rect(r.x - 4.0, r.y, r.w + 8.0, r.h));
             let text = text.to_string();
             ops.push(Op::Text { r: *r, text, font, right: false, wrap: false, color, copy: false });
         }
@@ -521,7 +528,6 @@ impl Words<'_> {
 
 /// Who lies where, as x, y, width and height: the one that asks beside the free water, the stuck one above its card,
 /// the rest by size.
-const TOP: usize = 0;
 const FIRST: usize = 2;
 const MID: usize = 4;
 const PLACES: [[f32; 4]; 5] = [
@@ -549,7 +555,8 @@ fn places(t: &Town) -> Vec<(&Game, usize)> {
     let mut left = left.into_iter();
     let mut put: Vec<_> = (list.iter().enumerate())
         .filter_map(|(i, g)| {
-            let own = if Some(i) == asks { Some(FIRST) } else { stuck.filter(|&s| s == i).map(|_| MID) };
+            let own =
+                if Some(i) == asks { Some(FIRST) } else { stuck.filter(|&s| s == i).map(|_| MID) };
             Some((*g, own.or_else(|| left.next())?))
         })
         .collect();
@@ -578,17 +585,19 @@ pub fn town(t: &Town, m: &dyn Measure) -> (Vec<Op>, Vec<Spot<Hit>>) {
     let mut isles: Vec<Isle> = vec![];
     for (g, p) in places(t) {
         let mut isle = Isle::new(g, PLACES[p], o, k);
-        if p == MID && let Some(top) = isles.first().filter(|i| i.r.w > 0.0 && meet(&i.r, &isle.r)) {
+        if p == MID
+            && let Some(top) = isles.first().filter(|i| meet(&i.r, &isle.r))
+        {
             // Only the one at the top reaches into this place: this one goes below it.
             let [x, y, w, h] = PLACES[MID];
             let low = (top.r.y + top.r.h - o.1) / k;
-            debug_assert!(low <= PLACES[TOP][1] + PLACES[TOP][3] + 1.0);
             isle = Isle::new(g, [x, low, w, y + h - low], o, k);
         }
         isles.push(isle);
     }
     for i in &isles {
         words.solid.extend((0..i.built).map(|n| i.solid(n)));
+        words.solid.extend(i.game.stuck.then(|| i.sky()));
     }
     let pc = Land::new(at(172.0, 872.0), k);
     words.solid.push(pc.around((0.4, 0.5, 0.0), 6.6, 4.4, 1.1));
@@ -599,7 +608,7 @@ pub fn town(t: &Town, m: &dyn Measure) -> (Vec<Op>, Vec<Spot<Hit>>) {
     }
 
     // The boats first: the foxes keep out of their way.
-    let (mut boats, mut taken) = (vec![], vec![]);
+    let mut boats = vec![];
     for i in &isles {
         let Some(ask) = &i.game.asks else { continue };
         let what = match ask.what.as_str() {
@@ -615,12 +624,11 @@ pub fn town(t: &Town, m: &dyn Measure) -> (Vec<Op>, Vec<Spot<Hit>>) {
         let Some(by) = words.free(&[hull, word]) else { continue };
         let (hull, word) = (moved(&hull, by), moved(&word, by));
         words.solid.extend([hull, word]);
-        let r = both(&hull, &word);
-        taken.push(r);
-        boats.push((i.game, ask, what, (x + by.0, y + by.1), word, r));
+        boats.push((i.game, ask, what, (x + by.0, y + by.1), word, both(&hull, &word)));
     }
+    let taken: Vec<Rect> = boats.iter().map(|b| b.5).collect();
     for i in &mut isles {
-        i.settle(&room, &mut taken);
+        i.settle(&room, &taken);
         words.solid.extend(i.foxes.iter().map(|f| f.2));
         words.solid.extend(i.foxes.iter().filter(|f| f.0 >= i.built).map(|f| i.solid(f.0)));
     }
@@ -697,7 +705,8 @@ pub fn town(t: &Town, m: &dyn Measure) -> (Vec<Op>, Vec<Spot<Hit>>) {
             lines.push((&more, Type::Cap, SOFT));
         }
         let low = if small { -3.0 } else { -12.0 };
-        let r = words.say((i.foot.0 + 64.0 * k, i.foot.1 - 2.0 * k + low), false, &lines, &mut names);
+        let r =
+            words.say((i.foot.0 + 64.0 * k, i.foot.1 - 2.0 * k + low), false, &lines, &mut names);
         let does = Hit::Game(g.name.clone());
         if let Some(r) = r.filter(|_| over == Some(&does)) {
             let (w, y) = (m.wide(&g.name, Type::CapBold).min(NAME), r.y + 14.0);
@@ -715,7 +724,15 @@ pub fn town(t: &Town, m: &dyn Measure) -> (Vec<Op>, Vec<Spot<Hit>>) {
     for (g, ask, what, o, word, r) in boats {
         boat(Land::new(o, k), &mut ops);
         let (text, font) = (what.to_string(), Type::CapBold);
-        ops.push(Op::Text { r: word, text, font, right: false, wrap: false, color: NEED, copy: false });
+        ops.push(Op::Text {
+            r: word,
+            text,
+            font,
+            right: false,
+            wrap: false,
+            color: NEED,
+            copy: false,
+        });
         spots.push(spot(r, Hit::Publish(ask.job), format!("{what} {}", g.name)));
     }
 
@@ -739,7 +756,8 @@ pub fn town(t: &Town, m: &dyn Measure) -> (Vec<Op>, Vec<Spot<Hit>>) {
         spots.push(spot(with(raft, r), Hit::Waiting, says));
     }
     if t.games.len() > boxes.len() {
-        let (says, (x, y)) = (format!("and {} more", t.games.len() - boxes.len()), at(1290.0, 1050.0));
+        let (says, (x, y)) =
+            (format!("and {} more", t.games.len() - boxes.len()), at(1290.0, 1050.0));
         words.say((x, y - 12.0), false, &[(&says, Type::Cap, SOFT)], &mut names);
     }
 
@@ -834,6 +852,14 @@ mod tests {
         });
         t
     }
+    /// The lowest island that fits at the top, and the highest in the middle: they would touch.
+    fn close(w: f32, h: f32) -> Town {
+        let mut t = busy(w, h);
+        t.games = vec![game("T1", 0, 19, 10, 3), game("T4", 0, 3, 20, 3)];
+        t.games.iter_mut().for_each(|g| g.stuck = true);
+        t.card.as_mut().unwrap().game = "T4".into();
+        t
+    }
     fn words(ops: &[Op]) -> Vec<(Rect, &str)> {
         let word = |op| match op {
             &Op::Text { r, ref text, .. } => Some((r, text.as_str())),
@@ -843,7 +869,11 @@ mod tests {
     }
     fn towns() -> Vec<Town> {
         let sizes = SIZES.iter();
-        sizes.flat_map(|&(w, h)| (0..10).map(move |n| full(n, w, h)).chain([busy(w, h)])).collect()
+        sizes
+            .flat_map(|&(w, h)| {
+                (0..10).map(move |n| full(n, w, h)).chain([busy(w, h), close(w, h)])
+            })
+            .collect()
     }
 
     #[test]
@@ -891,7 +921,8 @@ mod tests {
                 }
             }
             for (i, a) in small.iter().enumerate() {
-                assert!(small[i + 1..].iter().all(|b| !meet(&a.r, &b.r)), "{a:?} is covered");
+                let face = (a.r.x + a.r.w / 2.0, a.r.y + a.r.h / 2.0);
+                assert!(!small[i + 1..].iter().any(|b| b.r.has(face)), "{a:?} is covered");
             }
             for g in places(&t).iter().map(|p| p.0) {
                 assert!(spots.iter().any(|s| s.does == Hit::Game(g.name.clone())));
@@ -981,8 +1012,15 @@ mod tests {
         );
         let ink = |c: u32| format!("#{:06x}{:02x}", c & 0xffffff, c >> 24);
         let place = |r: &Rect| format!("x='{}' y='{}' width='{}' height='{}'", r.x, r.y, r.w, r.h);
-        let list = |p: &[(f32, f32)]| {
-            p.iter().map(|(x, y)| format!("{x:.2},{y:.2} ")).collect::<String>()
+        let list =
+            |p: &[(f32, f32)]| p.iter().map(|(x, y)| format!("{x:.2},{y:.2} ")).collect::<String>();
+        let cut = |text: &str, w: f32, font: Type| {
+            let mut t = text.to_string();
+            while Wide.wide(&t, font) > w {
+                t.truncate(t.trim_end_matches('…').char_indices().next_back().map_or(0, |c| c.0));
+                t.push('…');
+            }
+            t.replace('&', "&amp;").replace('<', "&lt;")
         };
         for op in &town(t, &Wide).0 {
             match op {
@@ -996,7 +1034,7 @@ mod tests {
                     r.y + 12.0,
                     ink(*color),
                     if *font == Type::Cap { 400 } else { 600 },
-                    text.replace('&', "&amp;").replace('<', "&lt;")
+                    cut(text, r.w, *font)
                 ),
                 Op::Line { points, wide, dash, color } => write!(
                     s,
