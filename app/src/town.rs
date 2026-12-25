@@ -880,7 +880,7 @@ fn group(i: &Isle, small: bool, m: &dyn Measure) -> Group {
     let mut words = vec![(i.foot(), Body::of(&rect(WORDS.0, WORDS.1, wide.ceil() + 2.0, high)))];
     if let Some(ask) = &i.game.asks {
         let ((x, y, z), r) = (i.boat(), flag(ask, m));
-        land.push(Body::block((x, y, z - 0.9), (5.4, 1.9, 2.3)));
+        land.push(Body::block((x, y, z - 0.9), (5.4, 1.9, 3.4)));
         words.push((stern(i.boat()), Body::of(&r)));
     }
     Group { id: i.id, land, words }
@@ -937,7 +937,7 @@ fn hang(
             let to = short(from, to, back);
             let far = (from.0 - to.0).hypot(from.1 - to.1);
             let own = Body::of(&r);
-            if far > room.w * 0.35
+            if far > room.w * 0.25
                 || best.is_some_and(|b| b.0 <= far)
                 || solid.iter().any(|s| s.off(&own, 8.0).is_some())
             {
@@ -1541,6 +1541,31 @@ mod tests {
         assert_eq!(ends(&s).len(), 2);
         // No room, no card.
         assert!(cards(&first(&busy(440.0, 540.0))).is_empty());
+    }
+
+    #[test]
+    fn what_the_pointer_is_on_shows_it() {
+        let (mut t, mut keep) = (busy(1180.0, 656.0), Keep::default());
+        let (ops, spots) = scene(&t, &mut keep);
+        let under = |ops: &[Op]| {
+            ops.iter().filter(|op| matches!(op, Op::Line { wide: 1.0, color: INK, .. })).count()
+        };
+        assert_eq!(under(&ops), 0);
+        for s in &spots {
+            t.mouse = Some(match &s.does {
+                // Its middle may lie under a house or a fox: its name never does.
+                Hit::Game(name) => {
+                    let is = |op: &&Op| matches!(op, Op::Text { text, .. } if *text == **name);
+                    let Some(Op::Text { r, .. }) = ops.iter().find(is) else { panic!("{name}") };
+                    (r.x + 4.0, r.y + 8.0)
+                }
+                Hit::Job(_) | Hit::Card(_) => mid(&s.r),
+                _ => continue,
+            });
+            let now = scene(&t, &mut keep).0;
+            assert!(now != ops, "{}", s.name);
+            assert_eq!(under(&now), usize::from(matches!(s.does, Hit::Game(_))), "{}", s.name);
+        }
     }
 
     #[test]
