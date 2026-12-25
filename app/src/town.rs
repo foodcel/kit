@@ -352,24 +352,19 @@ impl<'a> Isle<'a> {
         }
         all
     }
-    /// The fox of a card, or the cloud over what keeps failing.
+    /// The fox of a card, or the cloud over what keeps failing: that one is there also between two tries.
     fn goal(&self, c: &Card) -> Option<Goal> {
         let s = self.land.s;
-        match self.foxes.iter().find(|f| f.job.id == c.job) {
-            Some(f) => {
-                let ((x, y), size) = (self.at(f.plot), FOX.max(26.0 * s));
-                let (x, y) = self.land.p((x + 1.75, y + 1.9, 0.0));
-                let at = (x, y + 2.0 * s - size / 2.0);
-                Some(Goal { at, back: size * 0.62, plot: f.plot })
-            }
-            // The cloud is there as long as it fails.
-            None if c.fails => {
-                let (x, y) = self.land.p(self.cloud());
-                let at = (x - 4.0 * s, y - 6.0 * s);
-                Some(Goal { at, back: 30.0 * s, plot: SITE })
-            }
-            None => None,
+        if c.fails {
+            let (x, y) = self.land.p(self.cloud());
+            let at = (x - 4.0 * s, y - 6.0 * s);
+            return Some(Goal { at, back: 30.0 * s, plot: SITE });
         }
+        let f = self.foxes.iter().find(|f| f.job.id == c.job)?;
+        let ((x, y), size) = (self.at(f.plot), FOX.max(26.0 * s));
+        let (x, y) = self.land.p((x + 1.75, y + 1.9, 0.0));
+        let at = (x, y + 2.0 * s - size / 2.0);
+        Some(Goal { at, back: size * 0.62, plot: f.plot })
     }
     /// The lowest corner.
     fn foot(&self) -> (f32, f32) {
@@ -865,7 +860,8 @@ fn plan(
     fixed: &[Body],
     room: &Rect,
     (least, most): (f32, f32),
-    wants: &[u64],
+    // Who wants a card, and if it hangs at the cloud.
+    wants: &[(u64, bool)],
     old: Option<&Plan>,
 ) -> Option<Plan> {
     let sea = |n: usize| Sea { groups, slots: &slots[..n], fixed, room };
@@ -890,14 +886,14 @@ fn plan(
         old.mids.get(old.at.iter().position(|a| a.0 == g.id)?).map(there)
     };
     let known_all: Option<Places> = groups.iter().map(known).collect();
-    // As they lie, if that still fits and is not much smaller than it could be.
+    // As they lie, if that still fits, a hair smaller at most, and is not much smaller than it could be.
     if let (Some(old), Some(mut at)) = (old, known_all.clone()) {
         let cards = &old.mids[old.at.len()..];
         let s = most.min(old.s * (room.w / old.size.0).min(room.h / old.size.1));
         at.extend(cards.iter().map(there));
-        if land(s) > old.full * 0.88
+        if land(s) > old.full * 0.8
             && cards.len() <= slots.len()
-            && let Some(as_it_was) = sea(cards.len()).grow((s, s), (APART, APART), at)
+            && let Some(as_it_was) = sea(cards.len()).grow((s * 0.97, s), (APART, APART), at)
         {
             return Some(made(as_it_was, Some(old.full)));
         }
@@ -954,22 +950,23 @@ fn plan(
     let sizes = ((s * ROOMY).max(least).min(s * 0.97), s * 0.97);
     let beside: Places = wants
         .iter()
-        .filter_map(|w| groups.iter().position(|g| g.id == *w))
-        .map(|i| lie[i])
+        .filter_map(|w| Some((lie[groups.iter().position(|g| g.id == w.0)?], w.1)))
+        // Over the cloud, or in front of the houses: from behind them no line gets to a fox.
+        .map(|((x, y), cloud)| (x, y + room.h * if cloud { -0.2 } else { 0.2 }))
         .take(slots.len())
         .collect();
     let (n, best) = (1..=slots.len())
         .rev()
         .find_map(|n| {
             let mut best: Option<(f32, Places)> = None;
-            for side in [(-0.12, -0.12), (0.12, -0.12), (-0.12, 0.12)] {
+            for side in [-0.12, 0.12] {
                 let from = best.as_ref().map_or(sizes.0, |b| b.0 * 1.01);
                 if from > sizes.1 {
                     break;
                 }
                 let mut at = lie.clone();
                 let near = beside.iter().take(n);
-                at.extend(near.map(|p| (p.0 + side.0 * room.w, p.1 + side.1 * room.h)));
+                at.extend(near.map(|p| (p.0 + side * room.w, p.1)));
                 let at = more(at, n.saturating_sub(beside.len()));
                 if let Some(found) = sea(n).grow((from, sizes.1), (APART, APART), at) {
                     best = Some(found);
@@ -1268,7 +1265,7 @@ impl Keep {
             None => {
                 let size = (r.w, r.h);
                 let old = self.plans.iter().find(|p| p.size == size).or(self.plans.last());
-                let mut wants: Vec<u64> = t.cards.iter().map(|c| hash(&c.game)).collect();
+                let mut wants: Vec<_> = t.cards.iter().map(|c| (hash(&c.game), c.fails)).collect();
                 let mut seen = std::collections::HashSet::new();
                 wants.retain(|w| seen.insert(*w));
                 let made = (0..=games.len()).rev().find_map(|n| {
