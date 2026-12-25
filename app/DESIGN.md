@@ -88,9 +88,9 @@ Heads: "12 running" + "36 finished this hour · 5 failed"; "24 jobs today" + "40
 - Plate x 12, w - 24, text at 24. Columns 5 : 7 : 4 of what is left after the time (72, right-aligned) and three gaps of 16: job (ink, all else soft), what it does, chat, time. Every column is one line, cut with an ellipsis.
 - "What it does": bar min(35 % of the column, 120), 12, text. Ended: tick "Passed", or cross and the error, no bar; it keeps its own result until it is gone. Keeps failing: dot and "Same error 6 times". How it ended and that it keeps failing are in ink.
 - Name of a game: 14 / 20, ink, 600; 10 above, nothing below (first: 0 above). 12 jobs in 4 games: 542 high.
-- Waiting line: 4 below the last row, line of 1 (as wide as the rows, in Wall as the page), then 4 + 36 + 4. It sticks to the lower edge while rows scroll under it. Open: arrow turned by 90°, no longer sticky; its rows have the same columns: job, nothing, "game · chat", time.
+- Waiting line: 4 below the last row, line of 1 (as wide as the rows, in Wall as the page), then 4 + 36 + 4. It sticks to the lower edge while rows scroll under it. Open: arrow turned by 90°, no longer sticky; its rows have the same columns: job, "game · chat", nothing, time.
 - Finished: the same row. Second column: tick and "Passed after 2 fails" in soft, or cross and error in ink; third "game · chat". At most 200 rows.
-- Page narrower than 640 (small window, or beside the open job): every row h 52, two lines. Line 1: job, time at the right. Line 2: what it does or how it ended; at the right the bar, 64, or in Finished the game (at most 40 %). The chat is in the open job. Who waits cannot be opened: his line 2 is "game · chat".
+- Page narrower than 640 (small window, or beside the open job): every row h 52, two lines. Line 1: job, time at the right. Line 2: what it does or how it ended; at the right the bar, 64, or in Finished the game (at most 40 %). The chat is in the open job; who waits cannot be opened and has "game · chat" as line 2.
 - Nothing runs: "Last finished" as the name of a game, below it at most five rows as in Finished, also in Wall. A click opens the job beside them.
 
 ## Wall
@@ -99,7 +99,7 @@ Heads: "12 running" + "36 finished this hour · 5 failed"; "24 jobs today" + "40
 - Picture, 4, bar, 4, title and time (20), "game · what it does now" (16; passed, failed, same error in ink with their icon). Height = picture + 64.
 - Columns: 3 to 6, the fewest with which all fit into H - 112, less 56 for the footer and 49 for the waiting line. A picture stays at least 200 wide: more jobs scroll, and a page too narrow for three has two. The same beside the open job. 12 jobs at 1180 x 760: 5 columns, pictures 207 x 116.5. One job less does not change the number.
 - A tile keeps its place while its job runs. A free place goes to a new job, else to the last tile.
-- Label on a picture that is not of this run, always: "Last run, 12:34 pm" (the job has ended without a picture: "Earlier run, …"). No picture: field in card (pointed at: up; selected: on), its words 16 from the left and 12 from below, where a picture has its label: what the job does, 14 / 20, soft (ink when it ended), at most three lines. Keeps failing: dot and "Same error 6 times", below it the error, 12 / 16, soft, at most two lines. Its second line is only the game. A picture that still loads: field in well.
+- Label on a picture that is not of this run, always: "Last run, 12:34 pm" (the job has ended without a picture: "Earlier run, …"). No picture: field in card (pointed at: up), its words 16 from the left and 12 from below, where a picture has its label: what the job does, 14 / 20, soft (ink when it ended), at most three lines. Keeps failing: dot and "Same error 6 times", below it the error, 12 / 16, soft, at most two lines. Its second line is only the game. A picture that still loads: field in well.
 - Ended: no bar, its place stays.
 
 ## Open job (360 wide, text at 24, 312 wide)

@@ -1767,33 +1767,25 @@ impl Ui {
         {
             p.mv.roll(part, n.1, MOVE, p.now);
         }
+        let jump = matches!(jump, Some(Jump::Waits));
         p.faded((0.0, 0.0, alpha), |p| {
-            self.live(
-                p,
-                d,
-                area,
-                part,
-                (w, y),
-                matches!(jump, Some(Jump::Waits)),
-                fresh,
-                &|p, top| {
-                    for (game, y, last) in &names {
-                        let (dx, dy, a) = p.mv.place(("name", hash(game)), (0.0, *y), fresh, p.now);
-                        let a = a * self.going(p, *last);
-                        p.faded((dx, dy, a), |p| p.heading(24.0, top + y, w - 24.0, game));
-                    }
-                    for (job, ended, y) in &rows {
-                        let (dx, dy, a) = p.mv.place(("row", job.id), (12.0, *y), fresh, p.now);
-                        let a = a * self.going(p, *ended);
-                        p.faded((dx, dy, a), |p| {
-                            self.job_row(p, rect(12.0, top + y, w, tall), job, *ended);
-                        });
-                    }
-                    self.ghosts(p, |p, job, (x, y)| {
-                        self.job_row(p, rect(x, top + y, w, tall), job, None);
+            self.live(p, d, area, part, (w, y), jump, fresh, &|p, top| {
+                for (game, y, last) in &names {
+                    let (dx, dy, a) = p.mv.place(("name", hash(game)), (0.0, *y), fresh, p.now);
+                    let a = a * self.going(p, *last);
+                    p.faded((dx, dy, a), |p| p.heading(24.0, top + y, w - 24.0, game));
+                }
+                for (job, ended, y) in &rows {
+                    let (dx, dy, a) = p.mv.place(("row", job.id), (12.0, *y), fresh, p.now);
+                    let a = a * self.going(p, *ended);
+                    p.faded((dx, dy, a), |p| {
+                        self.job_row(p, rect(12.0, top + y, w, tall), job, *ended);
                     });
-                },
-            );
+                }
+                self.ghosts(p, |p, job, (x, y)| {
+                    self.job_row(p, rect(x, top + y, w, tall), job, None);
+                });
+            });
         });
     }
     /// Nobody works: what ended last, and who waits.
@@ -1903,12 +1895,11 @@ impl Ui {
                 if y.is_some() {
                     let whose = from(&j.game, &j.chat);
                     let name = format!("{}, waiting, {whose}", j.title);
-                    // The line above says that they wait: on a narrow page the second line is for whose it is.
-                    let (low, chat) = if page > NARROW { ("", &*whose) } else { (&*whose, "") };
                     // Only who is seen has a time that runs.
                     let time = if p.sees(r) { p.age(j.since) } else { String::new() };
-                    let does = say(Icon::None, low, SOFT);
-                    let row = Row { title: &j.title, does, bar: None, chat, game: "", time };
+                    // The line above says that they wait: here it says whose they are.
+                    let does = say(Icon::None, whose, SOFT);
+                    let row = Row { title: &j.title, does, bar: None, chat: "", game: "", time };
                     self.row(p, r, &row, None, name);
                 }
                 at += r.h;
@@ -1999,15 +1990,9 @@ impl Ui {
             }
             let all = pictures(j, ended);
             if all.is_empty() {
-                // One step brighter than the plate it lies on.
-                let lit = if on || p.held(&does, r) {
-                    ON
-                } else if p.over(r) {
-                    UP
-                } else {
-                    CARD
-                };
-                p.fill(at, 8.0, lit);
+                // Under the mouse the plate has the field's own colour.
+                let same = p.over(r) && !on && !p.held(&does, r);
+                p.fill(at, 8.0, if same { UP } else { CARD });
                 let last = self.fails(&self.data, &Opened::Runs(j));
                 let why = last.filter(|_| says.icon == Icon::Dot);
                 let text = rect(at.x + 16.0, at.y + 12.0, at.w - 32.0, at.h - 24.0);
