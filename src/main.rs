@@ -576,7 +576,8 @@ mod tests {
 
     const EDIT: &str = "--@ edit\nreturn 1";
 
-    /// Red when a call looks for its answer all the time while the job runs, or when it does not find a question to the owner.
+    /// Red when a call looks for its answer all the time while the job runs, when it sees the answer only with the look of the next second (it watches
+    /// another folder than `line/`), or when it does not find a question to the owner.
     #[test]
     fn a_call_sleeps_until_its_job_leaves_the_line() {
         let t = Try::new("sleeps");
@@ -600,6 +601,21 @@ mod tests {
             looks > 0 && u64::from(looks) < 10 + 3 * began.elapsed().as_secs(),
             "{looks} looks"
         );
+        // The best of five: the PC may be full. The answer comes 200 ms after the look of a second, so without the watch it takes 800
+        let quick = (0..5).any(|_| {
+            let job = t.0.new_folder().unwrap();
+            std::thread::scope(|threads| {
+                let ended = threads.spawn(|| {
+                    std::thread::sleep(Duration::from_millis(200));
+                    job.end(&Answer::short(Verdict::Ok, "")).unwrap();
+                    t.0.off_the_line(job.n);
+                    Instant::now()
+                });
+                wait(&t.0, vec![job.clone()], vec![], "").unwrap();
+                ended.join().unwrap().elapsed() < Duration::from_millis(400)
+            })
+        });
+        assert!(quick, "an answer waits for the look of the next second");
     }
 
     /// A home and a folder for places; each `did` is a job that has ended OK, each `next` the plan of a new one.

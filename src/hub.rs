@@ -69,7 +69,8 @@ struct Hub {
     home: Home,
     state: Mutex<State>,
     bell: Condvar,
-    /// Wakes the first thread, which else sleeps until a name comes or goes in `line/`: a Studio has another state now.
+    /// Wakes the first thread, which else sleeps until a name comes or goes in `line/`. A job whose Studio is done with it, or has died under it,
+    /// changes nothing there, and only the first thread finds it a thread or a Studio of its own.
     lead: win::Bell,
     /// Places we have looked at, and what Studio may see of each: see `quiet`.
     quiets: Mutex<Vec<(PathBuf, Quiet)>>,
@@ -887,7 +888,6 @@ impl Hub {
                 let needs = st.sizes.need(&name, size, "edit", 1, false);
                 st.guess = Some(Guess { file, place, needs, since: now_ms() });
                 self.bell.notify_all();
-                self.lead.ring();
             }
         }
         Ok(over)
@@ -1450,7 +1450,9 @@ mod tests {
         }
     }
 
-    /// Red when the first thread looks at the line all the time though nothing happens: 200 times a second it cost 2 % of a core.
+    /// Red when the first thread looks at the line all the time though nothing happens (200 times a second cost 2 % of a core), also when the bell
+    /// stays rung behind its first ring; and when something wakes it only with the look of the next second: a new job (it watches another folder),
+    /// or one that its Studio is done with (no bell is handed over, or nobody rings).
     #[test]
     fn the_first_thread_sleeps_until_something_happens() {
         let dir = std::env::temp_dir().join(format!("kit-test-lead-{}", std::process::id()));
@@ -1458,19 +1460,73 @@ mod tests {
         let (home, lead) = (Home::at(dir.clone()).unwrap(), win::Bell::new().unwrap());
         let (hub, source) = (Hub { home, state, bell, lead, quiets }, dir.join("kit.exe"));
         fs::write(&source, "old").unwrap();
+        hub.lead.ring();
+        // A job that waits for the owner's yes: it needs no Studio, and its thread leaves it in the list
+        let job = |n: u32| {
+            let job = Folder { dir: dir.join("jobs").join(n.to_string()), n };
+            fs::create_dir_all(&job.dir).unwrap();
+            fs::write(job.path("call.json"), serde_json::to_vec(&Call::default()).unwrap())
+                .unwrap();
+            fs::write(job.path("job.luau"), "--@ tree").unwrap();
+            fs::write(job.path("asks"), "{}").unwrap();
+            job
+        };
+        let known = |n: u32| hub.state().jobs.get(&n).is_some_and(|(_, key)| key.is_none());
+        let told = || win::changed(&dir.join("now.json")).ok();
+        // ms from what `act` does until the first thread has the job, right behind its look of each second. The best of five: the PC may be full
+        let quickest = |first: u32, act: &dyn Fn(&Folder)| {
+            let one = |n| {
+                let (job, before) = (job(n), told());
+                while told() == before {
+                    sleep(Duration::from_millis(1));
+                }
+                sleep(Duration::from_millis(30));
+                let began = Instant::now();
+                act(&job);
+                while !known(n) {
+                    sleep(Duration::from_millis(1));
+                }
+                began.elapsed().as_millis()
+            };
+            (first..first + 5).map(one).find(|ms| *ms < 400)
+        };
         let (before, began) = (win::WAITS.get(), Instant::now());
-        std::thread::scope(|threads| {
-            threads.spawn(|| {
+        let (new, played) = std::thread::scope(|threads| {
+            let tries = threads.spawn(|| {
                 sleep(Duration::from_millis(1500));
+                let new = quickest(1, &|job| hub.home.on_the_line(job).unwrap());
+                let played = quickest(11, &|job| {
+                    let wait = Wait { n: job.n, ..Wait::default() };
+                    let key = (String::new(), "game", 1, false, 0);
+                    let seat = Seat { state: "plays", job: Some(wait.clone()), ..Seat::default() };
+                    let mut st = hub.state();
+                    st.jobs.insert(job.n, (wait, Some(key)));
+                    st.seats.insert(1, seat);
+                    drop(st);
+                    hub.home.on_the_line(job).unwrap();
+                    sleep(Duration::from_millis(100)); // its name has rung: from here on only its Studio can
+                    let chair = Chair { hub: &hub, id: 1 };
+                    hub.state().over(1);
+                    chair.is("empty");
+                    std::mem::forget(chair); // it would ring once more
+                    while !known(job.n) {
+                        sleep(Duration::from_millis(1));
+                    }
+                    hub.state().seats.clear();
+                });
                 fs::write(&source, "a new kit").unwrap(); // so it ends
+                (new, played)
             });
             assert!(std::thread::scope(|threads| hub.lead(threads, &source)));
+            tries.join().unwrap()
         });
         let looks = win::WAITS.get() - before;
         assert!(
-            looks > 0 && u64::from(looks) < 10 + 3 * began.elapsed().as_secs(),
+            looks > 0 && u64::from(looks) < 40 + 3 * began.elapsed().as_secs(),
             "{looks} looks"
         );
+        assert!(new.is_some(), "a new job waits for the look of the next second");
+        assert!(played.is_some(), "a job that has played waits for the look of the next second");
         fs::remove_dir_all(dir).unwrap();
     }
 
