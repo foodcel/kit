@@ -5,7 +5,7 @@
 //! later, after a kill or after the owner's yes, goes on behind it. What `cloud.rs` had begun and not ended, it says itself.
 
 use crate::answer::{Answer, Ended, Verdict};
-use crate::folder::{Call, Folder, Home, Write, at, emptied, read_answer};
+use crate::folder::{Call, Folder, Home, Write, at, emptied, flush, read_answer};
 use crate::job::{Kind, Part};
 use crate::{answer, cloud, place, pull, save};
 use std::fs;
@@ -23,7 +23,8 @@ pub fn takes_time(kind: &Kind) -> bool {
 pub fn note(job: &Folder, so_far: &Answer) -> Result<(), String> {
     let (new, file) = (job.path("played.new"), job.path("played.json"));
     let all = serde_json::to_vec(so_far).map_err(at(&file))?;
-    fs::write(&new, all).and_then(|()| fs::rename(&new, &file)).map_err(at(&file))
+    let write = fs::write(&new, all).and_then(|()| flush(&new)); // after a crash of the PC it is whole, or not there
+    write.and_then(|()| fs::rename(&new, &file)).map_err(at(&file))
 }
 
 /// Ends the job. `edits`: a part has changed the place. `false`: it waits for the owner's yes; ask again when his word lies there.
@@ -45,7 +46,8 @@ pub fn finish(
     files.iter_mut().for_each(|w| w.new = Some(place.into()));
     let keeps = |p: &Part| matches!(p.kind, Kind::Diff { .. } | Kind::Publish { .. });
     if a.verdict == Verdict::Ok && (!files.is_empty() || parts.iter().any(keeps)) {
-        let whole = job.has(place) && !emptied(&job.path(place));
+        let whole = fs::metadata(job.path(place)).is_ok_and(|m| m.len() > 0);
+        let whole = whole && !emptied(&job.path(place));
         if !whole || edits && place != &saved {
             return Err(format!(
                 "{} is gone or empty, so nothing was saved",

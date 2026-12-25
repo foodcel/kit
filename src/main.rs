@@ -639,7 +639,7 @@ mod tests {
                 finish::finish(&t.0, &job, &p.call, parts, Answer::short(Verdict::Ok, ""), true);
             (end.is_ok(), fs::read_to_string(t.1.join("Town.rbxl")).unwrap())
         };
-        for lost in ["\0\0\0\0", "new wo\0\0", ""] {
+        for lost in ["\0\0\0\0", "new wo\0\0\0\0\0\0\0\0", ""] {
             assert_eq!(save(lost), (false, "his work".into()), "{lost:?}");
         }
         assert_eq!(save("new work"), (true, "new work".into()));

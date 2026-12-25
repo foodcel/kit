@@ -6,7 +6,9 @@
 
 use crate::answer::{Answer, Verdict};
 use crate::finish::{asks, finish, note, so_far, takes_time};
-use crate::folder::{Call, Folder, Home, Write, alike, append, at, emptied, list, now_ms, patient};
+use crate::folder::{
+    Call, Folder, Home, Write, alike, append, at, emptied, flush, list, now_ms, patient,
+};
 use crate::job::{self, Kind, Part, starts};
 use crate::line::{self, Sizes, Wait};
 use crate::place;
@@ -246,6 +248,9 @@ impl State {
             !here && there > 0 && now_ms().saturating_sub(w.sent) < 1000 && first()
         };
         let me = id.and_then(|id| self.seats.get(&id));
+        if me.is_some_and(|s| s.held.is_none()) && self.too_many() {
+            return None; // the owner's hours are over, and this one has played its last job
+        }
         let at_window = me.filter(|s| s.again);
         let ours = |w: &&Wait| match (at_window, self.has_window(w)) {
             _ if self.taken(w) => false,
@@ -587,16 +592,17 @@ impl Hub {
     fn look(&self, n: u32) -> Option<(Wait, Option<MemoryKey>)> {
         let job = self.home.waits(n)?;
         let c = job.call().unwrap_or_default();
-        let (saved, old) = (c.saved(), c.saves.iter().filter_map(|w| w.old.as_deref()));
-        let files = ["call.json", "job.luau", &c.copy, &saved, "played.json"].map(Path::new);
+        let old = c.saves.iter().filter_map(|w| w.old.as_deref());
+        let files = ["call.json", "job.luau", &c.copy].map(Path::new);
         // Sent before the PC was started: later, a file of zeros is his own
         if c.sent < now_ms().saturating_sub(win::uptime())
             && job.once().is_none()
             && files.into_iter().chain(old).any(|f| emptied(&job.dir.join(f)))
         {
-            let _ = job.end(&Answer::short(Verdict::Broken, EMPTIED.into()));
-            self.log(&job, now_ms(), None);
-            let _ = File::create(job.path("call.json")); // its name in `same/` is a link to this: empty, and the same call makes a new job
+            if job.end(&Answer::short(Verdict::Broken, EMPTIED.into())).is_ok() {
+                self.log(&job, now_ms(), None);
+                let _ = File::create(job.path("call.json")); // its name in `same/` is a link to this: empty, and the same call makes a new job
+            }
             return None;
         }
         let (before, own) = self.parts(&c);
@@ -800,8 +806,7 @@ impl Hub {
         st.sizes.learn(&line);
         drop(st);
         let day = self.home.dir.join("days").join(win::today() + ".jsonl");
-        let on_the_disk = || File::options().append(true).open(&day)?.sync_all(); // a crash of the PC took eight minutes of it (F348)
-        let _ = append(&day, &format!("{line}\n")).and_then(|()| on_the_disk());
+        let _ = append(&day, &format!("{line}\n")).and_then(|()| flush(&day)); // a crash of the PC took eight minutes of it (F348)
     }
 }
 
@@ -884,8 +889,7 @@ impl Chair<'_> {
             let (memory, least) = (win::memory().0 + st.back(), line::FLOOR_OF_ONE.min(st.floor()));
             let short = memory < if spare { st.floor() } else { least };
             let patience = if short { SHORT } else { EMPTY };
-            let goes = st.closed.is_some() || st.too_many();
-            let goes = goes || memory < least / 2.0 || free.elapsed() > patience;
+            let goes = st.closed.is_some() || memory < least / 2.0 || free.elapsed() > patience;
             if held.is_none()
                 && last.is_none()
                 && st.ahead(Some(self.id), win::memory()).is_some()
@@ -898,7 +902,10 @@ impl Chair<'_> {
                 if goes || free.elapsed() > patience {
                     held = None;
                 }
-            } else if goes || st.in_the_way(self.id, free.elapsed() > IDLE, win::memory()) {
+            } else if goes
+                || st.too_many()
+                || st.in_the_way(self.id, free.elapsed() > IDLE, win::memory())
+            {
                 st.seats.entry(self.id).and_modify(|s| s.state = "ends"); // at once, so that the next one counts one less
                 return Ok(());
             } else if let Some((file, place)) = last.take() {
@@ -964,7 +971,7 @@ impl Chair<'_> {
     /// The next job for this Studio; from here on it is ours alone.
     fn take(&self, pick: impl FnOnce(&mut State) -> Option<Wait>) -> Option<Folder> {
         let mut st = self.hub.state();
-        if st.closed.is_some() || st.too_many() {
+        if st.closed.is_some() {
             return None;
         }
         let w = pick(&mut st)?;
@@ -1106,6 +1113,8 @@ impl Chair<'_> {
         } else if saves && edits && saved.is_none() {
             return Err("all parts passed, but Studio gave no file to save".into());
         } else if own.iter().any(is(takes_time)) {
+            // What the next kit would save after a crash of the PC is on the disk before `played.json` names it (F348)
+            saved.map_or(Ok(()), |file| flush(&file).map_err(at(&file)))?;
             // Behind `State::over` the first thread finds it anew, as one that needs no Studio, and this Studio takes the next job.
             note(job, &answer)?;
         } else {
@@ -1300,7 +1309,7 @@ mod tests {
         };
         assert_eq!(send("", 0), (true, None, false));
         assert_eq!(send("place.rbxl", now_ms()), (true, None, false), "his own is empty");
-        for lost in ["place.rbxl", "job.luau", "call.json", "saved.rbxl", "played.json"] {
+        for lost in ["place.rbxl", "job.luau", "call.json"] {
             assert_eq!(send(lost, 0), (false, Some(Verdict::Broken), true), "{lost}");
         }
     }
@@ -1468,6 +1477,16 @@ mod tests {
             }
         }
         assert_eq!(st.seats.values().filter(|s| s.state == "plays").count(), 8);
+        // One too many, and it asks for its next job: only the one that goes on with a game it holds
+        st.jobs = waiting(&["edit", "game"]).jobs;
+        st.jobs.get_mut(&2).unwrap().0.after = Some(7);
+        let holds = Seat { state: "held", held: Some(7), ..Seat::default() };
+        st.seats = (1..=9).map(|id| (id, plays())).collect();
+        st.seats.insert(9, holds);
+        let next = |st: &mut State, id| st.pick(Some(id), (90.0, 90.0)).map(|w| w.n);
+        assert_eq!([next(&mut st, 1), next(&mut st, 9)], [None, Some(2)]);
+        st.seats.remove(&8);
+        assert_eq!(next(&mut st, 1), Some(1));
     }
 
     /// Red when each screen starts a Studio of its own, when one that plays a changed place is waited for, or when others never get their turn.
