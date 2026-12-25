@@ -717,8 +717,11 @@ type Said = std::result::Result<(), String>;
 struct App {
     hwnd: HWND,
     home: PathBuf,
+    /// The folder of the Roblox Player's tool. `None`: Windows does not say where that would be.
+    player: Option<PathBuf>,
     ui: Ui,
-    watch: Watch,
+    /// One for each folder: a slow one holds up nobody.
+    watch: Vec<Watch>,
     line: Line,
     seen: Seen,
     d2d: ID2D1Factory,
@@ -821,7 +824,7 @@ impl App {
         };
         let was = std::mem::replace(&mut self.seen, is);
         if (was == Seen::Open) != (is == Seen::Open) {
-            self.watch.hide(is != Seen::Open);
+            self.watch.iter().for_each(|w| w.hide(is != Seen::Open));
         }
         if is == Seen::Covered {
             // Not everything that uncovers a window is told.
@@ -926,14 +929,18 @@ impl App {
 
     fn act(&mut self, act: Option<Act>) {
         let Some(act) = act else { return };
+        let player = self.player.as_ref().unwrap_or(&self.home);
         let done = match &act {
-            Act::Open(job) => return self.watch.open(*job),
+            // No number is in both folders.
+            Act::Open(job) => return self.watch.iter().for_each(|w| w.open(*job)),
             Act::Keep => return write_own("view", self.ui.kept().as_bytes()),
             Act::Respond { ask, yes } => data::respond(&self.home, ask.id, *yes, ask),
-            Act::Pause(on) => data::pause(&self.home, *on),
+            Act::Pause { on, player: true } => data::pause(player, *on),
+            Act::Pause { on, .. } => data::pause(&self.home, *on),
             Act::Stop(job) => {
-                // This one waits for kit's own program.
-                let (job, home, hwnd) = (*job, self.home.clone(), self.hwnd.0 as isize);
+                // This one waits for the program that runs the job.
+                let home = if data::is_player(*job) { player } else { &self.home };
+                let (job, home, hwnd) = (*job, home.clone(), self.hwnd.0 as isize);
                 std::thread::spawn(move || {
                     let done: Said = data::stop(&home, job);
                     post(hwnd, STOPPED, (act, done));
@@ -951,7 +958,7 @@ impl App {
         self.said(act, done);
     }
     fn said(&mut self, act: Act, done: Said) {
-        self.watch.again();
+        self.watch.iter().for_each(Watch::again);
         self.ui.said(act, done, now());
     }
     fn phone(&mut self, f: impl FnOnce(&mut Line)) {
@@ -1648,13 +1655,20 @@ pub fn run(home: PathBuf, count: bool) -> Result<()> {
             ui.keep(&text);
         }
         ui.take(reader.read(now(), zone(), None), now());
-        let to = hwnd.0 as isize;
-        let watch = reader.watch(zone, move |data| post(to, NEW_DATA, data));
+        let (to, player) = (hwnd.0 as isize, data::player_home());
+        let mut watch = vec![];
+        if let Some(home) = &player {
+            // Never read here: the window does not wait for it.
+            let second = reader.player(home.clone());
+            watch.push(second.watch(zone, move |data| post(to, NEW_DATA, data)));
+        }
+        watch.push(reader.watch(zone, move |data| post(to, NEW_DATA, data)));
         let line = Line::new(home.clone(), own_file("phone.json"));
         ui.phone = line.shown();
         APP.set(Some(App {
             hwnd,
             home,
+            player,
             ui,
             watch,
             line,
@@ -1719,11 +1733,13 @@ pub fn shot(home: PathBuf, file: &Path, page: &str, size: (f32, f32), scale: f32
         fonts.fit(scale)?;
         let mut ui = Ui::default();
         ui.still = true;
-        let mut reader = Reader::new(home);
-        ui.take(reader.read(now, zone(), None), now);
+        let kit = Reader::new(home);
+        let player = data::player_home().map(|home| kit.player(home));
+        let mut readers: Vec<Reader> = std::iter::once(kit).chain(player).collect();
+        readers.iter_mut().for_each(|r| ui.take(r.read(now, zone(), None), now));
         // An open job has more to read.
         if let Some(Act::Open(job)) = ui.page(page, now) {
-            ui.take(reader.read(now, zone(), job), now);
+            readers.iter_mut().for_each(|r| ui.take(r.read(now, zone(), job), now));
         }
         let scene = scene(&mut ui, size, now, &fonts);
 

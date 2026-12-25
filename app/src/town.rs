@@ -344,18 +344,24 @@ impl<'a> Isle<'a> {
         let cloud = self.sky().put(land.o, s * C);
         let mut jobs: Vec<&Job> = self.game.running.iter().collect();
         jobs.sort_by_key(|j| !seats.contains_key(&j.id));
-        let new: Vec<usize> =
-            std::iter::once(SITE).chain((0..self.built).rev()).chain(self.built + 1..self.plots).collect();
+        let new: Vec<usize> = std::iter::once(SITE)
+            .chain((0..self.built).rev())
+            .chain(self.built + 1..self.plots)
+            .collect();
         for job in jobs {
             let old = seats.remove(&job.id);
             let fits = |seat: &usize| {
                 let plot = if *seat == SITE { self.built } else { *seat };
                 let (x, y) = self.at(plot);
-                let (at, size) = (land.p((x + 1.75, y + 1.9, 11.0 / C)), TARGET.max(FOX.max(26.0 * s)));
+                let (at, size) =
+                    (land.p((x + 1.75, y + 1.9, 11.0 / C)), TARGET.max(FOX.max(26.0 * s)));
                 let r = rect(at.0 - size / 2.0, at.1 - size / 2.0, size, size);
                 let free = plot < self.plots
                     && !(self.game.stuck && cloud.has(at))
-                    && self.foxes.iter().all(|f| f.plot != plot && !f.r.has(at) && !r.has(mid(&f.r)));
+                    && self
+                        .foxes
+                        .iter()
+                        .all(|f| f.plot != plot && !f.r.has(at) && !r.has(mid(&f.r)));
                 free.then_some((*seat, Fox { job, plot, r }))
             };
             if let Some((seat, fox)) = old.iter().chain(&new).find_map(fits) {
@@ -387,7 +393,14 @@ impl<'a> Isle<'a> {
     fn key(&self, i: usize) -> f32 {
         (i % self.cols + i / self.cols) as f32 * GAP + 3.0
     }
-    fn draw(&self, open: Option<u64>, over: Option<&Hit>, gone: &mut Vec<Gone>, go: &mut Go, ops: &mut Vec<Op>) {
+    fn draw(
+        &self,
+        open: Option<u64>,
+        over: Option<&Hit>,
+        gone: &mut Vec<Gone>,
+        go: &mut Go,
+        ops: &mut Vec<Op>,
+    ) {
         let (look, w, d, own) = (self.look, self.w, self.d, self.id);
         let mut l = Land::new(self.land.o, self.land.s);
         l.block(-99.0, (-0.7, -0.7, -1.1), (w + 1.4, d + 1.4, 0.55), SAND);
@@ -432,7 +445,8 @@ impl<'a> Isle<'a> {
                 let ((a, b), s) = (l.p((at.0 + 1.75, at.1 + 1.9, 0.0)), l.s);
                 let turn = |i: i32| (i as f32 / 24.0 * std::f32::consts::TAU).sin_cos();
                 let points = (0..=24).map(turn).map(|(y, x)| (a + 17.0 * s * x, b + 8.0 * s * y));
-                let ring = Op::Line { points: points.collect(), wide: 2.5 * s, dash: 0.0, color: !0 };
+                let ring =
+                    Op::Line { points: points.collect(), wide: 2.5 * s, dash: 0.0, color: !0 };
                 l.items.push((500.0 + at.0 + at.1, ring));
             }
             let big = if over == Some(&Hit::Job(id)) { 1.25 } else { 1.0 };
@@ -546,7 +560,8 @@ impl Body {
         Body([x - l, r - y, (x + y) / 2.0 - t, (r + l) / 2.0 - z, y - t, l - z, x - t, r - z])
     }
     fn with(self, b: Body) -> Body {
-        let side = |i: usize| if i % 2 == 0 { self.0[i].min(b.0[i]) } else { self.0[i].max(b.0[i]) };
+        let side =
+            |i: usize| if i % 2 == 0 { self.0[i].min(b.0[i]) } else { self.0[i].max(b.0[i]) };
         Body(std::array::from_fn(side))
     }
     /// `k` times as large, and what was at 0, 0 is there.
@@ -623,8 +638,11 @@ fn apart(
     at.iter_mut().zip(&hulls).for_each(|(p, r)| *p = inside(r, *p));
     for turn in 0..160 {
         let (mut worst, mut by) = (0.0f32, vec![(0.0, 0.0); at.len()]);
-        let there: Vec<Vec<Body>> =
-            groups.iter().zip(&at).map(|(g, p)| g.iter().map(|b| b.put(*p, 1.0)).collect()).collect();
+        let there: Vec<Vec<Body>> = groups
+            .iter()
+            .zip(&at)
+            .map(|(g, p)| g.iter().map(|b| b.put(*p, 1.0)).collect())
+            .collect();
         for (i, a) in there.iter().enumerate() {
             for (_, (x, y)) in fixed.iter().flat_map(|f| a.iter().filter_map(|a| f.off(a, gap))) {
                 worst = worst.max(x.abs().max(y.abs()));
@@ -638,6 +656,10 @@ fn apart(
                     by[j] = (by[j].0 + x / 2.0, by[j].1 + y / 2.0);
                 }
             }
+        }
+        // This will not come right any more.
+        if turn == 60 && worst > 25.0 {
+            return None;
         }
         let drawn = if turn < 100 { pull } else { 0 };
         if worst < 0.5 && drawn == 0 {
@@ -697,7 +719,8 @@ fn plan(
     };
     let land = |s: f32| {
         let one = |r: Rect| r.w * r.h;
-        groups.iter().map(|g| one(g.land[0].rect())).sum::<f32>() * (s * C).powi(2) / (room.w * room.h)
+        groups.iter().map(|g| one(g.land[0].rect())).sum::<f32>() * (s * C).powi(2)
+            / (room.w * room.h)
     };
     // The same numbers every time: the same games, the same town.
     let mut seed = 7u64;
@@ -705,27 +728,46 @@ fn plan(
         seed = seed * 48271 % 0x7fffffff;
         seed as f32 / 0x7fffffff_u64 as f32
     };
-    let known = |g: &Group| {
-        let old = old?;
-        old.at.iter().zip(&old.mids).find(|(a, _)| a.0 == g.id).map(|(_, mid)| *mid)
+    let known = |i: usize| match groups.get(i) {
+        Some(g) => {
+            let old = old?;
+            old.at.iter().zip(&old.mids).find(|(a, _)| a.0 == g.id).map(|(_, mid)| *mid)
+        }
+        None => old.and_then(|o| o.mids.get(o.at.len() + i - groups.len()).copied()),
     };
+    let count = groups.len() + slots.len();
+    // As they lie, if that still fits and is not much smaller than it could be.
+    if let (Some(old), Some(mids)) = (old, (0..count).map(known).collect::<Option<Vec<_>>>()) {
+        let s = most.min(old.s * (room.w / old.size.0).min(room.h / old.size.1));
+        if land(s) > old.full * 0.88
+            && let Some((s, mids, at)) = fits(s, &mids, 10.0, 0)
+        {
+            let at = groups.iter().map(|g| g.id).zip(at).collect();
+            return Some(Plan { key: 0, size: (room.w, room.h), s, at, mids, full: old.full });
+        }
+    }
     let warm = if old.is_some() { 10 } else { 0 };
     let mut best: Option<(f32, Vec<(f32, f32)>, Vec<(f32, f32)>)> = None;
     let mut full = 0.0;
     for turn in 0..70 {
-        if turn == warm && let (Some(b), Some(old)) = (&best, old) {
-            full = old.full;
-            if land(b.0) > full * 0.88 || b.0 > most * 0.95 {
+        if turn <= warm
+            && let (Some(b), Some(old)) = (&best, old)
+        {
+            let enough = if turn < warm { 0.96 } else { 0.88 };
+            if land(b.0) > old.full * enough || b.0 > most * 0.95 {
+                full = old.full;
                 break;
             }
             // Too much was lost: everything finds a new place.
-            (best, full) = (None, 0.0);
+            if turn == warm {
+                best = None;
+            }
         }
         let near = best.as_ref().filter(|_| turn % 2 == 1).map(|b| &b.1);
-        let begin: Vec<(f32, f32)> = (0..groups.len() + slots.len())
+        let begin: Vec<(f32, f32)> = (0..count)
             .map(|i| {
                 let (x, y) = (any(), any());
-                let was = groups.get(i).filter(|_| turn < warm).and_then(known);
+                let was = if turn < warm { known(i) } else { None };
                 let from = was.or_else(|| near.map(|n| n[i]));
                 let wide = if was.is_some() { 0.02 * turn as f32 } else { 0.3 };
                 from.map_or((x, y), |p| (p.0 + (x - 0.5) * wide, p.1 + (y - 0.5) * wide))
@@ -733,7 +775,8 @@ fn plan(
             .collect();
         let least = best.as_ref().map_or(0.12, |b| b.0 * 1.005);
         let Some(found) = fits(least, &begin, 10.0, 0) else { continue };
-        let (mut low, mut high) = (least, if best.is_some() { most.min(least * 1.5) } else { most });
+        let (mut low, mut high) =
+            (least, if best.is_some() { most.min(least * 1.5) } else { most });
         let mut top = found;
         for _ in 0..7 {
             let s = (low * high).sqrt();
@@ -807,8 +850,7 @@ impl Port {
         let raft = (o.0 - 8.5 * u, o.1 + 4.25 * u);
         let corner = (raft.0 - 1.9 * u, raft.1 + 1.45 * u);
         let word = rect(corner.0 + 4.0, corner.1 + wait / 2.0 + 6.0, wait, 16.0);
-        let (foot, high) =
-            ((o.0 + 6.4 * u, o.1 + 10.2 * u), if small { 16.0 } else { 32.0 });
+        let (foot, high) = ((o.0 + 6.4 * u, o.1 + 10.2 * u), if small { 16.0 } else { 32.0 });
         let top = (foot.1 + WORDS.1).min(low - 8.0 - high);
         let says = if small { "This PC, 8" } else { "128 of 128 GB · 100% busy" };
         let wide = m.wide(says, Type::Cap).ceil();
@@ -876,8 +918,16 @@ impl Size {
         above + 16.0 + if c.says.is_empty() { 0.0 } else { 16.0 } + 8.0
     }
 }
-/// The free place for a card of this size that is nearest to its fox, with nothing on the way.
-fn hang(room: &Rect, (w, h): (f32, f32), (to, back): End, solid: &[Body], way: &[Body]) -> Option<Rect> {
+/// The free place for a card of this size that is nearest to its fox, with nothing on the way; past the `faces` of
+/// the others if it can.
+fn hang(
+    room: &Rect,
+    (w, h): (f32, f32),
+    (to, back): End,
+    solid: &[Body],
+    way: &[Body],
+    faces: &[Body],
+) -> Option<Rect> {
     let mut best: Option<(f32, Rect)> = None;
     let count = |long: f32| (long / 12.0).floor() as i32;
     for i in 0..=count(room.w - w - 2.0 * EDGE) {
@@ -898,7 +948,9 @@ fn hang(room: &Rect, (w, h): (f32, f32), (to, back): End, solid: &[Body], way: &
                 let n = n as f32 / steps;
                 (from.0 + (to.0 - from.0) * n, from.1 + (to.1 - from.1) * n)
             };
-            if !(0..steps as i32).any(|n| way.iter().any(|b| b.has(on(n)))) {
+            let cuts = |all: &[Body]| (0..steps as i32).any(|n| all.iter().any(|b| b.has(on(n))));
+            let far = if cuts(faces) { far + 300.0 } else { far };
+            if best.is_none_or(|b| far < b.0) && !cuts(way) {
                 best = Some((far, r));
             }
         }
@@ -991,14 +1043,14 @@ impl Keep {
                 }
                 let others = || hung.iter().map(|h: &(Card, Rect)| Body::of(&h.1));
                 let solid: Vec<Body> = lands().chain(others()).collect();
-                // The line may cross its own island, but no words and nobody's face.
+                // The line may cross its own island, but no words.
                 let land = isles.iter().flat_map(|i| &i.bodies[usize::from(i.id == own)..]);
                 let foxes = isles.iter().flat_map(|i| &i.foxes).filter(|f| f.job.id != c.job);
                 let face = |r: &Rect| rect(r.x + r.w / 8.0, r.y, r.w * 0.75, r.h);
-                let foxes = foxes.map(|f| Body::of(&face(&f.r)));
-                let way: Vec<Body> =
-                    land.chain(fixed).copied().chain(others()).chain(foxes).collect();
-                if let Some(r) = hang(&t.room, (size.wide, size.high(c)), to, &solid, &way) {
+                let faces: Vec<Body> = foxes.map(|f| Body::of(&face(&f.r))).collect();
+                let way: Vec<Body> = land.chain(fixed).copied().chain(others()).collect();
+                let wants = (size.wide, size.high(c));
+                if let Some(r) = hang(&t.room, wants, to, &solid, &way, &faces) {
                     hung.push((c.clone(), r));
                 }
             }
@@ -1054,7 +1106,8 @@ pub fn town(t: &Town, keep: &mut Keep, m: &dyn Measure, go: &mut Go) -> (Vec<Op>
     let small = room.w < 675.0 || room.h < 482.0;
 
     // First those that need him, then those at work, then those that were there already.
-    let was = |g: &Game| keep.plans.last().is_some_and(|p| p.at.iter().any(|a| a.0 == hash(&g.name)));
+    let was =
+        |g: &Game| keep.plans.last().is_some_and(|p| p.at.iter().any(|a| a.0 == hash(&g.name)));
     let mut games: Vec<&Game> = t.games.iter().collect();
     games.sort_by_cached_key(|g| {
         let needs = g.asks.is_some() || g.stuck;
@@ -1383,7 +1436,9 @@ mod tests {
                 let boat = t.games.iter().find(|g| a.does == Hit::Game(g.name.clone())).map(boat);
                 let lies = |b: &&Spot<Hit>| !own(b) && !boat.as_ref().is_some_and(|f| f(b));
                 for b in spots[i + 1..].iter().filter(|_| !own(a)).filter(lies) {
-                    let on = bodies(a).iter().any(|a| bodies(b).iter().any(|b| a.off(b, -0.6).is_some()));
+                    let on = bodies(a)
+                        .iter()
+                        .any(|a| bodies(b).iter().any(|b| a.off(b, -0.6).is_some()));
                     assert!(!on, "{} on {} in {w} x {h}", b.name, a.name);
                 }
                 if own(a) {
@@ -1445,7 +1500,18 @@ mod tests {
         let narrow = scene(&t, &mut keep);
         t.room.w = 1180.0;
         assert_ne!(land(&narrow), land(&after));
-        assert_eq!(scene(&t, &mut keep), after);
+        let again = scene(&t, &mut keep);
+        assert_eq!(land(&again), land(&after));
+        assert!((10..50).all(|id| place(&again, Hit::Job(id)) == place(&after, Hit::Job(id))));
+        // While he makes the window larger they glide along with it.
+        for _ in 0..12 {
+            let before = land(&scene(&t, &mut keep));
+            t.room.w += 7.0;
+            for (a, b) in before.iter().zip(land(&scene(&t, &mut keep))) {
+                let ((x, y), (z, w)) = (mid(&a.rect()), mid(&b.rect()));
+                assert!((z - x).abs() < 9.0 && (w - y).abs() < 9.0, "{x} {y} to {z} {w}");
+            }
+        }
     }
 
     #[test]
