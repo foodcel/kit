@@ -25,14 +25,14 @@ const GRASS = "#6fa35c", SAND = "#d9c48f", FOX = "fox.png", LOOKS = [
 ];
 /** The same look for the same name, every day. */
 const lookOf = (name) => LOOKS[[...name].reduce((n, c) => (n * 31 + c.charCodeAt(0)) >>> 0, 7) % LOOKS.length];
-const fox = (l, x, y, key, job) => { const [a, b] = l.p(x, y); l.put(key, `<g ${job ? `data-do="job:${job.job}" class="fox"` : ""}><image href="${FOX}" x="${a - 13}" y="${b - 24}" width="26" height="26"/>${job ? `<title>${esc(job.title)}</title>` : ""}</g>`); };
+const fox = (l, x, y, key, job) => { const [a, b] = l.p(x, y); l.put(key, `<g ${job ? `data-do="job:${job.job}" tabindex="0" class="fox" data-key="${job.job}"` : ""}>${job && ui.job === job.job ? `<ellipse cx="${a}" cy="${b}" rx="17" ry="8" fill="none" stroke="#fff" stroke-width="2.5"/>` : ""}<image href="${FOX}" x="${a - 13}" y="${b - 24}" width="26" height="26"/>${job ? `<path class="hit" d="M${a} ${b - 12}h.01"/><title>${esc(job.title)}</title>` : ""}</g>`); };
 
 /** `p`: name, done, all, chats, running, stuck. More than 40 steps: a house stands for several. */
 function island(p) {
   const style = lookOf(p.name), each = Math.max(1, Math.ceil(p.all / 40)), plots = p.all ? Math.ceil(p.all / each) : Math.max(2, p.chats), built = p.all && p.done < p.all ? Math.floor(p.done / each) : plots;
   const cols = Math.ceil(Math.sqrt(plots * 1.7)), rows = Math.ceil(plots / cols), l = land(), G = 2.3, w = cols * G + 0.9, d = rows * G + 0.9;
   // The first fox builds the next house, the others are in the last ones.
-  const where = p.running.slice(0, plots).map((job, i) => [built < plots ? (built - i + plots) % plots : plots - 1 - i, job]), lit = new Set(where.map((x) => x[0])), spots = [];
+  const where = p.running.slice(0, plots).map((job, i) => [built < plots ? (built - i + plots) % plots : plots - 1 - i, job]), lit = new Set(where.map((x) => x[0])); let spot = null;
   l.box(-0.7, -0.7, -1.1, w + 1.4, d + 1.4, 0.55, SAND, -99); l.box(-0.2, -0.2, -0.55, w + 0.4, d + 0.4, 0.55, style.ground ?? GRASS, -98);
   for (let i = 0; i < plots; i++) {
     const x = 0.7 + (i % cols) * G, y = 0.7 + Math.floor(i / cols) * G, k = x + y + 1.6, h = style.h[(i * 5) % style.h.length];
@@ -46,14 +46,14 @@ function island(p) {
       l.box(x - 0.25, y - 0.25, 0, 0.18, 0.18, t + 1.6, "#f2c14e", k - 1.5); l.box(x - 0.25, y - 0.25, t + 1.6, 2.1, 0.18, 0.18, "#f2c14e", k - 1.4);
     } else l.line(k - 1, "#ffffff70", 1.3, "4 4", [x, y], [x + 1.6, y], [x + 1.6, y + 1.6], [x, y + 1.6], [x, y]);
   }
-  for (const [i, job] of where) { const x = 0.7 + (i % cols) * G, y = 0.7 + Math.floor(i / cols) * G; fox(l, x + 1.75, y + 1.9, x + y + 3.2, job); spots.push(l.p(x + 1.75, y + 1.9)); }
+  for (const [i, job] of where) { const x = 0.7 + (i % cols) * G, y = 0.7 + Math.floor(i / cols) * G; fox(l, x + 1.75, y + 1.9, 500 + x + y, job); if (job.key === p.stuck?.run.key) spot = l.p(x + 1.75, y + 1.9); } // before all houses: no roof takes its click
   if (p.stuck) l.put(1e3, cloud(l.p(w / 2 - 0.6, d / 2 - 0.6, 6.2)));
   const high = Math.max(...style.h) + (p.stuck ? 5 : 2);
-  return { svg: l.draw(), spots, box: [l.p(-0.7, d + 0.7)[0], Math.min(l.p(-0.7, -0.7)[1], l.p(1, 1, high)[1]), l.p(w + 0.7, -0.7)[0], l.p(w + 0.7, d + 0.7, -1.1)[1]], foot: l.p(w + 0.7, d + 0.7, -1.1) };
+  return { svg: l.draw(), spot, box: [l.p(-0.7, d + 0.7)[0], Math.min(l.p(-0.7, -0.7)[1], l.p(1, 1, high)[1]), l.p(w + 0.7, -0.7)[0], l.p(w + 0.7, d + 0.7, -1.1)[1]], foot: l.p(w + 0.7, d + 0.7, -1.1) };
 }
 /** The PC: 32 batteries for its memory, 16 chimneys for its processor. */
 function power(other, studios, cpu) { const l = land(); l.box(-0.7, -0.7, -1.1, 13, 6.6, 0.55, "#8e959b", -99); l.box(-0.2, -0.2, -0.55, 12, 5.6, 0.55, "#a9b0b5", -98);
-  for (let i = 0; i < 32; i++) { const x = 0.4 + (i % 8) * 0.85, y = 0.5 + Math.floor(i / 8) * 1.2, c = i < other * 32 ? "#5d666d" : i < (other + studios) * 32 ? "#f2f4f5" : null; if (c) l.box(x, y, 0, 0.62, 0.8, 1.1, c); else l.line(x + y, "#33414a", 1.2, "3 3", [x, y], [x + 0.62, y], [x + 0.62, y + 0.8], [x, y + 0.8], [x, y]); }
+  for (let i = 0; i < 32; i++) { const x = 0.4 + (i % 8) * 0.85, y = 0.5 + Math.floor(i / 8) * 1.2, c = i < other * 32 ? "#5d666d" : i < (other + studios) * 32 ? "#86b0c2" : null; if (c) l.box(x, y, 0, 0.62, 0.8, 1.1, c); else l.line(x + y, "#33414a", 1.2, "3 3", [x, y], [x + 0.62, y], [x + 0.62, y + 0.8], [x, y + 0.8], [x, y]); }
   for (let i = 0; i < 16; i++) l.box(7.7 + (i % 4) * 0.95, 0.5 + Math.floor(i / 4) * 1.2, 0, 0.6, 0.6, 0.3 + 6 * cpu * [0.9, 0.3, 0.6, 0.2, 0.5, 0.8, 0.25, 0.4, 0.7, 0.2, 0.55, 0.3, 0.45, 0.35, 0.6, 0.15][i], "#dfe4e7");
   return l.draw(); }
 /** What waits for his yes, tied up at its island. */
@@ -66,22 +66,25 @@ const WAVES = Array.from({ length: 60 }, (_, i) => `<path d="M${(i * 911) % 1500
 
 /** Who lies where: the one that asks beside the free water, the stuck one above its card, the rest by size. */
 const SPOTS = { top: [690, 100, 720, 470], left: [70, 490, 620, 370], first: [90, 150, 470, 310], right: [1070, 600, 380, 300], mid: [735, 490, 320, 320] };
-function townOf(projects, pc, waiting, card) {
+/** `k`: how large it is shown. Its words are 12 px at every size, and beside the open job in a small window only names are left. */
+function townOf(projects, pc, waiting, card, k) {
   const free = { ...SPOTS }, put = [], take = (p, spot) => { if (p && free[spot]) { put.push([p, free[spot]]); delete free[spot]; return true; } return false; };
   const list = [...projects].sort((a, b) => Number(!!(b.asks || b.stuck)) - Number(!!(a.asks || a.stuck)) || b.running.length - a.running.length || b.last - a.last).slice(0, 5).sort((a, b) => (b.all || b.chats) - (a.all || a.chats));
   const asks = list.find((p) => p.asks), stuck = list.find((p) => p === card?.project && p !== asks) ?? list.find((p) => p.stuck && p !== asks);
   take(asks, "first"); take(stuck, "mid");
   for (const p of list) if (p !== asks && p !== stuck) for (const spot of ["top", "left", "first", "right", "mid"]) if (take(p, spot)) break;
-  const text = (x, y, t, c = "#a9bdc6", b = "") => `<text x="${x}" y="${y}" font-size="20.5" fill="${c}" ${b}>${t}</text>`;
+  const px = (n) => +(n / k).toFixed(1), small = k < 0.45, SOFT = "var(--soft)", INK = "var(--ink)", NEED = "var(--need)", BOLD = 'font-weight="600"';
+  const text = (x, y, t, c = SOFT, b = "") => `<text x="${x}" y="${y}" font-size="${px(12)}" style="fill:${c}" ${b}>${t}</text>`, dot = (x, y) => `<circle cx="${x}" cy="${y - px(4)}" r="${px(4)}" fill="${NEED}"/>`, two = (x, y, name, sub) => text(x, y, name, INK, BOLD) + (small ? "" : text(x, y + px(16), sub));
   let from = null;
   const land_ = put.map(([p, [sx, sy, sw, sh]]) => {
-    const i = island(p), [x0, y0, x1, y1] = i.box, k = Math.min(1.1, sw / (x1 - x0), sh / (y1 - y0)), ox = sx + (sw - (x1 - x0) * k) / 2 - x0 * k, oy = sy + (sh - (y1 - y0) * k) / 2 - y0 * k, x = Math.min(1320, ox + i.foot[0] * k + 72), y = oy + i.foot[1] * k - 2;
-    if (p === card?.project) from = i.spots[0] ? [ox + i.spots[0][0] * k, oy + (i.spots[0][1] - 24) * k] : [ox + i.foot[0] * k, oy + (i.foot[1] - 60) * k];
-    return `<g data-do="only:${esc(p.name)}" class="isle"><g transform="translate(${ox.toFixed(1)} ${oy.toFixed(1)}) scale(${k.toFixed(3)})">${i.svg}</g>${p.asks || p.stuck ? `<circle cx="${x - 15}" cy="${y - 7}" r="6" fill="#ff8a2a"/>` : ""}${text(x, y, esc(p.name), "#ededee", 'font-weight="600"')}${text(x, y + 28, p.all ? `${p.done} of ${p.all} done` : many(p.jobs, "job") + " today")}</g>${p.asks ? `<g transform="translate(${x + 144} ${y - 84})">${boat()}</g>` : ""}`;
+    const i = island(p), [x0, y0, x1, y1] = i.box, z = Math.min(1.1, sw / (x1 - x0), sh / (y1 - y0)), ox = sx + (sw - (x1 - x0) * z) / 2 - x0 * z, oy = sy + (sh - (y1 - y0) * z) / 2 - y0 * z, says = line(p.all ? `${p.done} of ${p.all} to-dos` : `${many(p.jobs, "job")} today`, p.running.length ? `${p.running.length} running` : "");
+    const x = Math.min(1500 - px(small ? 80 : says.length * 6.2), ox + i.foot[0] * z + 64), y = oy + i.foot[1] * z - 2 + (small ? px(9) : 0);
+    if (p === card?.project) from = i.spot ? [ox + i.spot[0] * z, oy + (i.spot[1] - 24) * z] : [ox + i.foot[0] * z, oy + (i.foot[1] - 60) * z];
+    return `<g data-do="isle:${esc(p.name)}" tabindex="0" class="isle"><g style="--px:${(1 / k / z).toFixed(3)}px" transform="translate(${ox.toFixed(1)} ${oy.toFixed(1)}) scale(${z.toFixed(3)})">${i.svg}</g>${two(x, y, esc(p.name), says)}</g>${p.asks ? `<g data-do="review:${p.asks.job}" tabindex="0" class="isle"><g transform="translate(${x + 150} ${y - 84 - (small ? px(9) : 0)})">${boat()}</g>${text(x + 150, y - 144 - (small ? px(9) : 0), p.asks.what === "publish" ? "Publish?" : p.asks.what === "draft" ? "Save it?" : "Run it?", NEED, BOLD)}</g>` : ""}`;
   }).join("");
-  const [bx, by] = [770, 846], tall = card?.url ? 140 : 0, box = card && `${from ? `<path d="M${bx + 125} ${by}L${from}" stroke="#ededee" stroke-width="1.6"/><circle cx="${from[0]}" cy="${from[1]}" r="5" fill="#ededee"/>` : ""}
-    <g data-do="${card.go}" class="isle"><clipPath id="r"><path d="M${bx} ${by + 140}V${by + 9}a9 9 0 0 1 9 -9H${bx + 281}a9 9 0 0 1 9 9V${by + 140}Z"/></clipPath><rect x="${bx}" y="${by}" width="290" height="${tall + 68}" rx="9" fill="#1a1a1b"/>${tall ? `<image href="${card.url}" x="${bx}" y="${by}" width="290" height="140" preserveAspectRatio="xMidYMid slice" clip-path="url(#r)"/>` : ""}
-    <text x="${bx + 14}" y="${by + tall + 27}" font-size="19" fill="#ededee">${esc(short(card.title, 28))}</text><circle cx="${bx + 20}" cy="${by + tall + 47}" r="5.5" fill="#ff8a2a"/><text x="${bx + 34}" y="${by + tall + 53}" font-size="19" fill="#9c9da1">${esc(card.say)}</text></g>`;
-  return `<svg class="town" viewBox="0 0 1500 1072" preserveAspectRatio="xMidYMid meet">${WAVES}${land_}<g data-do="page:pc" class="isle"><g transform="translate(196 872)">${power(pc.other, pc.studios, pc.cpu)}</g>${text(424, 1036, "This PC", "#ededee", 'font-weight="600"')}${text(424, 1062, pc.say)}</g>
-    ${waiting ? `<g transform="translate(640 940)">${raft(waiting)}</g>${text(610, 1040, waiting === 1 ? "1 waits" : `${waiting} wait`)}` : ""}${box || ""}${projects.length > put.length ? text(1290, 1050, `and ${projects.length - put.length} more`) : ""}</svg>`;
+  const wide = px(192), tall = card?.url ? 120 : 0, bx = 790, by = Math.min(846, 1064 - tall - px(56)), r = px(8), box = card && !small && `${from ? `<path d="M${bx + wide / 2} ${by}L${from}" stroke="${INK}" stroke-width="1.6"/><circle cx="${from[0]}" cy="${from[1]}" r="5" fill="${INK}"/>` : ""}
+    <g data-do="${card.go}" tabindex="0" class="isle"><clipPath id="r"><path d="M${bx} ${by + tall}V${by + r}a${r} ${r} 0 0 1 ${r} ${-r}H${bx + wide - r}a${r} ${r} 0 0 1 ${r} ${r}V${by + tall}Z"/></clipPath><rect x="${bx}" y="${by}" width="${wide}" height="${tall + px(56)}" rx="${r}" fill="var(--bg)"/>${tall ? `<image href="${card.url}" x="${bx}" y="${by}" width="${wide}" height="${tall}" preserveAspectRatio="xMidYMid slice" clip-path="url(#r)"/>` : ""}
+    ${text(bx + px(12), by + tall + px(24), esc(short(card.title, 26)), INK, BOLD)}${dot(bx + px(16), by + tall + px(40))}${text(bx + px(28), by + tall + px(40), esc(card.say), "#a3a3a3")}</g>`;
+  return `<svg class="town" style="--px:${px(1)}px" viewBox="0 0 1500 1072" preserveAspectRatio="xMidYMid meet">${WAVES}${land_}<g data-do="page:pc" tabindex="0" class="isle"><g transform="translate(172 872)">${power(pc.other, pc.studios, pc.cpu)}</g>${two(404, 1050 - px(16), "This PC", pc.say)}</g>
+    ${waiting ? `<g data-do="view:list" tabindex="0" class="isle"><g transform="translate(680 940)">${raft(waiting)}</g>${text(712, 1050, `${waiting} waiting`, SOFT, 'text-anchor="middle"')}</g>` : ""}${box || ""}${projects.length > put.length && !small ? text(1290, 1050, `and ${projects.length - put.length} more`) : ""}</svg>`;
 }
