@@ -880,7 +880,7 @@ fn group(i: &Isle, small: bool, m: &dyn Measure) -> Group {
     let mut words = vec![(i.foot(), Body::of(&rect(WORDS.0, WORDS.1, wide.ceil() + 2.0, high)))];
     if let Some(ask) = &i.game.asks {
         let ((x, y, z), r) = (i.boat(), flag(ask, m));
-        land.push(Body::block((x, y, z - 0.9), (5.4, 1.9, 2.3)));
+        land.push(Body::block((x, y, z - 0.9), (5.4, 1.9, 3.4)));
         words.push((stern(i.boat()), Body::of(&r)));
     }
     Group { id: i.id, land, words }
@@ -937,7 +937,7 @@ fn hang(
             let to = short(from, to, back);
             let far = (from.0 - to.0).hypot(from.1 - to.1);
             let own = Body::of(&r);
-            if far > room.w * 0.35
+            if far > room.w * 0.25
                 || best.is_some_and(|b| b.0 <= far)
                 || solid.iter().any(|s| s.off(&own, 8.0).is_some())
             {
@@ -946,9 +946,11 @@ fn hang(
             let steps = (far / 6.0).ceil();
             let on = |n: i32| {
                 let n = n as f32 / steps;
-                (from.0 + (to.0 - from.0) * n, from.1 + (to.1 - from.1) * n)
+                let at = (from.0 + (to.0 - from.0) * n, from.1 + (to.1 - from.1) * n);
+                Body::of(&rect(at.0, at.1, 0.0, 0.0))
             };
-            let cuts = |all: &[Body]| (0..steps as i32).any(|n| all.iter().any(|b| b.has(on(n))));
+            let near = |all: &[Body], at: Body| all.iter().any(|b| b.off(&at, 4.0).is_some());
+            let cuts = |all: &[Body]| (0..steps as i32).any(|n| near(all, on(n)));
             let far = if cuts(faces) { far + 300.0 } else { far };
             if best.is_none_or(|b| far < b.0) && !cuts(way) {
                 best = Some((far, r));
@@ -963,11 +965,11 @@ fn short(from: (f32, f32), to: (f32, f32), back: f32) -> (f32, f32) {
     let k = back / (from.0 - to.0).hypot(from.1 - to.1).max(back + 1.0);
     (to.0 + (from.0 - to.0) * k, to.1 + (from.1 - to.1) * k)
 }
-/// Where the line to there leaves a card: straight aside, up or down if it can.
+/// Where the line to there leaves a card: straight if it can, and never along its edge.
 fn side(r: &Rect, (x, y): (f32, f32)) -> (f32, f32) {
     let (low, right) = (r.y + r.h, r.x + r.w);
-    if y > r.y + 16.0 && y < low - 16.0 {
-        return (if x < r.x { r.x } else { right }, y);
+    if (r.x - x).max(x - right) > (r.y - y).max(y - low) {
+        return (if x < r.x { r.x } else { right }, y.clamp(r.y + 16.0, low - 16.0));
     }
     (x.clamp(r.x + 16.0, right - 16.0), if y < r.y { r.y } else { low })
 }
@@ -1541,6 +1543,31 @@ mod tests {
         assert_eq!(ends(&s).len(), 2);
         // No room, no card.
         assert!(cards(&first(&busy(440.0, 540.0))).is_empty());
+    }
+
+    #[test]
+    fn what_the_pointer_is_on_shows_it() {
+        let (mut t, mut keep) = (busy(1180.0, 656.0), Keep::default());
+        let (ops, spots) = scene(&t, &mut keep);
+        let under = |ops: &[Op]| {
+            ops.iter().filter(|op| matches!(op, Op::Line { wide: 1.0, color: INK, .. })).count()
+        };
+        assert_eq!(under(&ops), 0);
+        for s in &spots {
+            t.mouse = Some(match &s.does {
+                // Its middle may lie under a house or a fox: its name never does.
+                Hit::Game(name) => {
+                    let is = |op: &&Op| matches!(op, Op::Text { text, .. } if *text == **name);
+                    let Some(Op::Text { r, .. }) = ops.iter().find(is) else { panic!("{name}") };
+                    (r.x + 4.0, r.y + 8.0)
+                }
+                Hit::Job(_) | Hit::Card(_) => mid(&s.r),
+                _ => continue,
+            });
+            let now = scene(&t, &mut keep).0;
+            assert!(now != ops, "{}", s.name);
+            assert_eq!(under(&now), usize::from(matches!(s.does, Hit::Game(_))), "{}", s.name);
+        }
     }
 
     #[test]

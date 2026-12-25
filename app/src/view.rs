@@ -1297,6 +1297,10 @@ impl Ui {
                 town::Hit::Pc => return self.turn(Page::Pc),
                 town::Hit::Waiting => {
                     self.view = View::List;
+                    // With the line of those who wait open.
+                    if let Some(w) = self.data.waiting.first() {
+                        (self.waits, self.jump) = (w.on.clone(), Some(Jump::Waits));
+                    }
                     self.turn(Page::Now);
                     return Some(Act::Keep);
                 }
@@ -3343,7 +3347,9 @@ fn town_of(p: &Pen, d: &Data, work: &AtWork) -> (Vec<town::Game>, Vec<town::Card
         rest.push((nth, last.before, card(j.id, &j.game, &j.title, Some(last), says, false)));
     }
     rest.sort_by_key(|r| (r.0, r.1));
-    cards.extend(rest.into_iter().map(|r| r.2));
+    // Pictures come before a second one that keeps failing: its cloud says so already.
+    let more = cards.split_off(cards.len().min(1));
+    cards.extend(rest.into_iter().map(|r| r.2).chain(more));
     (d.games.iter().map(game).collect(), cards)
 }
 
