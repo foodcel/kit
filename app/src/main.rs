@@ -51,7 +51,9 @@ fn start() -> Res<()> {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         // Open already: that window comes to the front.
-        if let Ok(window) = FindWindowW(NAME, None) {
+        if let Ok(window) =
+            FindWindowW(NAME, None).and_then(|w| IsWindowVisible(w).ok().map(|()| w))
+        {
             if IsIconic(window).as_bool() {
                 let _ = ShowWindow(window, SW_RESTORE);
             }
@@ -238,7 +240,8 @@ extern "system" fn on(window: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
         match (msg, view) {
             (WM_APP, Some((_, core))) => {
-                for text in std::mem::take(&mut *SAID.lock().unwrap()) {
+                let said = std::mem::take(&mut *SAID.lock().unwrap()); // the lock goes before the page hears of it
+                for text in said {
                     let _ = core.PostWebMessageAsJson(&text);
                 }
             }
@@ -278,6 +281,12 @@ extern "system" fn on(window: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                 (*(l.0 as *mut MINMAXINFO)).ptMinTrackSize =
                     windows::Win32::Foundation::POINT { x: px(380), y: px(320) };
             }
+            // Out of sight at once, but a click of just before (a yes) still gets its second to be written.
+            (WM_CLOSE, _) => {
+                let _ = ShowWindow(window, SW_HIDE);
+                SetTimer(Some(window), 1, 1000, None);
+            }
+            (WM_TIMER, _) => drop(DestroyWindow(window)),
             (WM_DESTROY, view) => {
                 let mut place = WINDOWPLACEMENT {
                     length: size_of::<WINDOWPLACEMENT>() as u32,

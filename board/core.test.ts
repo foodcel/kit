@@ -66,6 +66,15 @@ test("a yes counts once, for exactly the job, the place and the file he was show
   assert.ok(!h.has(1, "no") && !h.has(2, "yes"));
 });
 
+test("a yes and a no at the same moment: one of them counts, the other one is told", async (t) => {
+  const h = home(t), shown = { what: "publish", place: 5, file: "f1" };
+  for (let n = 1; n <= 40; n++) {
+    h.job(n, NOW, { ...shown, say: "" });
+    const said = await Promise.allSettled([respond(h.dir, n, "yes", shown), respond(h.dir, n, "no", shown), respond(h.dir, n, "yes", shown)]);
+    assert.deepEqual([said.filter((s) => s.status === "fulfilled").length, Number(h.has(n, "yes")) + Number(h.has(n, "no")), h.has(n, "answer.part")], [1, 1, false]);
+  }
+});
+
 test("a day of 30,000 lines is read in under a second, then only its new end, and no half line", async (t) => {
   const h = home(t), file = join(h.dir, "day.jsonl");
   const line = (job: number) => `${JSON.stringify({ job, chat: `thr_${job % 16}`, cwd: "C:/x", title: `t${job % 50} é`, place: "Town.rbxl", verdict: job % 20 ? "OK" : "FAIL", why: `line ${job}`, sent: NOW - 9000, began: NOW - 8000, ended: NOW, tries: 1, gb: 1.3, cpu_s: 4.1, world: "game" })}\n`;

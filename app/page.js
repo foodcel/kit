@@ -1,6 +1,6 @@
 // The page: once a second it reads what goes on (board/core.ts) and draws what has changed. It writes only the owner's own clicks:
 // a yes or a no, the pause, a stop.
-import { ask } from "./host.js";
+import { ask, bytes, readdir } from "./host.js";
 import { Day, dayFile, jobView, live, pause, respond } from "../board/core.ts";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
@@ -15,7 +15,6 @@ const ui = { view: kept("view") ?? "list", page: "now", job: null, nth: 0, revie
 let day = null, l = null, error = "", pc = null, before = null, samples = (kept("load") ?? []).filter((s) => s[0] > Date.now() - 24 * HOUR);
 const chats = new Map(kept("chats")), jobs = new Map(), pictures = new Map();
 const nameOf = (id) => chats.get(id)?.title ?? (id.startsWith("thr_") ? "A chat" : id || "A chat");
-const keyOf = (j) => `${j.chat}\n${j.place}\n${j.title}`;
 
 /** This PC, every 10 s, and one point a minute for the graph: [when, GB in use, % busy, GB of the Studios, % of the Studios]. */
 async function measure(now) {
@@ -34,7 +33,7 @@ async function names() {
   for (;;) {
     const now = Date.now(), busy = new Set([...l.running, ...l.waiting, ...l.asks].map((j) => j.chat)), id = [...busy, ...day.chats.keys()].find((c) => c.startsWith("thr_") && now - (chats.get(c)?.read ?? 0) > (busy.has(c) ? 2 : 30) * MINUTE);
     if (!id || document.hidden) break;
-    const c = await ask("chat", { id }).catch(() => null), had = chats.get(id);
+    const c = await ask("chat", { chat: id }).catch(() => null), had = chats.get(id);
     chats.delete(id); chats.set(id, { title: c?.title || had?.title || "A chat", todos: c?.todos ?? had?.todos ?? [], read: now });
     draw();
   }
@@ -44,8 +43,10 @@ async function names() {
 /** A running job's own steps and pictures: its text never changes, its folder does. */
 async function look(j) {
   const had = jobs.get(j.job);
-  if (had && Date.now() - had.read < 3000) return;
+  if (had?.answer || (had && Date.now() - had.read < 3000)) return;
   jobs.set(j.job, { steps: had?.steps ?? [], ...had, read: Date.now() });
+  // While it runs only new pictures can come: its text is read once, its answer when it has ended.
+  if (j.part !== undefined && had?.text) { const pictures = (await readdir(`jobs/${j.job}`).catch(() => [])).filter((n) => /\.(png|jpe?g)$/i.test(n)); return void jobs.set(j.job, { ...had, pictures, read: Date.now() }); }
   const v = await jobView("", j.job), steps = had?.steps?.length ? had.steps : stepsOf(v.text, v.nth);
   jobs.set(j.job, { ...v, steps, read: Date.now() });
   if (jobs.size > 60) jobs.delete(jobs.keys().next().value);
@@ -63,13 +64,13 @@ function thumb(path, at) {
     pictures.set(key, URL.createObjectURL(await c.convertToBlob({ type: "image/jpeg", quality: 0.8 })));
     if (pictures.size > 60) { const [k, url] = pictures.entries().next().value; if (url) URL.revokeObjectURL(url); pictures.delete(k); }
     draw();
-  }).catch(() => {});
+  }).catch(() => setTimeout(() => pictures.delete(key), 10_000)); // half written, or gone: another try later
   return null;
 }
 /** The last picture of a job that runs: its own, else the one of the run before. */
 function pictureOf(j) {
-  const own = jobs.get(j.job)?.pictures?.at(-1), run = day.runs.get(keyOf(j));
-  return own ? { url: thumb(`jobs/${j.job}/${own}`, 0), say: "this run" } : run?.picture ? { url: thumb(run.picture, run.at), say: "last run", at: run.at } : { url: null };
+  const own = jobs.get(j.job)?.pictures?.at(-1), run = day.runs.get(j.key);
+  return own ? { url: thumb(`jobs/${j.job}/${own}`, 0), say: "this run" } : run?.picture ? { url: thumb(run.picture, run.picture_at), say: "last run", at: run.picture_at } : { url: null };
 }
 
 /** kit's words for a step, as a person says them. The words are those of src/job.rs. */
@@ -111,10 +112,11 @@ function projects(stuck) {
 function needs(stuck) {
   const wants = { publish: "wants to publish", draft: "wants to save a version on Roblox, not live", cloud: "wants to run in Roblox's cloud" };
   return [
+    ...(error ? [{ title: "kit's folder cannot be read", text: error }] : []),
     ...(l.stale !== null ? [{ title: "kit does not answer", text: l.stale ? `since ${clock(l.stale)}, and jobs wait` : "and jobs wait" }] : []),
     ...l.trouble.map((t) => ({ title: t.say, text: `since ${clock(t.since)}` })),
     ...l.asks.map((a) => ({ title: `${a.folder} ${wants[a.what] ?? `asks: ${a.what}`}`, text: a.say, go: `review:${a.job}`, button: "Review" })),
-    ...stuck.map((s) => ({ title: `${nameOf(s.id)} is stuck`, text: `Same error ${s.stuck.n} times in ${span(s.run.at - s.stuck.since)}`, go: `job:${s.run.job}`, button: "Look", job: s.run.job, key: keyOf(s.run) })),
+    ...stuck.map((s) => ({ title: `${nameOf(s.id)} is stuck`, text: `Same error ${s.stuck.n} times in ${span(s.run.at - s.stuck.since)}`, go: `job:${s.run.job}`, button: "Look", job: s.run.job, key: s.run.key })),
   ];
 }
 
@@ -124,7 +126,7 @@ const cap = (t, more = 'class="cap"') => `<div ${more.includes("class=") ? more 
 const seg = (list) => `<div class="seg">${list.map(([go, t, on]) => `<button data-do="${go}" class="${on ? "on" : ""}">${t}</button>`).join("")}</div>`;
 const head = (t, sub, right = "", more = "") => `<div class="head ${more}"><div class="grow"><h1 class="cut">${t}</h1><div class="soft cut">${sub}</div></div>${right}</div>`;
 const stepList = (steps, at, h) => steps.map((t, i) => `<div class="row" style="height:${h}px;gap:8px;${i + 1 === at ? "" : "color:var(--soft)"}">${arrow(i + 1 < at ? "M1 5.5L4 8L9 2" : i + 1 === at ? "M3 1L7 5L3 9" : "")}<span class="cut">${esc(t)}</span></div>`).join("");
-const stuckOn = (list, j) => list.find((n) => n.key === keyOf(j));
+const stuckOn = (list, j) => list.find((n) => n.key === j.key);
 const again = (n) => n.text.replace(/ in .*/, "");
 const hours = () => { const h = new Date().getHours(); return day.hours[h] ? `This hour ${day.hours[h].toLocaleString("en")} finished, ${day.fails[h] || "none"} failed.` : "Nothing finished yet this hour."; };
 /** What the line waits for: "memory", "the processor" ("the processor is full: 9 Studios burn 14.2 of 16"), "a free Studio" (kit says "needs 1 more Studio, 0 to give: Studio lets this PC open 12 at most, 12 are open"), else nothing in particular. */
@@ -140,28 +142,31 @@ function working(list, ps) {
 }
 function rows(list) {
   const row = (j) => { const s = stepOf(j), bad = stuckOn(list, j); return `<div class="t ${ui.job === j.job ? "sel" : ""}" data-do="job:${j.job}" data-key="${j.job}" tabindex="0"><span class="cut">${esc(j.title)}</span>${bad ? `<span class="row" style="gap:8px"><span class="dot"></span>${again(bad)}</span>` : `<span class="soft cut less">${esc(s.say)}</span>`}<span class="soft num less">${s.of ? `${s.at} of ${s.of}` : ""}</span><span class="soft cut">${esc(j.folder)}</span><span class="soft num" data-since="${j.since}">${span(Date.now() - j.since)}</span></div>`; };
-  return `<div class="page now ${ui.job ? "beside" : ""}">${l.running.length + l.waiting.length ? `<div class="t cap"><span>Job</span><span class="less">Doing now</span><span class="less">Step</span><span>For</span><span>Time</span></div>` : `<div class="none">The next job shows here by itself.</div>`}${l.running.map(row).join("")}
-   ${l.waiting.length ? `<div class="cap" style="padding:18px 12px 6px;margin:0 -12px;border-bottom:1px solid var(--rule)">Waiting</div>${l.waiting.map((w) => `<div class="t soft" data-key="${w.job}"><span class="cut">${esc(w.title)}</span><span class="cut less">${why(w)}</span><span class="less"></span><span class="cut">${esc(w.folder)}</span><span class="num" data-since="${w.since}">${span(Date.now() - w.since)}</span></div>`).join("")}` : ""}</div>`;
+  return `<div class="page now ${opened() ? "beside" : ""}">${l.running.length + l.waiting.length ? `<div class="t cap"><span>Job</span><span class="less">Doing now</span><span class="less">Step</span><span>For</span><span>Time</span></div>` : `<div class="none">The next job shows here by itself.</div>`}${l.running.map(row).join("")}
+   ${l.waiting.length ? `<div class="cap" style="padding:18px 12px 6px;margin:0 -12px;border-bottom:1px solid var(--rule)">Waiting</div>${l.waiting.map((w) => `<div class="t soft" data-key="${w.job}"><span class="cut">${esc(w.title)}</span><span class="cut less">${why(w)}</span><span class="less"></span><span class="cut">${esc(w.folder)}</span><span class="num" data-since="${w.since}">${span(Date.now() - w.since)}</span></div>`).join("")}` : ""}
+   ${l.kept.length ? `<div class="cap" style="padding:18px 12px 6px;margin:0 -12px;border-bottom:1px solid var(--rule)">Done, the game stays open for the chat's next job</div>${l.kept.map((j) => `<div class="t soft" data-key="${j.job}"><span class="cut">${esc(j.title)}</span><span class="less"></span><span class="less"></span><span class="cut">${esc(j.folder)}</span><span class="num">${span(Date.now() - j.since)}</span></div>`).join("")}` : ""}</div>`;
 }
 function tile(j, list) {
   const p = pictureOf(j), s = stepOf(j), bad = stuckOn(list, j), v = jobs.get(j.job), known = v?.steps.length && (!s.of || v.steps.length === s.of), rows = bad || !s.of ? 3 : 4, from = Math.max(0, Math.min(s.at - 2, (v?.steps.length ?? 0) - rows));
   return p.url ? `<div class="pic" style="background-image:url(${p.url})"><div class="flag">${bad ? '<span class="dot"></span>' : ""}<span class="grow cut">${bad ? again(bad) : esc(s.say)}</span><span class="soft">${p.say}</span></div></div>`
     : `<div class="pic steps">${known ? stepList(v.steps.slice(from, from + rows), s.at - from, 19) : s.of ? `<span class="soft">${esc(s.say)}</span>` : ""}${bad || !s.of ? `<div class="flag">${bad ? `<span class="dot"></span>${again(bad)}` : esc(s.say)}</div>` : ""}</div>`;
 }
-const wall = (list) => `<div class="page wall ${ui.job ? "beside" : ""}" style="grid-template-columns:repeat(${Math.max(2, (l.running.length < 7 ? 3 : 4) - (ui.job || innerWidth < 960 ? 1 : 0))},1fr)">${l.running.map((j) => `<div data-do="job:${j.job}" data-key="${j.job}" tabindex="0">${tile(j, list)}<div class="cut">${esc(j.title)}</div><div class="row soft"><span class="grow cut">${esc(j.folder)}</span><span class="num" data-since="${j.since}">${span(Date.now() - j.since)}</span></div></div>`).join("") || '<div class="none">The next job shows here by itself.</div>'}</div>
+const wall = (list) => `<div class="page wall ${opened() ? "beside" : ""}" style="grid-template-columns:repeat(${Math.max(2, (l.running.length < 7 ? 3 : 4) - (opened() || innerWidth < 960 ? 1 : 0))},1fr)">${l.running.map((j) => `<div data-do="job:${j.job}" data-key="${j.job}" tabindex="0">${tile(j, list)}<div class="cut">${esc(j.title)}</div><div class="row soft"><span class="grow cut">${esc(j.folder)}</span><span class="num" data-since="${j.since}">${span(Date.now() - j.since)}</span></div></div>`).join("") || '<div class="none">The next job shows here by itself.</div>'}</div>
   ${l.waiting.length ? `<div class="row wait"><span class="soft">Waiting</span>${l.waiting.slice(0, 4).map((w) => `<span>${esc(short(w.title, 32))}<span class="soft num" style="margin-left:8px">${why(w)}</span></span>`).join("")}${l.waiting.length > 4 ? `<span class="soft">and ${l.waiting.length - 4} more</span>` : ""}</div>` : ""}`;
 function town(list, ps) {
   const p = ps.find((x) => x.stuck), n = p && list.find((x) => x.job === p.stuck.run.job), t = pc?.total ?? 1;
-  const card = n && { project: p, title: p.stuck.run.title, say: again(n), url: thumb(p.stuck.run.picture, p.stuck.run.at), go: n.go };
+  const card = n && { project: p, title: p.stuck.run.title, say: again(n), url: thumb(p.stuck.run.picture, p.stuck.run.picture_at), go: n.go };
   // Drawn again only when something in it has changed: a second going by changes nothing here.
   return `<!--town-->${townOf(ps, { other: Math.max(0, (pc?.used ?? 0) - (l.studios?.gb ?? 0)) / t, studios: (l.studios?.gb ?? 0) / t, cpu: Math.round(Math.max(0, pc?.cpu ?? 0) / 10) / 10, say: `${Math.round(pc?.used ?? 0)} of ${Math.round(t)} GB` }, l.waiting.length, card)}<div class="grow"></div>`;
 }
 
+/** What the open job is now: it runs, or it was the last run. Neither: its Studio was lost, he stopped it, or the day is new. */
+const opened = () => ui.job && (l.running.find((j) => j.job === ui.job) ?? [...day.runs.values()].find((r) => r.job === ui.job));
 /** The open job beside the page: one that runs, or the last run of one that has ended. */
 function pane(list) {
-  const run = l.running.find((j) => j.job === ui.job), done = !run && [...day.runs.values()].find((r) => r.job === ui.job), j = run ?? done, v = jobs.get(ui.job);
+  const j = opened(), run = j && j.part !== undefined && j, done = !run && j, v = jobs.get(ui.job);
   if (!j) return "";
-  const s = run && stepOf(run), p = run ? pictureOf(run) : { url: thumb(done.picture, done.at), at: done.at, say: "" }, bad = list.find((n) => n.key === keyOf(j)), a = v?.answer, failed = day.runs.get(keyOf(j)), st = bad && day.chatList(Date.now()).find((c) => c.id === j.chat)?.stuck;
+  const s = run && stepOf(run), p = run ? pictureOf(run) : { url: thumb(done.picture, done.picture_at), at: done.picture_at, say: "" }, bad = list.find((n) => n.key === j.key), a = v?.answer, failed = day.runs.get(j.key), st = bad && day.chatList(Date.now()).find((c) => c.id === j.chat)?.stuck;
   const printed = (a?.parts ?? []).map((x) => x.value).filter(Boolean).join("\n");
   return `<div class="pane" data-key="${ui.job}"><div class="row" style="margin-bottom:12px"><b class="grow cut">${esc(j.title)}</b><button class="bare" data-do="close" title="Close">${CLOSE}</button></div><div class="in">
    ${p.url ? `<div class="pic" style="background-image:url(${p.url})"></div>${cap(run ? (p.at ? `Picture from the last run, ${clock(p.at)}` : "Picture from this run") : `Picture, ${clock(p.at)}`, 'style="margin:8px 0"')}` : ""}
@@ -176,12 +181,12 @@ const resultOf = (r) => `<span class="cut ${r.ok ? "soft" : ""}">${r.ok ? (r.fai
 function finished(ps) {
   const all = [...day.runs.values()], bad = all.filter((r) => !r.ok), shown = (ui.failing ? bad : all).filter((r) => !ui.only || r.folder === ui.only).sort((a, b) => b.at - a.at);
   return `${head(`${day.done.toLocaleString("en")} finished today`, `${many(all.length, "different job")}. ${bad.length ? `${bad.length.toLocaleString("en")} of them still fail${bad.length === 1 ? "s" : ""}.` : "None of them fails now."}`, `${seg([["failing:", "All", !ui.failing], ["failing:1", "Still failing", ui.failing]])}<select data-do="only"><option value="">All projects</option>${ps.map((p) => `<option ${p.name === ui.only ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select>`)}
-   <div class="page done now ${ui.job ? "beside" : ""}"><div class="t cap"><span>Job</span><span>Result</span><span class="less">For</span><span class="less">Runs</span><span>Last</span></div>${shown.slice(0, 200).map((r) => `<div class="t ${ui.job === r.job ? "sel" : ""}" data-do="job:${r.job}" data-key="${esc(keyOf(r))}" tabindex="0"><span class="cut">${esc(r.title)}</span>${resultOf(r)}<span class="soft cut less">${esc(r.folder)}</span><span class="soft num less">${r.n}</span><span class="soft num">${clock(r.at)}</span></div>`).join("") || '<div class="none">Nothing here.</div>'}${shown.length > 200 ? `<div class="none">and ${shown.length - 200} more</div>` : ""}</div>`;
+   <div class="page done now ${opened() ? "beside" : ""}"><div class="t cap"><span>Job</span><span>Result</span><span class="less">For</span><span class="less">Runs</span><span>Last</span></div>${shown.slice(0, 200).map((r) => `<div class="t ${ui.job === r.job ? "sel" : ""}" data-do="job:${r.job}" data-key="${esc(r.key)}" tabindex="0"><span class="cut">${esc(r.title)}</span>${resultOf(r)}<span class="soft cut less">${esc(r.folder)}</span><span class="soft num less">${r.n}</span><span class="soft num">${clock(r.at)}</span></div>`).join("") || '<div class="none">Nothing here.</div>'}${shown.length > 200 ? `<div class="none">and ${shown.length - 200} more</div>` : ""}</div>`;
 }
 
 function project(p) {
   const runs = [...day.runs.values()].filter((r) => r.folder === p.name).sort((a, b) => b.at - a.at), it = (a, b = "", go = "") => `<div class="row line" ${go}><span class="grow cut">${esc(a)}</span><span class="soft num" ${typeof b === "number" ? `data-since="${b}"` : ""}>${typeof b === "number" ? span(Date.now() - b) : b}</span></div>`;
-  const shots = p.all ? [] : runs.filter((r) => r.picture).slice(0, 8).map((r) => [r, thumb(r.picture, r.at)]).filter((x) => x[1]);
+  const shots = p.all ? [] : runs.filter((r) => r.picture).slice(0, 8).map((r) => [r, thumb(r.picture, r.picture_at)]).filter((x) => x[1]);
   const isle = p.all ? island(p) : null, [x0, y0, x1, y1] = isle?.box ?? [];
   const sub = `${p.all ? `${p.done} of ${many(p.all, "step")} done. ` : ""}${many(p.jobs, "job")} finished today, ${p.failed || "none"} failed.${p.all ? "" : " Its chats keep no to-do list, so there are no steps."}`;
   return `${head(esc(p.name), sub)}<div class="page last">${p.all ? `<div style="height:4px;border-radius:2px;background:var(--up)"><div style="width:${(p.done / p.all) * 100}%;height:4px;border-radius:2px;background:var(--kit)"></div></div>` : ""}
@@ -189,7 +194,7 @@ function project(p) {
    ${p.waiting.length ? cap("Waiting", 'style="height:24px;margin-top:14px"') + p.waiting.map((w) => it(w.title, w.since)).join("") : ""}
    ${p.next.length ? cap("Next", 'style="height:24px;margin-top:14px"') + p.next.slice(0, 3).map((t) => it(t)).join("") + (p.next.length > 3 ? `<div class="none">and ${p.next.length - 3} more</div>` : "") : ""}</div>
    ${isle ? `<svg viewBox="${x0} ${y0} ${x1 - x0} ${y1 - y0}" style="width:100%;height:300px">${isle.svg}</svg>` : ""}</div>
-   ${shots.length ? `${cap("Last pictures", 'style="height:24px;margin-top:24px"')}<div class="wall">${shots.map(([r, url]) => `<div><div class="pic" style="background-image:url(${url})"></div><div class="cut">${esc(r.title)}</div><div class="soft num">${clock(r.at)}</div></div>`).join("")}</div>` : ""}
+   ${shots.length ? `${cap("Last pictures", 'style="height:24px;margin-top:24px"')}<div class="wall">${shots.map(([r, url]) => `<div><div class="pic" style="background-image:url(${url})"></div><div class="cut">${esc(r.title)}</div><div class="soft num">${clock(r.picture_at)}</div></div>`).join("")}</div>` : ""}
    ${cap("Last finished", 'style="height:24px;margin-top:24px"')}${runs.slice(0, 12).map((r) => `<div class="t"><span class="cut">${esc(r.title)}</span>${resultOf(r)}<span class="soft cut">${esc(nameOf(r.chat))}</span><span class="soft num">${clock(r.at)}</span></div>`).join("") || '<div class="none">Nothing yet today</div>'}</div>`;
 }
 
@@ -226,10 +231,10 @@ function thisPc(ps) {
 
 /** The question itself. What he answers is what he was shown: `ui.review` is a copy, and core.ts compares it with the job's file. */
 function review(ps) {
-  const a = ui.review, p = ps.find((x) => x.name === a.folder), live_ = day.published.filter((r) => r.to === a.place).at(-1), mine = [...day.runs.values()].filter((r) => r.folder === a.folder), bad = mine.filter((r) => r.failed && r.at > (live_?.at ?? 0)).sort((x, y) => Number(x.ok) - Number(y.ok)).slice(0, 4), shots = mine.filter((r) => r.picture).sort((x, y) => y.at - x.at).slice(0, 3).map((r) => [r, thumb(r.picture, r.at)]).filter((x) => x[1]);
+  const a = ui.review, p = ps.find((x) => x.name === a.folder), live_ = day.published.filter((r) => r.to === a.place).at(-1), mine = [...day.runs.values()].filter((r) => r.folder === a.folder), bad = mine.filter((r) => r.failed_at > (live_?.at ?? 0)).sort((x, y) => Number(x.ok) - Number(y.ok)).slice(0, 4), shots = mine.filter((r) => r.picture).sort((x, y) => y.picture_at - x.picture_at).slice(0, 3).map((r) => [r, thumb(r.picture, r.picture_at)]).filter((x) => x[1]);
   const f = (k, v) => `<div class="fact"><span class="soft">${k}</span><span class="copy">${esc(v)}</span></div>`, go = a.what === "publish" ? "Publish" : a.what === "draft" ? "Save it" : "Run it";
   return `<div class="shade" data-do="back"><div class="box" data-do="" role="dialog" aria-modal="true"><div class="row"><h2 class="grow">${a.what === "publish" ? `Publish ${esc(a.folder)}?` : a.what === "draft" ? `Save ${esc(a.folder)} on Roblox?` : `Run ${esc(a.folder)} in Roblox's cloud?`}</h2><button class="bare" data-do="back" title="Later">${CLOSE}</button></div><div class="soft" style="margin:4px 0 16px">${a.what === "publish" ? "Players get it at once. You can't take it back from here." : a.what === "draft" ? "Players do not get it." : "It runs on Roblox's own machines, not on this PC."}</div>
-   ${shots.length ? `<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:14px">${shots.map(([r, url]) => `<div><div class="pic" style="background-image:url(${url})"></div>${cap(esc(r.title), 'class="cap cut" style="margin-top:6px"')}${cap(clock(r.at))}</div>`).join("")}</div>` : ""}
+   ${shots.length ? `<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:14px">${shots.map(([r, url]) => `<div><div class="pic" style="background-image:url(${url})"></div>${cap(esc(r.title), 'class="cap cut" style="margin-top:6px"')}${cap(clock(r.picture_at))}</div>`).join("")}</div>` : ""}
    ${f("Asked by", `${nameOf(a.chat)}, ${span(Date.now() - a.since)} ago`)}${f("The job", a.title)}${a.say ? f("It says", a.say) : ""}${f("Place", a.place)}${f("Published today", live_ ? `${live_.why || "yes"}, ${clock(live_.at)}` : "not yet")}
    ${bad.length ? `${cap(`Failed ${live_ ? "since then" : "today"}`, 'class="cap top"')}${bad.map((r) => `<div class="row" style="height:28px"><span class="grow cut">${esc(r.title)}</span><span class="${r.ok ? "soft" : ""} num">${r.ok ? `passed at ${clock(r.at)}` : "still fails"}</span></div>`).join("")}` : ""}
    ${p?.running.length ? `${cap("Still running", 'class="cap top"')}<div>${p.running.map((j) => esc(j.title)).join(", ")}</div>` : ""}
@@ -268,7 +273,11 @@ function draw() {
   if (error && !l) { document.body.innerHTML = `<div class="page" style="padding:40px"><h1>${esc(error)}</h1></div>`; shown = ""; return; }
   if (!l || !day) return;
   const stuck = day.chatList(Date.now()).filter((c) => c.stuck).map((c) => ({ ...c, run: [...day.runs.values()].filter((r) => r.chat === c.id && !r.ok).sort((a, b) => b.at - a.at)[0] })).filter((s) => s.run);
-  const html = shell(needs(stuck), projects(stuck));
+  const ps = projects(stuck);
+  // A new day begins without yesterday's projects and jobs.
+  if (ui.page.startsWith("p:") && !ps.some((p) => p.name === ui.page.slice(2))) ui.page = "now";
+  if (!ps.some((p) => p.name === ui.only)) ui.only = "";
+  const html = shell(needs(stuck), ps);
   if (html === shown) return;
   const next = document.createElement("template"); next.innerHTML = html;
   morph(document.body, next.content); shown = html;
@@ -284,12 +293,12 @@ const DO = {
 let answering = false;
 async function answer(as) {
   const { job, what, place, file } = ui.review;
-  if (answering) return;
   answering = true;
   try { await respond("", job, as, { what, place, file }); ui.review = null; } finally { answering = false; }
 }
 async function act(go) {
   const i = go.indexOf(":"), name = i < 0 ? go : go.slice(0, i);
+  if (answering) return; // one answer at a time: the question stays until it is written
   try { await DO[name]?.(i < 0 ? "" : go.slice(i + 1)); } catch (e) { ui.says = e.message; }
   await tick();
 }
@@ -303,7 +312,9 @@ const tick = () => (ticking ??= (async () => {
   const now = Date.now(), file = dayFile("", now);
   if (day?.file !== file) day = new Day(file);
   await day.read();
-  l = await live("", now); error = "";
+  const all = await live("", now);
+  // A Studio that keeps a game open has done its job: nothing of it runs, nothing can be stopped.
+  l = { ...all, running: all.running.filter((j) => !j.held), kept: all.running.filter((j) => j.held) }; error = "";
   const seen = ui.page === "now" && ui.view === "wall" || innerWidth < 560 ? l.running : l.running.filter((j) => j.job === ui.job);
   await Promise.all([measure(now), ...seen.map(look), ui.job && !seen.length ? look({ job: ui.job }) : null]);
   names();

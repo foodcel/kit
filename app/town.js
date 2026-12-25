@@ -29,7 +29,7 @@ const fox = (l, x, y, key, job) => { const [a, b] = l.p(x, y); l.put(key, `<g ${
 
 /** `p`: name, done, all, chats, running, stuck. More than 40 steps: a house stands for several. */
 function island(p) {
-  const style = lookOf(p.name), each = Math.max(1, Math.ceil(p.all / 40)), plots = p.all ? Math.ceil(p.all / each) : Math.max(2, p.chats), built = p.all ? Math.floor(p.done / each) : plots;
+  const style = lookOf(p.name), each = Math.max(1, Math.ceil(p.all / 40)), plots = p.all ? Math.ceil(p.all / each) : Math.max(2, p.chats), built = p.all && p.done < p.all ? Math.floor(p.done / each) : plots;
   const cols = Math.ceil(Math.sqrt(plots * 1.7)), rows = Math.ceil(plots / cols), l = land(), G = 2.3, w = cols * G + 0.9, d = rows * G + 0.9;
   // The first fox builds the next house, the others are in the last ones.
   const where = p.running.slice(0, plots).map((job, i) => [built < plots ? (built - i + plots) % plots : plots - 1 - i, job]), lit = new Set(where.map((x) => x[0])), spots = [];

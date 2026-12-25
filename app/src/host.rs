@@ -1,7 +1,7 @@
 //! What the page may ask for. It reads kit's folder, and writes there only the owner's own clicks: a yes or a no, the pause.
 use serde_json::{Value, json};
 use std::fs::{self, File};
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::windows::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
@@ -58,9 +58,25 @@ pub fn answer(home: &Path, q: &Value) -> Answer {
             if !["jpg", "jpeg", "png"].contains(&&*kind) {
                 return Err("no picture".into());
             }
-            Ok(base64(&fs::read(file).map_err(say)?).into())
+            // Its first bytes and its size say the same as its name, or the page gets nothing of it.
+            let (mut file, mut out) = (File::open(file).map_err(say)?, vec![]);
+            file.by_ref().take(3).read_to_end(&mut out).map_err(say)?;
+            let real = out == [0xff, 0xd8, 0xff] || out == *b"\x89PN";
+            if !real || file.metadata().map_err(say)?.len() > 40 << 20 {
+                return Err("no picture".into());
+            }
+            file.read_to_end(&mut out).map_err(say)?;
+            Ok(base64(&out).into())
         }
-        "write" => fs::write(mine("path")?, text("text")?).map(|()| Value::Null).map_err(say),
+        "write" => {
+            // An answer is a new file or none: core.ts has the reason. The pause may be there already.
+            let (path, new) = (mine("path")?, text("path")? != "pause");
+            let file =
+                File::options().write(true).create(true).truncate(!new).create_new(new).open(path);
+            file.and_then(|mut f| f.write_all(text("text")?.as_bytes()))
+                .map(|()| Value::Null)
+                .map_err(say)
+        }
         "link" => fs::hard_link(mine("path")?, mine("to")?).map(|()| Value::Null).map_err(say),
         "rm" => match fs::remove_file(mine("path")?) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(say(e)),
@@ -68,7 +84,7 @@ pub fn answer(home: &Path, q: &Value) -> Answer {
         },
         "pc" => pc(),
         "chat" => {
-            let id = text("id")?;
+            let id = text("chat")?;
             if !id
                 .strip_prefix("thr_")
                 .is_some_and(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_alphanumeric()))
@@ -118,7 +134,7 @@ fn may_write(path: &str) -> bool {
     let job = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
     match *path.split('/').collect::<Vec<_>>() {
         ["pause"] => true,
-        ["jobs", n, "yes" | "no" | "yes.part" | "no.part"] => job(n),
+        ["jobs", n, "yes" | "no" | "answer.part"] => job(n),
         _ => false,
     }
 }
@@ -226,14 +242,24 @@ mod tests {
             assert!(ask(json!({ "what": "rm", "path": bad })).is_err(), "{bad}");
         }
         assert!(ask(json!({ "what": "link", "path": "now.json", "to": "jobs/7/yes" })).is_err());
-        // A yes, as board/core.ts writes it; the second one never lands on the first.
-        ask(json!({ "what": "write", "path": "jobs/7/yes.part", "text": "a41f" })).unwrap();
-        ask(json!({ "what": "link", "path": "jobs/7/yes.part", "to": "jobs/7/yes" })).unwrap();
+        // Two at once: the second one does not even begin. The pause may be set twice.
+        ask(json!({ "what": "write", "path": "jobs/7/answer.part", "text": "x" })).unwrap();
         assert!(
-            ask(json!({ "what": "link", "path": "jobs/7/yes.part", "to": "jobs/7/yes" })).is_err()
+            ask(json!({ "what": "write", "path": "jobs/7/answer.part", "text": "y" })).is_err()
         );
-        ask(json!({ "what": "rm", "path": "jobs/7/yes.part" })).unwrap();
-        ask(json!({ "what": "rm", "path": "jobs/7/yes.part" })).unwrap();
+        ask(json!({ "what": "rm", "path": "jobs/7/answer.part" })).unwrap();
+        for _ in 0..2 {
+            ask(json!({ "what": "write", "path": "pause", "text": "" })).unwrap();
+        }
+        // A yes, as board/core.ts writes it; the second one never lands on the first.
+        ask(json!({ "what": "write", "path": "jobs/7/answer.part", "text": "a41f" })).unwrap();
+        ask(json!({ "what": "link", "path": "jobs/7/answer.part", "to": "jobs/7/yes" })).unwrap();
+        assert!(
+            ask(json!({ "what": "link", "path": "jobs/7/answer.part", "to": "jobs/7/yes" }))
+                .is_err()
+        );
+        ask(json!({ "what": "rm", "path": "jobs/7/answer.part" })).unwrap();
+        ask(json!({ "what": "rm", "path": "jobs/7/answer.part" })).unwrap();
         assert_eq!(
             ask(json!({ "what": "read", "path": "jobs/7/yes", "from": 1, "most": 2 })).unwrap(),
             base64(b"41")
@@ -248,7 +274,7 @@ mod tests {
         let ask = |q: Value| answer(Path::new("C:/home"), &q);
         for id in ["thr_", "thr_a&calc", "x", "thr_a b", "--help"] {
             assert_eq!(
-                ask(json!({ "what": "chat", "id": id })),
+                ask(json!({ "what": "chat", "chat": id })),
                 Err("no chat's number".into()),
                 "{id}"
             );

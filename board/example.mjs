@@ -55,7 +55,7 @@ function call(job, chat, title, sent, open) {
 }
 /** The end: the answer in the folder, one line in the day's file, the promise gone. */
 function end(job, chat, title, sent, began, ended, more = {}) {
-  const l = { job, chat: chat.id, cwd: chat.cwd, title, place: `${chat.place}.rbxl`, verdict: "OK", why: "", sent, began, ended, tries: 1, gb: 1.2, cpu_s: 4.1, world: "game", ...more };
+  const l = { job, chat: chat.id, cwd: chat.cwd, title, place: `${chat.cwd}/${chat.place}.rbxl`, verdict: "OK", why: "", sent, began, ended, tries: 1, gb: 1.2, cpu_s: 4.1, world: "game", ...more };
   const bad = l.verdict === "FAIL";
   const parts = [{ n: 1, line: 3, what: "client", ms: 900, value: "true", error: null, files: [] }, { n: 2, line: 6, what: 'click "Buy"', ms: 400, value: null, error: bad ? l.why : null, files: [] }];
   if (l.picture) { picture(at("jobs", String(job), l.picture)); parts.push({ n: 5, line: 8, what: "shot after", ms: 600, value: null, error: null, files: [l.picture] }); }

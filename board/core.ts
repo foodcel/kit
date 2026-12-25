@@ -12,11 +12,11 @@ interface Line {
 export interface JobRef { job: number; title: string; chat: string; place: string; at: number; why: string; times?: number; to?: number }
 interface Group { why: string; n: number; first: number; last: JobRef; same: string }
 /** One job of the day, however often it ran: its last run, how many runs, how many of them failed. `folder`: the project's. */
-export interface Runs extends JobRef { ok: boolean; n: number; failed: number; ms: number; folder: string; picture: string }
+export interface Runs extends JobRef { key: string; ok: boolean; n: number; failed: number; /** When it failed last (0: never). */ failed_at: number; ms: number; folder: string; picture: string; /** Which run the picture is of: when that ended. */ picture_at: number }
 export interface ChatDay { id: string; done: number; failed: number; last: number; stuck: { n: number; since: number; why: string } | null }
 export interface Asks { what: string; place: number; say: string; file: string }
 export type Ask = Asks & { job: number; title: string; chat: string; folder: string; since: number };
-export interface Running { job: number; title: string; chat: string; place: string; folder: string; part: string; since: number; gb: number; cpu: number; held: boolean }
+export interface Running { /** The same job of an earlier run has the same one in `Day.runs`. */ key: string; job: number; title: string; chat: string; place: string; folder: string; part: string; since: number; gb: number; cpu: number; held: boolean }
 export interface Waiting { job: number; title: string; chat: string; place: string; folder: string; why: string; since: number }
 export interface Live {
   paused: boolean;
@@ -32,7 +32,8 @@ const parse = <T>(text: string): T | null => { try { return JSON.parse(text) as 
 const readJson = async <T>(file: string): Promise<T | null> => parse<T>(await readFile(file, "utf8").catch(() => ""));
 const is = (file: string) => stat(file).then(() => true, () => false);
 /** The project a job came from: the last name of its folder. */
-export const folderOf = (cwd = "") => basename(cwd.replaceAll("\\", "/")) || "Other";
+const sameJob = (chat: string, place: string | null | undefined, title: string) => `${chat}\n${place ?? ""}\n${title}`;
+export const folderOf = (cwd?: string | null) => basename((cwd ?? "").replaceAll("\\", "/")) || "Other";
 const pad = (n: number) => String(n).padStart(2, "0");
 export const dayFile = (home: string, t: number) => { const d = new Date(t); return join(home, "days", `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}.jsonl`); };
 /** The same mistake again: numbers (a line, a count of coins) do not make it another one. */
@@ -46,7 +47,7 @@ export class Day {
   /** What the Studios held in each five minutes of the day, in GB, by the jobs that ran then; and each job that waited over a minute. */
   gb: number[] = Array(288).fill(0);
   long_waits: [at: number, ms: number][] = [];
-  /** By chat, name of the place and title: what a running job says of itself too. */
+  /** By `Running.key`. */
   runs = new Map<string, Runs>();
   folders = new Map<string, { done: number; failed: number; ms: number; chats: Set<string>; last: number }>();
   done = 0; jobs = 0; again = 0; unread = 0; waited = 0;
@@ -85,7 +86,7 @@ export class Day {
         this.at += end;
         const from = this.long ? buf.indexOf(10) + 1 : 0;
         this.long = false;
-        for (const text of this.words.decode(buf.subarray(from, end)).split("\n")) if (text.trim()) this.add(parse<Line>(text));
+        for (const text of this.words.decode(buf.subarray(from, end)).split("\n")) if (text.trim()) try { this.add(parse<Line>(text)); } catch { this.unread++; }
       }
     } finally { await f.close(); }
   }
@@ -93,7 +94,7 @@ export class Day {
   private add(l: Line | null) {
     if (!l || !l.job || !l.ended || !l.verdict) { this.unread++; return; }
     const ref: JobRef = { job: l.job, title: l.title || `Job ${l.job}`, chat: l.chat, place: basename(l.place ?? "").replace(/\.rbxlx?$/, ""), at: l.ended, why: l.why ?? "" };
-    const same = `${l.chat}\n${l.place}\n${ref.title}`;
+    const same = sameJob(l.chat, l.place, ref.title);
     this.jobs++;
     if (l.tries > 1) this.again++;
     if (l.cwd) this.cwds.add(l.cwd);
@@ -103,8 +104,8 @@ export class Day {
     if (l.verdict === "BROKEN") this.lost.push(ref);
     if (l.verdict !== "OK" && l.verdict !== "FAIL") return;
     this.done++; chat.done++;
-    const folder = folderOf(l.cwd), ok = l.verdict === "OK", ms = l.ended - (l.began || l.ended), key = `${l.chat}\n${ref.place}\n${ref.title}`, run = this.runs.get(key), f = this.folders.get(folder) ?? { done: 0, failed: 0, ms: 0, chats: new Set(), last: 0 };
-    this.runs.set(key, { ...ref, ok, ms, folder, n: (run?.n ?? 0) + 1, failed: (run?.failed ?? 0) + Number(!ok), picture: l.picture || run?.picture || "" });
+    const folder = folderOf(l.cwd), ok = l.verdict === "OK", ms = l.ended - (l.began || l.ended), run = this.runs.get(same), f = this.folders.get(folder) ?? { done: 0, failed: 0, ms: 0, chats: new Set(), last: 0 };
+    this.runs.set(same, { ...ref, key: same, ok, ms, folder, n: (run?.n ?? 0) + 1, failed: (run?.failed ?? 0) + Number(!ok), failed_at: ok ? (run?.failed_at ?? 0) : l.ended, ...(l.picture ? { picture: l.picture, picture_at: l.ended } : { picture: run?.picture ?? "", picture_at: run?.picture_at ?? 0 }) });
     this.folders.set(folder, { done: f.done + 1, failed: f.failed + Number(!ok), ms: f.ms + ms, chats: f.chats.add(l.chat), last: l.ended });
     if (!ok) this.fails[new Date(l.ended).getHours()]!++;
     if (l.began - l.sent > MIN) this.long_waits.push([l.began, l.began - l.sent]);
@@ -152,7 +153,7 @@ async function callOf(home: string, job: number) {
   const dir = jobDir(home, job), c = calls.get(dir) ?? (await readJson<Call>(join(dir, "call.json")));
   if (c) calls.set(dir, c);
   if (calls.size > 2000) calls.clear();
-  return { job, title: c?.title || `Job ${job}`, chat: c?.chat ?? "", place: basename(c?.place ?? c?.what ?? "").replace(/\.rbxlx?$/, ""), folder: folderOf(c?.cwd), sent: c?.sent ?? 0 };
+  return { key: sameJob(c?.chat ?? "", c?.place, c?.title || `Job ${job}`), job, title: c?.title || `Job ${job}`, chat: c?.chat ?? "", place: basename(c?.place ?? c?.what ?? "").replace(/\.rbxlx?$/, ""), folder: folderOf(c?.cwd), sent: c?.sent ?? 0 };
 }
 
 const answer = async (home: string, job: number) => (await is(join(jobDir(home, job), "yes"))) || is(join(jobDir(home, job), "no"));
@@ -194,10 +195,14 @@ export async function respond(home: string, job: number, as: "yes" | "no", shown
   if (await answer(home, job)) throw new Error("this was answered already");
   if (!asks || (await is(join(dir, "answer.json")))) throw new Error("the job no longer asks");
   if (!asks.file || asks.file !== shown.file || asks.place !== shown.place || asks.what !== shown.what) throw new Error("the job asks for something else now, look again");
-  // Whole in one move, and never over an answer that is there.
-  const part = join(dir, `${as}.part`);
-  await writeFile(part, asks.file);
-  try { await link(part, join(dir, as)); } finally { await rm(part, { force: true }); }
+  // Whole in one move, and never over an answer that is there. One file for both answers: a yes and a no at once, from the board and the app, cannot both begin.
+  // shortcut: a PC that dies between these lines leaves the file, and that one question can only be stopped; take over an old one if it ever happens.
+  const part = join(dir, "answer.part");
+  await writeFile(part, asks.file, { flag: "wx" }).catch(() => { throw new Error("another answer is on its way, look again"); });
+  try {
+    if (await answer(home, job)) throw new Error("this was answered already");
+    await link(part, join(dir, as));
+  } finally { await rm(part, { force: true }); }
 }
 export const pause = (home: string, on: boolean) => (on ? writeFile(join(home, "pause"), "") : rm(join(home, "pause"), { force: true }));
 
