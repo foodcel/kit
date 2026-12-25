@@ -3826,12 +3826,33 @@ mod tests {
     }
 
     #[test]
+    fn a_player_that_has_just_ended_its_job_is_there_once() {
+        let mut d = players(4, false);
+        let gone = d.running.remove(0);
+        d.free[0].since = T - 500;
+        let (free, run) = (Hit::Job(d.free[0].id), run(&gone, true));
+        let job = Hit::Job(gone.id);
+        d.ended = vec![Ended { job: gone, at: T, run }];
+        let mut ui = still(data(3, false));
+        ui.take(d, T);
+        ui.page("player", T);
+        for (at, ended) in [(T, true), (T + STAYS, false)] {
+            let s = ui.scene(SIZE, at, &Wide);
+            assert_eq!((hits(&s).contains(&&job), hits(&s).contains(&&free)), (ended, !ended));
+            assert!(find(&s, "4 players open").is_some(), "the head counts who is open");
+        }
+    }
+
+    #[test]
     fn each_page_pauses_its_own() {
         let mut ui = still(data(3, false));
         ui.take(players(3, false), T);
         ui.press(&Hit::Page(Page::Player), T);
         assert_eq!(ui.press(&Hit::Pause, T), Some(Act::Pause { on: true, player: true }));
-        assert!(find(&ui.scene(SIZE, T, &Wide), "Paused").is_some());
+        let s = ui.scene(SIZE, T, &Wide);
+        assert!(find(&s, "Paused").is_some());
+        let name = s.spots.iter().find(|s| s.does == Hit::Pause).map(|s| &*s.name);
+        assert_eq!(name, Some("Resume, only what runs in the Roblox Player"));
         ui.press(&Hit::Page(Page::Now), T);
         assert!(find(&ui.scene(SIZE, T, &Wide), "3 running").is_some());
         // His view of each is kept, and an older file has only one word.
