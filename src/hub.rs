@@ -292,7 +292,7 @@ impl State {
     }
     /// The job for this Studio, or for a new one: that is for those who find no empty one, and for a window. One with a window takes only
     /// those that want its place, too. A job that finds no room is passed by those that do; but one that would fit beside nobody and has
-    /// waited long enough is passed no more.
+    /// waited long enough is passed only by those that do not hold it up: see `leaves`.
     fn pick(&mut self, id: Option<usize>, (free, promise): (f64, f64)) -> Option<Wait> {
         let free_seat = |s: &&Seat| s.job.is_none() && s.held.is_none() && !s.again;
         let empty = self.seats.values().filter(free_seat).count();
@@ -331,7 +331,8 @@ impl State {
             others.iter().filter(|s| id.is_none() && s.idle()).map(|s| s.gb).collect();
         let ours: f64 = self.seats.values().map(|s| s.gb).sum();
         let served = |chat: &str| self.served.get(chat).copied().unwrap_or(0);
-        let (mut first, mut found, floor, shows) = (None, None, self.floor(), self.shows());
+        let (mut first, mut found) = (None::<Wait>, None);
+        let (floor, shows) = (self.floor(), self.shows());
         while found.is_none()
             && let Some(i) = line::next(&open, me, &others, served)
         {
@@ -358,23 +359,58 @@ impl State {
                     let last = |w: &Wait| {
                         beside_nobody.is_ok() && now_ms().saturating_sub(w.sent) > PASSED
                     };
-                    if last(&w) {
-                        first = Some(w.n);
-                        break;
-                    }
                     let less = |o: &Wait| self.needs(o) < needs || self.copies(o) < copies;
                     open.retain(|o| self.has_window(o) != window || last(o) || less(o));
+                    if first.is_none() && last(&w) {
+                        first = Some(w);
+                    }
                 }
                 // The first thread starts one for it
                 _ if not_here => {
                     let more = |o: &Wait| self.needs(o) > needs || self.copies(o) > copies;
                     open.retain(|o| !self.has_window(o) || more(o));
                 }
+                _ if first.as_ref().is_some_and(|f| !self.leaves(f, &w, id, (free, promise))) => {
+                    let less = |o: &Wait| self.needs(o) < needs || self.copies(o) < copies;
+                    open.retain(|o| self.has_window(o) != window || less(o));
+                }
                 _ => found = Some(w), // a held game has its memory already
             }
         }
-        self.first = first;
+        self.first = first.map(|w| w.n);
         found
+    }
+    /// Does `w`, which has waited so long that nobody passes it, find its room as soon as without it when one `more` begins here? When it waits for
+    /// the end of another job anyway, and fits then beside this one, too: four games with two players, one after the other, had left the rest of
+    /// the PC empty for two minutes. Each job whose end alone is enough for `w` stays enough, so `w` begins at the latest when the first of them ends.
+    fn leaves(
+        &self,
+        w: &Wait,
+        more: &Wait,
+        me: Option<usize>,
+        (free, promise): (f64, f64),
+    ) -> bool {
+        let holds = me.and_then(|id| self.seats.get(&id)).map_or(0.0, |s| s.gb);
+        let (idle, busy): (Vec<_>, Vec<_>) =
+            self.seats.iter().filter(|(k, _)| Some(**k) != me).partition(|(_, s)| s.idle());
+        let idle: f64 = idle.iter().map(|(_, s)| s.gb).sum(); // they go for `w`
+        let fits = |gone: usize, beside_it: bool| {
+            let stay = || busy.iter().filter(|(id, _)| **id != gone).map(|(_, s)| s);
+            let mut at_work: Vec<_> = stay().map(|s| (s.gb, s.needs)).collect();
+            let mut open: usize = stay().map(|s| s.studios()).sum();
+            let mut back = self.seats[&gone].gb + idle + holds;
+            if beside_it {
+                at_work.push((holds, self.needs(more)));
+                open += 1 + self.copies(more);
+                back -= holds;
+            }
+            let (free, promise) = (free + back, promise + back);
+            line::room(free, promise, self.floor(), &at_work, 0.0, self.needs(w)).is_ok()
+                && line::roof(open, 1 + self.copies(w), self.most).is_ok()
+        };
+        let ends = busy.iter().filter(|(id, s)| s.job.is_some() && fits(**id, false));
+        let ends: Vec<usize> = ends.map(|(id, _)| **id).collect();
+        !ends.is_empty() && ends.into_iter().all(|id| fits(id, true))
     }
 }
 
@@ -1820,6 +1856,47 @@ mod tests {
         assert_eq!(warm(&mut st), Some(2), "the game fits not even alone: it stops nobody");
     }
 
+    /// Red when a game that waits for the end of another one leaves the rest of the PC empty (130 s on 25 Dec), or when the small ones that pass
+    /// it then hold it up: by the memory or by the places that it finds at that end.
+    #[test]
+    fn beside_a_big_game_small_jobs_go_on_but_never_hold_up_the_next_one() {
+        let two = |st: &mut State, n: u32| st.jobs.get_mut(&n).unwrap().1.as_mut().unwrap().2 = 2;
+        let mut st = waiting(&["window", "window", "edit", "edit", "edit", "edit", "edit", "edit"]);
+        (1..=2).for_each(|n| two(&mut st, n));
+        let needs = st.needs(&st.jobs[&2].0.clone());
+        let plays = |job: Wait, gb: f64, copies: usize| Seat {
+            state: "plays",
+            job: Some(job),
+            needs: gb,
+            gb,
+            copies,
+            ..Seat::default()
+        };
+        st.seats.insert(1, plays(st.jobs[&1].0.clone(), needs, 3));
+        waits_long(&mut st, 2);
+        // Not enough beside the first game; at its end for the second one and so many small ones
+        let begin = |st: &mut State, mut free: f64| {
+            let mut n = 0;
+            while let Some(w) = st.pick(None, (free, 90.0)) {
+                assert!(w.n > 2, "the second game has no room yet");
+                let gb = st.needs(&w);
+                free -= gb;
+                n += 1;
+                st.seats.insert(10 + n, plays(w, gb, 0));
+            }
+            st.seats.retain(|id, _| *id < 10);
+            n
+        };
+        let small = st.needs(&st.jobs[&3].0.clone());
+        assert_eq!(begin(&mut st, 6.0 + small * 2.5), 2, "as many as its memory leaves");
+        assert_eq!(begin(&mut st, 6.0 + needs - 0.1), 4, "it needs four of the eight places");
+        // Two at work, and only both together hold what it lacks: nobody passes it
+        st.seats.insert(1, plays(st.jobs[&1].0.clone(), needs / 2.0, 0));
+        st.seats.insert(2, plays(Wait::default(), needs / 2.0, 0));
+        assert_eq!(begin(&mut st, 6.0 + small * 1.5), 0);
+        assert_eq!(st.first, Some(2));
+    }
+
     #[test]
     fn a_job_with_a_window_gets_a_studio_of_its_own() {
         let mut st = waiting(&["window", "edit"]);
@@ -1837,7 +1914,12 @@ mod tests {
         st.seats.insert(3, little);
         assert_eq!(warm(&mut st, (7.5, 40.0)), Some(2));
         waits_long(&mut st, 1);
-        assert_eq!(warm(&mut st, (7.5, 40.0)), None);
+        assert_eq!(
+            warm(&mut st, (6.9, 40.0)),
+            None,
+            "it would lack 0.1 at the end of the one at work"
+        );
+        assert_eq!(warm(&mut st, (7.5, 40.0)), Some(2), "it finds its room then all the same");
         st.seats.remove(&3);
         assert_eq!(
             warm(&mut st, (6.5, 40.0)),

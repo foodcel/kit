@@ -37,7 +37,10 @@ pub fn commit(home: &Home, job: &Folder, files: &[Write], good: &Answer) -> io::
         [Write { new: Some(new), .. }] => job.dir.join(new),
         _ => job.dir.clone(),
     };
-    let why = format!("not saved: {why}. Your version lies in {}", ours.display());
+    let mut why = format!("not saved: {why}. Your version lies in {}", ours.display());
+    if let Some(once) = job.once() {
+        why += &format!(". Do not send all of it again, this has happened already: {once}");
+    }
     let answer = Answer { verdict: Verdict::Fail, why, ..good.clone() };
     job.end(&answer).map(drop)
 }
@@ -162,6 +165,14 @@ mod tests {
         refused(&job(&h, "D's", &t, None), "changed"); // a file that came meanwhile is not written over
         assert_eq!(fs::read_to_string(&t).unwrap(), "his");
         refused(&job(&h, "E's", &t.join("in a file.rbxl"), None), "can not be written");
+        // Sent once more as a whole, it would reach the web twice
+        let f = job(&h, "F's", &t, Some("A's"));
+        f.0.mark("once", "line 3: version 7 is live\n").unwrap();
+        refused(
+            &f,
+            "Do not send all of it again, this has happened already: line 3: version 7 is live",
+        );
+        assert!(!run(&h, &c).why.contains("again"));
     }
 
     /// Red when a refused save holds the file while it looks who has changed it: here that takes a second, for one answer is cut short.
