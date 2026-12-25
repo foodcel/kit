@@ -7,8 +7,8 @@ BEGIN
   BEGIN
     BLOCK "040904B0"
     BEGIN
-      VALUE "FileDescription", "kit"
-      VALUE "ProductName", "kit"
+      VALUE "FileDescription", "studio kit"
+      VALUE "ProductName", "studio kit"
       VALUE "OriginalFilename", "kit.exe"
       VALUE "FileVersion", "1.0.0"
       VALUE "ProductVersion", "1.0.0"
