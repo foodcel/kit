@@ -16,8 +16,8 @@ use std::collections::VecDeque;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -240,8 +240,9 @@ impl Studio {
             }
             let _ = fs::write(only_window(&folder), ONLY_WINDOW); // not empty: that would leave the time of the last try as it was
             match self::folder(home) {
-                Ok(other) if other != folder => format!("{why}: kit takes the one before"),
-                _ => format!("{HIS_TURN}: {why}. Open it, signed in with the usual account: it brings its own version back"),
+                Ok(other) if other == folder => format!("{HIS_TURN}: {why}. Open it, signed in with the usual account: it brings its own version back"),
+                Ok(_) => format!("{why}: kit takes the one before"),
+                Err(e) => format!("{why}, and {e}"),
             }
         })?;
         if !window {
@@ -914,6 +915,9 @@ fn newest(versions: impl Iterator<Item = PathBuf>, ours: &Path) -> Option<PathBu
 /// Our own folder of the newest Studio on this PC: hard links, so it takes no space, and what runs from here is ours. Roblox may have taken
 /// away the last one that runs without a window: then it still lies here.
 pub fn folder(home: &Home) -> Result<PathBuf, String> {
+    // A start and the sweep may both want it: two at once failed on each other's links (25 Dec)
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock();
     let ours = home.dir.join("studio");
     let all = |d: &Path| fs::read_dir(d).into_iter().flatten().flatten().map(|d| d.path());
     let kept = all(&ours).filter(|d| works(d).exists());
