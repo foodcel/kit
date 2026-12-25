@@ -1219,7 +1219,7 @@ fn memory_key(call: &Call, file: &Path, parts: &[Part]) -> MemoryKey {
 
 /// How much memory a place asks for, told in bytes of the towns that `Sizes::need` knows. It goes by the things in it, and a file says at its
 /// beginning how many those are: a town of 53.5 MB with 388,859 takes 5.1 GB, chapters of 28 to 51 MB with 3,300, big meshes and scripts,
-/// 1.4 to 2.2 (F355). So of a file with few things no more than 25 MB count.
+/// 1.4 to 2.5 (F355).
 fn weight(file: &Path) -> u64 {
     let (all, mut head) = (bytes(file), [0; 24]);
     let read = fs::File::open(file).and_then(|mut f| f.read_exact(&mut head));
@@ -1227,7 +1227,7 @@ fn weight(file: &Path) -> u64 {
         return all; // as text: nobody has counted
     }
     let things = u32::from_le_bytes([head[20], head[21], head[22], head[23]]);
-    (138 * u64::from(things)).max(all.min(25_000_000))
+    (138 * u64::from(things)).max(all.min(line::LIGHT))
 }
 
 /// The words by which the line knows what lies open: the place's path and its size. A wrong guess costs one opening, `Studio::open` compares.
@@ -1624,8 +1624,8 @@ mod tests {
         let sizes = |st: &mut State, size| {
             st.jobs.values_mut().for_each(|(_, key)| key.as_mut().unwrap().4 = size);
         };
-        sizes(&mut st, 19_000_000);
-        assert_eq!(take(&mut st), 6, "a small one, side by side from the first job on");
+        sizes(&mut st, line::LIGHT);
+        assert_eq!(take(&mut st), 6, "one with few things, side by side from the first job on");
         sizes(&mut st, SIZE);
         st.sizes.learn(
             &json!({"place": "C:/agent7/Big.rbxl", "size": SIZE, "world": "game", "gb": 4.65}),
