@@ -92,10 +92,10 @@ function pictureOf(j) {
 
 /** kit's words for a step, as a person says them. The words are those of src/job.rs. */
 const SAY = [
-  [/^(edit|change|build)\b/, () => "Edits the place"], [/^(server|run|play|lua|luau|code|script|exec|eval|assert|check|expect|print|return|until|waituntil|waitfor) *(until\b)? *(.*)/, (_, w, u, r) => (u || /until|waitfor/.test(w) ? "Waits for a check" : "Runs a check on the server")],
+  [/^(edit|change|build)\b/, () => "Edits the place"], [/^(server|run|play|lua|luau|code|script|exec|eval|assert|check|expect|print|return|until|waituntil|waitfor)\b *(until\b)? *(.*)/, (_, w, u, r) => (u || /until|waitfor/.test(w) ? "Waits for a check" : "Runs a check on the server")],
   [/^(client|local|localscript)\b *(player=(\d+))? *(until\b)? *(.*)/, (_, w, p, n, u, r) => (u ? "Waits for a check" : `Runs a check as player ${n ?? 1}`)], [/^(game|start|launch)\b.*?(players=(\d+))?/, (m) => { const n = /players=(\d+)/.exec(m.input)?.[1]; return n > 1 ? `Starts the game with ${n} players` : "Starts the game"; }],
   [/^(key|press|hold|keypress|keydown|move|walk) +(\S+) *(\d+m?s)?/, (_, w, k, t) => (t ? `Holds ${k} for ${t.replace(/(\d)(m?s)/, "$1 $2")}` : `Presses ${k}`)], [/^(type|input|text) +(.*)/, (_, w, t) => `Types “${t.replace(/^"|"$/g, "")}”`],
-  [/^(click|tap|button) +(.*)/, (_, w, t) => `Clicks “${t.replace(/^"|"$/g, "")}”`], [/^(hover|mouse) +(.*)/, (_, w, t) => `Points at “${t.replace(/^"|"$/g, "")}”`], [/^(wait|sleep|delay|pause) *(\S*)/, (_, w, t) => `Waits ${t.replace(/(\d)(m?s)$/, "$1 $2")}`],
+  [/^(click|tap|button) +(.*)/, (_, w, t) => `Clicks “${t.replace(/^"|"$/g, "")}”`], [/^(hover|mouse) +(.*)/, (_, w, t) => `Points at “${t.replace(/^"|"$/g, "")}”`], [/^(wait|sleep|delay|pause)\b *(\S*)/, (_, w, t) => `Waits ${t.replace(/(\d)(m?s)$/, "$1 $2")}`],
   [/^(shot|screenshot|screen|picture|image|photo|capture|snapshot|look)\b/, () => "Takes a picture"], [/^(noerrors|errors|error|log|logs|console|output)\b/, () => "Looks for errors"], [/^(save|store|write)\b/, () => "Saves the place"], [/^(keep|stay)\b/, () => "Keeps the game open"], [/^(diff|compare)\b/, () => "Compares two places"],
   [/^(tree|list|ls|outline|contents|explorer|dump|read|source|sources|scripts|hierarchy)\b/, () => "Reads the place"], [/^(pull|sync)\b/, () => "Takes the edits home"], [/^(publish|upload|deploy)\b/, (m) => (/\bdraft\b/.test(m.input) ? "Saves a draft on Roblox" : "Publishes")], [/^cloud\b/, () => "Runs in Roblox's cloud"], [/^(studio|tool|mcp) +(\S+)/, (_, w, t) => `Uses ${t.replaceAll("_", " ")}`],
 ];

@@ -30,7 +30,7 @@ Object.assign(globalThis, {
   fetch: (path, o) => real(url + path, { ...o, headers: { origin: url } }),
 });
 const page = build(), script = page.slice(page.indexOf('<script type="module">') + 22, page.lastIndexOf("</script>"));
-const start = (mark) => import(`data:text/javascript;base64,${Buffer.from(`${script}\n// ${mark}\nglobalThis.page = { ui, act, tick, draw, l: () => l, day: () => day, measured: (s) => { samples = s; }, samples: () => samples, ended: (j) => { gone = j; }, hush: (t = 0) => { heard = t; }, player: () => player, readPlayers: () => reading, opened, jobs };`).toString("base64")}`);
+const start = (mark) => import(`data:text/javascript;base64,${Buffer.from(`${script}\n// ${mark}\nglobalThis.page = { ui, act, tick, draw, l: () => l, day: () => day, measured: (s) => { samples = s; }, samples: () => samples, say, ended: (j) => { gone = j; }, hush: (t = 0) => { heard = t; }, player: () => player, readPlayers: () => reading, opened, jobs };`).toString("base64")}`);
 await start("the window");
 const { ui, act, tick, draw, l, day, measured, ended, hush, player, readPlayers, opened, jobs: read_ } = globalThis.page;
 
@@ -108,4 +108,8 @@ test("the phone's graph has no hole that the PC's own has not", async () => {
   globalThis.fetch = async (_, o) => { const all = await Promise.all(JSON.parse(o.body).map(one)); return { ok: true, status: 200, headers: head, json: async () => all }; };
   await start("the phone"); const phone = globalThis.page; await phone.tick(); assert.equal(phone.samples().length, 2);
   await new Promise((r) => setTimeout(r, 300)); await phone.tick(); assert.equal(asked, 2); assert.ok(phone.samples().length >= 130);
+});
+
+test("a step in the player's own words stays as it stands", () => {
+  assert.deepEqual(["waits for player 2", "runs from the blocks", "wait 5s", "run", "assert(x)"].map(globalThis.page.say), ["Waits for player 2", "Runs from the blocks", "Waits 5 s", "Runs a check on the server", "Runs a check on the server"]);
 });
