@@ -214,6 +214,7 @@ svg text { font-family:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
   .job > :last-child { grid-area:1 / 2; }
   .job .game, .job .who { display:block; }
   .job .who { flex:none; margin-right:-8px; }
+  .loud > .who { margin-right:0; }
   .job .game:not(:first-child) { max-width:40%; }
   .does .bar { width:64px; }
 }
@@ -264,14 +265,11 @@ svg text { font-family:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
   /* A title is whole, on two lines if it must. All tiles are as tall as the tallest; what one has to spare is empty below its words. */
   .wall { grid-auto-rows:1fr; }
   .tile { padding:8px 6px; }
-  .words { grid-template:"title title" "what when" / minmax(0,1fr) auto; font-size:14px; line-height:20px; }
-  .words:has(.who) { grid-template:"who when" "title title" "what what" / minmax(0,1fr) auto; }
+  .words { grid-template:"who when" "title title" "what what" / minmax(0,1fr) auto; font-size:14px; line-height:20px; }
   .words > .who { display:block; grid-area:who; line-height:20px; }
   .words > b { white-space:normal; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow-wrap:anywhere; }
   .words > .when { font-size:13px; }
   .words > .what { font-size:14px; line-height:20px; }
-  .words:not(:has(.who)):has(.loud) { grid-template:"title title" "what what" / minmax(0,1fr) auto; } /* the error needs the whole line */
-  .words:not(:has(.who)):has(.loud) > .when { display:none; }
   .what > .game { display:none; }
   .wall .flag { --at:6px; padding:2px 6px; font-size:11px; line-height:14px; }
   .shots .flag { padding:2px 6px; font-size:11px; line-height:14px; }
@@ -289,7 +287,7 @@ svg text { font-family:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
   .pane .in { flex:0 1 auto; border-radius:12px 12px 0 0; overscroll-behavior:contain; }
   .shut, .shut:has(+ .in > .pic:first-child) { top:16px; right:16px; width:32px; height:32px; border:0; border-radius:50%; background:var(--up); color:var(--ink); }
   .shut::before { inset:-8px; }
-  .in:last-child { padding-bottom:calc(16px + var(--below)); }
+  .in:last-child { padding-bottom:16px; margin-bottom:var(--below); } /* nothing runs under the iPhone's own bar */
   .about, .in > .job, .in > .label, .in > .none { padding:0 16px; }
   .about.top { padding:0 16px 12px; }
   .about > h2, .box > h2 { font-size:22px; line-height:28px; margin-top:20px; }

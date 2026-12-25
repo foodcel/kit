@@ -50,7 +50,7 @@ const TWO: f32 = 52.0;
 /// A list gets no wider: further apart its columns are no row any more.
 const WIDE: f32 = 1180.0;
 /// A tile whose picture is less wide has a line of its own for the player's name, and no game.
-const SMALL: f32 = 250.0;
+const SMALL: f32 = 240.0;
 
 const TICK: &[(f32, f32)] = &[(1.0, 5.5), (4.0, 8.0), (9.0, 2.0)];
 const NEXT: &[(f32, f32)] = &[(3.0, 1.0), (7.0, 5.0), (3.0, 9.0)];
@@ -425,8 +425,6 @@ enum Kind {
     Edge,
     /// Orange: the owner is needed.
     Yes,
-    /// Bright: the one that is meant, without a need.
-    Strong,
 }
 
 struct Pen<'a> {
@@ -713,7 +711,6 @@ impl Pen<'_> {
             Kind::Plain => (mix(UP, ON, lit), INK, Type::Body),
             Kind::Edge => (mix(UP & CLEAR, UP, lit), INK, Type::Body),
             Kind::Yes => (mix(NEED, 0xffff9c4a, lit), 0xff1d0f02, Type::Bold),
-            Kind::Strong => (mix(INK, 0xffffffff, lit), BG, Type::Bold),
         };
         let small = if self.mv.pressed.as_ref() == Some(&does) && !self.mv.still {
             self.mv.press.get(self.now) * 0.015
@@ -729,7 +726,7 @@ impl Pen<'_> {
             }
             p.middle(r, name, font, ink);
         });
-        self.ringed(r, 6.0, &does, matches!(kind, Kind::Yes | Kind::Strong));
+        self.ringed(r, 6.0, &does, kind == Kind::Yes);
         self.spot(r, does, Role::Button, name.into(), false, off);
     }
     /// Around a button, 1 wide: a `Ring` would be 2.
@@ -866,9 +863,7 @@ impl Pen<'_> {
             self.text(x + 12.0, at + 2.0, 108.0, name, Type::Body, SOFT);
             self.lines(r, value, *font, *color, f32::MAX, true);
             let h = tall(self, value, *font);
-            // A running time would be told anew every second.
-            let said = if *name == "Running for" { String::new() } else { format!(": {value}") };
-            self.read(rect(x + 12.0, at, w - 24.0, h), format!("{name}{said}"));
+            self.read(rect(x + 12.0, at, w - 24.0, h), format!("{name}: {value}"));
             at += h;
         }
         y + h
@@ -2088,7 +2083,7 @@ impl Ui {
         for group in jobs.chunk_by(|a, b| a.0.game == b.0.game) {
             let game = &group[0].0.game;
             if named {
-                y += if y > 0.0 { 8.0 } else { 0.0 };
+                y += if y > 0.0 { 16.0 } else { 0.0 };
                 // It goes with the last one of its jobs.
                 let last = group.iter().map(|j| j.1).max_by_key(|e| e.map_or(i64::MAX, |e| e.at));
                 names.push((game, y, last.flatten()));
@@ -2268,7 +2263,7 @@ impl Ui {
             let two = |j: &(&Job, _)| p.wide(&j.0.title, Type::Bold) > within(cols);
             within(cols) < SMALL && all.iter().any(two)
         };
-        let below = |cols| 64.0 + tile_more(within(cols), player, title(cols));
+        let below = |cols| 64.0 + tile_more(player, title(cols));
         let tile = |cols, flat: f32| within(cols) / flat + below(cols);
         let rows = |cols| self.room.div_ceil(cols) as f32;
         let mut cols = most.min(3);
@@ -2343,7 +2338,7 @@ impl Ui {
             let plate = p.plate(r, &does, on);
             let (x, w, free) = (r.x + 12.0, r.w - 24.0, is_free(j.id));
             let (small, player) = (w < SMALL, self.page == Page::Player);
-            let pic = r.h - 64.0 - tile_more(w, player, two);
+            let pic = r.h - 64.0 - tile_more(player, two);
             let at = rect(x, r.y + 8.0, w, pic);
             if says.icon == Icon::None {
                 says.color = SOFT;
@@ -2370,7 +2365,7 @@ impl Ui {
             // The title has the whole width: the time stands in the last line, or beside the player's name.
             let wide = p.wide(&time, Type::Cap);
             let mut left = w;
-            if small && player {
+            if player {
                 p.text(x, y, w - wide - 12.0, &j.player, Type::Cap, SOFT);
                 p.right(x + w - wide, y, wide, &time, Type::Cap, SOFT);
                 y += 16.0;
@@ -2383,20 +2378,20 @@ impl Ui {
                 p.right(x + w - wide, y, wide, &time, Type::Cap, SOFT);
             }
             let game = if free { "" } else { &*j.game };
-            let whose = if small { game.into() } else { dots(&[&j.player, game]) };
             if all.is_empty() {
-                p.text(x, y, left, &whose, Type::Cap, SOFT);
+                p.text(x, y, left, game, Type::Cap, SOFT);
             } else if small {
                 p.say(x, y, left, &says, Type::Cap);
             } else {
-                // When both do not fit, both give way alike.
-                let game = format!("{whose} ·");
+                // An icon parts them as well as a dot. When both do not fit, both give way alike.
+                let (dot, gap) = if says.icon == Icon::None { (" ·", 4.0) } else { ("", 8.0) };
+                let game = format!("{game}{dot}");
                 let a = p.wide(&game, Type::Cap);
                 let b = p.wide(&says.text, Type::Cap) + says.icon.wide();
-                let k = ((left - 4.0) / (a + b)).min(1.0);
+                let k = ((left - gap) / (a + b)).min(1.0);
                 let a = (a * k).floor();
                 p.text(x, y, a, &game, Type::Cap, SOFT);
-                p.say(x + a + 4.0, y, (left - a - 4.0).min(b), &says, Type::Cap);
+                p.say(x + a + gap, y, (left - a - gap).min(b), &says, Type::Cap);
             }
         }
         p.spot(r, does, Role::Row, name, on, false);
@@ -3025,13 +3020,14 @@ impl Ui {
         match open {
             Opened::Runs(j) => {
                 let says = match (j.of, stuck) {
+                    _ if is_free(j.id) => "Free".into(),
                     (0, _) => "Now".into(),
                     (of, None) => format!("Step {} of {of}", j.at),
                     (of, _) => format!("Trying again, step {} of {of}", j.at),
                 };
-                if !is_free(j.id) {
-                    y = p.label(x, y, w, &says);
-                }
+                let more = format!("{} · {:.1} GB memory", p.age(j.since), j.gb);
+                p.right(x, y + 16.0, w, &more, Type::Cap, SOFT);
+                y = p.label(x, y, w, &says);
                 let at = j.at.max(1);
                 // Until its steps are read the ones to come have their empty rows: nothing below them moves.
                 let steps: Vec<&str> = if j.of > 0 && j.steps.len() == j.of {
@@ -3040,12 +3036,12 @@ impl Ui {
                     (1..=j.of.max(1)).map(|i| if i == at { &*j.does } else { "" }).collect()
                 };
                 if !is_free(j.id) {
-                    y = p.steps(x, y, half, &steps, at, Icon::Next);
+                    y = p.steps(x, y, w, &steps, at, Icon::Next);
                 }
                 if j.of == 0 && !j.steps.is_empty() {
                     y = p.label(x, y, w, "Then");
                     let steps: Vec<&str> = j.steps.iter().map(|s| &**s).collect();
-                    y = p.steps(x, y, half, &steps, 0, Icon::None);
+                    y = p.steps(x, y, w, &steps, 0, Icon::None);
                 }
             }
             _ => {
@@ -3058,23 +3054,14 @@ impl Ui {
         }
         let mut facts = vec![];
         let mut fact = |name, value| facts.push((name, value, Type::Body, INK));
-        match open {
-            Opened::Runs(j) => {
-                fact(if is_free(j.id) { "Free for" } else { "Running for" }, p.age(j.since));
-                fact("Memory", format!("{:.1} GB", j.gb));
-            }
-            Opened::Ended(r) => {
-                if r.ok {
-                    fact("Passed", p.clock(r.at));
-                }
-                fact("Took", span(r.ms));
-                if r.n > 1 {
-                    let failed =
-                        if stuck.is_some() { String::new() } else { some(r.failed, "failed") };
-                    fact("Runs today", dots(&[&count(r.n), &failed]));
-                }
-            }
-            Opened::Queue => {}
+        let Some(r) = ended else { return y + 24.0 };
+        if r.ok {
+            fact("Passed", p.clock(r.at));
+        }
+        fact("Took", span(r.ms));
+        if r.n > 1 {
+            let failed = if stuck.is_some() { String::new() } else { some(r.failed, "failed") };
+            fact("Runs today", dots(&[&count(r.n), &failed]));
         }
         let low = y;
         let x = x + w - half;
@@ -3280,13 +3267,12 @@ impl Ui {
                 Sheet::Ask(a) => self.answers(p, a, foot),
                 Sheet::Phone => {
                     let (on, why) = (self.phone.on, upper(&self.phone.error));
-                    // It waits for the address: until then the bright button is "Paste address".
+                    // It waits for the address.
                     let off = !on && self.phone.address.is_empty();
                     let name = if on { "Switch off" } else { "Switch on" };
-                    let kind = if on || off { Kind::Plain } else { Kind::Strong };
                     let b = p.button_wide(name, Type::Bold);
                     let r = rect(foot.x + wide - b, foot.y, b, 32.0);
-                    p.button(r, name, kind, Hit::Phone(!on), off);
+                    p.button(r, name, Kind::Plain, Hit::Phone(!on), off);
                     if off && why.is_empty() {
                         let t = "Needs the address first";
                         p.right(foot.x, foot.y + 8.0, wide - b - 12.0, t, Type::Cap, SOFT);
@@ -3337,14 +3323,14 @@ impl Ui {
         let n = t.failing.len();
         let fail = if n > 0 {
             let how = if n == 1 { "fails" } else { "fail" };
-            format!("{} still {how}: {}", many(n, "job"), t.failing.join(", "))
+            format!("{} of its jobs still {how}: {}", count(n), t.failing.join(", "))
         } else {
             String::new()
         };
         let (icon, says) = match (t.silent, n > 0, t.any) {
             (true, ..) => (Icon::None, "No answer from kit, these results may be old"),
             (_, true, _) => (Icon::Cross, &*fail),
-            (.., true) => (Icon::Tick, "No job is failing"),
+            (.., true) => (Icon::Tick, "None of its jobs fail"),
             _ => (Icon::None, "No job has run today"),
         };
         p.icon(icon, x, y + 5.0, 1.0, INK);
@@ -3373,7 +3359,7 @@ impl Ui {
             ("Asked by", asked, Type::Body, INK),
         ];
         if !a.say.is_empty() {
-            facts.push(("Agent says", a.say.clone(), Type::Body, SOFT));
+            facts.push(("Agent said", a.say.clone(), Type::Body, SOFT));
         }
         let mut y = p.facts(x, y, w, &facts);
         if !a.shots.is_empty() {
@@ -3402,13 +3388,9 @@ impl Ui {
         let color = if none { SOFT } else { INK };
         let mut y = p.facts(x, y, w, &[("Address", address.into(), Type::Body, color)]);
         if !f.on {
-            let (name, kind) = if none {
-                ("Paste address", Kind::Strong)
-            } else {
-                ("Paste another address", Kind::Plain)
-            };
+            let name = if none { "Paste address" } else { "Paste another address" };
             let wide = p.button_wide(name, Type::Bold);
-            p.button(rect(x, y + 8.0, wide, 32.0), name, kind, Hit::Paste, false);
+            p.button(rect(x, y + 8.0, wide, 32.0), name, Kind::Plain, Hit::Paste, false);
             // As high as with a code: the box stays where it is when he switches it on.
             return y + 72.0;
         }
@@ -3431,9 +3413,7 @@ impl Ui {
             "None now".into()
         };
         p.text(left, y + 6.0, x + w - new - 12.0 - left, &says, Type::Body, SOFT);
-        // Nobody is in and there is no code: a new one is the next step.
-        let kind = if nobody && code.is_none() { Kind::Strong } else { Kind::Plain };
-        p.button(rect(x + w - new, y, new, 32.0), "New code", kind, Hit::Code, false);
+        p.button(rect(x + w - new, y, new, 32.0), "New code", Kind::Plain, Hit::Code, false);
         y += 32.0;
         if nobody {
             return y;
@@ -3458,10 +3438,9 @@ impl Ui {
     }
 }
 
-/// How much higher a small tile is than a wide one: its player's name, and a second line of title.
-fn tile_more(w: f32, player: bool, two: bool) -> f32 {
-    let more = if player { 16.0 } else { 0.0 } + if two { 20.0 } else { 0.0 };
-    if w < SMALL { more } else { 0.0 }
+/// What a tile has more: the line of its player's name, and a second line of title.
+fn tile_more(player: bool, two: bool) -> f32 {
+    (if player { 16.0 } else { 0.0 }) + if two { 20.0 } else { 0.0 }
 }
 /// How high a row is on a page this wide.
 fn tall(page: f32) -> f32 {
@@ -3527,17 +3506,21 @@ fn town_of(p: &Pen, d: &Data, work: &AtWork) -> (Vec<town::Game>, Vec<town::Card
         says,
         fails,
     };
-    let mut cards: Vec<town::Card> = d
-        .games
-        .iter()
-        .filter_map(|g| {
-            let run = d.finished.iter().find(|r| Some(&r.key) == g.stuck.as_ref())?;
-            let says = format!("Same error {} times", run.stuck.as_ref()?.n);
+    let stuck = d.games.iter().filter_map(|g| {
+        let run = d.finished.iter().find(|r| Some(&r.key) == g.stuck.as_ref())?;
+        Some((run.stuck.as_ref()?.n, g, run))
+    });
+    let mut worst: Vec<_> = stuck.collect();
+    worst.sort_by_key(|s| std::cmp::Reverse(s.0));
+    let mut cards: Vec<town::Card> = worst
+        .into_iter()
+        .map(|(n, g, run)| {
+            let says = format!("Same error {n} times");
             // While it tries again its fox is there, and the line goes to that one.
             let now = d.running.iter().find(|j| j.key == run.key);
             // One of an earlier run would show how it went well.
             let picture = run.picture.as_ref().filter(|x| !x.before);
-            Some(card(now.map_or(run.id, |j| j.id), &g.name, &run.title, picture, says, true))
+            card(now.map_or(run.id, |j| j.id), &g.name, &run.title, picture, says, true)
         })
         .collect();
     let mut rest: Vec<(i64, town::Card)> = vec![];
@@ -3584,7 +3567,7 @@ mod tests {
         }
     }
     const T: i64 = 1_800_000_000_000;
-    const SIZE: (f32, f32) = (1180.0, 760.0);
+    const SIZE: (f32, f32) = (1180.0, 800.0);
     #[rustfmt::skip]
     const PAGES: [&str; 20] = [
         "list", "wall", "town", "done", "failing", "pc", "cpu", "job", "fail", "review", "stop",
@@ -3882,17 +3865,17 @@ mod tests {
     fn the_design_s_own_numbers() {
         let mut ui = still(data(12, false));
         let s = ui.scene(SIZE, T, &Wide);
-        // DESIGN.md: 12 jobs in 4 games are 544 high; the plate at 12, text at 24, columns 5 : 7 : 4.
+        // DESIGN.md: 12 jobs in 4 games are 568 high; the plate at 12, text at 24, columns 5 : 7 : 4.
         let place = |t| find(&s, t).map(|r| (r.x, r.y));
         assert_eq!(place("City"), Some((24.0, 112.0)));
         let rows: Vec<Rect> =
             s.spots.iter().filter(|s| matches!(s.does, Hit::Job(_))).map(|s| s.r).collect();
         assert_eq!((rows[0], rows.len()), (rect(12.0, 134.0, 1156.0, 36.0), 12));
-        assert_eq!(rows[11].y + 36.0 - 112.0, 544.0);
+        assert_eq!(rows[11].y + 36.0 - 112.0, 568.0);
         // All of it and the waiting line fit into a window of this size.
-        assert!(544.0 + QUEUED <= SIZE.1 - 112.0 - FOOT);
+        assert!(568.0 + QUEUED <= SIZE.1 - 112.0 - FOOT);
         assert_eq!(find(&s, "Holds W for 5 s").map(|r| r.x), Some(488.0));
-        assert_eq!(place("2 of 2").or(place("1 of 2")).map(|p| p.1), Some(722.0));
+        assert_eq!(place("2 of 2").or(place("1 of 2")).map(|p| p.1), Some(762.0));
         // A larger window gives a row no more width.
         for page in ["list", "done"] {
             ui.page(page, T);
@@ -3905,11 +3888,11 @@ mod tests {
         let s = ui.scene(SIZE, T, &Wide);
         let tiles: Vec<Rect> =
             s.spots.iter().filter(|s| matches!(s.does, Hit::Job(_))).map(|s| s.r).collect();
-        assert_eq!((tiles[0].y, tiles[3].y, tiles[4].y, tiles.len()), (112.0, 112.0, 294.0, 12));
+        assert_eq!((tiles[0].y, tiles[3].y, tiles[4].y, tiles.len()), (112.0, 112.0, 307.0, 12));
         // The question: 496 x 504 in the middle, with two lines for each name.
         ui.page("review", T);
         ui.scene(SIZE, T, &Wide);
-        assert_eq!(ui.menu_at, rect(342.0, 128.0, 496.0, 504.0));
+        assert_eq!(ui.menu_at, rect(342.0, 148.0, 496.0, 504.0));
     }
 
     #[test]

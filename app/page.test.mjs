@@ -62,13 +62,13 @@ test("every screen is whole", async () => {
   // What the tests say when he is asked: never more than kit knows.
   const { folder, place } = ui.review, mine = () => [...day().runs.values()].filter((r) => r.folder === folder), says = (name) => /class="tests">(.*?)<\/div><\/div>.*?(<button[^>]*data-do="yes".*?<\/button>)/s.exec(whole(name)).slice(1);
   for (const r of mine()) r.ok = true;
-  assert.match(says("all pass")[0], /<svg.*No job is failing/); assert.match(says("all pass")[1], /class="yes".*>Publish</);
+  assert.match(says("all pass")[0], /<svg.*None of its jobs fail/); assert.match(says("all pass")[1], /class="yes".*>Publish</);
   const old = mine()[0]; Object.assign(old, { ok: false, failed_at: 1 }); day().published.push({ to: place, at: Date.now(), why: "version 45" });
-  assert.match(says("failed before the last publish, and still")[0], /1 job still fails/); assert.match(says("still fails")[1], /class="edge" .*>Publish anyway</);
+  assert.match(says("failed before the last publish, and still")[0], /1 of its jobs still fails/); assert.match(says("still fails")[1], /class="edge" .*>Publish anyway</);
   // The bar and the sheet tell our own result, before what the agent says.
-  assert.match(html, /<footer.*?<b>Publish Slime Shop\?<\/b><span class="soft">1 job still fails</s); assert.ok(html.indexOf('class="tests"') < html.indexOf("Agent says"));
+  assert.match(html, /<footer.*?<b>Publish Slime Shop\?<\/b><span class="soft">1 of its jobs still fails</s); assert.ok(html.indexOf('class="tests"') < html.indexOf("Agent said"));
   old.ok = true; l().stale = Date.now();
-  assert.match(says("kit is silent")[0], /No answer from kit, these results may be old/); assert.doesNotMatch(says("kit is silent")[0], /<svg|No job is failing/); assert.match(says("kit is silent")[1], / disabled>/);
+  assert.match(says("kit is silent")[0], /No answer from kit, these results may be old/); assert.doesNotMatch(says("kit is silent")[0], /<svg|None of its jobs fail/); assert.match(says("kit is silent")[1], / disabled>/);
   // The same when nothing else waits: then core.ts has no word for it.
   l().stale = null; hush(); assert.match(says("kit is silent, nothing waits")[1], / disabled>/);
   hush(Date.now() + 60_000); assert.match(says("the clock was set back")[1], / disabled>/);

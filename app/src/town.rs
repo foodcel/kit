@@ -343,41 +343,16 @@ impl<'a> Isle<'a> {
                 let ((x, y), size) = (self.at(f.plot), FOX.max(26.0 * s));
                 let (x, y) = self.land.p((x + 1.75, y + 1.9, 0.0));
                 let at = (x, y + 2.0 * s - size / 2.0);
-                Some(Goal { at, back: size * 0.62, shore: None, worth: 0.0, plot: Some(f.plot) })
+                Some(Goal { at, back: size * 0.62, plot: f.plot })
             }
             // The cloud is there as long as it fails.
             None if c.fails => {
                 let (x, y) = self.land.p(self.cloud());
                 let at = (x - 4.0 * s, y - 6.0 * s);
-                Some(Goal { at, back: 30.0 * s, shore: None, worth: 0.0, plot: Some(SITE) })
+                Some(Goal { at, back: 30.0 * s, plot: SITE })
             }
             None => None,
         }
-    }
-    /// Where the line of this card may end: there, or on the shore where no house hides it. None: nothing here belongs to it.
-    fn goals(&self, c: &Card) -> Option<Vec<Goal>> {
-        let own = self.goal(c)?;
-        let (stands, (w, d)) = (self.stands(), (self.w, self.d));
-        let mut all = vec![];
-        for i in [0.04, 0.27, 0.5, 0.73, 0.96] {
-            for p in [
-                (w * i, d + 0.45, -0.55),
-                (w + 0.45, d * i, -0.55),
-                (0.0, d * i, 0.0),
-                (w * i, 0.0, 0.0),
-            ] {
-                let g = self.shore(p);
-                if stands.iter().all(|s| !s.1.has(g.at)) {
-                    let far = (g.at.0 - own.at.0).hypot(g.at.1 - own.at.1);
-                    all.push(Goal { worth: 60.0 + 0.4 * far, ..g });
-                }
-            }
-        }
-        all.push(own);
-        Some(all)
-    }
-    fn shore(&self, p: P3) -> Goal {
-        Goal { at: self.land.p(p), back: 0.0, shore: Some(p), worth: 0.0, plot: None }
     }
     /// The lowest corner.
     fn foot(&self) -> (f32, f32) {
@@ -1150,17 +1125,13 @@ fn free(room: &Rect, x: f32, (w, h): (f32, f32), solid: &[Body], gap: f32) -> Ve
     }
     found
 }
-/// Where the line of a card can end.
+/// Where the line of a card ends: at its fox or its cloud.
 struct Goal {
     at: (f32, f32),
     /// So much before it the line stops: beside a fox, at the edge of a cloud.
     back: f32,
-    /// A place on the shore, in units; None: the fox or the cloud itself.
-    shore: Option<P3>,
-    /// How much longer a line may be that ends better.
-    worth: f32,
     /// Whose house may stand in the way: its own.
-    plot: Option<usize>,
+    plot: usize,
 }
 fn short(from: (f32, f32), to: (f32, f32), back: f32) -> (f32, f32) {
     let k = back / (from.0 - to.0).hypot(from.1 - to.1).max(back + 1.0);
@@ -1186,7 +1157,7 @@ const LONG: f32 = 0.25;
 /// What the line of one card has to do with.
 struct Way<'a> {
     isle: &'a Isle<'a>,
-    goals: Vec<Goal>,
+    goal: Goal,
     /// The houses, the foxes and the cloud of its island: the fewer it crosses the better.
     houses: Vec<(usize, Body)>,
     /// What it never crosses and the card never covers: other games, words, boats, cards with their lines.
@@ -1196,30 +1167,19 @@ struct Way<'a> {
     slots: &'a [f32],
 }
 impl Way<'_> {
-    /// The best line from a card that hangs here: what it costs, and which goal. None: `most` is less.
-    fn best(&self, r: &Rect, most: f32) -> Option<(f32, usize)> {
-        let mut best = None;
-        for (i, g) in self.goals.iter().enumerate() {
-            let [from, to] = g.line(r);
-            let far = (from.0 - to.0).hypot(from.1 - to.1);
-            if far > self.room.w * LONG {
-                continue;
-            }
-            let far = far + g.worth;
-            let least = best.map_or(most, |b: (f32, usize)| b.0);
-            if far >= least {
-                continue;
-            }
-            let cut = |h: &&(usize, Body)| Some(h.0) != g.plot && h.1.cut(from, to, 0.0);
-            let cost = far + 200.0 * self.houses.iter().filter(cut).count() as f32;
-            if cost < least && !self.never.iter().any(|b| b.cut(from, to, 6.0)) {
-                best = Some((cost, i));
-            }
+    /// What the line from a card that hangs here costs. None: it cannot be, or `most` is less.
+    fn costs(&self, r: &Rect, most: f32) -> Option<f32> {
+        let [from, to] = self.goal.line(r);
+        let far = (from.0 - to.0).hypot(from.1 - to.1);
+        if far > (self.room.w * LONG).min(most) {
+            return None;
         }
-        best
+        let cut = |h: &&(usize, Body)| h.0 != self.goal.plot && h.1.cut(from, to, 0.0);
+        let cost = far + 200.0 * self.houses.iter().filter(cut).count() as f32;
+        (cost < most && !self.never.iter().any(|b| b.cut(from, to, 6.0))).then_some(cost)
     }
     /// The free place for a card of this size with the best line, so far from everything else.
-    fn place(&self, size: (f32, f32), gap: f32) -> Option<(Rect, usize)> {
+    fn place(&self, size: (f32, f32), gap: f32) -> Option<Rect> {
         let (room, near) = (self.room, self.isle.bodies[0].rect());
         let reach = room.w * LONG;
         let solid: Vec<Body> = self.never.iter().chain(&self.isle.bodies[..1]).copied().collect();
@@ -1230,9 +1190,8 @@ impl Way<'_> {
         let slots = self.slots.iter().copied().filter(|x| *x >= from && *x <= to);
         for x in steps.chain(slots) {
             for (from, to) in free(room, x, size, &solid, gap) {
-                let goals = self.goals.iter().step_by(5).map(|g| g.at.1 - size.1 / 2.0);
-                let between = goals.filter(|y| *y > from && *y < to);
-                for y in [from, (from + to) / 2.0, to].into_iter().chain(between) {
+                let beside = (self.goal.at.1 - size.1 / 2.0).clamp(from, to);
+                for y in [from, (from + to) / 2.0, to, beside] {
                     let r = rect(x, y, size.0, size.1);
                     let far = (near.x - r.x - r.w).max(r.x - near.x - near.w).max(0.0);
                     let low = (near.y - r.y - r.h).max(r.y - near.y - near.h).max(0.0);
@@ -1241,26 +1200,25 @@ impl Way<'_> {
             }
         }
         all.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let mut best: Option<(f32, Rect, usize)> = None;
+        let mut best: Option<(f32, Rect)> = None;
         for (far, r) in all {
             let least = best.map_or(f32::MAX, |b| b.0);
             if far >= least.min(reach) {
                 break;
             }
-            if let Some((cost, goal)) = self.best(&r, least) {
-                best = Some((cost, r, goal));
+            if let Some(cost) = self.costs(&r, least) {
+                best = Some((cost, r));
             }
         }
-        best.map(|b| (b.1, b.2))
+        best.map(|b| b.1)
     }
 }
 
-/// A card on the sea, and the place on the shore where its line ends; None: at its fox or its cloud.
+/// A card on the sea.
 #[derive(Clone)]
 struct Hung {
     card: Card,
     r: Rect,
-    shore: Option<P3>,
 }
 
 impl Keep {
@@ -1346,7 +1304,7 @@ impl Keep {
                     {
                         continue;
                     }
-                    let Some((isle, goals)) = of(c).and_then(|i| Some((i, i.goals(c)?))) else {
+                    let Some((isle, goal)) = of(c).and_then(|i| Some((i, i.goal(c)?))) else {
                         continue;
                     };
                     // What had no place for another card of this game has none for this one.
@@ -1369,11 +1327,11 @@ impl Keep {
                     let near = isle.bodies[0];
                     never.retain(|b| near.off(b, reach).is_some());
                     let (room, houses) = (&t.room, isle.stands());
-                    let way = Way { isle, goals, houses, never, room, slots: &slots };
+                    let way = Way { isle, goal, houses, never, room, slots: &slots };
                     let r = match was {
                         Some(h) => {
                             let r = Rect { h: high, ..h.r };
-                            way.best(&r, f32::MAX).map(|b| (r, b.1))
+                            way.costs(&r, f32::MAX).map(|_| r)
                         }
                         // With calm water around it if there is any.
                         None => [24.0, APART]
@@ -1381,9 +1339,7 @@ impl Keep {
                             .find_map(|gap| way.place((size.wide, high), gap)),
                     };
                     match r {
-                        Some((r, goal)) => {
-                            hung.push(Hung { card: c.clone(), r, shore: way.goals[goal].shore })
-                        }
+                        Some(r) => hung.push(Hung { card: c.clone(), r }),
                         None if stay => {}
                         None => full.push((isle.id, high)),
                     }
@@ -1405,11 +1361,7 @@ impl Hung {
     /// From the card to where its line ends.
     fn line(&self, isles: &[Isle]) -> Option<[(f32, f32); 2]> {
         let isle = isles.iter().find(|i| i.game.name == self.card.game)?;
-        let goal = match self.shore {
-            Some(p) => isle.shore(p),
-            None => isle.goal(&self.card)?,
-        };
-        Some(goal.line(&self.r))
+        Some(isle.goal(&self.card)?.line(&self.r))
     }
 }
 /// "and 4 more"
@@ -1530,7 +1482,7 @@ pub fn town(t: &Town, keep: &mut Keep, m: &dyn Measure, go: &mut Go) -> (Vec<Op>
     if t.waiting > 0 {
         spots.push(spot(&port.rafts, Hit::Waiting, waits.clone()));
     }
-    for Hung { card: c, r, .. } in &keep.hung {
+    for Hung { card: c, r } in &keep.hung {
         let name = [c.title.as_str(), &c.says].join(", ").trim_end_matches(", ").into();
         spots.push(spot(&[Body::of(r)], Hit::Card(c.job), name));
     }
@@ -1608,7 +1560,7 @@ pub fn town(t: &Town, keep: &mut Keep, m: &dyn Measure, go: &mut Go) -> (Vec<Op>
     }
     ops.append(&mut names);
 
-    keep.left.retain(|Hung { card: c, r, .. }| {
+    keep.left.retain(|Hung { card: c, r }| {
         let alpha = go(("left", c.job, 0), 1.0, 0.0);
         if alpha > 0.0 {
             faded(alpha, &mut ops, |ops| card(c, r, &size, false, ops));

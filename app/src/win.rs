@@ -45,7 +45,7 @@ const LOOK: usize = 2;
 /// DESIGN.md's bg and on, and the size of the first start.
 const BG: u32 = 0xff1a1a1a;
 const ON: u32 = 0xff404040;
-pub const SIZE: (f32, f32) = (1180.0, 760.0);
+pub const SIZE: (f32, f32) = (1180.0, 800.0);
 const LEAST: (i32, i32) = (480, 480);
 const CLASS: PCWSTR = w!("studio-kit");
 const NAME: PCWSTR = w!("studio kit");
