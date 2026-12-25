@@ -53,3 +53,6 @@ In this order; each file says in its first lines what it does and the one idea b
 - `proof/` kills kit and its Studios at random and counts what is lost. `docs/EXAM.md` has forty real jobs.
 - `board/` is a page for Cloudroom: who does what, memory and processor live, errors, and the owner's yes or no.
 - `docs/SWITCH.md`: what changes on the day kit takes the place of the tool before it.
+- A tested repair goes in without asking (the owner, 25 Dec 2026), and he hears of it afterwards. Tested means: all of `cargo test`, the closing checks with real
+  Studios, one other reader for whatever decides who gets a Studio or writes a file, then one look at real jobs with the installed program. The version before stays
+  beside it. Whatever changes what an agent may do, or what reaches the web, is still his to decide.
