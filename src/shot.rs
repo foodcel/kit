@@ -26,8 +26,11 @@ const LOADING: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 900
 /// Under this mean brightness there is nothing to see: not drawn yet, or the game fades in (F109, F231).
 const DARK: u32 = 4;
 
+/// How the folder with our twins of meshes is called: only an error over one of them says this word.
+pub const LENT: &str = "kit_lent";
+
 /// One picture into the file `to`, not wider than `most`; gives the line for the answer. `raw`: a file of the job's own, where Studio's
-/// picture lies until it is cut.
+/// picture lies until it is cut. `lent`: gets the images that surfaces in view have lent, what Studio says of those is ours.
 pub fn take(
     ask: Ask,
     game: bool,
@@ -35,10 +38,14 @@ pub fn take(
     raw: &Path,
     most: f64,
     to: &Path,
+    lent: &mut Vec<String>,
 ) -> Result<String, String> {
-    let (mut began, mut long) = (None, 0);
+    let (mut began, mut long, mut lost) = (None, 0, 0);
     loop {
         let (plan, sent, still, took) = look(ask, game, of)?;
+        let urls = plan["lent"].as_array().into_iter().flatten();
+        lent.extend(urls.filter_map(|u| u.as_str()).map(String::from));
+        lost += plan["lost"].as_u64().unwrap_or(0); // each is asked for once in a place or a game
         let loading = took > LOADING;
         // The first one of a place or a game takes 1.0 to 2.8 s, the renderer starts (F230), and can be black or half drawn; later ones are
         // right at once. So the first is taken anew until two files are nearly as long, because a clock or a menu that moves may differ:
@@ -59,6 +66,9 @@ pub fn take(
             if !still {
                 said += "; it moves, so this may be cut beside it";
             }
+            if lost > 0 {
+                said += &format!("; colour images of surfaces that did not load: {lost}");
+            }
             if loading {
                 said += "; Studio waited 10 s and was still loading, so things may be missing";
             }
@@ -72,10 +82,10 @@ pub fn take(
 /// stands where it was cut (the first picture alone takes a second or two). And how long Studio took for the picture.
 fn look(ask: Ask, game: bool, of: &[String]) -> Result<(Value, Vec<u8>, bool, Duration), String> {
     let world = if game { "Client" } else { "Edit" };
-    let plan = aim(ask, world, of)?;
+    let plan = aim(ask, world, of, true)?;
     if let Some(wrong) = plan["error"].as_str() {
         // The server knows the whole place, a player only what lies near him (StreamingEnabled).
-        let there = game && aim(ask, "Server", of).is_ok_and(|p| p["error"].is_null());
+        let there = game && aim(ask, "Server", of, false).is_ok_and(|p| p["error"].is_null());
         let more = " The server has it: this player has not loaded it yet. Move him nearer first.";
         return Err(format!("{wrong}{}", if there { more } else { "" }));
     }
@@ -91,16 +101,17 @@ fn look(ask: Ask, game: bool, of: &[String]) -> Result<(Value, Vec<u8>, bool, Du
     let sent = parts.filter_map(|c| c["data"].as_str()).next();
     let sent = sent.ok_or_else(|| format!("Studio sent no picture: {answer}"))?;
     let sent = bytes(sent)?;
-    let still = plan["piece"].is_null() || aim(ask, world, of)?["piece"] == plan["piece"];
+    let still = plan["piece"].is_null() || aim(ask, world, of, false)?["piece"] == plan["piece"];
     Ok((plan, sent, still, took))
 }
 
-fn aim(ask: Ask, world: &str, of: &[String]) -> Result<Value, String> {
+/// `lend`: a picture follows, so surfaces that kit has emptied lend their colour image until `BACK`.
+fn aim(ask: Ask, world: &str, of: &[String], lend: bool) -> Result<Value, String> {
     // JSON writes a text the way Luau reads it, but for control signs, and no name holds those.
     let code = format!(
-        "local OF, NOTE = {{{}}}, \"{}\"\n{}",
+        "local OF, NOTE, LENT = {{{}}}, {}, \"{LENT}\"\n{}",
         json!(of).to_string().trim_matches(['[', ']']),
-        crate::surfaces::NOTE,
+        if lend { json!(crate::surfaces::NOTE).to_string() } else { "nil".into() },
         concat!(include_str!("input.luau"), include_str!("shot.luau"))
     );
     let answer = ask("execute_luau", json!({ "datamodel_type": world, "code": code }))?;
@@ -163,14 +174,20 @@ mod tests {
         let count = Cell::new((0, 0));
         // The first one is taken twice; the piece moves during the second, so there is a third.
         let first = studio(&count, true, 2, |_| Ok(SENT.into()));
-        assert_eq!(take(&first, true, &[], &sent, WIDE, &png).as_deref(), Ok("4 x 2; so"));
+        assert_eq!(
+            take(&first, true, &[], &sent, WIDE, &png, &mut vec![]).as_deref(),
+            Ok("4 x 2; so")
+        );
         assert_eq!((count.get().1, std::fs::read(&mine).unwrap()), (3, b"mine".to_vec()));
         assert!(std::fs::read(&png).unwrap().starts_with(b"\x89PNG"));
 
         // Later ones: one that stands still goes out at once, however long its file is.
         count.set((0, 0));
         let later = studio(&count, false, 1, |n| Ok(SENT.to_string() + &"AAAA".repeat(9 * n)));
-        assert_eq!(take(&later, true, &[], &sent, 2.0, &png).as_deref(), Ok("4 x 2; so"));
+        assert_eq!(
+            take(&later, true, &[], &sent, 2.0, &png, &mut vec![]).as_deref(),
+            Ok("4 x 2; so")
+        );
         assert_eq!(count.get().1, 2);
 
         // One for which Studio has waited as long as it ever does is the answer: the town of 53.5 MB paid 10 s more for the second.
@@ -180,7 +197,7 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(waits));
                 Ok(SENT.into())
             });
-            let said = take(&slow, true, &[], &sent, WIDE, &png).unwrap();
+            let said = take(&slow, true, &[], &sent, WIDE, &png, &mut vec![]).unwrap();
             assert_eq!(
                 (count.get().1, said.contains("still loading")),
                 (pictures, waits > 0),
@@ -201,7 +218,7 @@ mod tests {
     fn a_picture_that_failed_is_the_answer() {
         let count = Cell::new((0, 0));
         let gone = studio(&count, false, 9, |_| Err("Studio is gone".into()));
-        let said = take(&gone, true, &[], Path::new("no"), WIDE, Path::new("no"));
+        let said = take(&gone, true, &[], Path::new("no"), WIDE, Path::new("no"), &mut vec![]);
         assert_eq!((said, count.get()), (Err("Studio is gone".into()), (1, 1)));
     }
 
@@ -212,7 +229,7 @@ mod tests {
             true => Err("Twin is locked".into()),
             false => Ok(json!({ "content": [{ "text": "{\"held\":true}", "data": SENT }] })),
         };
-        let said = take(&studio, false, &[], Path::new("no"), WIDE, Path::new("no"));
+        let said = take(&studio, false, &[], Path::new("no"), WIDE, Path::new("no"), &mut vec![]);
         assert!(said.unwrap_err().starts_with(SILENT));
     }
 }

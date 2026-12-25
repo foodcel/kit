@@ -73,6 +73,10 @@ struct Ear {
     /// The next line may belong to the last of them.
     open_error: bool,
     warnings: u32,
+    /// The images that `shot` has asked for in the place of surfaces: what Studio says of them is no word of the game.
+    lent: Vec<String>,
+    /// The surfaces whose pack Studio may not fetch.
+    grey: Vec<String>,
     /// The name of the one player: the account's.
     player: String,
     /// Studio has just said that a script runs on and on, or that Roblox has ended it (F327). Next it says which.
@@ -145,6 +149,7 @@ impl Studio {
             parts: parts_ended,
             errors: ear.errors.iter().map(|e| ear.nameless(e)).collect(),
             warnings: ear.warnings,
+            grey: ear.nameless(&ear.grey()),
         };
         let good = verdict == Verdict::Ok;
         let held = good && parts.iter().any(|p| p.kind == Kind::Keep);
@@ -546,7 +551,10 @@ impl<'a> Play<'a> {
             Some(players) => players.picture(self.part(n).player, &raw, wide, &file),
             None => {
                 let ask = |tool: &str, args| self.studio.tool(tool, args);
-                crate::shot::take(&ask, game, of, &raw, wide, &file)
+                let mut lent = vec![];
+                let said = crate::shot::take(&ask, game, of, &raw, wide, &file, &mut lent);
+                self.ear.lent.append(&mut lent);
+                said
             }
         };
         said.map(|said| (said, vec![file]))
@@ -706,6 +714,7 @@ impl<'a> Play<'a> {
     }
 }
 
+const NO_PACK: &str = "Failed to fetch TexturePack in ";
 const OURS: &str = "kit's own line";
 /// How Roblox ends code that runs for 10 s without a wait on the server of a game. On the player's side and in Edit nothing ends it (F327).
 const TOO_LONG: &str = "exhausted allowed execution time";
@@ -747,6 +756,15 @@ impl Ear {
                     self.open_error = true;
                 }
             }
+            Line::Error(t) | Line::Warning(t) if t.starts_with(NO_PACK) => {
+                let name = t[NO_PACK.len()..].split(". (").next().unwrap_or_default().to_string();
+                if !self.grey.contains(&name) {
+                    self.grey.push(name);
+                }
+            }
+            // A twin of ours is no fault of the game that finds it
+            Line::Error(t) if t.contains(crate::shot::LENT) => {}
+            Line::Warning(t) if self.lent.iter().any(|url| t.contains(&format!("{url} "))) => {}
             Line::Warning(t) => {
                 self.warned = t.starts_with("Script has run for over");
                 self.warnings += 1;
@@ -779,6 +797,17 @@ impl Ear {
             _ => {}
         }
         None
+    }
+
+    /// One line for all of them. The game is not at fault, so `noerrors` knows nothing of it.
+    fn grey(&self) -> String {
+        self.grey.first().map_or(String::new(), |name| {
+            format!(
+                "{} surfaces are grey here, {name} the first: their texture packs belong to another login, and Studio may not \
+                fetch them. The place is not at fault",
+                self.grey.len()
+            )
+        })
     }
 
     /// In a game the one player has the account's name. In what the job says he is `LocalPlayer`.
@@ -1052,6 +1081,35 @@ return 1"#;
             assert_eq!(ear.hear(Line::Print(line.into())), None);
         }
         assert_eq!(ear.nameless(&ear.said), "LocalPlayer is here\n");
+    }
+
+    /// Red when a job fails or warns because of the twins that `shot` puts into the game, or when the game's own words go with them.
+    #[test]
+    fn what_a_picture_lends_is_no_fault_of_the_game() {
+        let mut ear = ear();
+        ear.lent = vec!["rbxassetid://12".into()];
+        let no = |n| Line::Warning(format!("ContentId: rbxassetid://{n} failed due to: x"));
+        let path = |of| format!("SurfaceAppearance is not a valid member of MeshPart \"{of}.Cap\"");
+        for of in ["Workspace.Camera.kit_lent", "Workspace"] {
+            ear.hear(Line::Error(path(of)));
+        }
+        ear.hear(no(12));
+        assert_eq!((ear.warnings, &ear.errors), (0, &vec![path("Workspace")]));
+        ear.hear(no(123));
+        assert_eq!((ear.warnings, ear.said.lines().count()), (1, 2));
+    }
+
+    /// Red when each pack of another login is an error of the game, or when nobody hears of them.
+    #[test]
+    fn packs_of_another_login_are_one_line() {
+        let mut ear = ear();
+        assert_eq!(ear.grey(), "");
+        for n in [1, 2, 3, 2] {
+            ear.hear(Line::Error(format!("{NO_PACK}Workspace.Cap{n}.SurfaceAppearance. (0)")));
+        }
+        assert!(ear.errors.is_empty() && ear.said.is_empty());
+        let said = "3 surfaces are grey here, Workspace.Cap1.SurfaceAppearance the first: ";
+        assert!(ear.grey().starts_with(said), "{}", ear.grey());
     }
 
     /// Red when the second line of an error is lost, or when the lines of a later print are taken for it.

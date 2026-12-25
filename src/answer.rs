@@ -40,6 +40,9 @@ pub struct Answer {
     pub errors: Vec<String>,
     #[serde(default)]
     pub warnings: u32,
+    /// What Studio could not show, said once.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub grey: String,
 }
 
 /// One part that came to its end.
@@ -84,8 +87,8 @@ impl Answer {
         let picture = self.parts.iter_mut().find(|p| !p.files.is_empty());
         if let Some(p) = picture.filter(|_| bare > 0) {
             let said = format!(
-                "{bare} of {all} surfaces show only their colour image in Edit's pictures and plain colour in a game's, and the place \
-                is not at fault: kit hides every image of which Studio would upload a texture pack"
+                "{bare} of {all} surfaces show their colour image at most, without gloss and relief, and the place is not at fault: \
+                kit hides every image of which Studio would upload a texture pack"
             );
             p.value = Some(p.value.take().into_iter().chain([said]).collect::<Vec<_>>().join("; "));
         }
@@ -146,6 +149,7 @@ fn block(j: &Shown, room: usize) -> String {
         }
     }
     lines.extend(a.errors.iter().map(|e| format!("game error: {e}")));
+    lines.extend(Some(a.grey.clone()).filter(|g| !g.is_empty()));
     let prints = j.file.with_file_name("prints.txt");
     if prints.metadata().is_ok_and(|m| m.len() > 0) {
         lines.push(format!("printed by the game, {} warnings: {}", a.warnings, prints.display()));

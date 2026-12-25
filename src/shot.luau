@@ -1,12 +1,12 @@
 -- Turns the camera to the things, or finds the piece of the screen that is meant. `shot.rs` sends it into the world that is looked at, with `OF`, a
--- list of paths, `NOTE`, and input.luau before it. It answers with JSON: { error } or { piece, say, first, held }; piece = x, y, wide, high as shares of the
--- view.
+-- list of paths, `NOTE` and `LENT`, and input.luau before it. Without `NOTE` no picture follows. It answers with JSON: { error } or { piece, say, first, held,
+-- lent, lost }; piece = x, y, wide, high as shares of the view; lent = the images it asked for, and so many of them did not load.
 if _G.kit_back then _G.kit_back() end -- the last picture's, should its own trip have got lost
 local GRID = 7 -- 7 x 7 rays for each thing and view, 1.3 us each
 local camera = workspace.CurrentCamera
 local gui = ME and ME:FindFirstChildOfClass("PlayerGui") or game:GetService("StarterGui")
 local view = camera.ViewportSize
-local out = { first = not _G.kit_drawn, say = "" }
+local out = { first = not _G.kit_drawn, say = "", lent = {}, lost = 0 }
 _G.kit_drawn = true
 local function no(...) error({ string.format(...) }, 0) end
 local function say(...) out.say ..= "; " .. string.format(...) end
@@ -127,7 +127,11 @@ local function ways(frame, front)
 	end
 	return list
 end
-local asleep = {} -- what rays do not meet, hats and whole maps: awake until this trip ends, and no frame passes meanwhile
+local asleep = {} -- what rays do not meet, hats and whole maps: awake while `aim` looks, and no frame passes meanwhile
+local function sleep()
+	for _, p in asleep do p.CanQuery = false end
+	table.clear(asleep)
+end
 local function aim(list)
 	local things, all, frame, body = {}, {}, CFrame.identity, nil
 	for i, path in list do
@@ -170,6 +174,7 @@ local function aim(list)
 	for i, share in best.shares do
 		say(share < 0 and "%s is in the middle (CanQuery is off, so how much of it is free is not known)" or "%s %d %% in view", things[i].path, math.round(share * 100))
 	end
+	sleep()
 	return best.eye, middle
 end
 
@@ -212,53 +217,98 @@ local function hold(eye, middle)
 end
 
 -- kit keeps the maps of surfaces from Studio (surfaces.rs), and an empty surface hides the image of its mesh. So a bare twin of each mesh in view
--- wears the colour image: that needs no texture pack, and the mesh itself is only hidden, in a way no file holds. Edit alone: a game may listen
--- for new things in Workspace, and throw at a twin.
-local function lend()
-	local eye, twins, hidden, urls = camera.CFrame, Instance.new("Folder"), {}, {}
-	twins.Archivable = false -- one that is left behind: kit refuses to save beside it
-	for _, s in workspace:GetDescendants() do
-		local note, mesh = s:IsA("SurfaceAppearance") and s:GetAttribute(NOTE), s.Parent
-		if not note or not mesh:IsA("MeshPart") or hidden[mesh] or mesh.LocalTransparencyModifier == 1 then continue end
-		local q, r = eye:PointToObjectSpace(mesh.Position), mesh.Size.Magnitude
-		if q.Z > r or math.abs(q.X) > r - q.Z * FLAT or math.abs(q.Y) > r - q.Z * TALL then continue end
-		local maps = game:GetService("HttpService"):JSONDecode(note)
-		local map, twin = maps.ColorMapContent or maps.ColorMap, mesh:Clone()
-		if not map or not twin then continue end
-		twin:ClearAllChildren()
-		twin.TextureID, twin.Parent, hidden[mesh] = map, twins, mesh.LocalTransparencyModifier
-		if not table.find(urls, map) then table.insert(urls, map) end
+-- wears the colour image, which needs no texture pack, and the mesh is only hidden, in a way no file holds. Its surface stays where it is: a loop of
+-- the game that reads it would end for good without it. An error over a twin names the folder `LENT`, and play.rs leaves it out.
+local function drawn(frame) -- a ViewportFrame
+	local up = frame
+	while up and not up:IsA("LayerCollector") do
+		if up:IsA("GuiObject") and not up.Visible then return false end
+		up = up.Parent
 	end
-	if not urls[1] then return end
-	local all, till = false, os.clock() + 10
-	task.spawn(function() game:GetService("ContentProvider"):PreloadAsync(urls); all = true end)
-	while not all and os.clock() < till do task.wait() end
-	if not all then say("not all images of its surfaces have loaded in 10 s") end
-	local back = _G.kit_back
+	local a, b = frame.AbsolutePosition, frame.AbsolutePosition + frame.AbsoluteSize
+	return up and up.Enabled and (not up:IsA("ScreenGui") or b.X > 0 and b.Y > 0 and a.X < view.X and a.Y < view.Y)
+end
+local function bare(eye) -- mesh -> where its twin belongs, and the image
+	local list, all, views = {}, workspace:GetDescendants(), gui:GetDescendants()
+	table.move(views, 1, #views, #all + 1, all)
+	for _, s in all do
+		local note, mesh = s:IsA("SurfaceAppearance") and s:GetAttribute(NOTE), s.Parent
+		if not note or not mesh:IsA("MeshPart") or mesh.LocalTransparencyModifier == 1 then continue end
+		if mesh:FindFirstChildWhichIsA("Bone", true) or mesh:FindFirstChildWhichIsA("WrapLayer") then continue end -- a twin would stand in another shape
+		local frame, q, r = mesh:FindFirstAncestorWhichIsA("ViewportFrame"), eye:PointToObjectSpace(mesh.Position), mesh.Size.Magnitude
+		if frame and not drawn(frame) or not frame and (q.Z > r or math.abs(q.X) > r - q.Z * FLAT or math.abs(q.Y) > r - q.Z * TALL) then continue end
+		local maps = game:GetService("HttpService"):JSONDecode(note)
+		local url = maps.ColorMapContent or maps.ColorMap
+		if url then list[mesh] = { frame or camera, url } end
+	end
+	return list
+end
+local till = os.clock() + 10
+local function load(list) -- true: it has waited, so things may have moved
+	local asked, urls, done = _G.kit_asked or {}, {}, false
+	_G.kit_asked = asked
+	for _, it in list do
+		if not asked[it[2]] then asked[it[2]] = true; table.insert(urls, it[2]) end
+	end
+	if not urls[1] then return false end
+	table.move(urls, 1, #urls, #out.lent + 1, out.lent)
+	out.lost += #urls
+	task.spawn(function()
+		game:GetService("ContentProvider"):PreloadAsync(urls, function(_, s) if s == Enum.AssetFetchStatus.Success then out.lost -= 1 end end)
+		done = true
+	end)
+	while not done and os.clock() < till do task.wait() end
+	return true
+end
+local function wear(list)
+	local twins, folders, was = {}, {}, {}
+	for mesh, it in list do
+		local twin = mesh:Clone()
+		if not twin then continue end
+		twin:ClearAllChildren()
+		for _, tag in twin:GetTags() do twin:RemoveTag(tag) end
+		local folder = folders[it[1]] or Instance.new("Folder")
+		folders[it[1]], folder.Name, folder.Archivable = folder, LENT, false -- should one be left behind, kit refuses to save beside it
+		twins[mesh], was[mesh] = twin, mesh.LocalTransparencyModifier
+		twin.Anchored, twin.CanCollide, twin.CanTouch, twin.CanQuery, twin.TextureID, twin.LocalTransparencyModifier, twin.Parent = true, false, false, false, it[2], was[mesh], folder
+	end
+	if not next(twins) then return end
+	local function follow() for mesh, twin in twins do twin.CFrame, mesh.LocalTransparencyModifier = mesh.CFrame, 1 end end
+	local held, back = game:GetService("RunService").PreRender:Connect(follow), _G.kit_back
 	_G.kit_back = function()
 		_G.kit_back = back
-		twins:Destroy()
-		for m, old in hidden do m.LocalTransparencyModifier = old end
+		held:Disconnect()
+		for _, folder in folders do folder:Destroy() end
+		for mesh, old in was do mesh.LocalTransparencyModifier = old end
 		if back then back() end
 	end
-	for m in hidden do m.LocalTransparencyModifier = 1 end
-	twins.Parent = camera
+	follow()
+	for where, folder in folders do folder.Parent = where end
 end
 
-local ok, wrong = pcall(function()
+local function find()
 	local first = OF[1] and thing(OF[1])
 	if first and (first == gui or first:IsA("GuiBase2d") and not first:FindFirstAncestorWhichIsA("BasePart")) then
 		if #OF > 1 then no("A picture is a piece of the screen or things in the world: ask for %s in a shot of its own.", OF[1]) end
 		out.piece = piece(first, OF[1])
 	elseif first then
-		hold(aim(OF))
+		return aim(OF)
 	elseif not ME and blind() then
 		say("its own camera shows nothing, so this is the whole place")
-		hold(aim({ "Workspace" }))
+		return aim({ "Workspace" })
 	end
+	return nil
+end
+local ok, wrong = pcall(function()
+	local eye, middle
+	repeat
+		out.say = ""
+		eye, middle = find()
+	until not NOTE or not load(bare(eye or camera.CFrame))
+	if eye then hold(eye, middle) end
+	if NOTE then wear(bare(eye or camera.CFrame)) end
 end)
-for _, p in asleep do p.CanQuery = false end
-if ok and not out.piece and game:GetService("RunService"):IsEdit() then ok, wrong = pcall(lend) end
+sleep()
 if not ok and _G.kit_back then _G.kit_back() end -- no picture follows
 if not ok then out.error = type(wrong) == "table" and wrong[1] or tostring(wrong) end
 out.held = _G.kit_back ~= nil
