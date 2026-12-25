@@ -2395,7 +2395,8 @@ impl Ui {
         for e in work.iter().filter_map(|w| w.1) {
             p.mv.change(e.at + STAYS);
         }
-        let (games, cards) = town_of(p, d, &work);
+        let (games, mut cards) = town_of(p, d, &work);
+        cards.sort_by_key(|c| Some(c.job) != self.open);
         let new = town::Town {
             room,
             games,
@@ -3445,8 +3446,8 @@ fn pictures_of<'a>(d: &'a Data, open: &Opened<'a>) -> Vec<&'a Picture> {
     }
 }
 
-/// The games as the Town has them, and whose pictures may hang there: first what keeps failing, then one of each game,
-/// pictures of this run before those of the last.
+/// The games as the Town has them, and whose pictures may hang there: first what keeps failing, then the newest one of
+/// each game, then the others.
 fn town_of(p: &Pen, d: &Data, work: &AtWork) -> (Vec<town::Game>, Vec<town::Card>) {
     let job = |(j, ended): &(&Job, Option<&Ended>)| town::Job {
         id: j.id,
@@ -3490,22 +3491,23 @@ fn town_of(p: &Pen, d: &Data, work: &AtWork) -> (Vec<town::Game>, Vec<town::Card
             Some(card(now.map_or(run.id, |j| j.id), &g.name, &run.title, picture, says, true))
         })
         .collect();
-    let mut rest: Vec<(usize, bool, town::Card)> = vec![];
+    let mut rest: Vec<(i64, town::Card)> = vec![];
     for (j, ended) in work {
         let all = pictures(j, *ended);
         let Some(last) = all.last().filter(|_| cards.iter().all(|c| c.job != j.id)) else {
             continue;
         };
-        let nth = rest.iter().filter(|r| r.2.game == j.game).count();
-        let when = if ended.is_some() { "Earlier" } else { "Last" };
-        let says =
-            if last.before { format!("{when} run, {}", p.clock(last.at)) } else { "".into() };
-        rest.push((nth, last.before, card(j.id, &j.game, &j.title, Some(last), says, false)));
+        let says = if last.before { p.clock(last.at) } else { "".into() };
+        rest.push((last.at, card(j.id, &j.game, &j.title, Some(last), says, false)));
     }
-    rest.sort_by_key(|r| (r.0, r.1));
+    rest.sort_by_key(|r| std::cmp::Reverse(r.0));
+    let nth = |i: usize| rest[..i].iter().filter(|r| r.1.game == rest[i].1.game).count();
+    let nth: Vec<usize> = (0..rest.len()).map(nth).collect();
+    let mut rest: Vec<_> = nth.into_iter().zip(rest).collect();
+    rest.sort_by_key(|r| r.0);
     // Pictures come before a second one that keeps failing: its cloud says so already.
     let more = cards.split_off(cards.len().min(1));
-    cards.extend(rest.into_iter().map(|r| r.2).chain(more));
+    cards.extend(rest.into_iter().map(|r| r.1.1).chain(more));
     (d.games.iter().map(game).collect(), cards)
 }
 
