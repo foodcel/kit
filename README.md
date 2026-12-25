@@ -47,6 +47,7 @@ In this order; each file says in its first lines what it does and the one idea b
 
 ## Work on it
 
+- To try a change: `cargo build`, 2 s after a changed line, in `app/` too. The program that gets installed (`--release`) takes 72 s, in `app/` 29: only for installing and for measuring time.
 - `cargo test` needs no Studio and ends in seconds. `docs/RULES.md` says how code is written here.
 - `docs/FACTS.md`: what it cost days to find out. `F114` in a comment means fact 114.
 - A try with a real Studio starts only through `lab/turn.py`, so all tries together leave memory for others. `lab/README.md` says how; `lab/HANDS-OFF.md` says what nobody may touch.

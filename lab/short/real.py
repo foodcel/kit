@@ -1,5 +1,6 @@
 # Job files through kit itself, the program an agent calls, with a home and a booking of its own: one call after the other, as one agent makes them.
 # usage: real.py [small|big|file.rbxl] [alone] [core] [exe=kit.exe] [runs=n] [home=dir] job.luau...
+# A try-out: it builds the quick kit (2 s after a changed line, not 72). With runs=n or alone it measures time: then the one that gets installed (--release), because the quick one reads places 3 to 4 times slower.
 # Each file goes once, its whole answer is shown. With runs=n its call then goes n times with the place lying ready, and n times right behind each other.
 import ctypes, json, os, re, shutil, socket, subprocess, sys, time; HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, os.path.dirname(HERE)); ROOT = HERE + '/../..'
 from turn import turn
@@ -8,7 +9,7 @@ args = sys.argv[1:]; opt = dict(a.split('=', 1) for a in args if '=' in a); jobs
 place = next((a for a in args if a in ('small', 'big') or a.endswith('.rbxl')), 'small'); home = opt.get('home', 'C:/tmp/kit-new/short/home'); work = home + '-work'
 source = {'small': os.path.dirname(HERE) + '/saved.rbxl', 'big': 'C:/tmp/kit-new/short/real-harmless.rbxl'}.get(place, place)
 if 'exe' not in opt:  # built first, at low priority, so that nobody holds the desk while cargo builds
-    out = subprocess.run(['cargo', 'build', '--release', '--message-format=json'], cwd=ROOT, check=True, creationflags=0x4000, stdout=subprocess.PIPE, text=True).stdout
+    out = subprocess.run(['cargo', 'build', *['--release'] * (runs > 0 or 'alone' in args), '--message-format=json'], cwd=ROOT, check=True, creationflags=0x4000, stdout=subprocess.PIPE, text=True).stdout
     opt['exe'] = next(d['executable'] for d in map(json.loads, out.splitlines()) if d.get('executable'))
 os.makedirs(work, exist_ok=True); os.makedirs(home, exist_ok=True); mine = f'{work}/kit-{os.getpid()}.exe'; shutil.copy(opt['exe'], mine); shutil.copy(source, work + '/place.rbxl')
 if os.path.exists(home + '/pause'): os.remove(home + '/pause')

@@ -1,5 +1,6 @@
 # The try of src/window.rs with real Studios, for the night: a phone (4 GB), then two players (10.5 GB). It waits at the desk until so much is free above the floor of 6.
 # It says what the tests can not see: was the owner's mouse held or moved, was a Studio of ours ever heard, how much memory it took, and which settings his Studio shares it has changed (names only: a value can hold the account).
+# A try-out: it builds the quick test program (2 s after a changed line), never --release: it asks if things go right, not how fast.
 # usage: python -I -X utf8 lab/two/window.py [a_phone|two_players]      about 3 minutes; pictures in C:/tmp/kit-new/fit/window/home/jobs
 import ctypes, json, os, shutil, subprocess, sys, threading, time, winreg; from ctypes import wintypes as w
 LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); sys.path.insert(0, LAB)
