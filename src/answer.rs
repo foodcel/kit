@@ -137,16 +137,13 @@ fn block(j: &Shown, room: usize) -> String {
     {
         head += &format!("{sep}{more}");
     }
-    let n = a.parts.iter().filter(|p| p.value.is_some()).count().max(1);
-    let cap = (room / n).max(120);
     let mut lines = Vec::new();
     for (k, p) in a.parts.iter().enumerate() {
         // The error that ended the job is its reason and stands in the head already.
         let told = k + 1 == a.parts.len() && p.error.as_ref().is_some_and(|e| a.why.contains(e));
         let error = p.error.as_ref().filter(|_| !told).map(|e| format!("error: {e}"));
-        let value = p.value.as_deref().map(|v| bound(v, cap, !p.files.is_empty()));
         let files = p.files.iter().map(|f| f.display().to_string());
-        let said: Vec<String> = error.into_iter().chain(value).chain(files).collect();
+        let said: Vec<String> = error.into_iter().chain(p.value.clone()).chain(files).collect();
         if !said.is_empty() {
             lines.push(format!("R[{}] {}: {}", p.n, p.what, said.join("  ")));
         }
@@ -177,15 +174,6 @@ fn block(j: &Shown, room: usize) -> String {
         out += &format!("  whole: {}\n", j.file.display());
     }
     out
-}
-
-/// At most `cap` letters of a long value, keeping a non-space behind it when `cut` must still clip it.
-fn bound(v: &str, cap: usize, more: bool) -> String {
-    let h = if more { v } else { v.trim_end() };
-    match h.char_indices().nth(cap) {
-        Some((i, _)) => format!("{}{}", &h[..i], if more { "" } else { "!" }),
-        None => v.into(),
-    }
 }
 
 /// Not more than so many letters.
@@ -267,21 +255,5 @@ mod tests {
         let t = text(&[shown(7, a)], "");
         assert!(t.contains("R[1] shot: error: nil") && !t.contains("error: line 9"), "{t}");
         assert!(t.contains("lines more\n  whole: ") && t.len() < 8_300, "{} {t}", t.len());
-    }
-
-    #[test]
-    fn long_values_are_bounded_without_changing_output() {
-        let big = "é".repeat(50_000);
-        let short = bound(&big, 200, false);
-        assert_eq!(short.chars().count(), 201, "bounded to cap plus clip mark");
-        assert_eq!(bound(&big, 200, true).chars().count(), 200, "files already force the clip");
-        // Trailing whitespace at or under the cap stays intact so `whole:` matches the unbounded path.
-        let spaced = format!("{}   ", "a".repeat(200));
-        assert_eq!(bound(&spaced, 200, false), spaced);
-        let mut a = answer(Verdict::Ok, "");
-        a.parts[0].files.clear();
-        a.parts[0].value = Some("a".repeat(10) + "   ");
-        let t = text(&[shown(7, a)], "");
-        assert!(t.contains("whole: C:/kit/jobs/7/answer.json"), "{t}");
     }
 }

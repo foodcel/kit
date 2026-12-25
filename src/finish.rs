@@ -10,7 +10,7 @@ use crate::job::{Kind, Part};
 use crate::{answer, cloud, place, pull, save};
 use std::fs;
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Instant;
 
 /// Does this part need more than a moment, or the owner's yes? Then it is not for the thread of a Studio.
@@ -133,14 +133,11 @@ pub fn finish(
     if files.is_empty() { job.end(&a).map(drop) } else { save::commit(home, job, &files, &a) }
         .map_err(at(&job.dir))?;
     // A refused save has another reason in its answer: then all lies as before.
-    prune_bare(&bare, &a.why, || job.answer());
-    Ok(true)
-}
-
-fn prune_bare(bare: &[PathBuf], why: &str, answer: impl FnOnce() -> Option<Answer>) {
-    if !bare.is_empty() && answer().is_some_and(|now| now.why == why) {
-        bare.iter().for_each(|dir| _ = fs::remove_dir(dir)); // Windows takes away an empty folder only
+    let done = !bare.is_empty() && job.answer().is_some_and(|now| now.why == a.why);
+    for dir in bare.iter().filter(|_| done) {
+        let _ = fs::remove_dir(dir); // Windows takes away an empty folder only
     }
+    Ok(true)
 }
 
 /// `kit do j812 '--@ tree'` shows what j812 saved.
@@ -196,32 +193,4 @@ pub fn so_far(job: &Folder) -> Result<Option<Answer>, String> {
 pub fn asks(job: &Path) -> bool {
     let has = |name: &str| job.join(name).exists();
     has("asks") && !has("yes") && !has("no")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::folder::tests::home;
-
-    #[test]
-    fn empty_pull_cleanup_never_rereads_the_answer() {
-        let mut reads = 0;
-        prune_bare(&[], "", || {
-            reads += 1;
-            Some(Answer::short(Verdict::Ok, ""))
-        });
-        assert_eq!(reads, 0, "no emptied folders: no answer read");
-        let dir = home("prune").dir.join("empty");
-        fs::create_dir(&dir).unwrap();
-        prune_bare(std::slice::from_ref(&dir), "", || {
-            reads += 1;
-            Some(Answer::short(Verdict::Fail, "refused"))
-        });
-        assert_eq!((reads, dir.exists()), (1, true), "refused save keeps the folder");
-        prune_bare(std::slice::from_ref(&dir), "", || {
-            reads += 1;
-            Some(Answer::short(Verdict::Ok, ""))
-        });
-        assert_eq!((reads, dir.exists()), (2, false), "matching answer removes the empty folder");
-    }
 }

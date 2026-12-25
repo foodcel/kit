@@ -747,12 +747,12 @@ impl Hub {
             }
             return None;
         }
-        let (before, own) = self.parts(&c);
+        let (mut parts, own) = self.parts(&c);
         let file = !own.is_empty() && world(&own) == "file";
         let file = file && (c.after.is_none() || own[0].kind == Kind::Tree);
         let needs_none = job.has("played.json") || file;
         let file = job.path(&c.copy);
-        let parts = join_parts(before, own);
+        parts.extend(own);
         let key = (!needs_none).then(|| memory_key(&c, &file, &parts));
         let (place, measures) = (lies(&c, &file), parts.iter().any(|p| p.measure));
         // A Studio that holds a game has no window: such a job plays all from the start.
@@ -1098,9 +1098,9 @@ impl Chair<'_> {
     /// The file that Studio shall open for this job, and all parts that will run there.
     fn for_window(&self, job: &Folder) -> Result<(PathBuf, Vec<Part>), String> {
         let c = job.call()?;
-        let (before, own) = self.hub.parts(&c);
+        let (mut parts, own) = self.hub.parts(&c);
         let (quiet, _) = self.hub.quiet(&job.path(&c.copy))?;
-        let parts = join_parts(before, own);
+        parts.extend(own);
         let changes = |p: &Part| matches!(p.kind, Kind::Edit | Kind::Studio { .. });
         let again = window::game(&parts).0 == 1 && !parts.iter().any(changes);
         self.set(|s| s.again = again);
@@ -1387,15 +1387,6 @@ fn world(parts: &[Part]) -> &'static str {
         () if any(|k| starts(k) || *k == Kind::NoErrors) => "game",
         () if any(|k| !of_the_hub(k)) => "edit",
         () => "file",
-    }
-}
-
-fn join_parts(mut before: Vec<Part>, own: Vec<Part>) -> Vec<Part> {
-    if before.is_empty() {
-        own
-    } else {
-        before.extend(own);
-        before
     }
 }
 
@@ -1958,18 +1949,5 @@ mod tests {
             None,
             "it fits when the empty one goes: so that takes nothing more"
         );
-    }
-
-    #[test]
-    fn join_parts_moves_without_copying() {
-        let own = job::read("--@ server\nreturn 1").unwrap().remove(0).parts;
-        let (vec_ptr, code_ptr) = (own.as_ptr(), own[0].code.as_ptr());
-        let moved = join_parts(vec![], own);
-        assert_eq!((moved.as_ptr(), moved[0].code.as_ptr()), (vec_ptr, code_ptr));
-        let before = job::read("--@ edit\nreturn 0").unwrap().remove(0).parts;
-        let next = job::read("--@ server\nreturn 2").unwrap().remove(0).parts;
-        let (a_ptr, b_ptr) = (before[0].code.as_ptr(), next[0].code.as_ptr());
-        let both = join_parts(before, next);
-        assert_eq!((both.len(), both[0].code.as_ptr(), both[1].code.as_ptr()), (2, a_ptr, b_ptr));
     }
 }
