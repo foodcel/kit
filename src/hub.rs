@@ -588,6 +588,9 @@ impl Hub {
                     let (cpu, gb) = (p.cpu(), p.gb());
                     s.calm = if gb > s.gb + 0.05 { 0 } else { s.calm + 1 };
                     s.game = p.game.load(Relaxed);
+                    if !s.game {
+                        s.needs = s.needs.max(s.was); // the next game of its job loads all again
+                    }
                     (s.gb, s.burns, s.cpu) = (gb, (cpu - s.cpu) / second.unwrap_or(1.0), cpu);
                     s.most = s.most.max(s.gb);
                 }
