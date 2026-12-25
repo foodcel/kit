@@ -1033,7 +1033,8 @@ impl Port {
         let fox = FOX.max(26.0 * s) / u;
         let far = 8.4 + 1.25 * fox;
         // Its words lie under its long side, in the corner.
-        let y = (low - 14.0 - 10.2 * u).min(low - 10.0 - t.line - wait / 2.0 - (far / 2.0 + 1.45) * u);
+        let y =
+            (low - 14.0 - 10.2 * u).min(low - 10.0 - t.line - wait / 2.0 - (far / 2.0 + 1.45) * u);
         let mut o = (room.x + 20.0 + (far + 1.9) * u, y);
         if alone {
             o = (room.x + room.w / 2.0 - 3.2 * u, room.y + room.h / 2.0 - 3.0 * u);
@@ -1041,7 +1042,8 @@ impl Port {
         let raft = (o.0 - far * u, o.1 + far / 2.0 * u);
         let corner = (raft.0 - 1.9 * u, raft.1 + 1.45 * u);
         let word = rect(corner.0 + 4.0, corner.1 + wait / 2.0 + 6.0, wait, t.line);
-        let (foot, high) = ((o.0 + 6.4 * u, o.1 + 10.2 * u), if small { t.line } else { 2.0 * t.line });
+        let (foot, high) =
+            ((o.0 + 6.4 * u, o.1 + 10.2 * u), if small { t.line } else { 2.0 * t.line });
         let top = (foot.1 + WORDS.1).min(low - 8.0 - high);
         let says = if small { "This PC, 8" } else { "128 of 128 GB · 100% busy" };
         let wide = m.wide(says, t.cap).ceil();
@@ -1068,7 +1070,8 @@ fn group(i: &Isle, small: bool, t: Print, m: &dyn Measure) -> Group {
     let name = m.wide(&i.game.name, t.bold).min(t.most);
     // Wide enough for whatever its second line will say, so that nothing moves when that changes.
     let says = m.wide(&format!("{0} of {0} to-dos · 88 running", i.game.all), t.cap);
-    let (wide, high) = if small { (name, t.line) } else { (name.max(says).min(t.most), 2.0 * t.line) };
+    let (wide, high) =
+        if small { (name, t.line) } else { (name.max(says).min(t.most), 2.0 * t.line) };
     let mut land = vec![i.body()];
     let mut words = vec![(i.foot(), Body::of(&rect(WORDS.0, WORDS.1, wide.ceil() + 2.0, high)))];
     if let Some(ask) = &i.game.asks {
@@ -1539,7 +1542,12 @@ pub fn town(t: &Town, keep: &mut Keep, m: &dyn Measure, go: &mut Go) -> (Vec<Op>
                 ops.push(Op::Line { points, wide: 1.0, dash: 0.0, color: INK });
             }
             if !small {
-                ops.push(line(rect(x, y + print.line, print.most, print.line), say, print.cap, SOFT));
+                ops.push(line(
+                    rect(x, y + print.line, print.most, print.line),
+                    say,
+                    print.cap,
+                    SOFT,
+                ));
             }
         });
         if let Some(ask) = &i.game.asks {

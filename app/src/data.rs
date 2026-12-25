@@ -2194,7 +2194,10 @@ mod tests {
         let failing = vec!["old".to_string()]; // before the last publish, and still
         assert_eq!(a.tests, Tests { silent: false, any: true, failing, good: 1, running: 1 });
         assert_eq!(a.shots.iter().map(|s| &*s.0).collect::<Vec<_>>(), ["new", "old"]);
-        assert_eq!((&*d.needs[0].title, &*d.needs[0].text), ("TOWN! wants to publish", "1 of its jobs still fails"));
+        assert_eq!(
+            (&*d.needs[0].title, &*d.needs[0].text),
+            ("TOWN! wants to publish", "1 of its jobs still fails")
+        );
         assert_eq!((d.needs[0].go.clone(), d.games[0].asks), (Go::Review(9), Some(9)));
     }
 
@@ -2488,7 +2491,8 @@ mod tests {
     #[test]
     fn a_folder_that_is_gone_says_nothing_any_more() {
         let h = Home::new();
-        let fail = |id: u64, at| json!({ "job": id, "ended": at, "verdict": "FAIL", "why": "same" });
+        let fail =
+            |id: u64, at| json!({ "job": id, "ended": at, "verdict": "FAIL", "why": "same" });
         h.day(&[fail(1, NOW - 9000), fail(2, NOW - 6000), fail(3, NOW - 3000)]);
         let mut r = h.reader().player(h.0.clone());
         assert!(!r.read(NOW, 0, None).finished.is_empty());

@@ -2717,7 +2717,8 @@ impl Ui {
         let (left, low) = (r.x + 48.0, r.y + r.h);
         let wide = r.w - 48.0;
         let last = (p.now + d.zone).div_euclid(HOUR) * HOUR - d.zone;
-        let begin = last - (last + d.zone).rem_euclid(24 * HOUR) + first_hour(d, p.now) as i64 * HOUR;
+        let begin =
+            last - (last + d.zone).rem_euclid(24 * HOUR) + first_hour(d, p.now) as i64 * HOUR;
         let to = (p.now.div_euclid(STEP) * STEP).max(begin + HOUR);
         let x = |t: i64| left + (t - begin) as f32 / (to - begin) as f32 * wide;
         let y = |v: f64| low - (v / all).clamp(0.0, 1.0) as f32 * r.h;
@@ -2774,7 +2775,9 @@ impl Ui {
         // The lines say what they are: the upper one is not "Other programs", it is all of them.
         if let Some(end) = bins.last().map(|b| x(b.at + STEP)).filter(|x| *x > left + 240.0) {
             let near = || bins.iter().filter(|b| x(b.at + STEP) > end - 110.0);
-            let top = |f: fn(f32, f32) -> f32, v: &dyn Fn(&Bin) -> f64| near().map(|b| y(v(b))).reduce(f).unwrap_or(low);
+            let top = |f: fn(f32, f32) -> f32, v: &dyn Fn(&Bin) -> f64| {
+                near().map(|b| y(v(b))).reduce(f).unwrap_or(low)
+            };
             let (used, studios) = (|b: &Bin| values(b).0, |b: &Bin| values(b).1);
             let above = top(f32::min, &used) - 20.0;
             if above >= r.y - 4.0 {
@@ -3066,7 +3069,11 @@ impl Ui {
             }
             Opened::Ended(r) => {
                 // How often it ran stands above already when it keeps failing.
-                let runs = if r.n > 1 && stuck.is_none() { count(r.n) + " runs today" } else { String::new() };
+                let runs = if r.n > 1 && stuck.is_none() {
+                    count(r.n) + " runs today"
+                } else {
+                    String::new()
+                };
                 let took = dots(&[&format!("Took {}", watch(r.ms)), &runs]);
                 let broke = known.filter(|o| fails.is_some() && o.broke > 0);
                 let says = match broke {
