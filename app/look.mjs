@@ -18,7 +18,8 @@ const DO = {
   rm: ({ path }) => mine(() => rm(at(path), { force: true })),
   picture: async ({ path }) => (await readFile(/^([a-z]:|[\\/])/i.test(path) ? path : at(path))).toString("base64"),
   pc: async () => { const t = cpus().reduce(([b, a], { times }) => { const all = Object.values(times).reduce((x, y) => x + y, 0); return [b + all - times.idle, a + all]; }, [0, 0]); return { total: totalmem() / 2 ** 30, free: freemem() / 2 ** 30, busy: t[0], all: t[1], cores: cpus().length }; },
-  chat: async ({ chat: id }) => { const c = example && JSON.parse(await readFile(at("example.json"), "utf8")).chats[id]; if (!c) throw new Error("no such chat"); const s = (n, status, text) => Array.from({ length: n }, (_, i) => ({ status, text: text ?? `Step ${i + 1}` })); return { title: c.title, todos: [...s(c.done, "completed"), ...s(1, "in_progress", c.now), ...s(Math.max(0, c.all - c.done - 1), "pending")] }; },
+  chat: async ({ chat: id }) => { const c = example && JSON.parse(await readFile(at("example.json"), "utf8")).chats[id]; if (!c) throw new Error("no such chat"); const s = (n, status, text) => Array.from({ length: n }, (_, i) => ({ status, text: text ?? `Step ${i + 1}` })); return { title: c.title, project: c.project, todos: [...s(c.done, "completed"), ...s(1, "in_progress", c.now), ...s(Math.max(0, c.all - c.done - 1), "pending")] }; },
+  projects: async () => Object.fromEntries(Object.values(JSON.parse(await readFile(at("example.json"), "utf8")).chats).map((c) => [c.project, c.project])),
   stop: async () => { throw new Error("nothing is stopped from here"); },
 };
 createServer(async (req, res) => {

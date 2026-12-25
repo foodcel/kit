@@ -15,7 +15,7 @@ function land(ox = 0, oy = 0) {
   return { p, box, line, pane, put, draw: () => items.sort((a, b) => a[0] - b[0]).map((i) => i[1]).join("") };
 }
 
-// The town: an island for each project, a house for each step of its chats' to-do lists, a fox for each job that runs.
+// The town: an island for each game, a house for each step of its chats' to-do lists, a fox for each job that runs.
 const GRASS = "#6fa35c", SAND = "#d9c48f", FOX = "fox.png", LOOKS = [
   { h: [2.8, 4.4, 2, 5.2, 3.2, 3.8], wall: ["#e9e4d8", "#c9dbe6", "#f0cfb4"], roof: ["#c8553d", "#4f6d7a", "#8a9ba3"] },
   { h: [1.5, 1.9, 1.5, 2.3], wall: ["#c79b74", "#dcb58c", "#b98a63"], roof: ["#8f3029", "#a5382f"] },
@@ -77,7 +77,7 @@ function townOf(projects, pc, waiting, card) {
   const land_ = put.map(([p, [sx, sy, sw, sh]]) => {
     const i = island(p), [x0, y0, x1, y1] = i.box, k = Math.min(1.1, sw / (x1 - x0), sh / (y1 - y0)), ox = sx + (sw - (x1 - x0) * k) / 2 - x0 * k, oy = sy + (sh - (y1 - y0) * k) / 2 - y0 * k, x = Math.min(1320, ox + i.foot[0] * k + 72), y = oy + i.foot[1] * k - 2;
     if (p === card?.project) from = i.spots[0] ? [ox + i.spots[0][0] * k, oy + (i.spots[0][1] - 24) * k] : [ox + i.foot[0] * k, oy + (i.foot[1] - 60) * k];
-    return `<g data-do="page:p:${esc(p.name)}" class="isle"><g transform="translate(${ox.toFixed(1)} ${oy.toFixed(1)}) scale(${k.toFixed(3)})">${i.svg}</g>${p.asks || p.stuck ? `<circle cx="${x - 15}" cy="${y - 7}" r="6" fill="#ff8a2a"/>` : ""}${text(x, y, esc(p.name), "#ededee", 'font-weight="600"')}${text(x, y + 28, p.all ? `${p.done} of ${p.all} done` : many(p.jobs, "job") + " today")}</g>${p.asks ? `<g transform="translate(${x + 144} ${y - 84})">${boat()}</g>` : ""}`;
+    return `<g data-do="only:${esc(p.name)}" class="isle"><g transform="translate(${ox.toFixed(1)} ${oy.toFixed(1)}) scale(${k.toFixed(3)})">${i.svg}</g>${p.asks || p.stuck ? `<circle cx="${x - 15}" cy="${y - 7}" r="6" fill="#ff8a2a"/>` : ""}${text(x, y, esc(p.name), "#ededee", 'font-weight="600"')}${text(x, y + 28, p.all ? `${p.done} of ${p.all} done` : many(p.jobs, "job") + " today")}</g>${p.asks ? `<g transform="translate(${x + 144} ${y - 84})">${boat()}</g>` : ""}`;
   }).join("");
   const [bx, by] = [770, 846], tall = card?.url ? 140 : 0, box = card && `${from ? `<path d="M${bx + 125} ${by}L${from}" stroke="#ededee" stroke-width="1.6"/><circle cx="${from[0]}" cy="${from[1]}" r="5" fill="#ededee"/>` : ""}
     <g data-do="${card.go}" class="isle"><clipPath id="r"><path d="M${bx} ${by + 140}V${by + 9}a9 9 0 0 1 9 -9H${bx + 281}a9 9 0 0 1 9 9V${by + 140}Z"/></clipPath><rect x="${bx}" y="${by}" width="290" height="${tall + 68}" rx="9" fill="#1a1a1b"/>${tall ? `<image href="${card.url}" x="${bx}" y="${by}" width="290" height="140" preserveAspectRatio="xMidYMid slice" clip-path="url(#r)"/>` : ""}

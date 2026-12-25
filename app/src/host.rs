@@ -99,8 +99,15 @@ pub fn answer(home: &Path, q: &Value) -> Answer {
             let todos =
                 read(&["composer", "todos", "get", "--thread", id, "--json"]).unwrap_or_default();
             Ok(
-                json!({ "title": chat["thread"]["title"], "todos": todos["todos"].as_array().cloned().unwrap_or_default() }),
+                json!({ "title": chat["thread"]["title"], "project": chat["thread"]["projectId"], "todos": todos["todos"].as_array().cloned().unwrap_or_default() }),
             )
+        }
+        "projects" => {
+            let all: Value =
+                serde_json::from_str(&run("room-cli.cmd", &["project", "list", "--json"])?)
+                    .map_err(say)?;
+            let named = |p: &Value| Some((p["id"].as_str()?.to_owned(), p["name"].clone()));
+            Ok(Value::Object(all.as_array().into_iter().flatten().filter_map(named).collect()))
         }
         "stop" => {
             // By the very program that runs the jobs: another kit on this PC may keep another folder.

@@ -74,7 +74,7 @@ function fill() {
     const a = i / 90, gb = 2.4 + Math.sin(a) + Math.sin(a * 2.7) * 0.7, cpu = 9 + 7 * Math.sin(a * 1.3) + rnd() * 3;
     return [now - (2160 - i) * 10_000, 23.5 + Math.sin(a / 3) + gb, 24 + 9 * Math.sin(a / 2) + cpu, gb, cpu];
   });
-  json(at("example.json"), { pc, chats: Object.fromEntries(CHATS.map((c) => [c.id, { title: c.title, now: c.now, done: c.done, all: c.all }])) });
+  json(at("example.json"), { pc, chats: Object.fromEntries(CHATS.map((c) => [c.id, { title: c.title, project: c.place, now: c.now, done: c.done, all: c.all }])) });
   for (const c of CHATS) if (!existsSync(c.cwd)) {
     mkdirSync(c.cwd, { recursive: true });
     const git = (...a) => execFileSync("git", ["-C", c.cwd, "-c", "user.name=example", "-c", "user.email=example@example.invalid", ...a], { stdio: "ignore", windowsHide: true });
