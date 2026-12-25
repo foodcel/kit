@@ -87,7 +87,12 @@ fn start_in(
     let (top, rest) = cut.and_then(|(a, b)| Some((a, b.split_once('>')?.1))).ok_or("no page")?;
     let page = format!("{top}{}{rest}", include_str!("../phone/head.html"));
 
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).map_err(say)?;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).map_err(|e| match e.kind() {
+        ErrorKind::AddrInUse => {
+            format!("another program is in the way (port {port}): is studio kit open twice?")
+        }
+        _ => say(e),
+    })?;
     let port = listener.local_addr().map_err(say)?.port();
     let all = Arc::new(All {
         who: Mutex::new(Who { phones: load(&store)?, code: None, once: vec![] }),
