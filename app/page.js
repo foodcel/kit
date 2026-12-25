@@ -225,7 +225,7 @@ function wall(list) {
 function playing(list) {
   const { open, paused, waiting, day: d } = player, n = sum(open, (p) => !!p.job), h = new Date().getHours();
   if (!open.length && !paused) return head("No Roblox Player is open", "When an agent plays a game, you see it here.");
-  const sub = line(n ? `${n} at work` : paused ? "New jobs wait until you resume" : "", waiting ? `${waiting} waiting` : "", d?.hours[h] ? `${d.hours[h].toLocaleString("en")} finished this hour` : "", d?.fails[h] ? `${d.fails[h].toLocaleString("en")} failed` : ""), free = "Open, nothing to do";
+  const sub = line(paused && open.length ? `${many(open.length, "player")} open` : "", n ? `${n} ${paused ? "still " : ""}at work` : paused && !open.length ? "New jobs wait until you resume" : "", waiting ? `${waiting} waiting` : "", d?.hours[h] ? `${d.hours[h].toLocaleString("en")} finished this hour` : "", d?.fails[h] ? `${d.fails[h].toLocaleString("en")} failed` : ""), free = "Open, nothing to do";
   const card = (p) => (p.job ? tile(`p${p.id}`, p.job, list, from(p.job)) : `<div class="tile" data-key="p${p.id}"><div class="calm soft"><b class="cut">${esc(p.name)}</b><div class="cap">${free}</div></div></div>`);
   const body = view() === "wall" ? `<div class="wall" style="--cols:${columns(open.length, list.length ? 56 : 0)}">${open.map(card).join("")}</div>` : open.map((p) => (p.job ? running(p.job, list, from(p.job), `p${p.id}`) : row(`p${p.id}`, p.name, does(`<span>${free}</span>`), "", "", 'data-free'))).join("");
   return `${head(paused ? "Paused" : `${many(open.length, "player")} open`, sub, phone() ? views() : "")}<div class="page ${fresh()}" data-key="players-${view()}">${body}</div>`;
