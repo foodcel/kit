@@ -771,10 +771,10 @@ impl App {
     /// Lays the window out. True when that is not what is on the screen already.
     fn lay(&mut self) -> bool {
         let (now, px, scale) = (now(), self.pixels(), self.scale());
-        self.moving = self.ui.moves(now);
         let size = (px.width as f32 / scale, px.height as f32 / scale);
         let focus = self.ui.focused().cloned();
         let new = scene(&mut self.ui, size, now, &self.fonts);
+        self.moving = self.ui.moves(now); // laying out may have set something going
         // The view may have moved the focus while it laid itself out.
         if self.ui.focused() != focus.as_ref() {
             self.told = false;
@@ -1705,9 +1705,12 @@ pub fn shot(home: PathBuf, file: &Path, page: &str, size: (f32, f32), scale: f32
         fonts.fit(scale)?;
         let mut ui = Ui::default();
         ui.still = true;
-        ui.take(Reader::new(home).read(now, zone(), None), now);
-        ui.page(page, now);
-        ui.moves(now);
+        let mut reader = Reader::new(home);
+        ui.take(reader.read(now, zone(), None), now);
+        // An open job has more to read.
+        if let Some(Act::Open(job)) = ui.page(page, now) {
+            ui.take(reader.read(now, zone(), job), now);
+        }
         let scene = scene(&mut ui, size, now, &fonts);
 
         let d2d: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
