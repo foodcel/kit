@@ -1288,6 +1288,10 @@ impl Ui {
                 town::Hit::Pc => return self.turn(Page::Pc),
                 town::Hit::Waiting => {
                     self.view = View::List;
+                    // With the line of those who wait open.
+                    if let Some(w) = self.data.waiting.first() {
+                        (self.waits, self.jump) = (w.on.clone(), Some(Jump::Waits));
+                    }
                     self.turn(Page::Now);
                     return Some(Act::Keep);
                 }
