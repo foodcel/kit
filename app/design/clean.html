@@ -1,0 +1,56 @@
+<!doctype html><meta charset="utf-8"><title>studio kit</title><script src="five.js"></script>
+<style>
+/* Five quiet designs. Three text sizes, two greys, one orange that only ever means: this needs you. */
+:root { --bg:#1b1b1c; --ink:#ededed; --soft:#8f9093; --rule:#2a2a2c; --btn:#2b2b2d; --track:#333335; --need:#ff8a2a; --desk:#0f0f10; --edge:#38383a; }
+.light { --bg:#fff; --ink:#1a1a1b; --soft:#717276; --rule:#ececee; --btn:#f1f1f2; --track:#e6e6e8; --need:#d45d00; --desk:#e4e5e7; --edge:#d3d4d7; }
+* { box-sizing:border-box; margin:0; }
+body { width:1240px; height:860px; background:var(--desk); color:var(--ink); font:14px/20px "Segoe UI Variable Text","Segoe UI",sans-serif; display:grid; place-items:center; }
+.win { background:var(--bg); border-radius:8px; outline:1px solid var(--edge); box-shadow:0 18px 50px #0000002e; display:flex; flex-direction:column; overflow:hidden; }
+.bar { height:44px; flex:none; display:flex; align-items:center; padding-left:16px; } .bar img { width:18px; height:18px; } .bar nav { display:flex; gap:22px; margin-left:22px; flex:1; color:var(--soft); } .bar .on { color:var(--ink); font-weight:600; }
+.bar svg { width:46px; height:44px; padding:17px 18px; stroke:var(--soft); fill:none; }
+h1 { font:600 26px/34px "Segoe UI Variable Display","Segoe UI",sans-serif; letter-spacing:-.2px; } .soft { color:var(--soft); } b { font-weight:600; } .num { font-variant-numeric:tabular-nums; }
+.row { display:flex; align-items:center; gap:14px; } .grow { flex:1; min-width:0; } .cut { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+button { font:inherit; color:var(--ink); background:var(--btn); border:0; border-radius:6px; height:34px; padding:0 16px; } button.yes { background:var(--need); color:#fff; font-weight:600; } body:not(.light) button.yes { color:#1d0f02; }
+.dot { width:8px; height:8px; border-radius:50%; background:var(--need); flex:none; } .pic { background:#111 center/cover; border-radius:6px; }
+.line { height:4px; border-radius:2px; background:var(--track); } .line div { height:4px; border-radius:2px; background:var(--ink); }
+</style>
+<body><script>
+const top_ = (on, tabs = ["Now", "Games", "PC"]) => `<div class="bar"><img src="pics/fox.png"><nav>${tabs.map((t) => `<span class="${t === on ? "on" : ""}">${t}</span>`).join("")}</nav>${I("M0 5H10")}${I("M.5 .5H9.5V9.5H.5Z")}${I("M0 0L10 10M10 0L0 10")}</div>`;
+const pic = (p, css) => `<div class="pic" style="background-image:url(pics/${p}.jpg);${p === "menu" ? "background-position:top;" : ""}${css}"></div>`;
+const ring = (s) => { const c = 2 * Math.PI * 6.5; return `<svg width="18" height="18" viewBox="0 0 18 18" style="flex:none;transform:rotate(-90deg)"><circle cx="9" cy="9" r="6.5" fill="none" stroke="var(--track)" stroke-width="2.5"/><circle cx="9" cy="9" r="6.5" fill="none" stroke="var(--ink)" stroke-width="2.5" stroke-dasharray="${(c * s.at) / s.of} ${c}"/></svg>`; };
+const line = (v, all) => `<div class="line"><div style="width:${(v / all) * 100}%"></div></div>`;
+
+const list = () => ["", 820, 750, `${top_("Now")}<div style="padding:26px 56px 0">
+  <div class="row"><h1 class="grow">11 working</h1><button>Pause</button></div>
+  <div class="row" style="margin:22px 0 14px;padding-bottom:22px;border-bottom:1px solid var(--rule)"><span class="dot"></span><div class="grow"><b>Publish Slime Shop?</b><div class="soft">All 42 tests passed</div></div><button>No</button><button class="yes">Publish</button></div>
+  ${S.map((s) => `<div class="row" style="height:45px">${ring(s)}<span class="grow cut">${s.title}</span><span class="soft">${s.chat}</span><span class="soft num" style="width:44px;text-align:right">${s.s} s</span></div>`).join("")}</div>`];
+
+const pictures = () => ["light", 1120, 780, `${top_("Now")}<div style="padding:22px 40px 0;position:relative;flex:1;min-height:0;overflow:hidden"><h1 style="margin-bottom:20px">11 working</h1>
+  <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:26px 24px">${[S[0], S[1], S[5], S[8], S[3], S[10], S[7], S[9], S[4]].map((s) => `<div>${s.n === 11 ? '<div class="soft" style="height:184px;border-radius:6px;background:var(--btn);display:grid;place-items:center">No picture</div>' : pic(s.pic, "height:184px")}<div class="row" style="margin-top:9px"><span class="grow cut">${s.title}</span><span class="soft num">${s.s} s</span></div></div>`).join("")}</div>
+  <div class="row" style="position:absolute;left:0;right:0;bottom:0;padding:16px 40px;background:var(--bg);border-top:1px solid var(--rule)"><span class="dot"></span><span class="grow"><b>Publish Slime Shop?</b> <span class="soft">&nbsp;All 42 tests passed</span></span><button>No</button><button class="yes">Publish</button></div></div>`];
+
+const one = () => ["", 1040, 756, `${top_("Now")}<div style="padding:8px 40px 0">${pic("town2", "height:442px;border-radius:8px")}
+  <div class="row" style="margin:20px 0 26px"><div class="grow"><h1>Drive away from the gas station</h1><div class="soft">Harbour chat, step 3 of 5</div></div><button>Stop</button></div>
+  <div style="display:grid;grid-template-columns:repeat(11,1fr);gap:8px">${S.map((s, i) => pic(s.pic, `height:52px;border-radius:4px;${i ? "opacity:.55" : "outline:2px solid var(--ink);outline-offset:2px"}`)).join("")}</div>
+  <div class="row" style="margin-top:26px;padding-top:18px;border-top:1px solid var(--rule)"><span class="dot"></span><span class="grow"><b>Publish Slime Shop?</b> <span class="soft">&nbsp;All 42 tests passed</span></span><button>No</button><button class="yes">Publish</button></div></div>`];
+
+const byGame = () => { const item = (t, r = "", on = false) => `<div class="row" style="height:36px;padding:0 12px;border-radius:6px;${on ? "background:var(--btn);font-weight:600" : ""}"><span class="grow cut">${t}</span>${r}</div>`, small = (t) => `<div class="soft" style="margin:30px 0 6px">${t}</div>`;
+  const step = (t, r) => `<div class="row" style="height:44px;border-bottom:1px solid var(--rule)"><span class="grow">${t}</span><span class="soft num">${r}</span></div>`;
+  return ["light", 1000, 740, `${top_("", [])}<div style="flex:1;display:flex"><div style="width:236px;padding:6px 14px;border-right:1px solid var(--rule)">${item("Working now", '<span class="soft num">11</span>')}<div style="height:18px"></div>${item("Slime Shop", '<span class="dot"></span>')}${item("Palm City", "", true)}${item("Old Lab")}${item("Hat Trade")}<div style="height:18px"></div>${OTHER.map((o) => item(o.name)).join("")}<div style="height:18px"></div>${item("This PC")}</div>
+   <div class="grow" style="padding:10px 52px"><h1>Palm City</h1><div class="soft" style="margin:4px 0 16px">17 of 28 steps done</div>${line(17, 28)}
+    ${small("Working on now")}${[S[0], S[5]].map((s) => step(s.title, `${s.s} s`)).join("")}
+    ${small("Next")}${["Harbour lights", "Boat turns in 4 seconds", "Rain on the roads"].map((t) => step(t, "")).join("")}
+    ${small("Last finished")}${step("Traffic lights", "6:12 p.m.")}${step("The pier", "4:40 p.m.")}</div></div>`]; };
+
+const corner = () => { const stat = (n, v, a, b) => `<div style="flex:1"><div class="row" style="margin-bottom:8px"><span class="soft grow">${n}</span><span class="num">${v}</span></div>${line(a, b)}</div>`;
+  return ["", 0, 0, `<div class="win" style="position:absolute;right:14px;bottom:62px;width:380px;padding:22px 24px 18px"><div class="row"><h1 class="grow" style="font-size:22px;line-height:28px">11 working</h1><button>Pause</button></div>
+   <div class="row" style="gap:24px;margin:20px 0 22px">${stat("Memory", "27 GB", 27.4, 32)}${stat("Processor", "44%", 44, 100)}</div>
+   <div style="border-top:1px solid var(--rule);padding:18px 0"><div class="row"><span class="dot"></span><b>Publish Slime Shop?</b></div><div class="soft" style="margin:2px 0 14px 22px">All 42 tests passed</div><div class="row" style="gap:8px"><button class="grow">No</button><button class="yes grow">Publish</button></div></div>
+   <div style="border-top:1px solid var(--rule);padding-top:10px">${S.slice(0, 4).map((s) => `<div class="row" style="height:36px">${ring(s)}<span class="grow cut">${s.title}</span><span class="soft num">${s.s} s</span></div>`).join("")}<div class="soft" style="padding-top:10px">Show all</div></div></div>
+   <div class="row" style="position:absolute;left:0;right:0;bottom:0;height:48px;background:#1b1b1c;border-top:1px solid #2a2a2c;justify-content:flex-end;padding-right:16px;gap:16px;font-size:12px;line-height:16px"><span style="background:#ffffff14;border-radius:5px;padding:7px"><img src="pics/fox.png" width="18" height="18" style="display:block"></span><span style="text-align:right">7:52 p.m.<br>12/24/2026</span></div>`]; };
+
+const [theme, w, h, html] = [list, pictures, one, byGame, corner][+location.search.slice(1) - 1]();
+document.body.className = theme;
+document.body.innerHTML = w ? `<div class="win" style="width:${w}px;height:${h}px">${html}</div>` : html;
+if (!w) Object.assign(document.body.style, { position: "relative", width: "900px", height: "640px", background: "#3b4148" });
+</script>
