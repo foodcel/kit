@@ -2,9 +2,16 @@
 #![cfg_attr(not(windows), allow(dead_code))]
 #[cfg(windows)]
 mod aloud;
+#[allow(dead_code)] // until every part uses it
 mod data;
+mod line;
 #[allow(dead_code)] // until every part uses it
 mod op;
+#[allow(dead_code)] // `port`, `origin` and `https` are for whoever shows them
+mod phone;
+mod pick;
+#[allow(dead_code)] // until the window shows it
+mod town;
 mod view;
 #[cfg(windows)]
 mod win;
@@ -27,7 +34,7 @@ fn main() {
             let number = |t: &str| t.parse::<f32>().ok().filter(|n| *n > 0.0 && *n <= 10_000.0);
             let size = match text("--size") {
                 Some(t) => t.split_once('x').and_then(|(w, h)| Some((number(w)?, number(h)?))),
-                None => Some(view::SIZE),
+                None => Some(win::SIZE),
             };
             let scale = text("--scale").map_or(Some(1.5), |t| number(&t));
             let (Some(size), Some(scale)) = (size, scale) else {

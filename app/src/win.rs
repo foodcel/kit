@@ -1,7 +1,9 @@
 //! The window, and how it is drawn: Direct2D draws, DirectWrite sets the text, WIC reads and writes the pictures.
 use crate::aloud;
-use crate::data::{Data, Reader};
+use crate::data::{self, Data, Reader, Watch};
+use crate::line::Line;
 use crate::op::*;
+use crate::pick::{self, Mark, Piece, pieces};
 use crate::view::*;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -9,7 +11,6 @@ use std::ffi::c_void;
 use std::io::Read;
 use std::mem::ManuallyDrop;
 use std::path::{Component, Path, PathBuf, Prefix};
-use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::Common::*;
@@ -35,11 +36,15 @@ use windows_numerics::{Matrix3x2, Vector2};
 
 const NEW_DATA: u32 = WM_APP;
 const NEW_PICTURE: u32 = WM_APP + 1;
-/// Look again if anything of the window can be seen. (`WM_APP` + 3 is `aloud::DO`.)
-const LOOK: u32 = WM_APP + 2;
-/// The timers: the scene changes by itself, and `LOOK` a moment later.
+/// `kit` has answered to a stop. (`WM_APP` + 3 is `aloud::DO`.)
+const STOPPED: u32 = WM_APP + 2;
+/// The timers: the scene changes by itself, and look again if anything of the window can be seen.
 const AGAIN: usize = 1;
-const SOON: usize = 2;
+const LOOK: usize = 2;
+/// DESIGN.md's bg and on, and the size of the first start.
+const BG: u32 = 0xff1a1a1a;
+const ON: u32 = 0xff404040;
+pub const SIZE: (f32, f32) = (1180.0, 760.0);
 const LEAST: (i32, i32) = (480, 480);
 const CLASS: PCWSTR = w!("studio-kit");
 const NAME: PCWSTR = w!("studio kit");
@@ -475,7 +480,7 @@ impl Canvas {
         let turn = self.turn;
         let mut pictures = std::mem::take(&mut self.pictures);
         let (on, brush) = (&self.on, &self.brush);
-        let (mut missing, mut pieces) = (Vec::new(), s.pieces().enumerate());
+        let (mut missing, mut texts) = (Vec::new(), 0..);
         let (mut open, mut by): (Vec<Open>, _) = (Vec::new(), (0.0, 0.0));
         let paint = |c: u32| unsafe { brush.SetColor(&color(c)) };
         // From here to EndDraw nothing gives up: what cannot be drawn is left out.
@@ -537,8 +542,15 @@ impl Canvas {
                         );
                     }
                     Op::Text { r, text, font, right, wrap, color: c, copy } => {
-                        let piece = Piece { r: *r, text, font: *font, right: *right, wrap: *wrap };
-                        let nth = if *copy { pieces.next().map(|p| p.0) } else { None };
+                        let piece = Piece {
+                            r: *r,
+                            seen: *r,
+                            text,
+                            font: *font,
+                            right: *right,
+                            wrap: *wrap,
+                        };
+                        let nth = if *copy { texts.next() } else { None };
                         let Some((t, at)) = fonts.lay(&piece) else { continue };
                         if let Some(nth) = nth
                             && let Some((a, b)) = marked.filter(|(a, b)| a.0 <= nth && nth <= b.0)
@@ -675,47 +687,38 @@ impl Canvas {
 // ---- The window
 
 /// Where the bar of a part begins, and how long it is.
-fn bar(s: &Scroll, at: f32) -> (f32, f32) {
-    let long = (s.view.h * s.view.h / s.whole).max(24.0).min(s.view.h);
-    (s.view.y + (s.view.h - long) * (at / s.reach()).clamp(0.0, 1.0), long)
+fn bar(s: &Scroll) -> (f32, f32) {
+    let long = (s.r.h * s.r.h / (s.r.h + s.reach)).max(24.0).min(s.r.h);
+    (s.r.y + (s.r.h - long) * (s.at / s.reach).clamp(0.0, 1.0), long)
 }
 
-/// The spot the focus is on. Two may do the same: then the one nearest to where it was.
-fn focused(s: &Scene, ui: &Ui, last: usize) -> Option<usize> {
-    let hit = ui.focus.as_ref()?;
-    let same = s.spots.iter().enumerate().filter(|(_, s)| s.role != Role::Text && s.does == *hit);
-    same.map(|(i, _)| i).min_by_key(|i| i.abs_diff(last))
-}
-
-/// The view's scene, with the bars and the ring on it.
-fn scene(ui: &Ui, size: (f32, f32), now: i64, fonts: &Fonts, last: usize) -> Scene {
+/// The view's scene, with the bars on it.
+fn scene(ui: &mut Ui, size: (f32, f32), now: i64, fonts: &Fonts) -> Scene {
     let mut s = ui.scene(size, now, fonts);
-    for part in s.scrolls.iter().filter(|s| s.reach() > 0.0) {
-        let (y, long) = bar(part, part.at);
-        let r = rect(part.view.x + part.view.w - 7.0, y, 4.0, long);
+    for part in s.scrolls.iter().filter(|s| s.reach > 0.0) {
+        let (y, long) = bar(part);
+        let r = rect(part.r.x + part.r.w - 7.0, y, 4.0, long);
         s.ops.push(Op::Fill { r, round: 2.0, color: ON });
-    }
-    if ui.keys
-        && let Some(spot) = focused(&s, ui, last).map(|i| &s.spots[i])
-        && spot.r.w > 2.0
-        && spot.r.h > 2.0
-    {
-        let r = rect(spot.r.x + 1.0, spot.r.y + 1.0, spot.r.w - 2.0, spot.r.h - 2.0);
-        let round = if matches!(spot.role, Role::Row | Role::Picture) { 7.0 } else { 5.0 };
-        s.ops.push(Op::Ring { r, round, color: INK });
     }
     s
 }
 
-/// How much of the window can be seen: the reader's thread wants to know it too.
-static SEEN: AtomicU8 = AtomicU8::new(OPEN);
-const OPEN: u8 = 0;
-const COVERED: u8 = 1;
-const MINIMISED: u8 = 2;
+/// How much of the window can be seen.
+#[derive(Clone, Copy, PartialEq)]
+enum Seen {
+    Open,
+    Covered,
+    Minimised,
+}
+type Said = std::result::Result<(), String>;
 
 struct App {
     hwnd: HWND,
+    home: PathBuf,
     ui: Ui,
+    watch: Watch,
+    line: Line,
+    seen: Seen,
     d2d: ID2D1Factory,
     fonts: Fonts,
     canvas: Option<(ID2D1HwndRenderTarget, Canvas)>,
@@ -723,6 +726,9 @@ struct App {
     scene: Scene,
     /// Something moved when the scene was made, so another one follows.
     moving: bool,
+    mouse: Option<(f32, f32)>,
+    /// What the mouse went down on.
+    down: Option<Hit>,
     /// Where the selection began and where it is now.
     marked: Option<(Mark, Mark)>,
     marking: bool,
@@ -736,8 +742,7 @@ struct App {
     busy: HashSet<PathBuf>,
     wanted: Vec<Wanted>,
     bad: HashSet<Wanted>,
-    reader: Option<std::thread::Thread>,
-    /// For the screen reader: the spots' numbers, the next one, and if it knows the scene of now.
+    /// For the screen reader: the spots' numbers, the next one, and what it was told.
     ids: Vec<(i32, Hit, Role)>,
     next: i32,
     told: bool,
@@ -768,33 +773,39 @@ impl App {
         let (now, px, scale) = (now(), self.pixels(), self.scale());
         self.moving = self.ui.moves(now);
         let size = (px.width as f32 / scale, px.height as f32 / scale);
-        let new = scene(&self.ui, size, now, &self.fonts, self.last);
-        if let Some(i) = focused(&new, &self.ui, self.last) {
+        let focus = self.ui.focused().cloned();
+        let new = scene(&mut self.ui, size, now, &self.fonts);
+        // The view may have moved the focus while it laid itself out.
+        if self.ui.focused() != focus.as_ref() {
+            self.told = false;
+        }
+        if let Some(i) = self.ui.focused().and_then(|h| pick::find(&new, h, self.last)) {
             self.last = i;
         }
-        if new.pieces().count() != self.scene.pieces().count() {
-            (self.marked, self.marking) = (None, false);
-        }
-        if new.again != self.alarm {
-            self.alarm = new.again;
+        let wake = self.ui.wake(now);
+        if wake != self.alarm {
+            self.alarm = wake;
             unsafe {
-                let _ = match self.alarm {
+                match wake {
                     Some(at) => {
                         let ms = (at - now).clamp(16, 3_600_000) as u32;
-                        SetTimer(Some(self.hwnd), AGAIN, ms, None) != 0
+                        SetTimer(Some(self.hwnd), AGAIN, ms, None);
                     }
-                    None => KillTimer(Some(self.hwnd), AGAIN).is_ok(),
-                };
+                    None => drop(KillTimer(Some(self.hwnd), AGAIN)),
+                }
             }
         }
         let changed = new != self.scene;
         if changed {
+            if pieces(&new).len() != pieces(&self.scene).len() {
+                (self.marked, self.marking) = (None, false);
+            }
             (self.scene, self.told) = (new, false);
         }
         changed || self.moving || self.failed.is_some()
     }
     fn refresh(&mut self) {
-        if SEEN.load(Relaxed) == OPEN && self.lay() {
+        if self.seen == Seen::Open && self.lay() {
             self.again();
         }
     }
@@ -802,14 +813,19 @@ impl App {
     /// Finds out if anything of the window can be seen, and rests or wakes up.
     fn look(&mut self) {
         let is = match unsafe { IsIconic(self.hwnd) }.as_bool() {
-            true => MINIMISED,
-            false if covered(self.hwnd) => COVERED,
-            false => OPEN,
+            true => Seen::Minimised,
+            false if covered(self.hwnd) => Seen::Covered,
+            false => Seen::Open,
         };
-        if SEEN.swap(is, Relaxed) != is && is == OPEN {
-            if let Some(t) = &self.reader {
-                t.unpark();
-            }
+        let was = std::mem::replace(&mut self.seen, is);
+        if (was == Seen::Open) != (is == Seen::Open) {
+            self.watch.hide(is != Seen::Open);
+        }
+        if is == Seen::Covered {
+            // Not everything that uncovers a window is told.
+            unsafe { SetTimer(Some(self.hwnd), LOOK, 1000, None) };
+        }
+        if is == Seen::Open && was != is {
             self.refresh();
         }
     }
@@ -828,13 +844,13 @@ impl App {
                 let px = self.pixels();
                 PAINTED.set((px.width as i32, px.height as i32));
                 // EndDraw waited for the display, so this goes on at its pace.
-                if self.moving {
+                if self.moving && self.seen == Seen::Open {
                     self.again();
                 }
             }
             Err(e) => {
                 self.canvas = None;
-                // A lost device is made again at once; anything else, or a second failure, within a second.
+                // A lost device is made again at once; anything else, or a second failure, with the next reading.
                 if self.failed.is_none() && e.code() == D2DERR_RECREATE_TARGET {
                     self.again();
                 }
@@ -904,44 +920,83 @@ impl App {
         }
     }
 
+    // ---- What he does
+
+    fn act(&mut self, act: Option<Act>) {
+        let Some(act) = act else { return };
+        let done = match &act {
+            Act::Open(job) => return self.watch.open(*job),
+            Act::Keep => return write_own("view", self.ui.kept().as_bytes()),
+            Act::Respond { ask, yes } => data::respond(&self.home, ask.id, *yes, ask),
+            Act::Pause(on) => data::pause(&self.home, *on),
+            Act::Stop(job) => {
+                // This one waits for kit's own program.
+                let (job, home, hwnd) = (*job, self.home.clone(), self.hwnd.0 as isize);
+                std::thread::spawn(move || {
+                    let done: Said = data::stop(&home, job);
+                    post(hwnd, STOPPED, (act, done));
+                });
+                return;
+            }
+            Act::Phone(on) => return self.phone(|l| l.switch(*on)),
+            Act::Address(text) => {
+                let text = if text.is_empty() { paste(self.hwnd) } else { text.clone() };
+                return self.phone(|l| l.address(&text));
+            }
+            Act::Code => return self.phone(Line::code),
+            Act::Forget(id) => return self.phone(|l| l.forget(*id)),
+        };
+        self.said(act, done);
+    }
+    fn said(&mut self, act: Act, done: Said) {
+        self.watch.again();
+        self.ui.said(act, done, now());
+    }
+    fn phone(&mut self, f: impl FnOnce(&mut Line)) {
+        f(&mut self.line);
+        self.ui.phone = self.line.shown();
+    }
+
     fn mark(&self, at: (f32, f32), inside: bool) -> Option<Mark> {
-        let i = self.scene.nearest(at)?;
-        Some((i, self.fonts.mark(&self.scene.pieces().nth(i)?, at, inside)))
+        let all = pieces(&self.scene);
+        let i = pick::nearest(&all, at)?;
+        Some((i, self.fonts.mark(&all[i], at, inside)))
     }
     fn on_text(&self, at: (f32, f32)) -> bool {
-        self.scene.hit(at).is_none() && self.scene.pieces().any(|p| p.r.has(at))
+        pick::hit(&self.scene, at).is_none() && pieces(&self.scene).iter().any(|p| p.seen.has(at))
     }
     /// Between the texts and close around them a selection can begin too.
-    fn near_text(&self, (x, y): (f32, f32)) -> bool {
-        let all = self.scene.pieces().map(|p| p.r);
-        let around = all.reduce(|a, b| {
+    fn near_text(&self, at: (f32, f32)) -> bool {
+        let all = pieces(&self.scene);
+        let seen = all.iter().map(|p| p.seen).filter(|r| r.w > 0.0 && r.h > 0.0);
+        let around = seen.reduce(|a, b| {
             let (left, top) = (a.x.min(b.x), a.y.min(b.y));
             let (right, low) = ((a.x + a.w).max(b.x + b.w), (a.y + a.h).max(b.y + b.h));
             rect(left, top, right - left, low - top)
         });
-        around.is_some_and(|r| rect(r.x - 20.0, r.y - 20.0, r.w + 40.0, r.h + 40.0).has((x, y)))
+        around.is_some_and(|r| rect(r.x - 20.0, r.y - 20.0, r.w + 40.0, r.h + 40.0).has(at))
     }
 
     fn mouse_down(&mut self, at: (f32, f32), twice: bool) {
-        (self.ui.keys, self.marked) = (false, None);
-        let on_bar = |s: &&Scroll| {
-            let v = s.view;
-            s.reach() > 0.0 && rect(v.x + v.w - 12.0, v.y, 12.0, v.h).has(at)
-        };
-        if let Some(s) = self.scene.scrolls.iter().rev().find(on_bar) {
-            let (y, long) = bar(s, s.at);
+        self.marked = None;
+        let on_bar =
+            |s: &Scroll| s.reach > 0.0 && rect(s.r.x + s.r.w - 12.0, s.r.y, 12.0, s.r.h).has(at);
+        if let Some(n) = self.scene.scrolls.iter().rposition(on_bar) {
+            let (y, long) = bar(&self.scene.scrolls[n]);
             // Beside the bar: its middle comes to the mouse.
             let held = if at.1 >= y && at.1 < y + long { at.1 - y } else { long / 2.0 };
-            self.drag = Some((s.which, held));
+            self.drag = Some((n, held));
             self.drag_to(at.1);
-        } else if let Some(spot) = self.scene.hit(at) {
+        } else if let Some(spot) = pick::hit(&self.scene, at) {
             if !spot.off {
-                (self.ui.focus, self.ui.down) = (Some(spot.does.clone()), Some(spot.does.clone()));
+                self.down = Some(spot.does.clone());
+                // The ring goes, its place stays: Tab goes on from here.
+                self.last = pick::find(&self.scene, &spot.does, self.last).unwrap_or(self.last);
             }
         } else if self.near_text(at) {
             if twice {
                 self.marked = self.mark(at, true).and_then(|(i, unit)| {
-                    let (a, b) = word_at(self.scene.pieces().nth(i)?.text, unit);
+                    let (a, b) = pick::word_at(pieces(&self.scene).get(i)?.text, unit);
                     Some(((i, a), (i, b)))
                 });
             } else {
@@ -949,130 +1004,107 @@ impl App {
                 self.marking = self.marked.is_some();
             }
         }
+        self.ui.focus(None);
+        self.told = false;
+        self.ui.down(self.down.as_ref(), now());
         unsafe { SetCapture(self.hwnd) };
         self.again();
     }
 
     fn drag_to(&mut self, y: f32) {
-        if let Some((which, held)) = self.drag
-            && let Some(s) = self.scene.scrolls.iter().find(|s| s.which == which)
+        if let Some((n, held)) = self.drag
+            && let Some(s) = self.scene.scrolls.get(n)
         {
-            let room = s.view.h - bar(s, s.at).1;
-            let to = (y - held - s.view.y) / room.max(1.0) * s.reach();
-            self.scroll(*s, to, 0);
+            let room = (s.r.h - bar(s).1).max(1.0);
+            let to = ((y - held - s.r.y) / room * s.reach).clamp(0.0, s.reach.max(0.0));
+            self.ui.scroll(n, to, now());
         }
     }
 
     /// The mouse let go, or something else took it.
     fn mouse_up(&mut self, at: Option<(f32, f32)>) {
         (self.drag, self.marking) = (None, false);
-        let down = self.ui.down.take();
+        let Some(down) = self.down.take() else { return };
+        self.ui.down(None, now());
         // Only where it went down: who slides off has thought better of it.
-        if let Some(spot) = at.and_then(|at| self.scene.hit(at))
-            && !spot.off
-            && down.as_ref() == Some(&spot.does)
-        {
-            let does = spot.does.clone();
-            self.ui.press(does, now());
+        let spot = at.and_then(|at| pick::hit(&self.scene, at));
+        if spot.is_some_and(|s| !s.off && s.does == down) {
+            let act = self.ui.press(&down, now());
+            self.act(act);
         }
-    }
-
-    fn scroll(&mut self, s: Scroll, to: f32, ms: i64) {
-        // Ends on a whole pixel.
-        let scale = self.scale();
-        let to = (to.clamp(0.0, s.reach()) * scale).round() / scale;
-        self.ui.scroll(s.which, to, ms, now());
-    }
-    /// The part under the mouse, the innermost first.
-    fn part(&self, at: Option<(f32, f32)>) -> Option<Scroll> {
-        let at = at?;
-        self.scene.scrolls.iter().rev().find(|s| s.reach() > 0.0 && s.view.has(at)).copied()
     }
 
     fn wheel(&mut self, turn: i16, at: (f32, f32)) {
-        let Some(s) = self.part(Some(at)) else { return };
         let mut lines = 3u32;
         system(SPI_GETWHEELSCROLLLINES, 0, &mut lines);
         // Three lines a notch are 100 points, as in a browser. "One page a notch" comes as the biggest number.
-        let notch = if lines == u32::MAX { s.view.h - 40.0 } else { lines as f32 * 100.0 / 3.0 };
-        // A touchpad sends many small parts of a notch and glides by itself: that is only smoothed.
-        let ms = if turn % 120 == 0 { 180 } else { 60 };
-        self.scroll(s, s.to - turn as f32 / 120.0 * notch, ms);
+        let notch = if lines == u32::MAX {
+            let part = self.scene.scrolls.iter().rev().find(|s| s.r.has(at));
+            part.map_or(self.scene.size.1, |s| s.r.h) - 40.0
+        } else {
+            lines as f32 * 100.0 / 3.0
+        };
+        self.ui.wheel(at, -turn as f32 / 120.0 * notch, now());
     }
 
-    /// Tab: the next spot, or the first again.
-    fn tab(&mut self, back: bool) {
-        let here = focused(&self.scene, &self.ui, self.last);
-        let spots = self.scene.spots.iter().enumerate();
-        let mut stops = spots.filter(|(_, s)| s.role != Role::Text && !s.off).map(|(i, _)| i);
-        let stops: Vec<usize> = stops.by_ref().collect();
-        // When the one it was on is gone, the next one has its number now.
-        let next = if back {
-            stops.iter().rev().find(|i| **i < here.unwrap_or(self.last)).or(stops.last())
-        } else {
-            let from = here.map_or(self.last, |i| i + 1);
-            stops.iter().find(|i| **i >= from).or(stops.first())
-        };
-        if let Some(i) = next.copied() {
-            self.focus(i);
-        }
-    }
     fn focus(&mut self, i: usize) {
-        let Some(spot) = self.scene.spots.get(i) else { return };
-        let hit = spot.does.clone();
-        self.ui.reveal(&hit, self.scene.size, now());
-        (self.ui.focus, self.ui.keys, self.last) = (Some(hit), true, i);
-    }
-    fn press_focused(&mut self) {
-        // After a click the ring is hidden: the first press only shows where it would go.
-        if !std::mem::replace(&mut self.ui.keys, true) {
+        let Some(spot) = self.scene.spots.get(i).filter(|s| s.role != Role::Text && !s.off) else {
             return;
+        };
+        (self.last, self.told) = (i, false);
+        self.ui.focus(Some(spot.does.clone()));
+    }
+    fn press(&mut self, i: usize) {
+        let spot = self.scene.spots.get(i).filter(|s| s.role != Role::Text && !s.off);
+        if let Some(does) = spot.map(|s| s.does.clone()) {
+            let act = self.ui.press(&does, now());
+            self.act(act);
         }
-        let i = focused(&self.scene, &self.ui, self.last);
-        if let Some(spot) = i.and_then(|i| self.scene.spots.get(i)).filter(|s| !s.off) {
-            let does = spot.does.clone();
-            self.ui.press(does, now());
-        }
+    }
+    fn focused(&self) -> Option<usize> {
+        self.ui.focused().and_then(|h| pick::find(&self.scene, h, self.last))
     }
 
     fn key(&mut self, key: VIRTUAL_KEY, repeats: bool) {
         let held = |k: VIRTUAL_KEY| unsafe { GetKeyState(k.0 as i32) } < 0;
-        let (size, now) = (self.scene.size, now());
         let key = match key {
-            VK_UP => Key::Up,
-            VK_DOWN => Key::Down,
-            VK_LEFT => Key::Left,
-            VK_RIGHT => Key::Right,
-            VK_HOME => Key::First,
-            VK_END => Key::Last,
-            VK_ESCAPE => Key::Esc,
-            VK_TAB if held(VK_CONTROL) && held(VK_SHIFT) => Key::PrevPage,
+            VK_TAB if held(VK_CONTROL) && held(VK_SHIFT) => Key::LastPage,
             VK_TAB if held(VK_CONTROL) => Key::NextPage,
-            VK_TAB => return self.tab(held(VK_SHIFT)),
-            VK_RETURN | VK_SPACE if !repeats => return self.press_focused(),
-            VK_PRIOR | VK_NEXT => {
-                let first = || self.scene.scrolls.iter().find(|s| s.reach() > 0.0).copied();
-                if let Some(s) = self.part(self.ui.mouse).or_else(first) {
-                    let page = s.view.h - 40.0;
-                    self.scroll(s, s.to + if key == VK_NEXT { page } else { -page }, 180);
+            VK_TAB => {
+                if let Some(i) = pick::next(&self.scene, self.focused(), self.last, held(VK_SHIFT))
+                {
+                    self.focus(i);
                 }
                 return;
             }
+            // Held down they would press again and again.
+            VK_RETURN | VK_SPACE if repeats => return,
+            VK_RETURN | VK_SPACE if let Some(i) = self.focused() => return self.press(i),
+            VK_RETURN => Key::Enter,
+            VK_UP => Key::Up,
+            VK_DOWN => Key::Down,
+            VK_PRIOR => Key::PageUp,
+            VK_NEXT => Key::PageDown,
+            VK_HOME => Key::Home,
+            VK_END => Key::End,
+            VK_ESCAPE => Key::Escape,
             VK_A if held(VK_CONTROL) => {
-                let last = self.scene.pieces().enumerate().last();
-                let end = last.map(|(i, p)| (i, p.text.encode_utf16().count()));
+                let all = pieces(&self.scene);
+                let end = all.last().map(|p| (all.len() - 1, p.text.encode_utf16().count()));
                 self.marked = end.map(|end| ((0, 0), end));
                 return self.again();
             }
             VK_C if held(VK_CONTROL) => {
                 if let Some((a, b)) = self.selection() {
-                    let _ = copy(self.hwnd, &self.scene.copied(a, b));
+                    let _ = copy(self.hwnd, &pick::copied(&pieces(&self.scene), a, b));
                 }
                 return;
             }
             _ => return,
         };
-        self.ui.key(key, size, now);
+        let act = self.ui.key(key, now());
+        self.told = false;
+        self.act(act);
     }
 
     /// What the screen reader gets, when it does not have it yet. A spot that stays keeps its number.
@@ -1097,13 +1129,13 @@ impl App {
             let (r, role, name) = (s.r, s.role, s.name.clone());
             nodes.push(aloud::Node { id, r, role, name, on: s.on, off: s.off });
         }
-        let focus = focused(&self.scene, &self.ui, self.last).map(|i| self.ids[i].0);
+        let focus = self.ui.focused().and_then(|h| pick::find(&self.scene, h, self.last));
+        let focus = focus.map(|i| self.ids[i].0);
         Some((nodes, focus, self.scale()))
     }
 }
 
 fn copy(hwnd: HWND, text: &str) -> Result<()> {
-    let text = text.replace("\r\n", "\n").replace('\n', "\r\n");
     let units: Vec<u16> = text.encode_utf16().chain([0]).collect();
     unsafe {
         OpenClipboard(Some(hwnd))?;
@@ -1122,6 +1154,30 @@ fn copy(hwnd: HWND, text: &str) -> Result<()> {
         let done = put();
         CloseClipboard()?;
         done
+    }
+}
+
+/// The clipboard's text, or nothing.
+fn paste(hwnd: HWND) -> String {
+    unsafe {
+        if OpenClipboard(Some(hwnd)).is_err() {
+            return String::new();
+        }
+        let mut text = String::new();
+        if let Ok(h) = GetClipboardData(13) {
+            let m = HGLOBAL(h.0);
+            let from = GlobalLock(m).cast::<u16>();
+            if !from.is_null() {
+                // It ends with a zero, or with the memory. An address is short.
+                let most = (GlobalSize(m) / 2).min(1000);
+                let units = std::slice::from_raw_parts(from, most);
+                let end = units.iter().position(|u| *u == 0).unwrap_or(most);
+                text = String::from_utf16_lossy(&units[..end]);
+                let _ = GlobalUnlock(m);
+            }
+        }
+        let _ = CloseClipboard();
+        text
     }
 }
 
@@ -1224,9 +1280,9 @@ fn tell_aloud(hwnd: HWND) {
 unsafe extern "system" fn other(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
     with(|app| {
         app.look();
-        if SEEN.load(Relaxed) == COVERED {
+        if app.seen == Seen::Covered {
             // Who closes is still there for a moment.
-            unsafe { SetTimer(Some(app.hwnd), SOON, 150, None) };
+            unsafe { SetTimer(Some(app.hwnd), LOOK, 150, None) };
         }
     });
 }
@@ -1299,6 +1355,7 @@ fn handle(app: &mut App, message: u32, w: WPARAM, l: LPARAM) -> Option<isize> {
         NEW_DATA => {
             let data = unsafe { Box::from_raw(l.0 as *mut Data) };
             app.ui.take(*data, now());
+            app.ui.phone = app.line.shown();
             // Pictures that could not be read, half written ones too, get another try.
             app.bad.clear();
             app.ask();
@@ -1321,7 +1378,10 @@ fn handle(app: &mut App, message: u32, w: WPARAM, l: LPARAM) -> Option<isize> {
                 app.ask();
             }
         }
-        LOOK => app.look(),
+        STOPPED => {
+            let (act, done) = *unsafe { Box::from_raw(l.0 as *mut (Act, Said)) };
+            app.said(act, done);
+        }
         WM_TIMER => {
             let _ = unsafe { KillTimer(Some(app.hwnd), w.0) };
             if w.0 == AGAIN {
@@ -1332,15 +1392,16 @@ fn handle(app: &mut App, message: u32, w: WPARAM, l: LPARAM) -> Option<isize> {
         }
         aloud::DO => {
             if let Some(i) = app.ids.iter().position(|n| n.0 == w.0 as i32) {
-                app.focus(i);
                 if l.0 == 0 {
-                    app.press_focused();
+                    app.press(i);
+                } else {
+                    app.focus(i);
                 }
             }
         }
         WM_MOUSEMOVE => {
             let at = point(x, y);
-            if app.ui.mouse.is_none() {
+            if app.mouse.is_none() {
                 let mut t = TRACKMOUSEEVENT {
                     cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
                     dwFlags: TME_LEAVE,
@@ -1349,7 +1410,8 @@ fn handle(app: &mut App, message: u32, w: WPARAM, l: LPARAM) -> Option<isize> {
                 };
                 let _ = unsafe { TrackMouseEvent(&mut t) };
             }
-            app.ui.mouse = Some(at);
+            app.mouse = Some(at);
+            app.ui.mouse(app.mouse, now());
             app.drag_to(at.1);
             if app.marking
                 && let (Some(to), Some(m)) = (app.mark(at, false), &mut app.marked)
@@ -1359,7 +1421,10 @@ fn handle(app: &mut App, message: u32, w: WPARAM, l: LPARAM) -> Option<isize> {
                 app.again();
             }
         }
-        WM_MOUSELEAVE => app.ui.mouse = None,
+        WM_MOUSELEAVE => {
+            app.mouse = None;
+            app.ui.mouse(None, now());
+        }
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
             app.mouse_down(point(x, y), message == WM_LBUTTONDBLCLK)
         }
@@ -1377,7 +1442,7 @@ fn handle(app: &mut App, message: u32, w: WPARAM, l: LPARAM) -> Option<isize> {
         // Bit 30: it was down already.
         WM_KEYDOWN => app.key(VIRTUAL_KEY(w.0 as u16), l.0 >> 30 & 1 == 1),
         WM_SETCURSOR if l.0 as u16 as u32 == HTCLIENT => {
-            let text = app.marking || app.ui.mouse.is_some_and(|m| app.on_text(m));
+            let text = app.marking || app.mouse.is_some_and(|m| app.on_text(m));
             unsafe { SetCursor(LoadCursorW(None, if text { IDC_IBEAM } else { IDC_ARROW }).ok()) };
             return Some(1);
         }
@@ -1410,28 +1475,32 @@ pub fn tell(text: &str) {
     unsafe { MessageBoxW(None, &HSTRING::from(text), NAME, MB_ICONERROR) };
 }
 
-/// The file that keeps where the window was.
-fn place_file() -> Option<PathBuf> {
+/// This window's own folder, never kit's: `window` keeps where it was, `view` what the screens want to keep.
+fn own_file(name: &str) -> Option<PathBuf> {
     let local = std::env::var_os("LOCALAPPDATA").filter(|d| !d.is_empty())?;
-    Some(PathBuf::from(local).join("studio-kit").join("window"))
+    Some(PathBuf::from(local).join("studio-kit").join(name))
+}
+fn write_own(name: &str, what: &[u8]) {
+    if let Some(file) = own_file(name) {
+        let _ = file.parent().map(std::fs::create_dir_all);
+        // Without it the next start is as the first one: no reason to disturb.
+        let _ = std::fs::write(file, what);
+    }
 }
 
 fn save_place(hwnd: HWND) {
     const LONG: usize = size_of::<WINDOWPLACEMENT>();
     let mut place = WINDOWPLACEMENT { length: LONG as u32, ..Default::default() };
-    if let Some(file) = place_file()
-        && unsafe { GetWindowPlacement(hwnd, &mut place) }.is_ok()
-    {
+    if unsafe { GetWindowPlacement(hwnd, &mut place) }.is_ok() {
         // Only numbers, without gaps between them.
         let bytes: [u8; LONG] = unsafe { std::mem::transmute(place) };
-        let _ = file.parent().map(std::fs::create_dir_all);
-        let _ = std::fs::write(file, bytes);
+        write_own("window", &bytes);
     }
 }
 
 fn old_place() -> Option<WINDOWPLACEMENT> {
     const LONG: usize = size_of::<WINDOWPLACEMENT>();
-    let bytes: [u8; LONG] = std::fs::read(place_file()?).ok()?.try_into().ok()?;
+    let bytes: [u8; LONG] = std::fs::read(own_file("window")?).ok()?.try_into().ok()?;
     let mut p: WINDOWPLACEMENT = unsafe { std::mem::transmute(bytes) };
     let r = p.rcNormalPosition;
     let sane = |a: i32, b: i32| (-100_000..100_000).contains(&a) && (a + 1..100_000).contains(&b);
@@ -1560,13 +1629,26 @@ pub fn run(home: PathBuf, count: bool) -> Result<()> {
         // Windows 10 does not know this one; there the dark mode is all.
         set_dwm(hwnd, DWMWA_CAPTION_COLOR, DARK.0);
 
-        let mut reader = Reader::new(home);
+        let mut reader = Reader::new(home.clone());
         let mut ui = Ui::default();
         ui.still = still();
-        ui.take(reader.read(now(), zone()), now());
+        if let Some(text) = own_file("view").and_then(|f| std::fs::read_to_string(f).ok()) {
+            ui.keep(&text);
+        }
+        ui.take(reader.read(now(), zone(), None), now());
+        let to = hwnd.0 as isize;
+        let watch = reader.watch(zone, move |data| post(to, NEW_DATA, data));
+        let line = Line::new(home.clone(), own_file("phone.json"));
+        ui.phone = line.shown();
         APP.set(Some(App {
             hwnd,
+            home,
             ui,
+            watch,
+            line,
+            seen: Seen::Open,
+            mouse: None,
+            down: None,
             d2d: D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?,
             fonts: Fonts::new()?,
             canvas: None,
@@ -1580,7 +1662,6 @@ pub fn run(home: PathBuf, count: bool) -> Result<()> {
             busy: HashSet::new(),
             wanted: Vec::new(),
             bad: HashSet::new(),
-            reader: None,
             ids: Vec::new(),
             next: 0,
             told: false,
@@ -1600,37 +1681,18 @@ pub fn run(home: PathBuf, count: bool) -> Result<()> {
         set_dwm(hwnd, DWMWA_CLOAK, 0);
         let _ = SetForegroundWindow(hwnd);
 
-        let to = hwnd.0 as isize;
-        let thread = std::thread::spawn(move || {
-            loop {
-                // Woken early when the window can be seen again.
-                match SEEN.load(Relaxed) {
-                    MINIMISED => std::thread::park(),
-                    _ => std::thread::park_timeout(Duration::from_secs(1)),
-                }
-                match SEEN.load(Relaxed) {
-                    OPEN => post(to, NEW_DATA, reader.read(now(), zone())),
-                    COVERED => {
-                        let _ = PostMessageW(Some(HWND(to as _)), LOOK, WPARAM(0), LPARAM(0));
-                    }
-                    _ => {}
-                }
-            }
-        });
-        with(|app| {
-            app.reader = Some(thread.thread().clone());
-            app.look();
-        });
+        with(App::look);
         // Whoever comes to the front or goes may uncover the window: 3 to 23 are those events, none of them frequent.
         let (from, to) = (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND);
         let hook = SetWinEventHook(from, to, None, Some(other), 0, 0, WINEVENT_OUTOFCONTEXT);
         let mut m = MSG::default();
         while GetMessageW(&mut m, None, 0, 0).0 > 0 {
+            // Alt+Space opens the window's menu only with this.
+            let _ = TranslateMessage(&m);
             DispatchMessageW(&m);
         }
         let _ = UnhookWinEvent(hook);
         APP.set(None);
-        drop(one);
         Ok(())
     }
 }
@@ -1643,10 +1705,10 @@ pub fn shot(home: PathBuf, file: &Path, page: &str, size: (f32, f32), scale: f32
         fonts.fit(scale)?;
         let mut ui = Ui::default();
         ui.still = true;
-        ui.take(Reader::new(home).read(now, zone()), now);
-        ui.show(page, now);
+        ui.take(Reader::new(home).read(now, zone(), None), now);
+        ui.page(page, now);
         ui.moves(now);
-        let scene = scene(&ui, size, now, &fonts, 0);
+        let scene = scene(&mut ui, size, now, &fonts);
 
         let d2d: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
         let wic = imaging()?;

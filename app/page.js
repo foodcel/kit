@@ -1,6 +1,6 @@
 // The page: once a second it reads what goes on (board/core.ts) and draws what has changed. It writes only the owner's own clicks:
 // a yes or a no, the pause, a stop.
-import { ask, bytes, readdir, readFile } from "./host.js";
+import { answerFar, ask, bytes, pcDay, readdir, readFile } from "./host.js";
 import { Day, dayFile, jobView, live, pause, respond } from "../board/core.ts";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
@@ -340,7 +340,7 @@ const fresh = () => (page === ui.page + view() ? "on" : "");
 function draw() {
   if (error && !l) { document.body.innerHTML = `<div class="page" style="padding:24px"><h1>${esc(error)}</h1></div>`; shown = ""; return; }
   if (!l || !day) return;
-  const stuck = day.chatList(Date.now()).filter((c) => c.stuck).map((c) => ({ ...c, run: [...day.runs.values()].filter((r) => r.chat === c.id && !r.ok).sort((a, b) => b.at - a.at)[0] })).filter((s) => s.run);
+  const stuck = day.chatList(Date.now()).filter((c) => c.stuck).map((c) => ({ ...c, run: day.runs.get(c.stuck.key) })).filter((s) => s.run);
   const ps = games(stuck);
   if (!ps.some((p) => p.name === ui.only)) ui.only = ""; // a new day begins without yesterday's games
   const html = shell(needs(stuck), ps);
@@ -370,7 +370,7 @@ let answering = false;
 async function answer(as) {
   const { job, what, place, file } = ui.review;
   answering = true;
-  try { await respond("", job, as, { what, place, file }); ui.review = null; } finally { answering = false; }
+  try { await (answerFar ? answerFar(job, as === "yes", { what, place, file }) : respond("", job, as, { what, place, file })); ui.review = null; } finally { answering = false; }
 }
 async function act(go) {
   const i = go.indexOf(":"), name = i < 0 ? go : go.slice(0, i);
@@ -401,7 +401,7 @@ async function missed(all, now) {
 }
 let ticking = null;
 const tick = () => (ticking ??= (async () => {
-  const now = Date.now(), file = dayFile("", now);
+  const now = Date.now(), file = pcDay() ? `days/${pcDay()}.jsonl` : dayFile("", now);
   if (day?.file !== file) day = new Day(file);
   let all = await live("", now);
   await day.read(); // after it: who has just ended has his answer in there
