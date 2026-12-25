@@ -470,10 +470,10 @@ impl Day {
     }
 
     /// The chats whose job keeps failing, the latest first: the same error three times over 20 minutes, the last within
-    /// the hour, and that job has not passed since. With each the chat's last failed job.
+    /// the hour, and that job has not passed since.
     fn stuck(&self, now: i64) -> Vec<(&Past, Stuck)> {
         let mut all = Vec::new();
-        for (id, chat) in &self.chats {
+        for chat in self.chats.values() {
             let bad = |g: &&Group| {
                 g.n >= 3
                     && g.last - g.first >= 20 * MINUTE
@@ -481,8 +481,9 @@ impl Day {
                     && self.jobs.get(&g.key).is_none_or(|p| p.ok_at <= g.last)
             };
             let worst = chat.fails.values().filter(bad).max_by_key(|g| (g.n, Reverse(g.first)));
-            let failed = self.jobs.values().filter(|p| p.chat == *id && !p.run.ok);
-            if let (Some(g), Some(p)) = (worst, failed.max_by_key(|p| (p.run.at, p.run.id))) {
+            if let Some(g) = worst
+                && let Some(p) = self.jobs.get(&g.key)
+            {
                 all.push((chat.last, p, Stuck { n: g.n, since: g.first }));
             }
         }
@@ -1789,6 +1790,9 @@ mod tests {
         assert_eq!(r.read(NOW, 0, None).running[0].stuck, s);
         assert_eq!(r.read(NOW + 32 * MINUTE, 0, None).needs, [], "over an hour ago");
         assert_eq!(stuck(&[json!({})], &mut h.reader()), []);
+        // Another job of that chat failed later, once: it is not the one that keeps failing.
+        let other = json!({ "title": "boats", "verdict": "FAIL", "why": "sank", "ended": NOW - MINUTE });
+        assert_eq!(stuck(&[other], &mut h.reader())[0].title, "“coins” keeps failing");
         // Two times, or all within a few minutes, is no pattern yet.
         for few in [&fails[1..], &[fail(3), fail(2), fail(1)]] {
             h.day(few);

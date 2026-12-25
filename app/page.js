@@ -340,7 +340,7 @@ const fresh = () => (page === ui.page + view() ? "on" : "");
 function draw() {
   if (error && !l) { document.body.innerHTML = `<div class="page" style="padding:24px"><h1>${esc(error)}</h1></div>`; shown = ""; return; }
   if (!l || !day) return;
-  const stuck = day.chatList(Date.now()).filter((c) => c.stuck).map((c) => ({ ...c, run: [...day.runs.values()].filter((r) => r.chat === c.id && !r.ok).sort((a, b) => b.at - a.at)[0] })).filter((s) => s.run);
+  const stuck = day.chatList(Date.now()).filter((c) => c.stuck).map((c) => ({ ...c, run: day.runs.get(c.stuck.key) })).filter((s) => s.run);
   const ps = games(stuck);
   if (!ps.some((p) => p.name === ui.only)) ui.only = ""; // a new day begins without yesterday's games
   const html = shell(needs(stuck), ps);
