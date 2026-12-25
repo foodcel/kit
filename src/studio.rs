@@ -68,6 +68,7 @@ pub const BEFORE: &str = "after the job before: ";
 pub const TOO_MANY: &str = "Roblox lets no more than";
 /// Only the owner can help: kit touches no login and none of his settings. So begins every reason of that kind (F363).
 pub const HIS_TURN: &str = "login: the owner has to look at Roblox Studio";
+const ONLY_WINDOW: &str = "the version that is installed runs only with a window";
 /// What one Studio may take at most, so that a job that eats memory ends itself and not the PC. And so much more for each 19 MB that its
 /// place is bigger: one of 53.5 MB had promised 7.1 GB after its first minute of play, and still grew (F331).
 pub const MOST_GB: f64 = 8.0;
@@ -230,8 +231,18 @@ impl Studio {
             link::shared(&folder)
         };
         let (way, log) = (&mut studio.link, &mut studio.logs[0]);
-        studio.host = our_number(way, log, window, &others, || program.lives(), anew)
-            .inspect_err(|_| link::forget())?;
+        let host = our_number(way, log, window, &others, || program.lives(), anew);
+        studio.host = host.map_err(|why| {
+            link::forget();
+            if why != ONLY_WINDOW {
+                return why;
+            }
+            let _ = fs::write(mark(&folder), "");
+            match self::folder(home) {
+                Ok(other) if other != folder => format!("{why}: kit takes the one before"),
+                _ => format!("{HIS_TURN}: {why}. Open it, signed in with the usual account: it brings its own version back"),
+            }
+        })?;
         Ok(studio)
     }
 
@@ -660,6 +671,9 @@ fn our_number(
             return Ok(id);
         }
         if Instant::now() > late {
+            if !window && whose(link, log, true, others)?.is_some() {
+                return Err(ONLY_WINDOW.into());
+            }
             (*link, late) = (anew()?, Instant::now() + patience);
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -875,20 +889,33 @@ pub fn away(file: &Path) {
     let _ = fs::remove_file(format!("{}.lock", file.display()));
 }
 
+/// Stands beside our folder of a Studio that came with a window though we had asked for none.
+fn mark(folder: &Path) -> PathBuf {
+    folder.with_extension("window")
+}
+
+/// The newest of these Studios, one with a mark only when there is no other: a sign-in with another account brings the version that Roblox
+/// has for that one, and on 25 Dec it was an older one that knows nothing of `--headless` (F364).
+fn newest(versions: impl Iterator<Item = PathBuf>, ours: &Path) -> Option<PathBuf> {
+    let age = |d: &Path| d.join(STUDIO).metadata().and_then(|m| m.modified()).ok();
+    let good = |d: &Path| !mark(&ours.join(d.file_name().unwrap_or_default())).exists();
+    let all = versions.filter_map(|d| Some(((good(&d), age(&d)?), d)));
+    all.max_by_key(|(key, _)| *key).map(|(_, d)| d)
+}
+
 /// Our own folder of the newest Studio on this PC: hard links, so it takes no space, and what runs from here is ours.
 pub fn folder(home: &Home) -> Result<PathBuf, String> {
-    let versions =
-        fs::read_dir(local().join("Roblox").join("Versions")).into_iter().flatten().flatten();
-    let age = |d: &fs::DirEntry| d.path().join(STUDIO).metadata().and_then(|m| m.modified()).ok();
-    let newest = versions.filter_map(|d| Some((age(&d)?, d))).max_by_key(|(age, _)| *age);
-    let from = newest.ok_or("Roblox Studio is not installed on this PC")?.1;
-    let to = home.dir.join("studio").join(from.file_name());
+    let ours = home.dir.join("studio");
+    let versions = fs::read_dir(local().join("Roblox").join("Versions")).into_iter().flatten();
+    let from = newest(versions.flatten().map(|d| d.path()), &ours)
+        .ok_or("Roblox Studio is not installed on this PC")?;
+    let to = ours.join(from.file_name().unwrap_or_default());
     let no = |e: std::io::Error| format!("{} can not be made: {e}", to.display());
     let file = to.join("ClientSettings").join("ClientAppSettings.json");
     let switches = switches();
     // It is written last, so where it is right the whole folder is
     if fs::read_to_string(&file).ok().as_ref() != Some(&switches) {
-        mirror(&from.path(), &to)
+        mirror(&from, &to)
             .and_then(|()| fs::create_dir_all(to.join("ClientSettings")))
             .and_then(|()| fs::write(&file, &switches))
             .map_err(no)?;
@@ -930,7 +957,7 @@ pub fn old_versions(home: &Home) {
     let runs = win::programs();
     for dir in fs::read_dir(home.dir.join("studio")).into_iter().flatten().flatten() {
         let dir = dir.path();
-        if dir != newest && !runs.iter().any(|(_, p)| p.starts_with(&dir)) {
+        if dir.is_dir() && dir != newest && !runs.iter().any(|(_, p)| p.starts_with(&dir)) {
             let _ = fs::remove_dir_all(dir);
         }
     }
@@ -969,6 +996,7 @@ mod tests {
         let ours = fs::File::create(&path).unwrap();
         let mut log = Log::follow(&path).unwrap();
         let late = ours.try_clone().unwrap(); // the same place in the file
+        let with_window = ours.try_clone().unwrap();
         let (tell, asked) = std::sync::mpsc::channel();
         let busy = std::cell::Cell::new(true);
         let one = |id| json!({"id": id, "headless": true, "state": "Place is not open"});
@@ -1013,7 +1041,43 @@ mod tests {
         let anew = || link.take().map(Arc::new).ok_or("one new helper is enough".to_string());
         let found = our_number(&mut deaf, &mut log, false, &["old".into()], || true, anew);
         assert_eq!(found, Ok("ours".into()));
+
+        // Started without a window, and on the link as one that has one: another helper would see nothing else, and kit tried for ever
+        let link = Link::stand_in(move |_, args| {
+            if args["studio_id"].as_str().is_none_or(|id| id == "ours") {
+                writeln!(&with_window, "{LINE}").unwrap();
+            }
+            let mut all = ["old", "ours"].map(one);
+            all[1]["headless"] = Value::Null;
+            json!({"studios": all}).to_string()
+        });
+        let anew = || Err("a new helper does not change that".to_string());
+        let others = ["old".to_string()];
+        let found = our_number(&mut Arc::new(link), &mut log, false, &others, || true, anew);
+        assert_eq!(found, Err(ONLY_WINDOW.into()));
         let _ = fs::remove_file(path);
+    }
+
+    /// Red when kit stays with a Studio that can not run without a window while another one lies there (25 Dec: no job ran for hours), or finds
+    /// none at all when it is the only one.
+    #[test]
+    fn a_studio_that_only_runs_with_a_window_is_the_last_choice() {
+        let dir = std::env::temp_dir().join(format!("kit-test-versions-{}", std::process::id()));
+        let versions = ["version-1", "version-2"].map(|v| dir.join(v));
+        for (hours, v) in versions.iter().enumerate() {
+            fs::create_dir_all(v).unwrap();
+            let born = SystemTime::now() + secs(3600 * hours as u64);
+            fs::File::create(v.join(STUDIO)).unwrap().set_modified(born).unwrap();
+        }
+        let ours = dir.join("ours");
+        fs::create_dir_all(&ours).unwrap();
+        let takes = || newest(versions.iter().cloned(), &ours).unwrap();
+        assert_eq!(takes(), versions[1], "the newest");
+        fs::write(mark(&ours.join("version-2")), "").unwrap();
+        assert_eq!(takes(), versions[0]);
+        fs::write(mark(&ours.join("version-1")), "").unwrap();
+        assert_eq!(takes(), versions[1]);
+        let _ = fs::remove_dir_all(dir);
     }
 
     /// Red when a Studio that ends at its start leaves the owner without the reason: only he can sign in.
