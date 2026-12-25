@@ -2941,7 +2941,7 @@ impl Ui {
         }
         p.right(left + wide - 40.0, low + 7.0, 40.0, "now", Type::Cap, SOFT);
         if bins.len() < 2 {
-            let none = "The graph begins now and grows while this window is open.";
+            let none = "The graph grows while this window is open.";
             // Beside the first step, where there is more room, below the dashed line.
             let first = x(bins.first().map_or(begin, |b| b.at));
             let (from, to) = if first - left > wide / 2.0 {
