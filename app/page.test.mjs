@@ -81,6 +81,7 @@ test("the players: their own jobs, however alike the numbers", async () => {
   const [busy, free] = player().open, wall = whole("the players");
   assert.equal(player().open.length, 2); assert.match(wall, /2 players open/); assert.match(wall, /1 at work/); assert.match(wall, /Buy a slime.*Walks to the shop/s); assert.match(wall, /Player 2.*Open, nothing to do/s); assert.equal(free.job, undefined);
   assert.match(wall, /aria-label="Pause all in the Roblox Player"/);
+  player().paused = true; assert.match(whole("the players, paused"), />Paused<.*>2 players open · 1 still at work</s); player().paused = false;
   await act("view:list"); assert.match(whole("the players as a list"), /Open, nothing to do/); assert.equal(ui.view, "list");
   // The job 40807 of kit and that of the player stay two.
   assert.notEqual(busy.job.job, 40807); await act(`job:${busy.job.job}`); await tick();
