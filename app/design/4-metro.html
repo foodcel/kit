@@ -1,0 +1,65 @@
+<!doctype html><meta charset="utf-8"><title>4: metro</title><link rel="stylesheet" href="five.css"><script src="five.js"></script>
+<style>
+:root { --bg:#f7f7f5; --card:#fff; --line:#dcdcd8; --ink:#17191b; --soft:#62676c; --need:#e8650a; --on:#fff; }
+body { font-family:Bahnschrift,"Segoe UI"; font-size:14px; } button { background:#fff; border-color:#b9bcbf; } button.yes { color:#fff; background:#c95300; border-color:#c95300; } .need { color:#b84c00; }
+svg.map { position:absolute; left:0; top:0; } svg text { font:14px Bahnschrift; fill:var(--ink); } svg text.s { fill:var(--soft); font-size:13px; }
+.sign { position:absolute; color:#fff; border-radius:4px; padding:5px 12px 6px; font-size:17px; line-height:20px; } .sign span { font-size:13px; opacity:.95; margin-left:8px; }
+.call { position:absolute; width:190px; background:#fff; border:2px solid var(--c); border-radius:6px; overflow:hidden; } .call .pic { border-radius:0; height:92px; width:100%; aspect-ratio:auto; } .call p { padding:4px 8px 6px; line-height:16px; }
+.board { position:absolute; left:20px; top:716px; width:1010px; height:264px; background:#17191b; border-radius:8px; color:#f4f4f2; padding:12px 18px; } .board .r { display:grid; grid-template-columns:62px 150px 1fr 170px 190px; gap:12px; line-height:29px; font-size:16px; border-top:1px solid #34383b; } .board .h { color:#a7acb0; font-size:13px; border:0; line-height:22px; } .board .num { color:#ffd23f; } .board .st { color:#ffd23f; }
+.depot { position:absolute; left:1054px; top:716px; width:526px; height:264px; background:#fff; border:1px solid var(--line); border-radius:8px; padding:12px 18px; }
+.track { display:flex; gap:3px; height:34px; border-bottom:3px solid #17191b; align-items:end; } .track i { height:26px; border-radius:4px 4px 2px 2px; color:#fff; text-align:center; line-height:26px; font-style:normal; font-size:13px; }
+</style>
+<body><script>
+const COL = { shop: "#1e8f4e", city: "#1f66c7", lab: "#cf3a2c", hat: "#8447b8", other: "#6b7177" };
+/** A route through its corners, each corner rounded; `at(f)` gives the point at a share of its length. */
+function route(id, pts, r = 26) {
+  let d = `M${pts[0]}`, len = [0];
+  for (let i = 1; i < pts.length; i++) { const [a, b] = [pts[i - 1], pts[i]]; len.push(len[i - 1] + Math.hypot(b[0] - a[0], b[1] - a[1]));
+    if (i < pts.length - 1) { const c = pts[i + 1], u = (p, q, k) => { const l = Math.hypot(q[0] - p[0], q[1] - p[1]); return [p[0] + ((q[0] - p[0]) * k) / l, p[1] + ((q[1] - p[1]) * k) / l]; }; d += `L${u(b, a, r)}Q${b} ${u(b, c, r)}`; } else d += `L${b}`; }
+  const total = len.at(-1), at = (f) => { const t = f * total, i = Math.max(1, len.findIndex((l) => l >= t)), k = (t - len[i - 1]) / (len[i] - len[i - 1]); return [0, 1].map((n) => pts[i - 1][n] + (pts[i][n] - pts[i - 1][n]) * k); };
+  return { id, d, at, total, c: COL[id] };
+}
+const R = {
+  shop: route("shop", [[90, 190], [440, 190], [540, 290], [1060, 290], [1160, 190], [1330, 190]]),
+  city: route("city", [[90, 340], [330, 340], [440, 450], [1180, 450], [1290, 340], [1540, 340]]),
+  lab: route("lab", [[90, 610], [1100, 610], [1180, 530], [1540, 530]]),
+  hat: route("hat", [[250, 90], [560, 90], [640, 170], [640, 290]]),
+  other: route("other", [[260, 680], [560, 680], [1130, 110], [1330, 110]]),
+};
+// share of the line that is built, and its stops: [where, name, label place]
+const DONE = { shop: 0.955, city: 17 / 28, lab: 22 / 40, hat: 0.42, other: 16 / 25 };
+const STOPS = {
+  shop: [[0, "First shop", "t"], [0.09, "Coins", "t"], [0.18, "Slimes", "t"], [0.515, "Prices", "b"], [0.95, "Coin sound", "b"], [1, "", "t"]],
+  city: [[0, "First street", "t"], [0.075, "Cars", "b"], [0.15, "Gas station", "t"], [0.32, "Traffic lights", "b"], [0.42, "Pier", "b"], [0.7, "Harbour lights", "b"], [0.88, "Boats", "b"], [1, "Version 13", "b"]],
+  lab: [[0, "Entrance", "t"], [0.11, "Doors", "t"], [0.22, "Dark halls", "t"], [0.45, "Pipes", "b"], [0.64, "Long stairs", "t"], [0.8, "Water", "b"], [0.9, "Last room", "b"], [1, "Version 4", "b"]],
+  hat: [[0, "Hats", "t"], [0.45, "Trade window", "t"]],
+  other: [[0, "Cap", "t"], [0.1, "Paper bag", "t"], [0.9, "Smoke", "t"], [1, "Store pictures", "t"]],
+};
+const HUBS = [[640, 290, "Shop menu", 0, 34], [950, 290, "Sparks", -34, -20], [790, 450, "Street lamps", -54, -18], [630, 610, "Sounds", 12, 34]];
+const line = (r) => `<path d="${r.d}" pathLength="1" fill="none" stroke="${r.c}" stroke-opacity=".28" stroke-width="12" stroke-linecap="butt"/><path d="${r.d}" pathLength="1" fill="none" stroke="${r.c}" stroke-width="12" stroke-dasharray="${DONE[r.id]} 2"/>`;
+const stop = (r, [f, n, side]) => { const [x, y] = r.at(f), done = f <= DONE[r.id] + 1e-6, off = { t: [0, -17], b: [0, 28], r: [18, 5], l: [-18, 5] }[side]; return `<circle cx="${x}" cy="${y}" r="7.5" fill="#fff" stroke="${done ? "#17191b" : r.c}" stroke-width="3" ${done ? "" : 'stroke-opacity=".55"'}/><text class="${done ? "" : "s"}" x="${x + off[0]}" y="${y + off[1]}" text-anchor="${side === "r" ? "start" : side === "l" ? "end" : "middle"}">${n}</text>`; };
+const hub = ([x, y, n, dx, dy]) => `<circle cx="${x}" cy="${y}" r="12" fill="#fff" stroke="#17191b" stroke-width="4"/><text x="${x + dx}" y="${y + dy}" text-anchor="${dx > 10 ? "start" : "middle"}" style="font-weight:600">${n}</text>`;
+// The trains: one for each Studio at work, with its number.
+const T = [[1, "city", 0.607], [6, "city", 0.553], [2, "shop", 0.568], [7, "shop", 0.735], [11, "shop", 0.9], [3, "lab", 0.4], [5, "lab", 0.487], [4, "lab", 0.55], [8, "hat", 0.72], [9, "other", 0.18], [10, "other", 0.555]];
+const train = ([n, id, f]) => { const r = R[id], [x, y] = r.at(f), [a, b] = r.at(Math.min(1, f + 0.01)), g = (Math.atan2(b - y, a - x) * 180) / Math.PI, up = Math.abs(g) > 90 ? 180 : 0; return `<g transform="translate(${x} ${y})"><g transform="rotate(${g})"><rect x="-24" y="-12" width="48" height="24" rx="7" fill="#17191b" stroke="#fff" stroke-width="2.5"/><rect x="13" y="-7" width="5" height="14" rx="2" fill="#ffd23f"/></g><text y="5" x="${Math.abs(g) < 5 ? -4 : 0}" text-anchor="middle" style="fill:#fff;font-size:15px;font-weight:600">${n}</text></g>`; };
+const leads = [], call = (n, x, y, side) => { const t = T.find((q) => q[0] === n), [a, b] = R[t[1]].at(t[2]), s = S[n - 1], c = COL[t[1]]; leads.push(`<path d="M${side === "b" ? `${a} ${y}` : side === "t" ? `${a} ${y + 118}` : `${x + (side === "r" ? 0 : 190)} ${b}`}L${a} ${b}" stroke="${c}" stroke-width="2"/>`); return `<div class="call" style="left:${x}px;top:${y}px;--c:${c}">${img(s.pic, s.pic === "menu" ? "background-position:top" : "")}<p class="cut">${s.title}</p></div>`; };
+const calls = [call(2, 706, 132, "t"), call(1, 962, 308, "t"), call(4, 812, 476, "t")];
+const sign = (id, x, y, t, extra) => `<div class="sign" style="left:${x}px;top:${y}px;background:${COL[id]}">${t}<span class="num">${extra}</span></div>`;
+const row = (t, line, job, st, status) => `<div class="r"><span class="num">${t}</span><span class="cut"><i style="display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:8px;background:${line[1]}"></i>${line[0]}</span><span class="cut">${job}</span><span class="cut">${st}</span><span class="st cut">${status}</span></div>`;
+const L = { shop: ["Slime Shop", "#3fbf77"], city: ["Palm City", "#5a9cf0"], lab: ["Old Lab", "#f0685a"], hat: ["Hat Trade", "#b57fe6"] };
+const TC = (s) => COL[s.g] ?? COL.other;
+document.body.innerHTML = `<svg class="map" width="1600" height="716">${["other", "hat", "lab", "city", "shop"].map((k) => line(R[k])).join("")}LEADS<path d="M1039 618V655H1200" fill="none" stroke="#17191b" stroke-width="2"/>${Object.entries(STOPS).map(([k, l]) => l.map((s) => stop(R[k], s)).join("")).join("")}${HUBS.map(hub).join("")}${T.map(train).join("")}
+  <g transform="translate(1330 180)"><rect x="12" y="-26" width="7" height="52" fill="#c95300"/></g></svg>
+ ${bar}
+ ${sign("shop", 76, 118, "Slime Shop", "9 of 11")}${sign("city", 76, 268, "Palm City", "17 of 28")}${sign("other", 76, 664, "Workshop", "16 of 25")}${sign("lab", 76, 538, "Old Lab", "22 of 40")}${sign("hat", 76, 74, "Hat Trade", "1 of 5")}
+ <div style="position:absolute;left:680px;top:58px;width:210px"><b>Line closed</b><div class="soft">Two players cannot trade.<br>Same error 7 times in 54 min</div></div>
+ <div style="position:absolute;left:1364px;top:112px;width:216px"><div class="need" style="font-size:17px;line-height:22px">Version 41 is at the gate</div><div class="soft" style="margin:2px 0 10px">Slime Shop. 212 changes,<br>all 42 tests passed</div><button class="yes" style="width:100%">Yes, open to players</button><div class="row" style="gap:8px;margin-top:8px"><button class="grow">Look</button><button class="grow">No</button></div></div>
+ ${calls.join("")}
+ <div style="position:absolute;left:1200px;top:580px;width:380px;height:122px;background:#fff;border:2px solid var(--ink);border-radius:6px;padding:8px 12px"><div class="row"><b class="grow">Next stop: Long stairs</b><span class="soft">3 of 5 small steps</span></div><div style="display:flex;gap:6px;margin-top:8px">${["hall", "ramp", "stairs", "lift"].map((p) => img(p, "flex:1;aspect-ratio:auto;height:68px")).join("")}</div></div>
+ <div class="board"><div class="r h"><span>Leaves</span><span>Line</span><span>Job</span><span>Chat</span><span>Status</span></div>
+  ${row("now", L.lab, "The lift stops at the top", "Lift chat", "last stop, 4 of 4")}${row("5 s", L.shop, "Shop menu on a phone", "Menu chat", "on time, 2 of 3")}${row("8 s", L.city, "Drive away from the gas station", "Harbour chat", "on time, 3 of 5")}${row("9 s", L.hat, "Two players trade a hat", "Trade chat", "failed 7 times before")}${row("15 s", L.city, "Boat turns in 4 seconds", "Boat chat", "waits for 2.9 GB")}${row("20 s", L.lab, "Count parts without an anchor", "Map chat", "waits for 1.1 GB")}${row("30 s", L.hat, "Late player joins", "Rounds chat", "waits for 2.6 GB")}</div>
+ <div class="depot"><div class="row"><b class="grow" style="font-size:17px">The depot</b><span class="soft">214 trains this hour</span></div>
+  <div class="row" style="margin-top:8px"><span class="grow">Memory</span><span class="num"><b>27.4</b> <span class="soft">of 32 GB</span></span></div>
+  <div class="track"><i style="flex:9.6;background:#c9ccce;color:#17191b">other apps</i>${S.map((s) => `<i style="flex:${s.gb};background:${TC(s)}">${s.n}</i>`).join("")}<i style="flex:4.6;color:#62676c">free</i></div>
+  <div class="row" style="margin:14px 0 4px"><span class="grow">Processor, last 6 hours</span><span class="num"><b>44</b><span class="soft">% now</span></span></div>${area(488, 98, "co", "cs", "#c9ccce", "#17191b")}</div>`.replace("LEADS", leads.join(""));
+</script>

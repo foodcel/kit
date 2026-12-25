@@ -2,7 +2,7 @@
 // names and to-do lists. It writes only the owner's yes or no and the pause. The page is page.tsx.
 import { execFile } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { readdir, stat } from "node:fs/promises";
+import { readdir, readFile, stat } from "node:fs/promises";
 import { cpus, freemem, totalmem } from "node:os";
 import { basename, join } from "node:path";
 import { promisify } from "node:util";
@@ -144,11 +144,21 @@ export default function plugin(bb: BbPluginApi) {
     };
   }
 
+  /** The page draws pictures out of the answer itself; one over 4 MB is left out. */
+  async function view(dir: string, job: number): Promise<JobView> {
+    const v = await jobView(dir, job);
+    const pictures = await Promise.all(v.pictures.map(async (n) => {
+      const b = await readFile(join(dir, "jobs", String(job), n)).catch(() => null);
+      return b && b.length <= 4e6 ? `data:image/${/png$/i.test(n) ? "png" : "jpeg"};base64,${b.toString("base64")}` : "";
+    }));
+    return { ...v, pictures: pictures.filter(Boolean) };
+  }
+
   bb.rpc.register(rpcContract, {
     board,
-    job: async ({ job }) => jobView((await here()).dir, job),
-    respond: async ({ job, as, ...shown }) => { respond((await here()).dir, job, as, shown); return null; },
-    pause: async ({ on }) => { pause((await here()).dir, on); return null; },
+    job: async ({ job }) => view((await here()).dir, job),
+    respond: async ({ job, as, ...shown }) => { await respond((await here()).dir, job, as, shown); return null; },
+    pause: async ({ on }) => { await pause((await here()).dir, on); return null; },
     close: async ({ job, at }) => { await bb.storage.kv.set("closed", [...((await bb.storage.kv.get<string[]>("closed")) ?? []), `${job}:${at}`].slice(-200)); return null; },
   });
   const timer = setInterval(() => void measure().catch((e) => bb.log.warn(`measure: ${String(e)}`)), 10_000);

@@ -1,0 +1,31 @@
+<!doctype html><meta charset="utf-8"><title>B: the chats</title><link rel="stylesheet" href="look.css"><script src="bar.js"></script>
+<style>
+.two { flex:1; display:flex; min-height:0; } .list { width:330px; flex:none; border-right:1px solid var(--line); display:flex; flex-direction:column; padding:4px 8px 0; }
+.list h3 { font-size:12px; font-weight:400; color:var(--soft); padding:12px 12px 4px; } .chat { padding:7px 12px; border-radius:5px; } .chat.on { background:#ffffff17; }
+.foot { margin-top:auto; padding:10px 12px; border-top:1px solid var(--line); color:var(--soft); font-size:12px; gap:8px; } .foot b { color:var(--ink); font-weight:600; }
+.main { flex:1; min-width:0; padding:10px 26px 0; display:flex; flex-direction:column; }
+.ask { background:var(--card); border-radius:6px; padding:16px; margin:16px 0 20px; } .ask .pic { flex:1; } .shots { display:flex; gap:12px; margin-top:14px; } .shots div { flex:1; min-width:0; } .shots .pic { margin-bottom:5px; }
+.job { padding:9px 0; border-top:1px solid var(--line); gap:14px; } .job .pic { width:80px; flex:none; border-radius:3px; } .job .none { background:var(--card); } .job .v { width:52px; } .job .t { width:74px; text-align:right; }
+.drop { margin:auto 0 18px; border:1px dashed #555; border-radius:6px; padding:12px 14px; color:var(--soft); }
+.small .chat { padding:5px 0; }
+</style>
+<body><script>
+const G = [["Needs you", [["Shop chat", "Publish Slime Shop, version 41?", "4 min", 1]]],
+  ["At work", [["Lift chat", "The lift stops at the top", "8 s"], ["Traffic lights", "Cars stop at red", "21 s"], ["Rounds chat", "Round logic: 31 of 42 passed", "19 s"], ["Treasure chat", "The chest opens only once", "6 s"], ["Texture chat", "Pipe up close", "4 s"], ["Map chat", "Can you read the sign?", "9 s"]]],
+  ["Stuck", [["Trade chat", "Same error 7 times in 54 min", "2 min"]]],
+  ["Waiting", [["Hat models", "Needs 1.3 GB, 0.4 free", "25 s"], ["Boat physics", "After Hat models", "7 s"]]]];
+const chat = ([name, what, t, needs], i) => `<div class="chat ${needs ? "on" : ""}"><div class="row"><h2 class="grow cut">${name}</h2><span class="soft num" style="font-size:12px">${t}</span></div><div class="cut ${needs ? "needs" : "soft"}">${what}</div></div>`;
+const J = [["Does Buy take the coins?", "", "Passed", "7:41 p.m.", "player"], ["Shop menu on a phone", "", "Passed", "7:40 p.m.", "menu fit"], ["Prices from the table", "", "Passed", "7:39 p.m.", null], ["Prices from the table", "expected 120 coins, got 100", "Failed", "7:36 p.m.", null], ["The door opens for a buyer", "", "Passed", "7:33 p.m.", "door"], ["The coin sound plays once", "", "Passed", "7:30 p.m.", null]];
+const job = ([title, why, v, t, p]) => `<div class="row job">${p ? pic(p) : '<div class="pic none"></div>'}<div class="grow"><h2 class="cut">${title}</h2>${why ? `<div class="soft cut">${why}</div>` : ""}</div><span class="v ${v === "Failed" ? "" : "soft"}">${v}</span><span class="t soft num">${t}</span></div>`;
+document.body.innerHTML = `<div class="win big">${bar()}<div class="two">
+  <div class="list">${G.map(([h, c]) => `<h3>${h}</h3>${c.map(chat).join("")}`).join("")}
+    <div class="row foot"><div class="grow">Today <b>1,412</b> done, <b>29</b> failed, <b>4</b> shipped<br>Memory <b>27</b> of 32 GB · Processor <b>44</b>%</div><button>Pause</button></div></div>
+  <div class="main"><div class="row"><div class="grow"><h1>Shop chat</h1><div class="soft">Fix the coin sound, then publish · step 9 of 11 · 64 jobs today, 3 failed</div></div><button>Open the chat</button></div>
+    <div class="ask"><div class="row"><div class="grow"><div class="needs" style="font-size:15px;line-height:22px">Publish Slime Shop, version 41?</div><div class="soft">212 changes since version 40 · all 42 tests passed · goes live for players</div></div><button>No</button><button class="yes">Yes, publish</button></div>
+      <div class="shots"><div>${pic("player")}<span class="soft">The shop is open</span></div><div>${pic("house")}<span class="soft">From above</span></div><div>${pic("sign")}<span class="soft">The new sign</span></div></div></div>
+    <h2 style="margin-bottom:8px">Its last jobs</h2>${J.map(job).join("")}
+    <div class="drop">Drop a place here to run a job yourself</div></div></div></div>
+  <div class="win small">${bar(1)}<div style="padding:2px 14px 12px"><div class="needs">Publish Slime Shop, version 41?</div><div class="soft">Shop chat · all 42 tests passed</div>
+    <div class="row" style="gap:8px;margin:10px 0 12px"><button class="grow">No</button><button class="yes grow">Yes, publish</button></div>
+    <div style="border-top:1px solid var(--line);padding-top:7px">${[G[2][1][0], ...G[1][1].slice(0, 3)].map(chat).join("")}</div><div class="soft" style="padding-top:5px">5 more at work or waiting</div></div></div>`;
+</script>
