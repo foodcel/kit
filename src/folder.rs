@@ -56,6 +56,9 @@ pub struct Call {
     pub title: String,
     /// `kit do j812`: this job goes on where that one ended.
     pub after: Option<u32>,
+    /// The stamp of `place` when it was copied (`raw_stamp`), so `kit do j812` can use `place` again once `copy` is gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stamp: Option<String>,
     /// When, in milliseconds.
     pub sent: u64,
 }
@@ -286,22 +289,49 @@ impl Home {
         }
     }
 
-    /// Takes away what is of no more use. Jobs three days after their answer; and while all jobs together hold more than `most` bytes or
-    /// `tight` says yes, the oldest from an hour on. Never one that waits, asks the owner, is in `held`, or that a waiting one goes on with.
+    /// Takes away what is of no more use. Of a finished, read job that saved nothing the place copy goes after an hour; the folder stays
+    /// three days, or sooner while all jobs together hold more than `most` bytes or `tight` says yes (never younger than an hour).
+    /// Never one that waits, asks the owner, is in `held`, or that a waiting one goes on with.
     pub fn sweep(&self, held: &[u32], most: u64, tight: impl Fn() -> bool) {
-        let (mut used, mut at) = ([self.line(), held.to_vec()].concat(), 0);
-        while let Some(n) = used.get(at).copied() {
-            used.extend(self.job(n).and_then(|j| j.call().ok()?.after));
+        let (mut in_use, mut at) = ([self.line(), held.to_vec()].concat(), 0);
+        while let Some(n) = in_use.get(at).copied() {
+            in_use.extend(self.job(n).and_then(|j| j.call().ok()?.after));
             at += 1;
         }
-        used.push(self.highest()); // so that no number is given twice
         let (keys, dead) = (|| list(&self.dir.join("same")).into_iter(), self.dir.join("dead"));
         // Nobody has read their answers: the same call may still come for them.
         let unread = keys().filter(|k| k.extension().is_none());
         let unread: Vec<u32> = unread.filter_map(|k| number_in(&fs::read(k).ok()?)).collect();
         let age = |f: &Path| f.metadata().ok()?.modified().ok()?.elapsed().ok();
-        let jobs = self.numbers("jobs").into_iter().filter_map(|n| self.job(n));
+        let hour = Duration::from_secs(3600);
+        let jobs: Vec<Folder> =
+            self.numbers("jobs").into_iter().filter_map(|n| self.job(n)).collect();
+        for job in &jobs {
+            if !in_use.contains(&job.n)
+                && !unread.contains(&job.n)
+                && age(&job.path("answer.json")).is_some_and(|a| a > hour)
+                && let Ok(c) = job.call()
+                && c.saves.is_empty()
+                && !job.has(&c.saved())
+            {
+                let copy = job.path(&c.copy);
+                let _ = fs::remove_file(&copy);
+                let _ = fs::remove_file(copy.with_extension("quiet.rbxl"));
+            }
+        }
+        // A copy that a job holds as well costs nothing.
+        let prune_copies = || {
+            for copy in list(&self.dir.join("copies")) {
+                if copy.metadata().is_ok_and(|m| win::size(&copy) == m.len()) {
+                    let _ = fs::remove_file(copy);
+                }
+            }
+        };
+        prune_copies();
+        let mut used = in_use;
+        used.push(self.highest()); // so that no number is given twice
         let mut all: Vec<_> = jobs
+            .into_iter()
             .map(|j| {
                 let size: u64 = list(&j.dir).iter().map(|f| win::size(f)).sum();
                 // One without an answer that does not wait: its call died before the promise.
@@ -310,7 +340,6 @@ impl Home {
             .collect();
         all.sort_by_key(|(age, ..)| std::cmp::Reverse(*age));
         let mut sum: u64 = all.iter().map(|(_, size, _)| size).sum();
-        let hour = Duration::from_secs(3600);
         for (age, size, job) in all {
             let free = !used.contains(&job.n) && !(job.has("asks") && !job.has("answer.json"));
             let small = !unread.contains(&job.n) && age > hour && (sum > most || tight());
@@ -325,20 +354,17 @@ impl Home {
                 self.take_key(&key, &dead, &there);
             }
         }
-        // A copy that a job holds as well costs nothing.
-        for copy in list(&self.dir.join("copies")) {
-            if copy.metadata().is_ok_and(|m| win::size(&copy) == m.len()) {
-                let _ = fs::remove_file(copy);
-            }
-        }
+        prune_copies();
     }
 
     /// Copies a file somebody else may be saving right now: nobody can write into it while we read, so the copy is whole. Is it held by a
     /// writer, it is asked again for five seconds. Nobody ever writes into a copy, so two of the same bytes are one file with two names.
-    pub fn copy(&self, from: &Path, to: &Path) -> Result<(), String> {
+    /// Answers the source file's stamp (F156) if it was not just written.
+    pub fn copy(&self, from: &Path, to: &Path) -> Result<Option<String>, String> {
         let there = |e: &io::Error| e.kind() != ErrorKind::NotFound;
         let mut f = patient(5, there, || win::open_unwritten(from))
             .map_err(|e| format!("{} can not be read: {e}", from.display()))?;
+        let tag = stamp_after(&f, Duration::from_millis(60));
         // The name of a copy says which state of which file it holds. Its time says that nobody has written into it since.
         let last = stamp(&f).map(|stamp| self.dir.join("copies").join(stamp));
         let written = f.metadata().and_then(|m| m.modified());
@@ -348,7 +374,7 @@ impl Home {
             && !emptied(last)
             && fs::hard_link(last, to).is_ok()
         {
-            return Ok(());
+            return Ok(tag);
         }
         let made = File::create_new(to).and_then(|mut out| {
             io::copy(&mut f, &mut out)?;
@@ -359,18 +385,29 @@ impl Home {
             let _ = fs::remove_file(&last);
             let _ = fs::hard_link(to, last);
         }
-        Ok(())
+        Ok(tag)
     }
 }
 
 /// The same stamp: the same file with the same bytes (F156). `None`: changed less than a second ago, or its drive can not say.
 /// Only for a file that nobody can write into right now.
 fn stamp(file: &File) -> Option<String> {
+    stamp_after(file, Duration::from_secs(1))
+}
+fn stamp_after(file: &File, age: Duration) -> Option<String> {
     let at = win::changed_at(file).ok().filter(|at| *at > UNIX_EPOCH)?;
-    let old = at.elapsed().is_ok_and(|age| age > Duration::from_secs(1));
+    at.elapsed().is_ok_and(|e| e > age).then(|| raw_stamp(file)).flatten()
+}
+pub fn raw_stamp(file: &File) -> Option<String> {
+    let at = win::changed_at(file).ok().filter(|at| *at > UNIX_EPOCH)?;
     let ((drive, n), size) = (win::number(file)?, file.metadata().ok()?.len());
     let at = at.duration_since(UNIX_EPOCH).ok()?.as_nanos();
-    old.then(|| format!("{drive:x}-{n:x}-{size:x}-{at:x}"))
+    Some(format!("{drive:x}-{n:x}-{size:x}-{at:x}"))
+}
+/// Does `file` still lie there with exactly this `stamp` (F156)?
+pub fn has_stamp(file: &Path, expected: Option<&str>) -> bool {
+    let Some(expected) = expected else { return false };
+    win::open_unwritten(file).ok().and_then(|f| raw_stamp(&f)).as_deref() == Some(expected)
 }
 
 /// Was this copy of ours made from exactly what lies in `from` now? `false`: it may be, look at the bytes.
@@ -678,6 +715,52 @@ pub mod tests {
         let left = [young, unread, first, waits];
         assert_eq!(h.numbers("jobs"), left, "after three days a game nobody holds goes, too");
         assert_eq!(list(&h.dir.join("same")).len(), 4, "one key for each job that is left");
+    }
+
+    /// Red when a finished non-saving job keeps its place copy past an hour, or when a saving, held, unread, young or waiting-source job loses its copy.
+    #[test]
+    fn a_non_saving_job_loses_its_place_copy_after_an_hour() {
+        let h = home("sweep-places");
+        let add = |text: &str, saves: bool, after: Option<u32>, hours: f64, read: bool| {
+            let c = Call {
+                text: text.into(),
+                after,
+                saves: if saves { call(0).saves } else { vec![] },
+                ..call(0)
+            };
+            let f = new(make(&h, &c, &"x".repeat(4096)));
+            fs::write(f.path("place.quiet.rbxl"), "q").unwrap();
+            if hours > 0.0 {
+                f.end(&Answer::short(Verdict::Ok, "")).unwrap();
+                h.off_the_line(f.n);
+                let file = File::options().write(true).open(f.path("answer.json")).unwrap();
+                let at = SystemTime::now() - Duration::from_secs_f64(hours * 3600.0);
+                file.set_modified(at).unwrap();
+                if read {
+                    h.read(&f);
+                }
+            }
+            f.n
+        };
+        let gone = add("gone", false, None, 2.0, true);
+        let saved = add("saved", true, None, 2.0, true);
+        let held = add("held", false, None, 2.0, true);
+        let unread = add("unread", false, None, 2.0, false);
+        let young = add("young", false, None, 0.5, true);
+        let source = add("source", false, None, 2.0, true);
+        let waits = add("waits", false, Some(source), 0.0, false);
+        let highest = add("highest", false, None, 2.0, true);
+        let has_place = |n| h.job(n).unwrap().has("place.rbxl");
+        let has_quiet = |n| h.job(n).unwrap().has("place.quiet.rbxl");
+        let has_answer = |n| h.job(n).unwrap().has("answer.json");
+        h.sweep(&[held], u64::MAX, || false);
+        for n in [gone, highest] {
+            assert!(!has_place(n) && !has_quiet(n), "j{n} must drop its place copy after an hour");
+            assert!(has_answer(n), "j{n} keeps its folder and answer for three days");
+        }
+        for n in [saved, held, unread, young, source, waits] {
+            assert!(has_place(n), "j{n} must keep its place copy");
+        }
     }
 
     #[test]
