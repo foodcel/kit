@@ -65,6 +65,7 @@ pub struct Scroll {
 pub enum Page {
     #[default]
     Now,
+    Player,
     Done,
     Pc,
 }
@@ -129,7 +130,11 @@ pub enum Act {
         ask: Ask,
         yes: bool,
     },
-    Pause(bool),
+    Pause {
+        on: bool,
+        /// The Roblox Player's jobs, not kit's.
+        player: bool,
+    },
     Stop(u64),
     /// `kept()` is to be written down.
     Keep,
@@ -902,7 +907,7 @@ fn id(n: &Need) -> String {
     match &n.go {
         Go::Nowhere => n.title.clone(),
         Go::Review(id) => format!("review:{id}"),
-        Go::Job(_, key) => format!("job:{key}"),
+        Go::Job(run, key) => format!("job:{}:{key}", is_player(*run)),
     }
 }
 
@@ -948,18 +953,23 @@ pub struct Ui {
     pub phone: Phone,
     data: Rc<Data>,
     known: bool,
+    /// What the Roblox Player's folder says.
+    player: Rc<Data>,
     size: (f32, f32),
     mv: Moves,
     page: Page,
     view: View,
-    /// The header has no room for the Town.
+    /// The page Roblox Player shows a list, not the wall.
+    listed: bool,
+    /// The header has no room for the Town, or for no view at all.
     tight: bool,
+    narrow: bool,
     open: Option<u64>,
     sure: Option<u64>,
     /// And if kit has said that it did.
     stopping: Option<(u64, bool)>,
-    /// What he has just chosen, until kit's folder says the same: a reading from before does not turn it back.
-    pausing: Option<(bool, i64)>,
+    /// What he has just chosen for kit and for the player, until its folder says the same: a reading from before does not turn it back.
+    pausing: [Option<(bool, i64)>; 2],
     /// Which need the footer shows.
     need: String,
     waits: String,
@@ -985,6 +995,8 @@ pub struct Ui {
     /// The Wall: who has which place, and for how many it has room.
     seats: Vec<u64>,
     room: usize,
+    /// The same of the other wall: Now and Roblox Player have one each.
+    others: (Vec<u64>, usize),
     /// Who was stopped or lost, since when, and where he stood.
     lost: Vec<(Job, i64, (f32, f32))>,
     /// The footer that was there last, and since when it goes.
@@ -998,27 +1010,44 @@ impl Ui {
     // ---- What comes in
 
     pub fn take(&mut self, data: Data, now: i64) {
-        let old = std::mem::take(&mut self.data);
+        let player = data.player;
+        let side = if player { &mut self.player } else { &mut self.data };
+        let old = std::mem::take(side);
         // Who left no result just goes, but not from one moment to the next.
         self.lost.retain(|l| now - l.1 < LEAVE);
         let kind = if self.view() == View::Wall { "tile" } else { "row" };
-        for j in &old.running {
+        for j in old.running.iter().chain(&old.free) {
             let there = |n| self.mv.all.get(&(kind, j.id, n)).map(|g| g.0.to);
             if let (Some(x), Some(y)) = (there(0), there(1))
-                && data.running.iter().all(|r| r.id != j.id)
+                && data.running.iter().chain(&data.free).all(|r| r.id != j.id)
                 && data.ended.iter().all(|e| e.job.id != j.id)
             {
                 self.lost.push((j.clone(), now, (x, y)));
             }
         }
-        self.stopping = self.stopping.filter(|s| !s.1);
+        self.stopping = self.stopping.filter(|s| !s.1 || is_player(s.0) != player);
         // It has ended after all: that it could not be stopped is no news any more.
         let runs = |d: &Data| d.running.iter().any(|j| Some(j.id) == self.open);
         if runs(&old) && !runs(&data) {
             self.says.clear();
         }
-        self.sure = self.sure.filter(|id| data.running.iter().any(|j| j.id == *id));
-        self.pausing = self.pausing.filter(|p| p.0 != data.paused && now < p.1);
+        let runs = |id: &u64| data.running.iter().any(|j| j.id == *id);
+        self.sure = self.sure.filter(|id| is_player(*id) != player || runs(id));
+        let choice = &mut self.pausing[usize::from(player)];
+        *choice = choice.filter(|p| p.0 != data.paused && now < p.1);
+        if player {
+            self.player = Rc::new(data);
+        } else {
+            self.take_kit(data, now);
+        }
+        // Only the reading of its own folder says that the open job is gone.
+        if self.open.is_some_and(|id| is_player(id) == player)
+            && self.opened(&self.here()).is_none()
+        {
+            self.shut();
+        }
+    }
+    fn take_kit(&mut self, data: Data, now: i64) {
         if !data.games.iter().any(|g| g.name == self.only) {
             self.only.clear();
         }
@@ -1050,9 +1079,6 @@ impl Ui {
         (self.isles, self.card) = town_of(&data);
         self.data = Rc::new(data);
         self.known = true;
-        if self.open.is_some() && self.opened(&self.data.clone()).is_none() {
-            self.shut();
-        }
     }
 
     /// Something is on its way, or due: draw again.
@@ -1120,38 +1146,50 @@ impl Ui {
         self.focus.as_ref()
     }
 
+    /// The view of Now, then that of Roblox Player.
     pub fn kept(&self) -> String {
-        match self.view {
+        let now = match self.view {
             View::List => "list",
             View::Wall => "wall",
             View::Town => "town",
-        }
-        .into()
+        };
+        format!("{now} {}", if self.listed { "list" } else { "wall" })
     }
     pub fn keep(&mut self, text: &str) {
-        self.view = match text.trim() {
-            "wall" => View::Wall,
-            "town" => View::Town,
+        let mut words = text.split_whitespace();
+        self.view = match words.next() {
+            Some("wall") => View::Wall,
+            Some("town") => View::Town,
             _ => View::List,
         };
+        self.listed = words.next() == Some("list");
     }
 
     // ---- What he does
 
     fn view(&self) -> View {
+        if self.page == Page::Player {
+            return if self.listed { View::List } else { View::Wall };
+        }
         if self.tight && self.view == View::Town { View::List } else { self.view }
     }
     fn covers(&self) -> bool {
         self.size.0 < BESIDE
     }
+    /// What the page is about: the Roblox Player's jobs or kit's.
+    fn here(&self) -> Rc<Data> {
+        if self.page == Page::Player { &self.player } else { &self.data }.clone()
+    }
     fn paused(&self) -> bool {
-        self.pausing.map_or(self.data.paused, |p| p.0)
+        let player = self.page == Page::Player;
+        self.pausing[usize::from(player)].map_or(self.here().paused, |p| p.0)
     }
     fn opened<'a>(&self, d: &'a Data) -> Option<Opened<'a>> {
         let id = self.open.filter(|_| self.page != Page::Pc)?;
         let ended = || d.finished.iter().chain(d.ended.iter().map(|e| &e.run)).find(|r| r.id == id);
         d.running
             .iter()
+            .chain(&d.free)
             .find(|j| j.id == id)
             .map(Opened::Runs)
             .or_else(|| ended().map(Opened::Ended))
@@ -1167,10 +1205,13 @@ impl Ui {
         if self.open == Some(id) {
             return self.shut();
         }
-        (self.open, self.sure) = (Some(id), None);
-        if self.page == Page::Pc {
-            self.page = Page::Now;
-        }
+        let page = match self.page {
+            _ if is_player(id) => Page::Player,
+            Page::Player | Page::Pc => Page::Now,
+            page => page,
+        };
+        self.turn(page);
+        self.open = Some(id);
         // Where it covers the page the focus goes into it, beside the list it stays there.
         if self.covers() {
             self.focus = Some(Hit::Close);
@@ -1186,6 +1227,16 @@ impl Ui {
         Some(Act::Open(None))
     }
     fn turn(&mut self, page: Page) -> Option<Act> {
+        if page != self.page {
+            // Now and Roblox Player are made of the same parts: nothing glides or stays scrolled from the one to the other.
+            self.mv.all.retain(|n, _| ["tab", "foot", "need"].contains(&n.0));
+            self.mv.rolls.clear();
+            self.lost.clear();
+        }
+        if (page == Page::Player) != (self.page == Page::Player) {
+            let mine = (std::mem::take(&mut self.seats), self.room);
+            (self.seats, self.room) = std::mem::replace(&mut self.others, mine);
+        }
         self.page = page;
         self.sure = None;
         self.open.take().map(|_| Act::Open(None))
@@ -1218,13 +1269,20 @@ impl Ui {
         match hit {
             Hit::Page(page) => return self.turn(*page),
             Hit::View(view) => {
-                self.view = *view;
-                self.turn(Page::Now);
+                match self.page {
+                    Page::Player => self.listed = *view == View::List,
+                    _ => self.view = *view,
+                }
+                self.turn(self.page);
                 return Some(Act::Keep);
             }
-            Hit::Pause if self.pausing.is_none_or(|p| p.1 < i64::MAX) => {
-                self.pausing = Some((!self.paused(), i64::MAX));
-                return self.pausing.map(|p| Act::Pause(p.0));
+            Hit::Pause => {
+                let (on, player) = (!self.paused(), self.page == Page::Player);
+                let choice = &mut self.pausing[usize::from(player)];
+                if choice.is_none_or(|p| p.1 < i64::MAX) {
+                    *choice = Some((on, i64::MAX));
+                    return Some(Act::Pause { on, player });
+                }
             }
             Hit::Job(id) | Hit::Look(id) => return self.toggle(*id),
             Hit::Town(hit) => match hit {
@@ -1311,7 +1369,7 @@ impl Ui {
             Hit::Paste => return Some(Act::Address(String::new())),
             Hit::Code => return Some(Act::Code),
             Hit::Forget(id) => return Some(Act::Forget(*id)),
-            Hit::Pause | Hit::Text => {}
+            Hit::Text => {}
         }
         None
     }
@@ -1364,9 +1422,9 @@ impl Ui {
             Key::Escape => return self.shut(),
             Key::NextPage | Key::LastPage if self.sheet.is_some() => return None,
             Key::NextPage | Key::LastPage => {
-                let all = [Page::Now, Page::Done, Page::Pc];
-                let step = if key == Key::NextPage { 1 } else { 2 };
-                return self.turn(all[(self.page as usize + step) % 3]);
+                let all = [Page::Now, Page::Player, Page::Done, Page::Pc];
+                let step = if key == Key::NextPage { 1 } else { all.len() - 1 };
+                return self.turn(all[(self.page as usize + step) % all.len()]);
             }
             Key::Down if self.focus == Some(Hit::Menu) => return self.press(&Hit::Menu, now),
             Key::Enter => return None,
@@ -1386,7 +1444,7 @@ impl Ui {
     /// How it went.
     pub fn said(&mut self, act: Act, done: Result<(), String>, now: i64) {
         let ok = done.is_ok();
-        let late = |id| self.data.running.iter().all(|j| j.id != id);
+        let late = |id| self.data.running.iter().chain(&self.player.running).all(|j| j.id != id);
         let late = matches!(act, Act::Stop(id) if late(id));
         match act {
             Act::Respond { .. } => {
@@ -1395,7 +1453,9 @@ impl Ui {
                     self.close(now);
                 }
             }
-            Act::Pause(on) => self.pausing = ok.then_some((on, now + 3000)),
+            Act::Pause { on, player } => {
+                self.pausing[usize::from(player)] = ok.then_some((on, now + 3000));
+            }
             Act::Stop(id) => {
                 if self.stopping.is_some_and(|s| s.0 == id) {
                     self.stopping = ok.then_some((id, true));
@@ -1415,15 +1475,24 @@ impl Ui {
 
     /// For `--shot`. What is to be read for it comes back as `Act::Open`.
     pub fn page(&mut self, name: &str, now: i64) -> Option<Act> {
-        let d = self.data.clone();
-        (self.page, self.sheet, self.menu) = (Page::Now, None, false);
+        // "playerjob" is there what "job" is in Now.
+        let (page, name) = match name.strip_prefix("player") {
+            Some(name) => (Page::Player, if name.is_empty() { "wall" } else { name }),
+            None => (Page::Now, name),
+        };
+        (self.sheet, self.menu) = (None, false);
+        self.turn(page);
+        self.listed = page == Page::Player && name == "list";
+        let d = self.here();
         let mut open = None;
         match name {
             "wall" => self.view = View::Wall,
             "town" => self.view = View::Town,
             "done" => self.page = Page::Done,
             "failing" | "fail" => {
-                (self.page, self.failing) = (Page::Done, true);
+                if page == Page::Now {
+                    (self.page, self.failing) = (Page::Done, true);
+                }
                 let bad = d.finished.iter().filter(|r| !r.ok);
                 open = bad.max_by_key(|r| r.stuck.is_some()).map(|r| r.id);
                 open = open.filter(|_| name == "fail");
@@ -1462,7 +1531,7 @@ impl Ui {
     // ---- What is seen
 
     pub fn scene(&mut self, size: (f32, f32), now: i64, m: &dyn Measure) -> Scene {
-        let d = self.data.clone();
+        let d = self.here();
         let mut mv = std::mem::take(&mut self.mv);
         if now >= mv.until {
             mv.until = 0;
@@ -1477,7 +1546,7 @@ impl Ui {
             m,
             mv,
             now,
-            zone: d.zone,
+            zone: self.data.zone,
             mouse: self.mouse.filter(|_| self.sheet.is_none() && !self.menu),
             focus: self.focus.clone(),
             ring: self.ring,
@@ -1488,7 +1557,8 @@ impl Ui {
             mute: false,
         };
         self.header(&mut p, &d);
-        if self.known {
+        // The player's first reading comes a moment after the window.
+        if if self.page == Page::Player { d.player } else { self.known } {
             self.body(&mut p, &d);
         }
         self.over(&mut p, &d);
@@ -1515,7 +1585,12 @@ impl Ui {
     /// Tabs at the left; the views and the pause at the right.
     fn header(&mut self, p: &mut Pen, d: &Data) {
         let mut x = 12.0;
-        for (page, name) in [(Page::Now, "Now"), (Page::Done, "Finished"), (Page::Pc, "This PC")] {
+        for (page, name) in [
+            (Page::Now, "Now"),
+            (Page::Player, "Roblox Player"),
+            (Page::Done, "Finished"),
+            (Page::Pc, "This PC"),
+        ] {
             let (w, does, on) = (p.wide(name, Type::Body), Hit::Page(page), self.page == page);
             let r = rect(x, 0.0, w + 24.0, HEADER);
             let color = if on || p.over(r) { INK } else { SOFT };
@@ -1530,27 +1605,46 @@ impl Ui {
             x += r.w + 8.0;
         }
         let end = p.s.size.0 - 24.0 - 96.0;
-        let is = |v| self.view == v;
-        let mut parts = vec![
-            ("List", Hit::View(View::List), is(View::List)),
-            ("Wall", Hit::View(View::Wall), is(View::Wall)),
-            ("Town", Hit::View(View::Town), is(View::Town)),
-        ];
-        // As on a phone: the page has no Town where it has no room.
-        self.tight = end - 12.0 - p.switch_wide(&parts) < x - 12.0;
-        if self.tight {
-            parts.pop();
-            parts[0].2 |= is(View::Town);
+        // As on a phone: the page has no Town where it has no room, and a small window has its views beside the title.
+        let room = |parts: &[(&str, Hit, bool)]| end - 12.0 - p.switch_wide(parts) >= x - 12.0;
+        self.tight = false;
+        self.tight = !room(&self.views());
+        let parts = self.views();
+        self.narrow = !room(&parts);
+        if self.page == Page::Player && self.nobody(p.now, d) {
+            return;
         }
-        if self.page == Page::Now {
+        if matches!(self.page, Page::Now | Page::Player) && !self.narrow {
             p.switch("view", end - 12.0 - p.switch_wide(&parts), 8.0, &parts);
         }
-        let name = if self.pausing.map_or(d.paused, |x| x.0) { "Resume" } else { "Pause all" };
+        let name = if self.paused() { "Resume" } else { "Pause all" };
         p.button(rect(end, 8.0, 96.0, 32.0), name, Kind::Plain, Hit::Pause, false);
+        if self.page == Page::Player
+            && let Some(s) = p.s.spots.last_mut()
+        {
+            s.name = format!("{name}, only what runs in the Roblox Player");
+        }
+    }
+    fn views(&self) -> Vec<(&'static str, Hit, bool)> {
+        let all = [("List", View::List), ("Wall", View::Wall), ("Town", View::Town)];
+        let n = if self.tight || self.page == Page::Player { 2 } else { 3 };
+        all[..n].iter().map(|(t, v)| (*t, Hit::View(*v), self.view() == *v)).collect()
+    }
+    /// The views when the header has no room for them.
+    fn aside(&self) -> Vec<Aside<'static>> {
+        self.narrow.then(|| Aside::Switch("view", self.views())).into_iter().collect()
     }
 
     fn needs(&self, d: &Data) -> Vec<Need> {
-        let mut all = d.needs.clone();
+        let mut all = self.data.needs.clone();
+        // What is wrong with the player's folder itself stands only where its players are.
+        for n in &self.player.needs {
+            match n.go {
+                Go::Nowhere if self.page == Page::Player => all.insert(0, n.clone()),
+                Go::Nowhere => {}
+                _ => all.push(n.clone()),
+            }
+        }
         if !self.says.is_empty() && self.opened(d).is_none() && self.sheet.is_none() {
             let (title, text) = ("That did not work".into(), self.says.clone());
             let at = usize::from(!d.error.is_empty()).min(all.len());
@@ -1572,8 +1666,10 @@ impl Ui {
         };
         let part = rect(0.0, HEADER, wide, (low - HEADER).max(0.0));
         p.clip(rect(0.0, HEADER, seen, part.h));
+        let beside = pane.is_some() && !self.covers();
         match self.page {
-            Page::Now => self.now(p, d, part, pane.is_some() && !self.covers(), !needs.is_empty()),
+            Page::Now => self.now(p, d, part, beside, !needs.is_empty()),
+            Page::Player => self.players(p, d, part, beside, !needs.is_empty()),
             Page::Done => self.finished(p, d, part),
             Page::Pc => self.pc(p, d, part),
         }
@@ -1606,7 +1702,13 @@ impl Ui {
         let room = if aside.is_empty() || below { w } else { w - long - 12.0 };
         let a = p.wide(title, Type::Big).min(room);
         p.text(x, y, a, title, Type::Big, INK);
-        p.text(x + a + 12.0, y + 10.0, room - a - 12.0, sub, Type::Body, soft);
+        // Beside title and views there is no room for the soft line.
+        let low = matches!(aside, [Aside::Switch("view", _)]) && !sub.is_empty();
+        if low {
+            p.text(x, y + 36.0, w, sub, Type::Body, soft);
+        } else {
+            p.text(x + a + 12.0, y + 10.0, room - a - 12.0, sub, Type::Body, soft);
+        }
         p.read(rect(x, y, room, 32.0), [title, sub].join(", ").trim_end_matches(", "));
         let (mut at, y) = if below { (x, y + 44.0) } else { (x + w - long, y) };
         for (a, wide) in aside.iter().zip(wides) {
@@ -1628,7 +1730,7 @@ impl Ui {
             }
             at += wide + 12.0;
         }
-        let top = y + 48.0;
+        let top = y + if low { 68.0 } else { 48.0 };
         rect(0.0, top, part.w, (part.y + part.h - top).max(0.0))
     }
     fn names(&self) -> Vec<String> {
@@ -1667,7 +1769,7 @@ impl Ui {
             self.head(p, part, &title, &sub, &[], 0xffa9bdc6);
             return;
         }
-        let area = self.head(p, part, &title, &sub, &[], SOFT);
+        let area = self.head(p, part, &title, &sub, &self.aside(), SOFT);
         match view {
             _ if self.at_work(p.now, d).is_empty() => self.rest(p, d, area),
             View::Wall => self.wall(p, d, area, beside, needs),
@@ -1675,11 +1777,52 @@ impl Ui {
         }
     }
 
-    /// Who runs, and for a moment who has just ended.
+    // ---- Roblox Player
+
+    /// Everybody who plays, with the parts of Now.
+    fn players(&mut self, p: &mut Pen, d: &Data, part: Rect, beside: bool, needs: bool) {
+        let (busy, paused) = (d.running.len(), self.paused());
+        let open = many(busy + d.free.len(), "player") + " open";
+        let hour = (p.now + d.zone).div_euclid(HOUR).rem_euclid(24) as usize;
+        let done = [some(d.runs[hour], "finished this hour"), some(d.fails[hour], "failed")];
+        let (title, work) = match (paused, busy + d.free.len()) {
+            (true, 0) => ("Paused".into(), "New jobs wait until you resume".into()),
+            (true, _) => ("Paused".into(), dots(&[&open, &some(busy, "still at work")])),
+            (false, 0) if !d.error.is_empty() => ("Roblox Player".into(), String::new()),
+            (false, 0) => ("No Roblox Player is open".into(), String::new()),
+            (false, _) => (open, format!("{busy} at work")),
+        };
+        let nobody = self.nobody(p.now, d);
+        let aside = if nobody { vec![] } else { self.aside() };
+        let sub = if nobody { String::new() } else { dots(&[&work, &done[0], &done[1]]) };
+        let area = self.head(p, part, &title, &sub, &aside, SOFT);
+        if nobody && d.error.is_empty() {
+            let t =
+                "When an agent plays a game in Roblox, its picture and what it does show up here.";
+            let r = rect(24.0, area.y - 4.0, (area.w - 48.0).min(560.0), 0.0);
+            let h = p.lines(r, t, Type::Body, SOFT, 4.0, false);
+            p.read(Rect { h, ..r }, t);
+        } else if self.view() == View::List {
+            self.list(p, d, area);
+        } else {
+            self.wall(p, d, area, beside, needs);
+        }
+    }
+    /// Nothing to see on the page Roblox Player, and nothing to pause.
+    fn nobody(&self, now: i64, d: &Data) -> bool {
+        self.at_work(now, d).is_empty() && d.waiting.is_empty() && !self.paused()
+    }
+
+    /// Who runs, for a moment who has just ended, and the players that are free.
     fn at_work<'a>(&self, now: i64, d: &'a Data) -> AtWork<'a> {
-        let ended = d.ended.iter().filter(|e| now - e.at < STAYS).map(|e| (&e.job, Some(e)));
-        let mut all: AtWork = d.running.iter().map(|j| (j, None)).chain(ended).collect();
-        all.sort_by_key(|(j, _)| (j.since, j.id));
+        let ended = d.ended.iter().filter(|e| now - e.at < STAYS);
+        // One that has just ended its job is not there twice.
+        let twice = |j: &Job| ended.clone().any(|e| (e.at - j.since).abs() < STAYS);
+        let free = d.free.iter().filter(|j| !twice(j)).map(|j| (j, None));
+        let ended = ended.clone().map(|e| (&e.job, Some(e)));
+        let mut all: AtWork =
+            d.running.iter().map(|j| (j, None)).chain(ended).chain(free).collect();
+        all.sort_by_key(|(j, _)| (j.game == FREE, j.since, j.id));
         all
     }
     /// How strong somebody who ended still is.
@@ -2034,7 +2177,7 @@ impl Ui {
                 p.picture(at, 8.0, &all, ended.is_some());
             }
             let mut y = at.y + pic + 4.0;
-            if ended.is_none() {
+            if ended.is_none() && j.game != FREE {
                 p.bar(rect(x, y, w, 4.0), j.id, (j.at, j.of), on);
             }
             y += 8.0;
@@ -2043,11 +2186,14 @@ impl Ui {
             p.text(x, y, w - wide - 12.0, &j.title, Type::Bold, INK);
             p.right(x + w - wide, y, wide, &time, Type::Body, SOFT);
             y += 20.0;
+            // By its width, not by its words: they change with every step.
+            let chat = if is_player(j.id) && w >= 280.0 { &*j.chat } else { "" };
+            let whose = dots(&[&j.game, chat]);
             if all.is_empty() {
-                p.text(x, y, w, &j.game, Type::Cap, SOFT);
+                p.text(x, y, w, &whose, Type::Cap, SOFT);
             } else {
                 // When both do not fit, both give way alike.
-                let game = format!("{} ·", j.game);
+                let game = format!("{whose} ·");
                 let a = p.wide(&game, Type::Cap);
                 let b = p.wide(&says.text, Type::Cap) + says.icon.wide();
                 let k = ((w - 4.0) / (a + b)).min(1.0);
@@ -2574,7 +2720,7 @@ impl Ui {
 
     fn pane(&self, p: &mut Pen, d: &Data, open: &Opened, r: Rect) {
         let (id, running) = match open {
-            Opened::Runs(j) => (j.id, true),
+            Opened::Runs(j) => (j.id, j.game != FREE),
             Opened::Ended(e) => (e.id, false),
         };
         let (x, w) = (r.x + 24.0, r.w - 48.0);
@@ -2721,7 +2867,7 @@ impl Ui {
         let mut fact = |name, value| facts.push((name, value, Type::Body, INK));
         match open {
             Opened::Runs(j) => {
-                fact("Running for", p.age(j.since));
+                fact(if j.game == FREE { "Free for" } else { "Running for" }, p.age(j.since));
                 fact("Memory", format!("{:.1} GB", j.gb));
             }
             Opened::Ended(r) => {
@@ -3226,9 +3372,11 @@ mod tests {
     }
     const T: i64 = 1_800_000_000_000;
     const SIZE: (f32, f32) = (1180.0, 760.0);
-    const PAGES: [&str; 14] = [
+    #[rustfmt::skip]
+    const PAGES: [&str; 20] = [
         "list", "wall", "town", "done", "failing", "pc", "cpu", "job", "fail", "review", "stop",
         "queue", "donejob", "phone",
+        "player", "playerlist", "playerjob", "playerstop", "playerfail", "playerqueue",
     ];
 
     fn job(id: u64, long: bool) -> Job {
@@ -3372,6 +3520,28 @@ mod tests {
         }
         d
     }
+    /// The same jobs under the same numbers, but in the Roblox Player; one player in four is free.
+    fn players(n: u64, long: bool) -> Data {
+        let of = |id: u64| number(id as i64, true);
+        let mut d = Data { player: true, asks: vec![], ..data(n, long) };
+        d.running.iter_mut().for_each(|j| j.id = of(j.id));
+        let finished = d.finished.iter().map(|r| Run { id: of(r.id), ..r.clone() });
+        d.finished = finished.collect::<Vec<_>>().into();
+        d.needs.retain_mut(|n| match &mut n.go {
+            Go::Job(id, _) => std::mem::replace(id, of(*id)) > 0,
+            _ => false,
+        });
+        let free = |i| Job {
+            id: of(5000 + i),
+            title: format!("Player {i}"),
+            game: FREE.into(),
+            does: "Open, nothing to do".into(),
+            since: T - 60_000,
+            ..Default::default()
+        };
+        d.free = (1..=n.div_ceil(4)).map(free).collect();
+        d
+    }
     fn still(d: Data) -> Ui {
         let mut ui = Ui { still: true, ..Default::default() };
         ui.take(d, T);
@@ -3439,6 +3609,7 @@ mod tests {
                         for page in PAGES {
                             for menu in [false, true] {
                                 let mut ui = still(d.clone());
+                                ui.take(players(n, long), T);
                                 ui.phone = Phone {
                                     on: long,
                                     address: "https://pc.name.ts.net".into(),
@@ -3709,15 +3880,18 @@ mod tests {
             for page in PAGES {
                 let (mut a, mut b) = (Ui::default(), still(data(12, false)));
                 a.take(data(12, false), T);
+                a.take(players(12, false), T);
+                b.take(players(12, false), T);
                 a.scene(size, T, &Wide);
                 b.scene(size, T, &Wide);
                 for ui in [&mut a, &mut b] {
                     ui.page(page, T);
                     ui.scene(size, T, &Wide);
-                    let mut d = data(14, false);
-                    d.running.retain(|j| j.id != 3);
-                    d.running.iter_mut().for_each(|j| j.at = 5);
-                    ui.take(d, T + 100);
+                    for mut d in [data(14, false), players(14, false)] {
+                        d.running.retain(|j| j.id != number(3, d.player));
+                        d.running.iter_mut().for_each(|j| j.at = 5);
+                        ui.take(d, T + 100);
+                    }
                 }
                 let mut now = T + 100;
                 while a.moves(now) || now == T + 100 {
@@ -3781,15 +3955,117 @@ mod tests {
     }
 
     #[test]
+    fn job_7_here_and_job_7_there_are_two_jobs() {
+        let mut ui = still(data(12, false));
+        ui.take(players(12, false), T);
+        let (kit, player) = (7, number(7, true));
+        let shown = |ui: &mut Ui| {
+            let s = ui.scene(SIZE, T, &Wide);
+            let on = |id| s.spots.iter().any(|s| s.does == Hit::Job(id) && s.on);
+            (on(kit), on(player), hits(&s).contains(&&Hit::Sure(kit)), ui.page)
+        };
+        for view in ["", "list"] {
+            assert_eq!(ui.press(&Hit::Look(kit), T), Some(Act::Open(Some(kit))));
+            assert_eq!(shown(&mut ui), (true, false, true, Page::Now), "{view}");
+            // "Look" goes to the page of the job.
+            assert_eq!(ui.press(&Hit::Look(player), T), Some(Act::Open(Some(player))));
+            ui.listed = view == "list";
+            assert_eq!(shown(&mut ui), (false, true, false, Page::Player), "{view}");
+            ui.press(&Hit::Sure(player), T);
+            // Kit's own job 7 ends: that is nobody's business here.
+            let mut d = data(12, false);
+            d.running.retain(|j| j.id != kit);
+            ui.take(d, T);
+            assert!(hits(&ui.scene(SIZE, T, &Wide)).contains(&&Hit::Stop(player)));
+            assert_eq!(ui.press(&Hit::Stop(player), T), Some(Act::Stop(player)));
+            ui.said(Act::Stop(player), Ok(()), T);
+            assert_eq!(ui.open, None);
+            ui.take(data(12, false), T);
+            ui.take(players(12, false), T);
+        }
+    }
+
+    #[test]
+    fn a_missing_or_broken_player_folder_changes_nothing_in_now() {
+        let error = "now.json is not whole".to_string();
+        let need = Need {
+            title: "The Roblox Player's folder cannot be read".into(),
+            text: error.clone(),
+            go: Go::Nowhere,
+        };
+        let none = Data { player: true, ..Default::default() };
+        let broken = Data { error, needs: vec![need.clone()], ..none.clone() };
+        for page in ["list", "wall", "town", "job", "stop", "done", "pc", "review"] {
+            let [mut a, mut b, mut c] = [(); 3].map(|_| still(data(3, false)));
+            b.take(none.clone(), T);
+            c.take(broken.clone(), T);
+            let [a, b, c] = [&mut a, &mut b, &mut c].map(|ui| {
+                ui.page(page, T);
+                ui.scene(SIZE, T, &Wide)
+            });
+            assert!(a == b && a == c, "{page}");
+        }
+        // On its own page it says so, and there is nothing to pause.
+        let mut ui = still(data(3, false));
+        ui.page("player", T);
+        ui.take(none, T);
+        let s = ui.scene(SIZE, T, &Wide);
+        assert!(find(&s, "No Roblox Player is open").is_some() && find(&s, &need.title).is_none());
+        assert!(!hits(&s).contains(&&Hit::Pause));
+        ui.take(broken, T);
+        let s = ui.scene(SIZE, T, &Wide);
+        assert!(find(&s, "No Roblox Player is open").is_none() && find(&s, &need.title).is_some());
+    }
+
+    #[test]
+    fn a_player_that_has_just_ended_its_job_is_there_once() {
+        let mut d = players(4, false);
+        let gone = d.running.remove(0);
+        d.free[0].since = T - 500;
+        let (free, run) = (Hit::Job(d.free[0].id), run(&gone, true));
+        let job = Hit::Job(gone.id);
+        d.ended = vec![Ended { job: gone, at: T, run }];
+        let mut ui = still(data(3, false));
+        ui.take(d, T);
+        ui.page("player", T);
+        for (at, ended) in [(T, true), (T + STAYS, false)] {
+            let s = ui.scene(SIZE, at, &Wide);
+            assert_eq!((hits(&s).contains(&&job), hits(&s).contains(&&free)), (ended, !ended));
+            assert!(find(&s, "4 players open").is_some(), "the head counts who is open");
+        }
+    }
+
+    #[test]
+    fn each_page_pauses_its_own() {
+        let mut ui = still(data(3, false));
+        ui.take(players(3, false), T);
+        ui.press(&Hit::Page(Page::Player), T);
+        assert_eq!(ui.press(&Hit::Pause, T), Some(Act::Pause { on: true, player: true }));
+        let s = ui.scene(SIZE, T, &Wide);
+        assert!(find(&s, "Paused").is_some());
+        let name = s.spots.iter().find(|s| s.does == Hit::Pause).map(|s| &*s.name);
+        assert_eq!(name, Some("Resume, only what runs in the Roblox Player"));
+        ui.press(&Hit::Page(Page::Now), T);
+        assert!(find(&ui.scene(SIZE, T, &Wide), "3 running").is_some());
+        // His view of each is kept, and an older file has only one word.
+        ui.press(&Hit::View(View::Wall), T);
+        ui.press(&Hit::Page(Page::Player), T);
+        ui.press(&Hit::View(View::List), T);
+        assert_eq!((ui.kept().as_str(), ui.page), ("wall list", Page::Player));
+        ui.keep("town");
+        assert_eq!(ui.kept(), "town wall");
+    }
+
+    #[test]
     fn a_pause_is_not_turned_back_by_an_older_reading() {
         let mut ui = still(data(3, false));
-        assert_eq!(ui.press(&Hit::Pause, T), Some(Act::Pause(true)));
+        assert_eq!(ui.press(&Hit::Pause, T), Some(Act::Pause { on: true, player: false }));
         assert_eq!(ui.press(&Hit::Pause, T), None);
-        ui.said(Act::Pause(true), Ok(()), T);
+        ui.said(Act::Pause { on: true, player: false }, Ok(()), T);
         ui.take(data(3, false), T + 10);
         assert!(find(&ui.scene(SIZE, T, &Wide), "Paused").is_some());
         ui.press(&Hit::Pause, T);
-        ui.said(Act::Pause(false), Err("the disk is full".into()), T);
+        ui.said(Act::Pause { on: false, player: false }, Err("the disk is full".into()), T);
         let s = ui.scene(SIZE, T, &Wide);
         assert!(find(&s, "That did not work").is_some() && find(&s, "3 running").is_some());
     }
