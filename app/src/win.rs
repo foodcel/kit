@@ -9,9 +9,8 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::io::Read;
-use std::mem::ManuallyDrop;
 use std::path::{Component, Path, PathBuf, Prefix};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
@@ -383,19 +382,23 @@ const FORMAT: D2D1_PIXEL_FORMAT = D2D1_PIXEL_FORMAT {
     alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
 };
 
-/// What is open while a scene is drawn, and for `Fade` where things stood before.
+/// What is open while a scene is drawn, and for `Fade` where things stood before, and how strong.
 enum Open {
     Clip,
-    Fade { layer: bool, was: (f32, f32) },
+    Fade((f32, f32), f32),
 }
+/// So long a new picture comes over the one before.
+const COMES: Duration = Duration::from_millis(140);
 
 /// What belongs to one graphics device: made again when the device is lost.
 struct Canvas {
     on: ID2D1RenderTarget,
     make: ID2D1Factory,
     brush: ID2D1SolidColorBrush,
-    /// With the number of the drawing that last showed it.
-    pictures: HashMap<Wanted, (ID2D1Bitmap, u64)>,
+    /// With the number of the drawing that last showed it, and since when a new one comes.
+    pictures: HashMap<Wanted, (ID2D1Bitmap, u64, Option<Instant>)>,
+    /// One of them is still coming.
+    comes: bool,
     turn: u64,
     fox: Option<ID2D1Bitmap>,
     scale: f32,
@@ -408,7 +411,8 @@ impl Canvas {
         let (brush, make) =
             unsafe { (on.CreateSolidColorBrush(&color(!0), None)?, on.GetFactory()?) };
         let (pictures, plain) = (HashMap::new(), high_contrast());
-        let mut c = Canvas { on, make, brush, pictures, turn: 0, fox: None, scale, plain };
+        let mut c =
+            Canvas { on, make, brush, pictures, comes: false, turn: 0, fox: None, scale, plain };
         c.fox = read_fox().and_then(|p| c.bitmap(&p)).ok();
         Ok(c)
     }
@@ -420,13 +424,16 @@ impl Canvas {
         unsafe { self.on.CreateBitmap(size, Some(p.bgra.as_ptr().cast()), p.w * 4, &how) }
     }
 
-    fn keep(&mut self, key: Wanted, p: &Pixels) -> Result<()> {
+    /// `soft`: it comes slowly, unless it is there already in another size.
+    fn keep(&mut self, key: Wanted, p: &Pixels, soft: bool) -> Result<()> {
+        let known = self.pictures.keys().any(|k| (&k.0, k.1) == (&key.0, key.1));
         if self.pictures.len() >= 32 {
             let turn = self.turn;
             self.pictures.retain(|_, p| p.1 == turn);
         }
         let map = self.bitmap(p)?;
-        self.pictures.insert(key, (map, self.turn));
+        let since = (soft && !known).then(Instant::now);
+        self.pictures.insert(key, (map, self.turn, since));
         Ok(())
     }
 
@@ -483,8 +490,13 @@ impl Canvas {
         let mut pictures = std::mem::take(&mut self.pictures);
         let (on, brush) = (&self.on, &self.brush);
         let (mut missing, mut texts) = (Vec::new(), 0..);
-        let (mut open, mut by): (Vec<Open>, _) = (Vec::new(), (0.0, 0.0));
-        let paint = |c: u32| unsafe { brush.SetColor(&color(c)) };
+        let (mut open, mut by, mut strong): (Vec<Open>, _, _) = (Vec::new(), (0.0, 0.0), 1.0f32);
+        // Each thing by itself, not all in one layer: that would take the colour smoothing off the text, and it would jump at the end.
+        let faint = |c: u32, strong: f32| {
+            let c = color(c);
+            D2D1_COLOR_F { a: c.a * strong, ..c }
+        };
+        self.comes = false;
         // From here to EndDraw nothing gives up: what cannot be drawn is left out.
         unsafe {
             on.BeginDraw();
@@ -493,7 +505,7 @@ impl Canvas {
             for op in &s.ops {
                 match op {
                     Op::Fill { r, round, color: c } => {
-                        paint(*c);
+                        brush.SetColor(&faint(*c, strong));
                         if *round > 0.0 {
                             on.FillRoundedRectangle(&rounded(self.whole(*r), *round), brush);
                         } else {
@@ -512,11 +524,11 @@ impl Canvas {
                         }
                     }
                     Op::Ring { r, round, color: c } => {
-                        paint(*c);
+                        brush.SetColor(&faint(*c, strong));
                         on.DrawRoundedRectangle(&rounded(self.whole(*r), *round), brush, 2.0, None);
                     }
                     Op::Line { points, wide, dash, color: c } => {
-                        paint(*c);
+                        brush.SetColor(&faint(*c, strong));
                         if let ([a, b], true) = (&points[..], *dash <= 0.0) {
                             on.DrawLine(vector(a), vector(b), brush, *wide, None);
                         } else if points.len() > 1
@@ -528,7 +540,7 @@ impl Canvas {
                         }
                     }
                     Op::Shape { points, color: c } => {
-                        paint(*c);
+                        brush.SetColor(&faint(*c, strong));
                         if points.len() > 2
                             && let Ok(f) = self.figure(points, true)
                         {
@@ -536,7 +548,7 @@ impl Canvas {
                         }
                     }
                     Op::Circle { at, radius, color: c } => {
-                        paint(*c);
+                        brush.SetColor(&faint(*c, strong));
                         let point = vector(at);
                         on.FillEllipse(
                             &D2D1_ELLIPSE { point, radiusX: *radius, radiusY: *radius },
@@ -559,7 +571,7 @@ impl Canvas {
                         {
                             let from = if a.0 == nth { a.1 } else { 0 };
                             let to = if b.0 == nth { b.1 } else { text.encode_utf16().count() };
-                            paint(0xff2f5d73);
+                            brush.SetColor(&faint(0xff2f5d73, strong));
                             for m in places(&t, from, to).iter().filter(|m| m.top < at.h) {
                                 let w = m.width.min(at.w - m.left);
                                 on.FillRectangle(
@@ -568,7 +580,7 @@ impl Canvas {
                                 );
                             }
                         }
-                        paint(if self.plain { loud(*c) } else { *c });
+                        brush.SetColor(&faint(if self.plain { loud(*c) } else { *c }, strong));
                         on.DrawTextLayout(
                             Vector2 { x: at.x, y: at.y },
                             &t,
@@ -580,47 +592,53 @@ impl Canvas {
                         let r = self.whole(*r);
                         let px = |v: f32| (v * self.scale).round() as u32;
                         let key = (path.clone(), *at, px(r.w), px(r.h));
-                        let fits = pictures.contains_key(&key);
-                        // While another size is read, or a newer one: the one that was there last.
-                        let shown = if fits {
-                            pictures.get_mut(&key)
-                        } else {
-                            let same = pictures.iter_mut().filter(|p| p.0.0 == *path);
-                            same.map(|p| p.1).max_by_key(|p| p.1)
-                        };
-                        if !fits && key.2 > 0 && key.3 > 0 {
-                            missing.push((key, shown.is_some()));
+                        // How far it has come: until then the one before it is seen, or while this size is read, another one.
+                        let come = pictures.get(&key).map_or(0.0, |p| {
+                            let part = |t: Instant| t.elapsed().div_duration_f32(COMES).min(1.0);
+                            p.2.map_or(1.0, |t| 1.0 - (1.0 - part(t)).powi(3))
+                        });
+                        let same = pictures.iter().filter(|p| p.0.0 == *path && *p.0 != key);
+                        let before = same.max_by_key(|p| p.1.1).map(|p| p.0.clone());
+                        if pictures.contains_key(&key) {
+                            self.comes |= come < 1.0;
+                        } else if key.2 > 0 && key.3 > 0 {
+                            missing.push((key.clone(), before.is_some()));
                         }
                         let area = rounded(r, *round);
-                        let map = shown.and_then(|(map, last)| {
+                        let mut show = |key: &Wanted, strong: f32| {
+                            let Some((map, last, _)) = pictures.get_mut(key) else { return false };
                             *last = turn;
                             // What sticks out over the place is cut on both sides alike.
                             let size = map.GetSize();
+                            let fits = (key.2, key.3) == (px(r.w), px(r.h));
                             let k =
                                 if fits { 1.0 } else { (r.w / size.width).max(r.h / size.height) };
-                            let middle = |a: f32, long: f32, have: f32| {
-                                self.snap(a + (long - have * k) / 2.0)
-                            };
+                            let middle =
+                                |a: f32, long: f32, have: f32| self.snap(a + (long - have * k) / 2.0);
                             let to = moved(
                                 k,
                                 middle(r.x, r.w, size.width),
                                 middle(r.y, r.h, size.height),
                             );
-                            let how = D2D1_BRUSH_PROPERTIES { opacity: 1.0, transform: to };
-                            on.CreateBitmapBrush(&*map, None, Some(&how)).ok()
-                        });
-                        match map {
-                            Some(map) => on.FillRoundedRectangle(&area, &map),
-                            None => {
-                                paint(*none);
-                                on.FillRoundedRectangle(&area, brush);
-                            }
+                            let how = D2D1_BRUSH_PROPERTIES { opacity: strong, transform: to };
+                            let Ok(map) = on.CreateBitmapBrush(&*map, None, Some(&how)) else {
+                                return false;
+                            };
+                            on.FillRoundedRectangle(&area, &map);
+                            true
+                        };
+                        if come < 1.0 && !before.is_some_and(|b| show(&b, strong)) {
+                            brush.SetColor(&faint(*none, strong));
+                            on.FillRoundedRectangle(&area, brush);
+                        }
+                        if come > 0.0 {
+                            show(&key, strong * come);
                         }
                     }
                     Op::Fox(r) => {
                         if let Some(fox) = &self.fox {
                             let how = D2D1_BITMAP_INTERPOLATION_MODE_LINEAR;
-                            on.DrawBitmap(fox, Some(&frect(*r)), 1.0, how, None);
+                            on.DrawBitmap(fox, Some(&frect(*r)), strong, how, None);
                         }
                     }
                     Op::Clip(r) => {
@@ -633,38 +651,16 @@ impl Canvas {
                         }
                     }
                     Op::Fade { alpha, dx, dy } => {
-                        // A layer takes the colour smoothing off the text in it, so there is one only while it is needed.
-                        let layer = *alpha < 1.0;
-                        open.push(Open::Fade { layer, was: by });
+                        open.push(Open::Fade(by, strong));
                         by = (by.0 + self.snap(*dx), by.1 + self.snap(*dy));
+                        strong *= alpha.clamp(0.0, 1.0);
                         on.SetTransform(&moved(1.0, by.0, by.1));
-                        if layer {
-                            let all = D2D_RECT_F {
-                                left: f32::MIN,
-                                top: f32::MIN,
-                                right: f32::MAX,
-                                bottom: f32::MAX,
-                            };
-                            let how = D2D1_LAYER_PARAMETERS {
-                                contentBounds: all,
-                                geometricMask: ManuallyDrop::new(None),
-                                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                                maskTransform: moved(1.0, 0.0, 0.0),
-                                opacity: alpha.max(0.0),
-                                opacityBrush: ManuallyDrop::new(None),
-                                layerOptions: D2D1_LAYER_OPTIONS_NONE,
-                            };
-                            on.PushLayer(&how, None);
-                        }
                     }
                     Op::Unfade => {
-                        if let Some(Open::Fade { layer, was }) =
-                            open.pop_if(|o| matches!(o, Open::Fade { .. }))
+                        if let Some(Open::Fade(was, how)) =
+                            open.pop_if(|o| matches!(o, Open::Fade(..)))
                         {
-                            if layer {
-                                on.PopLayer();
-                            }
-                            by = was;
+                            (by, strong) = (was, how);
                             on.SetTransform(&moved(1.0, by.0, by.1));
                         }
                     }
@@ -672,10 +668,8 @@ impl Canvas {
             }
             // What a scene forgot to close; else Direct2D throws the whole picture away.
             while let Some(o) = open.pop() {
-                match o {
-                    Open::Clip => on.PopAxisAlignedClip(),
-                    Open::Fade { layer: true, .. } => on.PopLayer(),
-                    Open::Fade { .. } => {}
+                if matches!(o, Open::Clip) {
+                    on.PopAxisAlignedClip();
                 }
             }
             let done = on.EndDraw(None, None);
@@ -849,7 +843,8 @@ impl App {
                 let px = self.pixels();
                 PAINTED.set((px.width as i32, px.height as i32));
                 // EndDraw waited for the display, so this goes on at its pace.
-                if self.moving && self.seen == Seen::Open {
+                let comes = self.canvas.as_ref().is_some_and(|c| c.1.comes);
+                if (self.moving || comes) && self.seen == Seen::Open {
                     self.again();
                 }
             }
@@ -1053,7 +1048,7 @@ impl App {
         } else {
             lines as f32 * 100.0 / 3.0
         };
-        self.ui.wheel(at, -turn as f32 / 120.0 * notch, now());
+        self.ui.wheel(at, -turn as f32 / 120.0 * notch, turn % 120 == 0, now());
     }
 
     fn focus(&mut self, i: usize) {
@@ -1379,7 +1374,7 @@ fn handle(app: &mut App, message: u32, w: WPARAM, l: LPARAM) -> Option<isize> {
             let (key, got) = *unsafe { Box::from_raw(l.0 as *mut (Wanted, Option<Pixels>)) };
             app.busy.remove(&key.0);
             let kept = match (got, &mut app.canvas) {
-                (Some(p), Some((_, canvas))) => canvas.keep(key.clone(), &p).is_ok(),
+                (Some(p), Some((_, canvas))) => canvas.keep(key.clone(), &p, !app.ui.still).is_ok(),
                 _ => false,
             };
             if kept {
@@ -1759,7 +1754,7 @@ pub fn shot(home: PathBuf, file: &Path, page: &str, size: (f32, f32), scale: f32
         let mut canvas = Canvas::new(on, scale)?;
         for (key, _) in canvas.draw(&scene, &fonts, None)? {
             match read_picture(&key.0, key.2, key.3) {
-                Ok(p) => canvas.keep(key, &p)?,
+                Ok(p) => canvas.keep(key, &p, false)?,
                 Err(e) => eprintln!("studio kit: {}: {e}", key.0.display()),
             }
         }

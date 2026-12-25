@@ -21,6 +21,8 @@ const NEED: u32 = 0xffff8a2a;
 const SHADE: u32 = 0x99000000;
 /// Lines of a graph and the column the mouse is on.
 const LINE: u32 = 0x1fffffff;
+/// A colour with this: the same one, not to be seen yet.
+const CLEAR: u32 = 0x00ff_ffff;
 
 /// The open job, at least. Beside the page from `BESIDE` on, below that it takes its place.
 const PANE: f32 = 360.0;
@@ -29,10 +31,12 @@ const HEADER: f32 = 48.0;
 const FOOT: f32 = 56.0;
 /// A page as narrow as this puts what a job does under its name.
 const NARROW: f32 = 640.0;
-/// How long things move.
-const MOVE: i64 = 220;
+/// How long things move: after this 99 of 100 parts of the way are done.
+const MOVE: i64 = 200;
 const FADE: i64 = 140;
 const LEAVE: i64 = 110;
+/// What stood still has made its first step when it is first drawn: one picture of a usual display.
+const FRAME: i64 = 16;
 const HOUR: i64 = 3_600_000;
 const ROW: f32 = 36.0;
 /// A row on a narrow page, with two lines.
@@ -158,17 +162,18 @@ pub struct Phone {
 
 #[derive(Clone, Copy, Debug)]
 enum Curve {
+    /// For places and sizes: a spring that does not swing over. Sent elsewhere on its way it keeps its speed.
     Out,
     Ease,
-    In,
+    /// For how strong something is: most of it at once.
+    Fade,
 }
 impl Curve {
     /// CSS's cubic-bezier.
     fn at(self, t: f32) -> f32 {
         let [x1, y1, x2, y2] = match self {
-            Curve::Out => [0.2, 0.8, 0.2, 1.0],
             Curve::Ease => [0.25, 0.1, 0.25, 1.0],
-            Curve::In => [0.42, 0.0, 1.0, 1.0],
+            Curve::Fade | Curve::Out => [0.2, 0.8, 0.2, 1.0],
         };
         let part = |a: f32, b: f32, s: f32| {
             let l = 1.0 - s;
@@ -192,6 +197,8 @@ fn share(since: i64, ms: i64, now: i64) -> f32 {
 #[derive(Clone, Copy, Debug)]
 struct Glide {
     from: f32,
+    /// How fast it was when it set out, for each ms.
+    speed: f32,
     to: f32,
     since: i64,
     ms: i64,
@@ -199,14 +206,33 @@ struct Glide {
 }
 impl Glide {
     fn at(v: f32) -> Self {
-        Glide { from: v, to: v, since: 0, ms: 0, curve: Curve::Out }
+        Glide { from: v, speed: 0.0, to: v, since: 0, ms: 0, curve: Curve::Out }
     }
     fn go(&mut self, to: f32, ms: i64, curve: Curve, now: i64) {
-        *self = Glide { from: self.get(now), to, since: now, ms, curve };
+        let (from, speed) = self.stands(now);
+        let since = if self.ends() > now { now } else { now - FRAME };
+        *self = Glide { from, speed, to, since, ms, curve };
     }
     fn get(&self, now: i64) -> f32 {
-        let t = share(self.since, self.ms, now);
-        if t >= 1.0 { self.to } else { self.from + (self.to - self.from) * self.curve.at(t) }
+        self.stands(now).0
+    }
+    /// A spring's last hundredth takes as long again as two thirds of the rest.
+    fn ends(&self) -> i64 {
+        self.since + if matches!(self.curve, Curve::Out) { self.ms * 5 / 3 } else { self.ms }
+    }
+    /// Where it is, and how fast.
+    fn stands(&self, now: i64) -> (f32, f32) {
+        if now >= self.ends() {
+            return (self.to, 0.0);
+        }
+        let far = self.from - self.to;
+        if !matches!(self.curve, Curve::Out) {
+            return (self.to + far * (1.0 - self.curve.at(share(self.since, self.ms, now))), 0.0);
+        }
+        let (stiff, t) = (6.64 / self.ms as f32, (now - self.since) as f32);
+        let (push, left) = (self.speed + stiff * far, (-stiff * t).exp());
+        let at = far + push * t;
+        (self.to + at * left, (push - stiff * at) * left)
     }
 }
 
@@ -288,7 +314,7 @@ impl Moves {
         if g.to != v || ms == 0 {
             g.go(v, ms, curve, now);
         }
-        let (at, end) = (g.get(now), g.since + g.ms);
+        let (at, end) = (g.get(now), g.ends());
         if end > now {
             self.ends(end);
         }
@@ -297,7 +323,7 @@ impl Moves {
     fn to(&mut self, name: Name, v: f32, now: i64) -> f32 {
         self.go(name, v, v, MOVE, Curve::Out, now)
     }
-    /// How far from (x, y) it stands now, and how strong: what has another place glides there, and what is new comes from 8 below. `fresh`: this page was there before; else everything stands where it belongs.
+    /// How far from (x, y) it stands now, and how strong: what has another place glides there, and what is new comes from 8 above, the way the others make room. `fresh`: this page was there before; else everything stands where it belongs.
     fn place(
         &mut self,
         (kind, id): (&'static str, u64),
@@ -306,9 +332,9 @@ impl Moves {
         now: i64,
     ) -> (f32, f32, f32) {
         let (ms, new) = if fresh { (MOVE, !self.had((kind, id, 0))) } else { (0, false) };
-        let low = if new { 8.0 } else { 0.0 };
+        let high = if new { 8.0 } else { 0.0 };
         let x = self.go((kind, id, 0), at.0, at.0, ms, Curve::Out, now);
-        let y = self.go((kind, id, 1), at.1 + low, at.1, ms, Curve::Out, now);
+        let y = self.go((kind, id, 1), at.1 - high, at.1, ms, Curve::Out, now);
         let from = if new { 0.0 } else { 1.0 };
         let alpha = self.go((kind, id, 2), from, 1.0, ms, Curve::Ease, now);
         (x - at.0, y - at.1, alpha)
@@ -322,7 +348,8 @@ impl Moves {
         if to != roll.at.to {
             roll.at.go(to, ms, Curve::Out, now);
         }
-        self.ends(now + ms);
+        let end = roll.at.ends();
+        self.ends(end);
     }
 }
 
@@ -332,6 +359,14 @@ fn both(a: Rect, b: Rect) -> Rect {
     let (x, y) = (a.x.max(b.x), a.y.max(b.y));
     let (w, h) = ((a.x + a.w).min(b.x + b.w) - x, (a.y + a.h).min(b.y + b.h) - y);
     rect(x, y, w.max(0.0), h.max(0.0))
+}
+/// `t` of the way from one colour to the other.
+fn mix(a: u32, b: u32, t: f32) -> u32 {
+    let part = |by: u32| {
+        let (a, b) = ((a >> by & 0xff) as f32, (b >> by & 0xff) as f32);
+        ((a + (b - a) * t.clamp(0.0, 1.0)).round() as u32) << by
+    };
+    part(24) | part(16) | part(8) | part(0)
 }
 /// `by` further in on every side.
 fn inside(r: Rect, by: f32) -> Rect {
@@ -397,10 +432,14 @@ struct Pen<'a> {
     ring: bool,
     /// What is left by the clips.
     view: Vec<Rect>,
+    /// How far what is drawn now is from its place.
+    off: (f32, f32),
+    /// How wide the page will be, once the open job has come or gone: by that it chooses its form.
+    page: f32,
     /// The parts that scroll, from the outside in.
     parts: Vec<Part>,
-    /// The focus has to come into sight; where it was found, and what can be seen there.
-    reveal: bool,
+    /// What has to come into sight; where it was found, and what can be seen there.
+    reveal: Option<Hit>,
     want: Option<(Part, Rect, Rect)>,
     /// It is on its way out: no clicks.
     mute: bool,
@@ -412,11 +451,31 @@ impl Pen<'_> {
     fn view(&self) -> Rect {
         self.view.last().copied().unwrap_or_default()
     }
+    /// What of it is seen, there where it is just now.
+    fn seen(&self, r: Rect) -> Rect {
+        both(rect(r.x + self.off.0, r.y + self.off.1, r.w, r.h), self.view())
+    }
     fn sees(&self, r: Rect) -> bool {
-        both(r, self.view()).h > 0.0
+        self.seen(r).h > 0.0
     }
     fn over(&self, r: Rect) -> bool {
-        self.mouse.is_some_and(|m| both(r, self.view()).has(m))
+        self.mouse.is_some_and(|m| self.seen(r).has(m))
+    }
+    /// How bright something is that answers the mouse: 1 pointed at, 2 held or chosen. That comes at once, the rest quickly, and it goes softly.
+    fn glow(&mut self, does: &Hit, to: f32) -> f32 {
+        let ms = if to > 1.0 {
+            0
+        } else if to > 0.0 {
+            80
+        } else {
+            120
+        };
+        let name = ("glow", hash(format!("{does:?}")), 0);
+        self.mv.go(name, to, to, ms, Curve::Fade, self.now)
+    }
+    fn lit(&mut self, r: Rect, does: &Hit) -> f32 {
+        let to = if self.over(r) { 1.0 } else { 0.0 };
+        self.glow(does, to)
     }
     fn held(&self, does: &Hit, r: Rect) -> bool {
         self.mv.pressed.as_ref() == Some(does) && self.over(r)
@@ -523,20 +582,34 @@ impl Pen<'_> {
             return body(self);
         }
         self.s.ops.push(Op::Fade { alpha, dx, dy });
+        let was = self.off;
+        self.off = (was.0 + dx, was.1 + dy);
         body(self);
+        self.off = was;
         self.s.ops.push(Op::Unfade);
+    }
+    /// What is on its way out (`gone`) takes no clicks.
+    fn muted(&mut self, gone: bool, body: impl FnOnce(&mut Self)) {
+        let was = self.mute;
+        self.mute |= gone;
+        body(self);
+        self.mute = was;
     }
     /// How high something gets, without drawing it.
     fn dry(&mut self, body: impl FnOnce(&mut Self) -> f32) -> f32 {
         let (ops, spots, scrolls) =
             (self.s.ops.len(), self.s.spots.len(), (self.s.scrolls.len(), self.mv.order.len()));
-        let want = self.want;
+        let (want, reveal) = (self.want, self.reveal.clone());
+        // It is not at its place: nothing begins to move by it.
+        let all = std::mem::take(&mut self.mv.all);
+        let until = self.mv.until;
         let h = body(self);
+        (self.mv.all, self.mv.until) = (all, until);
         self.s.ops.truncate(ops);
         self.s.spots.truncate(spots);
         self.s.scrolls.truncate(scrolls.0);
         self.mv.order.truncate(scrolls.1);
-        self.want = want;
+        (self.want, self.reveal) = (want, reveal);
         h
     }
     /// `long` points of something, seen through `r`: how far it is scrolled.
@@ -550,12 +623,12 @@ impl Pen<'_> {
         if roll.at.to > reach {
             roll.at.go(reach, ms, Curve::Out, now);
         }
-        let (at, end) = (roll.at.get(now), roll.at.since + roll.at.ms);
+        let (at, end) = (roll.at.get(now), roll.at.ends());
         if end > now {
             self.mv.ends(end);
         }
         if !self.mute {
-            self.s.scrolls.push(Scroll { r: both(r, self.view()), at: at.min(reach), reach });
+            self.s.scrolls.push(Scroll { r: self.seen(r), at: at.min(reach), reach });
             self.mv.order.push(part);
         }
         at.round()
@@ -571,19 +644,23 @@ impl Pen<'_> {
         self.unclip();
     }
 
+    /// It stands there, or will: if it has to come into sight, there.
+    fn wants(&mut self, r: Rect, does: &Hit) {
+        if let Some(part) = self.parts.last()
+            && self.reveal.take_if(|h| h == does).is_some()
+        {
+            self.want = Some((*part, r, self.view()));
+        }
+    }
     /// Something that can be clicked, or only read.
     fn spot(&mut self, r: Rect, does: Hit, role: Role, name: String, on: bool, off: bool) {
         if self.mute {
             return;
         }
-        if self.reveal
-            && role != Role::Text
-            && self.focus.as_ref() == Some(&does)
-            && let Some(part) = self.parts.last()
-        {
-            self.want = Some((*part, r, self.view()));
+        if role != Role::Text {
+            self.wants(r, &does);
         }
-        let (mut seen, view) = (both(r, self.view()), self.view());
+        let (mut seen, view) = (self.seen(r), self.view());
         // What is scrolled away keeps its turn, without a place of its own.
         if seen.h == 0.0 {
             seen.y = seen.y.min(view.y + view.h);
@@ -601,22 +678,30 @@ impl Pen<'_> {
             self.s.ops.push(Op::Ring { r, round, color: INK });
         }
     }
-    /// The plate under what can be opened.
-    fn plate(&mut self, r: Rect, does: &Hit, on: bool) {
-        if on || self.held(does, r) {
-            self.fill(r, 8.0, UP);
+    /// The plate under what can be opened. Gives back how bright it is, 0 to 2.
+    fn plate(&mut self, r: Rect, does: &Hit, on: bool) -> f32 {
+        let to = if on || self.held(does, r) {
+            2.0
         } else if self.over(r) {
-            self.fill(r, 8.0, CARD);
+            1.0
+        } else {
+            0.0
+        };
+        let at = self.glow(does, to);
+        let color = if at > 1.0 { mix(CARD, UP, at - 1.0) } else { mix(CARD & CLEAR, CARD, at) };
+        if at > 0.0 {
+            self.fill(r, 8.0, color);
         }
         self.ringed(r, 8.0, does, false);
+        at
     }
 
     fn button(&mut self, r: Rect, name: &str, kind: Kind, does: Hit, off: bool) {
-        let lit = !off && self.over(r);
+        let lit = if off { 0.0 } else { self.lit(r, &does) };
         let (color, ink, font) = match kind {
-            Kind::Plain => (if lit { ON } else { UP }, INK, Type::Body),
-            Kind::Yes => (if lit { 0xffff9c4a } else { NEED }, 0xff1d0f02, Type::Bold),
-            Kind::Strong => (if lit { 0xffffffff } else { INK }, BG, Type::Bold),
+            Kind::Plain => (mix(UP, ON, lit), INK, Type::Body),
+            Kind::Yes => (mix(NEED, 0xffff9c4a, lit), 0xff1d0f02, Type::Bold),
+            Kind::Strong => (mix(INK, 0xffffffff, lit), BG, Type::Bold),
         };
         let small = if self.mv.pressed.as_ref() == Some(&does) && !self.mv.still {
             self.mv.press.get(self.now) * 0.015
@@ -636,9 +721,9 @@ impl Pen<'_> {
     }
     /// 32 x 32 with only an icon. `on`: it lies on a picture.
     fn small(&mut self, r: Rect, path: Icon, name: &str, does: Hit, off: bool, on: bool) {
-        let lit = !off && self.over(r);
+        let lit = if off { 0.0 } else { self.lit(r, &does) };
         if on {
-            self.fill(r, 6.0, VEIL);
+            self.fill(r, 6.0, mix(VEIL, UP, lit));
             // The edge, 1 wide: a `Ring` would be 2.
             let (r, c) = (inside(r, 0.5), 5.5);
             let mut edge = vec![];
@@ -658,10 +743,10 @@ impl Pen<'_> {
             }
             edge.push(edge[0]);
             self.stroke(edge, 1.0, 0.0, UP);
-        } else if lit {
-            self.fill(r, 6.0, ON);
+        } else if lit > 0.0 {
+            self.fill(r, 6.0, mix(ON & CLEAR, ON, lit));
         }
-        let color = if on || lit { INK } else { SOFT };
+        let color = if on { INK } else { mix(SOFT, INK, lit) };
         let (x, y) = (r.x + (r.w - 10.0) / 2.0, r.y + (r.h - 10.0) / 2.0);
         self.faded((0.0, 0.0, if off { 0.4 } else { 1.0 }), |p| match (path, &does) {
             // The one before is the next one from the other side.
@@ -681,7 +766,8 @@ impl Pen<'_> {
         for (name, _, on) in parts {
             let r = rect(at, y + 2.0, self.wide(name, Type::Body) + 28.0, 28.0);
             if *on {
-                let left = self.mv.to((key, 0, 0), r.x, self.now);
+                // From its own edge: with the page it moves as a whole.
+                let left = x + self.mv.to((key, 0, 0), r.x - x, self.now);
                 let wide = self.mv.to((key, 0, 1), r.w, self.now);
                 self.fill(rect(left, r.y, wide, r.h), 4.0, ON);
             }
@@ -689,8 +775,8 @@ impl Pen<'_> {
             rs.push(r);
         }
         for (r, (name, does, on)) in rs.into_iter().zip(parts) {
-            let color = if *on || self.over(r) { INK } else { SOFT };
-            self.middle(r, name, Type::Body, color);
+            let lit = self.glow(does, if *on || self.over(r) { 1.0 } else { 0.0 });
+            self.middle(r, name, Type::Body, mix(SOFT, INK, lit));
             self.ringed(r, 4.0, does, false);
             self.spot(r, does.clone(), Role::Button, name.to_string(), *on, false);
         }
@@ -699,15 +785,15 @@ impl Pen<'_> {
         4.0 + parts.iter().map(|p| self.wide(p.0, Type::Body) + 28.0).sum::<f32>()
     }
 
-    /// One piece for each step, filled up to the middle of the one it is at.
-    fn bar(&mut self, r: Rect, id: u64, (at, of): (usize, usize), on: bool) {
+    /// One piece for each step, filled up to the middle of the one it is at. `plate`: how bright it is below.
+    fn bar(&mut self, r: Rect, id: u64, (at, of): (usize, usize), plate: f32) {
         let n = if of > 12 { 1 } else { of.max(1) };
-        let full = (at as f32 - 0.5).max(0.0) / of.max(1) as f32 * r.w;
-        let full = self.mv.to(("bar", id, 0), full, self.now);
+        let full = (at as f32 - 0.5).max(0.0) / of.max(1) as f32;
+        let full = self.mv.to(("bar", id, 0), full, self.now) * r.w;
         let each = (r.w + 2.0) / n as f32;
         for i in 0..n {
             let (a, b) = ((each * i as f32).round(), (each * (i + 1) as f32).round() - 2.0);
-            self.fill(rect(r.x + a, r.y, b - a, r.h), 0.0, if on { ON } else { UP });
+            self.fill(rect(r.x + a, r.y, b - a, r.h), 0.0, mix(UP, ON, plate - 1.0));
             self.fill(rect(r.x + a, r.y, full.min(b) - a, r.h), 0.0, KIT);
         }
     }
@@ -981,13 +1067,14 @@ pub struct Ui {
     menu: bool,
     menu_at: Rect,
     sheet: Option<Sheet>,
-    leaving: Option<(Sheet, i64)>,
+    leaving: Option<Sheet>,
     answering: bool,
     /// Where the focus was before a sheet or a list opened.
     before: Option<Hit>,
     focus: Option<Hit>,
     ring: bool,
-    reveal: bool,
+    /// Has to come into sight.
+    reveal: Option<Hit>,
     /// The first and the last one that Tab reaches in a sheet.
     ends: Option<(Hit, Hit)>,
     jump: Option<Jump>,
@@ -999,8 +1086,10 @@ pub struct Ui {
     others: (Vec<u64>, usize),
     /// Who was stopped or lost, since when, and where he stood.
     lost: Vec<(Job, i64, (f32, f32))>,
-    /// The footer that was there last, and since when it goes.
-    feet: Option<(Vec<Need>, Option<i64>)>,
+    /// What the footer says, and while it goes, what it said last.
+    feet: Vec<Need>,
+    /// Whose place at the right it is until it is closed.
+    shown: Option<u64>,
     isles: Vec<town::Game>,
     card: Option<town::Card>,
     town: Option<(town::Town, Vec<Op>, Vec<Spot<town::Hit>>)>,
@@ -1009,10 +1098,14 @@ pub struct Ui {
 impl Ui {
     // ---- What comes in
 
-    pub fn take(&mut self, data: Data, now: i64) {
+    pub fn take(&mut self, mut data: Data, now: i64) {
         let player = data.player;
         let side = if player { &mut self.player } else { &mut self.data };
         let old = std::mem::take(side);
+        // Who closes a job still sees it go.
+        if self.open.is_none() && self.shown.is_some() {
+            data.open = old.open.clone();
+        }
         // Who left no result just goes, but not from one moment to the next.
         self.lost.retain(|l| now - l.1 < LEAVE);
         let kind = if self.view() == View::Wall { "tile" } else { "row" };
@@ -1038,7 +1131,7 @@ impl Ui {
         if player {
             self.player = Rc::new(data);
         } else {
-            self.take_kit(data, now);
+            self.take_kit(data);
         }
         // Only the reading of its own folder says that the open job is gone.
         if self.open.is_some_and(|id| is_player(id) == player)
@@ -1047,7 +1140,7 @@ impl Ui {
             self.shut();
         }
     }
-    fn take_kit(&mut self, data: Data, now: i64) {
+    fn take_kit(&mut self, data: Data) {
         if !data.games.iter().any(|g| g.name == self.only) {
             self.only.clear();
         }
@@ -1074,7 +1167,7 @@ impl Ui {
             if !self.answering {
                 self.says = "The question has changed or was answered elsewhere.".into();
             }
-            self.close(now);
+            self.close();
         }
         (self.isles, self.card) = town_of(&data);
         self.data = Rc::new(data);
@@ -1105,7 +1198,8 @@ impl Ui {
             self.mv.pressed = None;
         }
     }
-    pub fn wheel(&mut self, at: (f32, f32), by: f32, now: i64) {
+    /// `soft`: it comes in notches. A touchpad's fingers are followed at once.
+    pub fn wheel(&mut self, at: (f32, f32), by: f32, soft: bool, now: i64) {
         // The innermost that can still go there.
         let can = |p: &&Part| {
             self.mv
@@ -1114,13 +1208,15 @@ impl Ui {
                 .is_some_and(|(r, _)| r.r.has(at) && (r.at.to + by).clamp(0.0, r.reach) != r.at.to)
         };
         if let Some(part) = self.mv.order.iter().rev().find(can).copied() {
-            self.go(part, by, now);
+            self.go(part, by, if soft { MOVE } else { 0 }, now);
         }
     }
-    fn go(&mut self, part: Part, by: f32, now: i64) {
+    fn go(&mut self, part: Part, by: f32, ms: i64, now: i64) {
         if let Some((r, _)) = self.mv.rolls.get(&part) {
-            let to = (r.at.to + by).clamp(0.0, r.reach);
-            self.mv.roll(part, to, MOVE, now);
+            let at = r.at.get(now);
+            // Who turns round goes back from what he sees, not from where it was still going.
+            let from = if (r.at.to - at) * by < 0.0 { at.round() } else { r.at.to };
+            self.mv.roll(part, (from + by).clamp(0.0, r.reach), ms, now);
         }
     }
     /// The bar of a part is dragged: it is there at once.
@@ -1133,7 +1229,7 @@ impl Ui {
     /// Tab went there (`Some`), or the mouse clicked somewhere.
     pub fn focus(&mut self, hit: Option<Hit>) {
         self.ring = hit.is_some();
-        self.reveal = hit.is_some();
+        self.reveal = hit.clone();
         // All around a sheet is only for the mouse: Tab goes on to the other end.
         self.focus = match (hit, &self.ends) {
             (Some(Hit::Shade), Some((first, last))) => {
@@ -1194,7 +1290,9 @@ impl Ui {
         self.pausing[usize::from(player)].map_or(self.here().paused, |p| p.0)
     }
     fn opened<'a>(&self, d: &'a Data) -> Option<Opened<'a>> {
-        let id = self.open.filter(|_| self.page != Page::Pc)?;
+        self.job(d, self.open.filter(|_| self.page != Page::Pc)?)
+    }
+    fn job<'a>(&self, d: &'a Data, id: u64) -> Option<Opened<'a>> {
         let ended = || d.finished.iter().chain(d.ended.iter().map(|e| &e.run)).find(|r| r.id == id);
         d.running
             .iter()
@@ -1220,7 +1318,7 @@ impl Ui {
             page => page,
         };
         self.turn(page);
-        self.open = Some(id);
+        (self.open, self.reveal) = (Some(id), Some(Hit::Job(id)));
         // Where it covers the page the focus goes into it, beside the list it stays there.
         if self.covers() {
             self.focus = Some(Hit::Close);
@@ -1238,7 +1336,7 @@ impl Ui {
     fn turn(&mut self, page: Page) -> Option<Act> {
         if page != self.page {
             // Now and Roblox Player are made of the same parts: nothing glides or stays scrolled from the one to the other.
-            self.mv.all.retain(|n, _| ["tab", "foot", "need"].contains(&n.0));
+            self.mv.all.retain(|n, _| ["tab", "foot", "need", "glow"].contains(&n.0));
             self.mv.rolls.clear();
             self.lost.clear();
         }
@@ -1256,9 +1354,9 @@ impl Ui {
         self.focus = self.before.is_some().then_some(Hit::Back);
         (self.sheet, self.leaving, self.answering) = (Some(sheet), None, false);
     }
-    fn close(&mut self, now: i64) {
+    fn close(&mut self) {
         if let Some(sheet) = self.sheet.take() {
-            self.leaving = Some((sheet, now));
+            self.leaving = Some(sheet);
             self.focus = self.before.take();
         }
     }
@@ -1269,7 +1367,7 @@ impl Ui {
     }
 
     /// A click, or Enter or Space on what has the focus.
-    pub fn press(&mut self, hit: &Hit, now: i64) -> Option<Act> {
+    pub fn press(&mut self, hit: &Hit, _: i64) -> Option<Act> {
         // One answer at a time: the question stays until it is written.
         if self.answering {
             return None;
@@ -1282,6 +1380,8 @@ impl Ui {
                     Page::Player => self.listed = *view == View::List,
                     _ => self.view = *view,
                 }
+                // Another page, as wide as it is from the start.
+                self.mv.all.remove(&("side", 0, 0));
                 self.turn(self.page);
                 return Some(Act::Keep);
             }
@@ -1324,7 +1424,8 @@ impl Ui {
             Hit::Menu => {
                 self.menu = true;
                 self.before = Some(Hit::Menu);
-                (self.focus, self.reveal) = (Some(Hit::Only(self.only.clone())), true);
+                self.focus = Some(Hit::Only(self.only.clone()));
+                self.reveal = self.focus.clone();
             }
             Hit::Only(name) => {
                 let act = if *name == self.only { None } else { self.turn(Page::Done) };
@@ -1361,10 +1462,10 @@ impl Ui {
             Hit::Shade => {
                 let over = self.mouse.is_some_and(|m| self.menu_at.has(m));
                 if !over {
-                    self.close(now);
+                    self.close();
                 }
             }
-            Hit::Back => self.close(now),
+            Hit::Back => self.close(),
             Hit::Answer(yes) => {
                 if let Some(Sheet::Ask(ask)) = &self.sheet
                     && !(*yes && ask.tests.silent)
@@ -1406,7 +1507,8 @@ impl Ui {
                 (Key::Up | Key::Down, None) => 0,
                 _ => return None,
             };
-            (self.focus, self.reveal) = (Some(Hit::Only(names[to].clone())), true);
+            self.focus = Some(Hit::Only(names[to].clone()));
+            self.reveal = self.focus.clone();
             return None;
         }
         let part = if self.sheet.is_some() {
@@ -1424,7 +1526,7 @@ impl Ui {
                     return None;
                 }
                 self.says.clear();
-                self.close(now);
+                self.close();
                 return None;
             }
             Key::Escape if self.sure.is_some() => return self.press(&Hit::Cancel, now),
@@ -1445,7 +1547,7 @@ impl Ui {
             Key::End => f32::MAX,
         };
         if let Some(part) = part {
-            self.go(part, by, now);
+            self.go(part, by, MOVE, now);
         }
         None
     }
@@ -1459,7 +1561,7 @@ impl Ui {
             Act::Respond { .. } => {
                 self.answering = false;
                 if ok {
-                    self.close(now);
+                    self.close();
                 }
             }
             Act::Pause { on, player } => {
@@ -1549,7 +1651,6 @@ impl Ui {
         (mv.next, mv.turn, self.size) = (None, mv.turn + 1, size);
         mv.order.clear();
         self.lost.retain(|l| now - l.1 < LEAVE && !self.still);
-        self.leaving = self.leaving.take().filter(|l| now - l.1 < LEAVE && !self.still);
         let mut p = Pen {
             s: Scene { size, ..Default::default() },
             m,
@@ -1560,8 +1661,10 @@ impl Ui {
             focus: self.focus.clone(),
             ring: self.ring,
             view: vec![rect(0.0, 0.0, size.0, size.1)],
+            off: (0.0, 0.0),
+            page: size.0,
             parts: vec![],
-            reveal: self.reveal,
+            reveal: self.reveal.take(),
             want: None,
             mute: false,
         };
@@ -1581,7 +1684,6 @@ impl Ui {
                 p.mv.roll(part, at + by, MOVE, now);
             }
         }
-        self.reveal = false;
         let is = |h: &Hit| p.s.spots.iter().any(|s| s.role != Role::Text && !s.off && s.does == *h);
         self.focus = self.focus.take().filter(is);
         let turn = p.mv.turn;
@@ -1602,8 +1704,8 @@ impl Ui {
         ] {
             let (w, does, on) = (p.wide(name, Type::Body), Hit::Page(page), self.page == page);
             let r = rect(x, 0.0, w + 24.0, HEADER);
-            let color = if on || p.over(r) { INK } else { SOFT };
-            p.text(x + 12.0, 14.0, w, name, Type::Body, color);
+            let lit = p.glow(&does, if on || p.over(r) { 1.0 } else { 0.0 });
+            p.text(x + 12.0, 14.0, w, name, Type::Body, mix(SOFT, INK, lit));
             if on {
                 let left = p.mv.to(("tab", 0, 0), x + 12.0, p.now);
                 let wide = p.mv.to(("tab", 0, 1), w, p.now);
@@ -1665,28 +1767,41 @@ impl Ui {
     fn body(&mut self, p: &mut Pen, d: &Data) {
         let (w, h) = p.s.size;
         let needs = self.needs(d);
-        let low = h - if needs.is_empty() { 0.0 } else { FOOT };
-        let (pane, side) = (self.opened(d), self.pane_wide());
+        let (some, now) = (!needs.is_empty(), p.now);
+        // The footer comes up from below, and the page makes room for it.
+        let foot = p.mv.go(("foot", 0, 0), 0.0, if some { FOOT } else { 0.0 }, MOVE, Curve::Out, now);
+        let low = h - foot.round();
+        // The open job comes from the right, and the page makes room for it: one movement, there and back.
+        let (open, side) = (self.opened(d).is_some(), self.pane_wide());
+        let to = if open { side } else { 0.0 };
+        let room = p.mv.go(("side", 0, 0), 0.0, to, MOVE, Curve::Out, now).round();
         // What the open job covers is still laid out as wide as it was, but cannot be clicked.
-        let (wide, seen) = match pane {
-            Some(_) if self.covers() => (w, 0.0),
-            Some(_) => (w - side, w - side),
-            None => (w, w),
-        };
+        let wide = |room: f32| if self.covers() { w } else { w - room };
+        p.page = wide(to);
+        // The Town has a movement of its own.
+        let town = self.page == Page::Now && self.view() == View::Town;
+        let wide = if town { p.page } else { wide(room) };
         let part = rect(0.0, HEADER, wide, (low - HEADER).max(0.0));
-        p.clip(rect(0.0, HEADER, seen, part.h));
-        let beside = pane.is_some() && !self.covers();
+        p.clip(rect(0.0, HEADER, w - room, part.h));
         match self.page {
-            Page::Now => self.now(p, d, part, beside, !needs.is_empty()),
-            Page::Player => self.players(p, d, part, beside, !needs.is_empty()),
+            Page::Now => self.now(p, d, part, some),
+            Page::Player => self.players(p, d, part, some),
             Page::Done => self.finished(p, d, part),
             Page::Pc => self.pc(p, d, part),
         }
         p.unclip();
-        if let Some(job) = &pane {
-            self.pane(p, d, job, rect(w - side, HEADER, side, part.h));
+        // Another job in the same place comes softly; the first one comes with its place.
+        let from = if self.shown.is_some() { 0.3 } else { 1.0 };
+        self.shown = if open { self.open } else { self.shown.filter(|_| room > 0.0) };
+        if let Some(id) = self.shown {
+            let r = rect(w - room, HEADER, side, part.h);
+            p.fill(r, 0.0, CARD);
+            let alpha = p.mv.go(("pane", id, 0), from, 1.0, FADE, Curve::Fade, now);
+            if let Some(job) = &self.job(d, id) {
+                p.muted(!open, |p| self.pane(p, d, job, alpha, r));
+            }
         }
-        self.footer(p, needs, h);
+        self.footer(p, needs, low);
     }
 
     /// Title, a soft line on the same base line, switches at the right or, where they have no room, below. Gives back the page under it.
@@ -1707,7 +1822,7 @@ impl Ui {
         };
         let wides: Vec<f32> = aside.iter().map(one).collect();
         let long = wides.iter().sum::<f32>() + 12.0 * wides.len().saturating_sub(1) as f32;
-        let below = !aside.is_empty() && part.w <= NARROW && 280.0 + 12.0 + long > w;
+        let below = !aside.is_empty() && p.page <= NARROW && 280.0 + 12.0 + long > p.page - 48.0;
         let room = if aside.is_empty() || below { w } else { w - long - 12.0 };
         let a = p.wide(title, Type::Big).min(room);
         p.text(x, y, a, title, Type::Big, INK);
@@ -1725,7 +1840,8 @@ impl Ui {
                 Aside::Switch(key, parts) => p.switch(key, at, y, parts),
                 Aside::Menu => {
                     let r = rect(at, y, wide, 32.0);
-                    p.fill(r, 6.0, if p.over(r) || self.menu { ON } else { UP });
+                    let lit = p.glow(&Hit::Menu, if p.over(r) || self.menu { 1.0 } else { 0.0 });
+                    p.fill(r, 6.0, mix(UP, ON, lit));
                     let name = menu(&self.only);
                     p.text(at + 12.0, y + 6.0, wide - 44.0, name, Type::Body, INK);
                     p.path(DOWN, at + wide - 22.0, y + 11.0, 1.0, 0.0, SOFT);
@@ -1749,7 +1865,7 @@ impl Ui {
 
     // ---- Now
 
-    fn now(&mut self, p: &mut Pen, d: &Data, part: Rect, beside: bool, needs: bool) {
+    fn now(&mut self, p: &mut Pen, d: &Data, part: Rect, needs: bool) {
         let (n, paused, view) = (d.running.len(), self.paused(), self.view());
         let hour = (p.now + d.zone).div_euclid(HOUR).rem_euclid(24) as usize;
         let left = match (paused, n) {
@@ -1781,7 +1897,7 @@ impl Ui {
         let area = self.head(p, part, &title, &sub, &self.aside(), SOFT);
         match view {
             _ if self.at_work(p.now, d).is_empty() => self.rest(p, d, area),
-            View::Wall => self.wall(p, d, area, beside, needs),
+            View::Wall => self.wall(p, d, area, needs),
             _ => self.list(p, d, area),
         }
     }
@@ -1789,7 +1905,7 @@ impl Ui {
     // ---- Roblox Player
 
     /// Everybody who plays, with the parts of Now.
-    fn players(&mut self, p: &mut Pen, d: &Data, part: Rect, beside: bool, needs: bool) {
+    fn players(&mut self, p: &mut Pen, d: &Data, part: Rect, needs: bool) {
         let (busy, paused) = (d.running.len(), self.paused());
         let open = many(busy + d.free.len(), "player") + " open";
         let hour = (p.now + d.zone).div_euclid(HOUR).rem_euclid(24) as usize;
@@ -1814,7 +1930,7 @@ impl Ui {
         } else if self.view() == View::List {
             self.list(p, d, area);
         } else {
-            self.wall(p, d, area, beside, needs);
+            self.wall(p, d, area, needs);
         }
     }
     /// Nothing to see on the page Roblox Player, and nothing to pause.
@@ -1846,7 +1962,7 @@ impl Ui {
             return 1.0;
         }
         p.mv.ends(gone);
-        1.0 - Curve::In.at(share(fades, 200, p.now))
+        1.0 - Curve::Ease.at(share(fades, 200, p.now))
     }
     fn stand(&self, j: &Job, ended: Option<&Ended>) -> Say {
         if self.stopping.is_some_and(|s| s.0 == j.id) {
@@ -1878,9 +1994,7 @@ impl Ui {
             return p.spot(r, does.unwrap_or(Hit::Text), role, name, false, false);
         }
         let on = matches!(does, Some(Hit::Job(id)) if self.open == Some(id));
-        if let Some(does) = &does {
-            p.plate(r, does, on);
-        }
+        let plate = does.as_ref().map_or(0.0, |does| p.plate(r, does, on));
         let (x, w) = (r.x + 12.0, r.w - 24.0);
         if r.h == ROW {
             let part = (w - 72.0 - 48.0).max(0.0) / 16.0;
@@ -1890,7 +2004,7 @@ impl Ui {
             p.text(x, y, (5.0 * part).floor(), row.title, Type::Body, INK);
             if let Some((id, steps)) = row.bar {
                 let wide = ((c - 16.0 - b) * 0.35).min(120.0).round();
-                p.bar(rect(b, y + 8.0, wide, 4.0), id, steps, on);
+                p.bar(rect(b, y + 8.0, wide, 4.0), id, steps, plate);
                 at += wide + 12.0;
             }
             p.say(at, y, c - 16.0 - at, &row.does, Type::Body);
@@ -1903,7 +2017,7 @@ impl Ui {
             let y = y + 20.0;
             let mut long = w;
             if let Some((id, steps)) = row.bar {
-                p.bar(rect(x + w - 64.0, y + 8.0, 64.0, 4.0), id, steps, on);
+                p.bar(rect(x + w - 64.0, y + 8.0, 64.0, 4.0), id, steps, plate);
                 long -= 76.0;
             } else if !row.game.is_empty() {
                 let wide = p.wide(row.game, Type::Body).min((w * 0.4).floor());
@@ -1925,11 +2039,11 @@ impl Ui {
     }
 
     fn list(&mut self, p: &mut Pen, d: &Data, area: Rect) {
-        let (fresh, alpha) = turned(p, ("list", 0, 0));
+        let (fresh, come) = turned(p, ("list", tall(p.page) as u64, 0));
         let mut jobs = self.at_work(p.now, d);
         jobs.sort_by(|a, b| in_order(&a.0.game, &b.0.game));
         let named = jobs.iter().any(|j| j.0.game != OTHER);
-        let (tall, w) = (tall(area.w), area.w.min(WIDE) - 24.0);
+        let (tall, w) = (tall(p.page), area.w.min(WIDE) - 24.0);
         let (mut y, mut names, mut rows) = (0.0, vec![], vec![]);
         for group in jobs.chunk_by(|a, b| a.0.game == b.0.game) {
             let game = &group[0].0.game;
@@ -1953,7 +2067,7 @@ impl Ui {
             p.mv.roll(part, n.1, MOVE, p.now);
         }
         let jump = matches!(jump, Some(Jump::Waits));
-        p.faded((0.0, 0.0, alpha), |p| {
+        p.faded(come, |p| {
             self.live(p, d, area, part, (w, y), jump, fresh, &|p, top| {
                 for (game, y, last) in &names {
                     let (dx, dy, a) = p.mv.place(("name", hash(game)), (0.0, *y), fresh, p.now);
@@ -1976,11 +2090,11 @@ impl Ui {
     /// Nobody works: what ended last, and who waits.
     fn rest(&mut self, p: &mut Pen, d: &Data, area: Rect) {
         let runs: Vec<&Run> = d.finished.iter().take(5).collect();
-        let (fresh, alpha) = turned(p, ("rest", 0, 0));
+        let (fresh, come) = turned(p, ("rest", tall(p.page) as u64, 0));
         let jump = matches!(self.jump.take(), Some(Jump::Waits));
-        let long = if runs.is_empty() { 0.0 } else { 20.0 + tall(area.w) * runs.len() as f32 };
+        let long = if runs.is_empty() { 0.0 } else { 20.0 + tall(p.page) * runs.len() as f32 };
         let w = area.w.min(WIDE) - 24.0;
-        p.faded((0.0, 0.0, alpha), |p| {
+        p.faded(come, |p| {
             self.live(p, d, area, Part::Page(4), (w, long), jump, fresh, &|p, top| {
                 if !runs.is_empty() {
                     p.heading(24.0, top, w - 24.0, "Last finished");
@@ -1991,13 +2105,11 @@ impl Ui {
     }
     /// Who was stopped or lost fades where he stood.
     fn ghosts(&self, p: &mut Pen, draw: impl Fn(&mut Pen, &Job, (f32, f32))) {
-        let mute = std::mem::replace(&mut p.mute, true);
         for (job, since, at) in &self.lost {
             p.mv.ends(since + LEAVE);
-            let alpha = 1.0 - Curve::In.at(share(*since, LEAVE, p.now));
-            p.faded((0.0, 0.0, alpha), |p| draw(p, job, *at));
+            let alpha = 1.0 - Curve::Fade.at(share(*since, LEAVE, p.now));
+            p.muted(true, |p| p.faded((0.0, 0.0, alpha), |p| draw(p, job, *at)));
         }
-        p.mute = mute;
     }
 
     /// A page of jobs, `long` points high and `wide` wide, and below it who waits: at the lower edge while the jobs scroll, or opened as a part of the page.
@@ -2025,29 +2137,27 @@ impl Ui {
         }
         let at = p.scrolled(part, area, all);
         let low = area.y + area.h;
-        // Where its line stands: it sticks to the lower edge, however far the jobs are scrolled.
-        let y = (area.y + long + 4.0).min(low - tall).max(area.y);
-        let glide = match open {
-            None if tall > 0.0 => {
-                p.mv.place(("waits", 0), (0.0, y), fresh && p.mv.had(("waits", 0, 0)), p.now).1
-            }
-            _ => 0.0,
-        };
-        let sticks = tall > 0.0 && open.is_none();
-        let end = if sticks { (y + glide).min(low) } else { low };
-        p.clip(rect(area.x, area.y, area.w, (end - area.y).max(0.0)));
+        let mut end = low;
+        if tall > 0.0 {
+            // Below the jobs, with which it glides. While it is closed it sticks to the lower edge, however far they are scrolled.
+            let ms = if fresh { MOVE } else { 0 };
+            let long = p.mv.go(("waits", 0, 0), long, long, ms, Curve::Out, p.now);
+            let free = p.mv.to(("waits", 0, 1), if open.is_some() { 1.0 } else { 0.0 }, p.now);
+            let y = area.y + long + 4.0 - at;
+            let edge = (low - 9.0 - ROW * d.waiting.len() as f32).max(area.y);
+            end = (y - (y - edge).max(0.0) * (1.0 - free)).round();
+        }
+        let line = end.clamp(area.y, low);
+        p.clip(rect(area.x, area.y, area.w, line - area.y));
         p.parts.push(part);
         body(p, area.y - at);
-        if open.is_some() {
-            self.waiting(p, d, area.w, wide, Some(area.y + long + 4.0 - at));
-        }
         p.parts.pop();
         p.unclip();
-        if sticks {
-            p.clip(rect(area.x, end, area.w, (low - end).max(0.0)));
-            p.faded((0.0, glide, 1.0), |p| {
-                self.waiting(p, d, area.w, wide, Some(y));
-            });
+        if tall > 0.0 {
+            p.clip(rect(area.x, line, area.w, low - line));
+            p.parts.extend(open.map(|_| part));
+            self.waiting(p, d, area.w, wide, Some(end));
+            p.parts.truncate(p.parts.len() - usize::from(open.is_some()));
             p.unclip();
         }
     }
@@ -2062,22 +2172,24 @@ impl Ui {
         for (waits, (on, name)) in d.waiting.iter().zip(line_up(d)) {
             let open = self.waits == on;
             let r = rect(x, at, w, ROW);
+            // How far its rows are out.
+            let mut turn = if open { 1.0 } else { 0.0 };
             if y.is_some() {
                 let does = Hit::Waits(on.into());
                 p.plate(r, &does, false);
-                let to = if open { 1.0 } else { 0.0 };
-                let turn = p.mv.to(("turn", hash(on), 0), to, p.now);
+                turn = p.mv.to(("turn", hash(on), 0), turn, p.now);
                 p.path(NEXT, x + 12.0, at + 13.0, 1.0, turn, SOFT);
                 p.text(x + 34.0, at + 8.0, w - 46.0, &name, Type::Body, SOFT);
                 p.spot(r, does, Role::Button, name, open, false);
             }
             at += ROW;
-            if !open {
-                continue;
-            }
-            for j in waits.jobs.iter().take(100) {
-                let r = rect(x, at, w, tall(page));
-                if y.is_some() {
+            let (n, tall) = (waits.jobs.len(), tall(p.page));
+            let more = if n > 100 { ROW } else { 0.0 };
+            let high = ((tall * n.min(100) as f32 + more) * turn).round();
+            if y.is_some() && turn > 0.0 {
+                p.clip(rect(x, at, w, high));
+                for (i, j) in waits.jobs.iter().take(100).enumerate() {
+                    let r = rect(x, at + tall * i as f32, w, tall);
                     let whose = from(&j.game, &j.chat);
                     let name = format!("{}, waiting, {whose}", j.title);
                     // Only who is seen has a time that runs.
@@ -2085,17 +2197,15 @@ impl Ui {
                     // The line above says that they wait: here it says whose they are.
                     let does = say(Icon::None, whose, SOFT);
                     let row = Row { title: &j.title, does, bar: None, chat: "", game: "", time };
-                    self.row(p, r, &row, None, name);
+                    p.muted(!open, |p| self.row(p, r, &row, None, name));
                 }
-                at += r.h;
-            }
-            if waits.jobs.len() > 100 {
-                if y.is_some() {
-                    let more = format!("and {} more", count(waits.jobs.len() - 100));
-                    p.text(x + 12.0, at + 8.0, w - 24.0, &more, Type::Body, SOFT);
+                if n > 100 {
+                    let (more, y) = (format!("and {} more", count(n - 100)), at + tall * 100.0);
+                    p.text(x + 12.0, y + 8.0, w - 24.0, &more, Type::Body, SOFT);
                 }
-                at += ROW;
+                p.unclip();
             }
+            at += high;
         }
         at + 4.0 - top
     }
@@ -2115,7 +2225,7 @@ impl Ui {
             self.seats.swap_remove(i);
         }
     }
-    fn wall(&mut self, p: &mut Pen, d: &Data, area: Rect, beside: bool, needs: bool) {
+    fn wall(&mut self, p: &mut Pen, d: &Data, area: Rect, needs: bool) {
         let all = self.at_work(p.now, d);
         self.seated(&all);
         // One job less does not change the size.
@@ -2124,7 +2234,7 @@ impl Ui {
             self.room = n;
         }
         // Three to six in a row: the fewest with which all fit, while a picture stays 200 wide.
-        let w = area.w - 24.0;
+        let w = p.page - 24.0;
         let most = ((w / 224.0) as usize).clamp(1, 6);
         let line = if d.waiting.is_empty() { 0.0 } else { 49.0 };
         let high = p.s.size.1 - 112.0 - line - if needs { FOOT } else { 0.0 };
@@ -2133,8 +2243,7 @@ impl Ui {
         while cols < most && self.room.div_ceil(cols) as f32 * tile(cols) > high {
             cols += 1;
         }
-        // With other columns, or another width, the tiles would fly over each other: it is a new page then.
-        let (fresh, alpha) = turned(p, ("wall", cols as u64 * 2 + u64::from(beside), 0));
+        let (fresh, come) = turned(p, ("wall", 0, 0));
         let (each, tall) = (w / cols as f32, tile(cols));
         let seat = |i: usize| {
             let (x, y) = ((i % cols) as f32, (i / cols) as f32);
@@ -2146,14 +2255,42 @@ impl Ui {
         let tiles: Vec<_> = self.seats.iter().filter_map(find).enumerate().collect();
         let jump = matches!(self.jump.take(), Some(Jump::Waits));
         let long = (tiles.len().div_ceil(cols) as f32 * tall).round();
-        p.faded((0.0, 0.0, alpha), |p| {
-            self.live(p, d, area, Part::Page(2), (w, long), jump, fresh, &|p, top| {
+        p.faded(come, |p| {
+            self.live(p, d, area, Part::Page(2), (area.w - 24.0, long), jump, fresh, &|p, top| {
+                let mut all = vec![];
                 for (i, (job, ended)) in &tiles {
-                    let r = seat(*i);
-                    let (dx, dy, a) = p.mv.place(("tile", job.id), (r.x, r.y), fresh, p.now);
-                    let a = a * self.going(p, *ended);
+                    let (r, ms) = (seat(*i), if fresh { MOVE } else { 0 });
+                    p.wants(rect(r.x, top + r.y, r.w, r.h), &Hit::Job(job.id));
+                    let (name, open) = (|n| ("tile", job.id, n), self.open.or(self.shown));
+                    let (open, turn) = (open == Some(job.id), p.mv.turn);
+                    let was = |n| p.mv.all.get(&name(n)).map_or(0.0, |g| g.0.to);
+                    let cell = |x: f32, y: f32, w: f32, h: f32| ((x / w).floor(), (y / h).round());
+                    // Who gets another seat comes there anew: he does not fly over all the others. Only the opened one is followed.
+                    if fresh
+                        && !open
+                        && was(4) > 0.0
+                        && cell(was(0), was(1), was(3), was(4)) != cell(r.x, r.y, r.w, r.h)
+                    {
+                        for (n, v) in (0..).zip([r.x, r.y - 8.0, 0.3, r.w, r.h]) {
+                            p.mv.all.insert(name(n), (Glide::at(v), turn));
+                        }
+                        p.mv.go(name(2), 0.3, 1.0, FADE, Curve::Fade, p.now);
+                    }
+                    let by = p.mv.place(("tile", job.id), (r.x, r.y), fresh, p.now);
+                    let w = p.mv.go(name(3), r.w, r.w, ms, Curve::Out, p.now);
+                    let h = p.mv.go(name(4), r.h, r.h, ms, Curve::Out, p.now);
+                    let over = if (by.0, by.1) == (0.0, 0.0) { 0 } else { 1 + u8::from(open) };
+                    all.push((over, by, rect(r.x, top + r.y, w, h), *job, *ended));
+                }
+                // Who goes to another place passes over the others, the opened one over all.
+                all.sort_by_key(|t| t.0);
+                for (over, (dx, dy, a), r, job, ended) in all {
+                    let a = a * self.going(p, ended);
                     p.faded((dx, dy, a), |p| {
-                        self.tile(p, rect(r.x, top + r.y, r.w, r.h), job, *ended);
+                        if over > 0 {
+                            p.fill(r, 8.0, BG);
+                        }
+                        self.tile(p, r, job, ended);
                     });
                 }
                 self.ghosts(p, |p, job, (x, y)| {
@@ -2167,7 +2304,7 @@ impl Ui {
         let (does, on) = (Hit::Job(j.id), self.open == Some(j.id));
         let name = self.aloud(j, &says, ended.is_some());
         if p.sees(r) {
-            p.plate(r, &does, on);
+            let plate = p.plate(r, &does, on);
             let (x, w, pic) = (r.x + 12.0, r.w - 24.0, r.h - 64.0);
             let at = rect(x, r.y + 8.0, w, pic);
             if says.icon == Icon::None {
@@ -2176,8 +2313,7 @@ impl Ui {
             let all = pictures(j, ended);
             if all.is_empty() {
                 // Under the mouse the plate has the field's own colour.
-                let same = p.over(r) && !on && !p.held(&does, r);
-                p.fill(at, 8.0, if same { UP } else { CARD });
+                p.fill(at, 8.0, mix(CARD, UP, plate.min(2.0 - plate)));
                 let last = self.fails(&self.data, &Opened::Runs(j));
                 let why = last.filter(|_| says.icon == Icon::Dot);
                 let text = rect(at.x + 16.0, at.y + 12.0, at.w - 32.0, at.h - 24.0);
@@ -2187,7 +2323,7 @@ impl Ui {
             }
             let mut y = at.y + pic + 4.0;
             if ended.is_none() && j.game != FREE {
-                p.bar(rect(x, y, w, 4.0), j.id, (j.at, j.of), on);
+                p.bar(rect(x, y, w, 4.0), j.id, (j.at, j.of), plate);
             }
             y += 8.0;
             let time = self.age(p, j, ended);
@@ -2335,9 +2471,9 @@ impl Ui {
         // The switches end where the rows do.
         let list = Rect { w: part.w.min(WIDE), ..part };
         let area = Rect { w: part.w, ..self.head(p, list, &title, &sub, &aside, SOFT) };
-        let (fresh, alpha) = turned(p, ("done", 0, 0));
+        let (fresh, come) = turned(p, ("done", tall(p.page) as u64, 0));
         let more = shown.len().saturating_sub(200);
-        p.faded((0.0, 0.0, alpha), |p| {
+        p.faded(come, |p| {
             p.rolled(Part::Page(3), area, &|p, top| {
                 let y = self.ended(p, &shown[..shown.len() - more], area.w, top, fresh);
                 if more > 0 {
@@ -2351,7 +2487,7 @@ impl Ui {
     }
     /// Rows of jobs that have ended, from `top` on; gives back where they end.
     fn ended(&self, p: &mut Pen, runs: &[&Run], page: f32, top: f32, fresh: bool) -> f32 {
-        let (tall, w) = (tall(page), page.min(WIDE) - 24.0);
+        let (tall, w) = (tall(p.page), page.min(WIDE) - 24.0);
         for (i, r) in runs.iter().enumerate() {
             let does = if r.ok {
                 let after = format!("Passed after {}", many(r.failed, "fail"));
@@ -2396,8 +2532,8 @@ impl Ui {
             let sub = dots(&sub.iter().map(|s| &**s).collect::<Vec<_>>());
             self.head(p, part, &title, &sub, &[Aside::Switch("cpu", which)], SOFT)
         };
-        let (_, alpha) = turned(p, ("pc", 0, 0));
-        p.faded((0.0, 0.0, alpha), |p| {
+        let (_, come) = turned(p, ("pc", 0, 0));
+        p.faded(come, |p| {
             p.rolled(Part::Page(4), area, &|p, y| {
                 self.cards(p, d, rect(24.0, y, area.w - 48.0, area.h - 24.0)) + 24.0
             });
@@ -2529,16 +2665,17 @@ impl Ui {
                 p.fill(rect(at + 6.0 * i as f32, y + 25.5, 4.0, 1.0), 0.0, INK);
             }
         }
-        let strip = |v: f64| x + (w * (v / all).clamp(0.0, 1.0) as f32).round();
         let mut from = x;
-        for (to, color) in [(strip(studios), KIT), (strip(used), REST), (x + w, WELL)] {
+        for (i, (v, color)) in [(studios, KIT), (used, REST), (all, WELL)].into_iter().enumerate() {
+            let part = p.mv.to(("strip", i as u64, 0), (v / all).clamp(0.0, 1.0) as f32, p.now);
+            let to = x + (w * part).round();
             p.block(rect(from, y + 52.0, to - from, 12.0), color);
             from = to.max(from);
         }
         for (key, (a, b)) in keys.iter().zip(at) {
             p.key(x + a, y + 76.0 + b, key);
         }
-        let (_, alpha) = turned(p, ("graph", u64::from(cpu), 0));
+        let (_, (.., alpha)) = turned(p, ("graph", u64::from(cpu), 0));
         p.faded((0.0, 0.0, alpha), |p| {
             self.graph(p, d, rect(x, y + graph, w, h - graph - 40.0), all, keep, &unit);
         });
@@ -2731,34 +2868,29 @@ impl Ui {
 
     // ---- The open job
 
-    fn pane(&self, p: &mut Pen, d: &Data, open: &Opened, r: Rect) {
+    fn pane(&self, p: &mut Pen, d: &Data, open: &Opened, alpha: f32, r: Rect) {
         let (id, running) = match open {
             Opened::Runs(j) => (j.id, j.game != FREE),
             Opened::Ended(e) => (e.id, false),
         };
         let (x, w) = (r.x + 24.0, r.w - 48.0);
-        p.fill(r, 0.0, CARD);
         let says = if self.says.is_empty() {
             0.0
         } else {
             p.m.high(&self.says, Type::Body, w).min(100.0) + 8.0
         };
         let sure = running && self.sure == Some(id);
-        let buttons = if sure {
-            100.0
-        } else if running {
-            32.0
-        } else {
-            -8.0
-        };
+        // How far the question is there. Its last button stands where "Stop this job" was.
+        let to = if sure { 1.0 } else { 0.0 };
+        let ask = p.mv.go(("sure", id, 0), to, to, FADE, Curve::Fade, p.now);
+        let more = (68.0 * ask).round();
+        let buttons = if running { 32.0 + more } else { -8.0 };
         let foot = if running || says > 0.0 { 28.0 + says + buttons } else { 0.0 };
         let view = rect(r.x, r.y, r.w, (r.h - foot).max(0.0));
         let first = p.s.spots.len();
         let on = self.shows(d, open).is_some();
-        // The pane itself stands at once, what is in it slides in.
-        let dx = p.mv.go(("pane", id, 0), 24.0, 0.0, MOVE, Curve::Out, p.now);
         p.clip(view);
-        p.faded((dx, 0.0, 1.0), |p| {
+        p.faded((0.0, 0.0, alpha), |p| {
             p.rolled(Part::Pane(id), view, &|p, y| self.words(p, d, open, x, y, w));
         });
         p.unclip();
@@ -2779,16 +2911,23 @@ impl Ui {
         if !running {
             return;
         }
+        if ask > 0.0 {
+            let body = |p: &mut Pen| {
+                let (y, stop) = (y + more - 68.0, Hit::Stop(id));
+                p.text(x, y, w, "Its work so far is lost.", Type::Body, SOFT);
+                p.read(rect(x, y, w, 20.0), "Its work so far is lost.");
+                p.button(rect(x, y + 28.0, long, 32.0), "Stop now", Kind::Plain, stop, false);
+            };
+            p.muted(!sure, |p| p.faded((0.0, 0.0, ask), body));
+        }
+        let r = rect(x, y + more, long, 32.0);
         if self.stopping.is_some_and(|s| s.0 == id) {
-            p.button(rect(x, y, long, 32.0), "Stopping", Kind::Plain, Hit::Text, true);
+            p.button(r, "Stopping", Kind::Plain, Hit::Text, true);
         } else if sure {
             // "Keep running" stands where "Stop this job" was: a double click stops nothing.
-            p.text(x, y, w, "Its work so far is lost.", Type::Body, SOFT);
-            p.read(rect(x, y, w, 20.0), "Its work so far is lost.");
-            p.button(rect(x, y + 28.0, long, 32.0), "Stop now", Kind::Plain, Hit::Stop(id), false);
-            p.button(rect(x, y + 68.0, long, 32.0), "Keep running", Kind::Plain, Hit::Cancel, false);
+            p.button(r, "Keep running", Kind::Plain, Hit::Cancel, false);
         } else {
-            p.button(rect(x, y, long, 32.0), "Stop this job", Kind::Plain, Hit::Sure(id), false);
+            p.button(r, "Stop this job", Kind::Plain, Hit::Sure(id), false);
         }
     }
     /// The last run of the same job, when it failed: then its error stands above everything. A job that runs shows it only while it keeps failing.
@@ -2913,26 +3052,14 @@ impl Ui {
 
     // ---- What needs him
 
-    fn footer(&mut self, p: &mut Pen, needs: Vec<Need>, h: f32) {
-        let moved = if needs.is_empty() {
-            let Some((_, since)) = &mut self.feet else { return };
-            let since = *since.get_or_insert(p.now);
-            let part = Curve::In.at(share(since, LEAVE, p.now));
-            if part >= 1.0 || self.still {
-                self.feet = None;
-                return;
-            }
-            p.mv.ends(since + LEAVE);
-            (0.0, 8.0 * part, 1.0 - part)
-        } else {
-            self.feet = Some((needs, None));
-            let dy = p.mv.go(("foot", 0, 0), 12.0, 0.0, MOVE, Curve::Out, p.now);
-            (0.0, dy, p.mv.go(("foot", 0, 1), 0.0, 1.0, MOVE, Curve::Ease, p.now))
-        };
-        let Some((needs, gone)) = &self.feet else { return };
-        let mute = std::mem::replace(&mut p.mute, gone.is_some());
-        p.faded(moved, |p| self.need(p, needs, h - FOOT));
-        p.mute = mute;
+    fn footer(&mut self, p: &mut Pen, needs: Vec<Need>, y: f32) {
+        let gone = needs.is_empty();
+        if !gone {
+            self.feet = needs;
+        }
+        if y < p.s.size.1 {
+            p.muted(gone, |p| self.need(p, &self.feet, y));
+        }
     }
     fn need(&self, p: &mut Pen, all: &[Need], y: f32) {
         // By its name, not by its place in the row: what he looks at stays there when something else comes.
@@ -2942,15 +3069,18 @@ impl Ui {
         p.fill(rect(0.0, y, w, FOOT), 0.0, CARD);
         p.icon(Icon::Dot, 24.0, y + 23.0, 1.0, NEED);
         let mut end = w - 24.0;
-        let button = match &n.go {
+        let button = |n: &Need| match &n.go {
             Go::Review(id) => Some(("Review", Hit::Review(*id))),
             Go::Job(id, _) if self.open != Some(*id) => Some(("Look", Hit::Look(*id))),
             _ => None,
         };
-        let button = button.map(|(name, does)| {
+        // The room of the widest one: the arrows stay under the mouse.
+        let wide = |p: &Pen, n: &Need| button(n).map_or(0.0, |b| p.button_wide(b.0, Type::Bold));
+        let most = all.iter().map(|n| wide(p, n)).fold(0.0, f32::max);
+        end -= if most > 0.0 { most + 12.0 } else { 0.0 };
+        let button = button(n).map(|(name, does)| {
             let wide = p.button_wide(name, Type::Bold);
-            end -= wide + 12.0;
-            (rect(end + 12.0, y + 12.0, wide, 32.0), name, does)
+            (rect(w - 24.0 - wide, y + 12.0, wide, 32.0), name, does)
         });
         let turn = (all.len() > 1).then(|| {
             let t = format!("{} of {}", at + 1, all.len());
@@ -2959,7 +3089,7 @@ impl Ui {
             (end + 12.0, wide, t)
         });
         let id_ = id(n);
-        let alpha = p.mv.go(("need", hash(&id_), 0), 0.3, 1.0, FADE, Curve::Ease, p.now);
+        let alpha = p.mv.go(("need", hash(&id_), 0), 0.3, 1.0, FADE, Curve::Fade, p.now);
         p.faded((0.0, 0.0, alpha), |p| {
             let title = p.wide(&n.title, Type::Bold).min(end - 44.0);
             p.text(44.0, y + 18.0, title, &n.title, Type::Bold, INK);
@@ -2999,17 +3129,24 @@ impl Ui {
             let all = rect(0.0, 0.0, p.s.size.0, p.s.size.1);
             p.spot(all, Hit::Shade, Role::Button, "Close".into(), false, false);
         }
-        if self.menu {
-            self.list_of_games(p);
-        } else if let Some(sheet) = self.sheet.clone() {
-            let alpha = p.mv.go(("sheet", 0, 0), 0.0, 1.0, FADE, Curve::Ease, p.now);
-            self.menu_at = self.sheet(p, d, &sheet, alpha);
-        } else if let Some((sheet, since)) = &self.leaving {
-            let alpha = 1.0 - Curve::In.at(share(*since, LEAVE, p.now));
-            p.mv.ends(since + LEAVE);
-            p.mute = true;
-            self.sheet(p, d, sheet, alpha);
-            p.mute = false;
+        // It comes softly and goes faster, from wherever it stands.
+        let now = p.now;
+        let come = |p: &mut Pen, name, there: bool| {
+            let (to, ms) = if there { (1.0, FADE) } else { (0.0, LEAVE) };
+            p.mv.go((name, 0, 0), 0.0, to, ms, Curve::Fade, now)
+        };
+        let (menu, sheet) = (come(p, "menu", self.menu), come(p, "sheet", self.sheet.is_some()));
+        if menu > 0.0 {
+            p.muted(!self.menu, |p| self.list_of_games(p, menu));
+        }
+        if let Some(open) = self.sheet.clone() {
+            self.menu_at = self.sheet(p, d, &open, sheet);
+        } else if sheet == 0.0 {
+            self.leaving = None;
+        } else if let Some(gone) = &self.leaving {
+            p.muted(true, |p| {
+                self.sheet(p, d, gone, sheet);
+            });
         }
         let mut stops = p.s.spots.iter().filter(|s| s.role != Role::Text && !s.off).skip(1);
         if self.menu || self.sheet.is_some() {
@@ -3018,30 +3155,32 @@ impl Ui {
         }
     }
 
-    fn list_of_games(&mut self, p: &mut Pen) {
+    fn list_of_games(&self, p: &mut Pen, alpha: f32) {
         let (names, b) = (self.names(), self.menu_at);
         let widest = names.iter().map(|n| p.wide(menu(n), Type::Body)).fold(0.0, f32::max);
         let w = (widest + 58.0).max(b.w).min(p.s.size.0 - 48.0);
         let y = b.y + 36.0;
         let h = (names.len() as f32 * 32.0 + 8.0).min(p.s.size.1 - y - 8.0);
         let r = rect(b.x.min(p.s.size.0 - 24.0 - w), y, w, h);
-        p.fill(r, 8.0, ON);
-        p.fill(inside(r, 1.0), 7.0, UP);
         let (this, only) = (&*self, &self.only);
-        p.rolled(Part::Menu, inside(r, 4.0), &|p, y| {
-            for (i, name) in names.iter().enumerate() {
-                let r = rect(r.x + 4.0, y + 32.0 * i as f32, r.w - 8.0, 32.0);
-                let (does, on) = (Hit::Only(name.clone()), name == only);
-                if p.over(r) || this.focus.as_ref() == Some(&does) {
-                    p.fill(r, 4.0, ON);
+        p.faded((0.0, 8.0 * (alpha - 1.0), alpha), |p| {
+            p.fill(r, 8.0, ON);
+            p.fill(inside(r, 1.0), 7.0, UP);
+            p.rolled(Part::Menu, inside(r, 4.0), &|p, y| {
+                for (i, name) in names.iter().enumerate() {
+                    let r = rect(r.x + 4.0, y + 32.0 * i as f32, r.w - 8.0, 32.0);
+                    let (does, on) = (Hit::Only(name.clone()), name == only);
+                    let at = p.over(r) || this.focus.as_ref() == Some(&does);
+                    let lit = p.glow(&does, if at { 1.0 } else { 0.0 });
+                    p.fill(r, 4.0, mix(UP, ON, lit));
+                    p.text(r.x + 8.0, r.y + 6.0, r.w - 34.0, menu(name), Type::Body, INK);
+                    if on {
+                        p.icon(Icon::Tick, r.x + r.w - 18.0, r.y + 11.0, 1.0, INK);
+                    }
+                    p.spot(r, does, Role::Row, menu(name).into(), on, false);
                 }
-                p.text(r.x + 8.0, r.y + 6.0, r.w - 34.0, menu(name), Type::Body, INK);
-                if on {
-                    p.icon(Icon::Tick, r.x + r.w - 18.0, r.y + 11.0, 1.0, INK);
-                }
-                p.spot(r, does, Role::Row, menu(name).into(), on, false);
-            }
-            y + 32.0 * names.len() as f32
+                y + 32.0 * names.len() as f32
+            });
         });
     }
 
@@ -3092,8 +3231,9 @@ impl Ui {
         let tall = p.dry(|p| body(p, 0.0)) + 80.0;
         let tall = tall.min(h - 24.0);
         let r = rect(x, ((h - tall) / 2.0).round(), w, tall);
-        p.faded((0.0, 0.0, alpha), |p| {
-            p.fill(rect(0.0, 0.0, p.s.size.0, h), 0.0, SHADE);
+        let all = rect(0.0, 0.0, p.s.size.0, h);
+        p.faded((0.0, 0.0, alpha), |p| p.fill(all, 0.0, SHADE));
+        p.faded((0.0, 8.0 * (1.0 - alpha), alpha), |p| {
             p.fill(r, 8.0, CARD);
             p.rolled(Part::Sheet, rect(r.x, r.y, r.w, r.h - 80.0), &body);
             let foot = rect(left, r.y + r.h - 56.0, wide, 32.0);
@@ -3285,10 +3425,11 @@ impl Ui {
 fn tall(page: f32) -> f32 {
     if page > NARROW { ROW } else { TWO }
 }
-/// Is this page still the one of the scene before, and how strong is it: a new one is never an empty frame.
-fn turned(p: &mut Pen, name: Name) -> (bool, f32) {
+/// Is this page still the one of the scene before, and how it comes: from 8 below, and never as an empty frame.
+fn turned(p: &mut Pen, name: Name) -> (bool, (f32, f32, f32)) {
     let had = p.mv.had(name);
-    (had, p.mv.go(name, 0.3, 1.0, FADE, Curve::Ease, p.now))
+    let low = p.mv.go((name.0, name.1, 1), 8.0, 0.0, MOVE, Curve::Out, p.now);
+    (had, (0.0, low, p.mv.go(name, 0.3, 1.0, FADE, Curve::Fade, p.now)))
 }
 /// What the choice calls a game.
 fn menu(name: &str) -> &str {
