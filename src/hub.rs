@@ -1252,15 +1252,16 @@ fn memory_key(call: &Call, file: &Path, parts: &[Part]) -> MemoryKey {
 
 /// How much memory a place asks for, told in bytes of the towns that `Sizes::need` knows. It goes by the things in it, and a file says at its
 /// beginning how many those are: a town of 53.5 MB with 388,859 takes 5.1 GB, chapters of 28 to 51 MB with 3,300, big meshes and scripts,
-/// 1.4 to 2.5 (F355).
+/// 1.4 to 2.5 (F355). Those above the town's take half as much: a whole world, 44.5 MB with 1,131,635, took 10.0 and not 16.5 (F357).
 fn weight(file: &Path) -> u64 {
     let (all, mut head) = (bytes(file), [0; 24]);
     let read = fs::File::open(file).and_then(|mut f| f.read_exact(&mut head));
     if read.is_err() || !head.starts_with(b"<roblox!") {
         return all; // as text: nobody has counted
     }
-    let things = u32::from_le_bytes([head[20], head[21], head[22], head[23]]);
-    (138 * u64::from(things)).max(all.min(line::LIGHT))
+    const TOWN: u64 = 388_859;
+    let things = u32::from_le_bytes([head[20], head[21], head[22], head[23]]).into();
+    (138 * TOWN.min(things) + 65 * things.saturating_sub(TOWN)).max(all.min(line::LIGHT))
 }
 
 /// The words by which the line knows what lies open: the place's path and its size. A wrong guess costs one opening, `Studio::open` compares.
@@ -1299,6 +1300,7 @@ mod tests {
         };
         let binary = b"<roblox!\x89\xff\r\n\x1a\n";
         assert_eq!([weigh(binary, 3_359), weigh(binary, 388_859)], [25_000_000, 53_662_542]);
+        assert_eq!(weigh(binary, 1_131_635), 101_942_982, "10.5 GB in its game, and it took 10.0");
         assert_eq!(weigh(b"<roblox xmlns:", 3_359), 51_000_000);
         fs::remove_file(&file).unwrap();
         assert_eq!(weight(&file), 0);

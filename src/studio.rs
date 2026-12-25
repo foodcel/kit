@@ -8,13 +8,16 @@ use crate::line;
 use crate::link::{self, Link, Trip};
 use crate::log::{Line, Log, SIGNED_IN};
 use crate::win::{self, Lock, Program};
+use crate::window::films;
 use serde_json::{Value, json};
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
 /// Roblox's own switches, in our copy of Studio's folder only. 240 frames a second: each trip into Studio, and each step of a game that
@@ -104,6 +107,48 @@ struct Place {
     changed: bool,
     /// Its server runs without a player.
     alone: bool,
+    view: View,
+}
+
+/// What the pictures of a game have left behind. Each game begins with an empty one.
+#[derive(Default)]
+struct View {
+    /// Studio has been asked for a picture of it.
+    seen: Cell<bool>,
+    /// A picture that Studio still has not finished.
+    hangs: Cell<Option<Trip>>,
+    /// The last picture came out of a film: so many files were on their way then. Some never come, and nobody waits for those again.
+    left: Cell<Option<u64>>,
+    /// The end of our last film: Studio says it a second after the film is on the disk, and takes no film and no picture before. Then what is
+    /// left of the film goes, too.
+    filmed: Cell<Option<JoinHandle<()>>>,
+    /// The job films by itself.
+    theirs: Cell<bool>,
+}
+
+/// Waits for a picture, half a second at a time, `most` times. `Err`: it is late, and at the last `steps` looks no new file had been asked for
+/// or come in; with the last look, a number of files and the shape of the screen. While more than `known` are on their way, 5 looks have to
+/// say the same. No step: it looks first.
+fn late<T>(
+    mut came: impl FnMut(Duration) -> Option<T>,
+    mut look: impl FnMut() -> Option<(u64, f64)>,
+    (steps, most): (u32, u32),
+    known: u64,
+) -> Result<T, Option<(u64, f64)>> {
+    let (mut before, mut same, mut last) = (known, 0, None);
+    for n in 0..most {
+        let wait = if steps + n == 0 { 0 } else { 500 };
+        if let Some(it) = came(Duration::from_millis(wait)) {
+            return Ok(it);
+        }
+        last = look();
+        let Some((now, _)) = last else { break };
+        (same, before) = (if now == before { same + 1 } else { 0 }, now);
+        if same >= if now > known { 5 } else { steps } {
+            break;
+        }
+    }
+    Err(last)
 }
 
 /// What comes in while we wait.
@@ -290,7 +335,7 @@ impl Studio {
     /// Asks for the game. Its scripts speak in the log long before this trip is answered.
     pub fn start_game(&mut self) -> Result<Trip, String> {
         let trip = self.send("start_stop_play", json!({"is_start": true}))?;
-        self.place.iter_mut().for_each(|p| p.plays = true);
+        self.place.iter_mut().for_each(|p| (p.plays, p.view) = (true, View::default()));
         Ok(trip)
     }
 
@@ -348,9 +393,128 @@ impl Studio {
         }
     }
 
+    /// Studio takes no film and no picture while our last film still ends, 1 s.
+    fn has_filmed(&self) {
+        let end = self.place.as_ref().and_then(|p| p.view.filmed.take());
+        end.map(JoinHandle::join);
+    }
+
     /// Any tool of Studio's link, in the open place: the `result` of the call.
     pub fn tool(&self, name: &str, args: Value) -> Result<Value, String> {
+        if name.ends_with("_capture") {
+            self.has_filmed();
+        }
+        if name == "video_capture"
+            && let Some(place) = &self.place
+        {
+            place.view.theirs.set(args["is_start"] == true);
+        }
         self.patient(self.send(name, args)?, secs(60))
+    }
+
+    /// Studio's picture of its running game. Studio waits until every file is there and the light stands still, 10 s at most, and a lamp that
+    /// moves in every frame never lets it: the picture then shows the game 10 s later than it was asked for (F356). So when it is late and no
+    /// file comes in any more, a film of a moment shows the same, but for Roblox's own menu:
+    /// `{"film": a picture of it, "left": files that are still on their way, "new": the last picture was none}`.
+    /// The first of a game takes up to 3 s (F230), and is always asked for: Studio builds its view with it.
+    pub fn snap(&self, args: Value) -> Result<Value, String> {
+        const LOOK: &str = r#"local v = workspace.CurrentCamera.ViewportSize return game:GetService("ContentProvider").RequestQueueSize .. " " .. v.Y / v.X"#;
+        let place = self.place.as_ref().ok_or("no place is open in this Studio")?;
+        let view = &place.view;
+        let look = || {
+            let said = self.luau("Client", LOOK, secs(3)).ok()?;
+            let (left, shape) = said.split_once(' ')?;
+            Some((left.parse().ok()?, shape.parse().ok()?))
+        };
+        if view.theirs.get() {
+            return self.tool("screen_capture", args); // Studio says why not
+        }
+        self.has_filmed();
+        let ask = || self.send("screen_capture", args.clone());
+        // While the light does not stand still, Studio takes none for 5 s after a film
+        let refused = |e: &str| e.contains("A video recording is running");
+        let old = view.hangs.take().and_then(|mut t| (t.is_there() == Ok(false)).then_some(t));
+        let mut trip = if old.is_none() { Some(ask()?) } else { None };
+        let mut came = |limit| {
+            let Some(asked) = &mut trip else {
+                std::thread::sleep(limit); // the old one may show what the camera saw before
+                return None;
+            };
+            match asked.wait(limit) {
+                Err(e) if e.starts_with(link::SILENT) => {}
+                Err(e) if refused(&e) => trip = None,
+                said => return Some(said),
+            }
+            None
+        };
+        let steps = if view.seen.replace(true) { old.is_none().into() } else { 5 };
+        // Studio waits 10 s at most by itself. In a game that never stands still nobody waits that long for files either
+        let known = view.left.take();
+        let most = if known.is_some() { 6 } else { 24 };
+        let mut film = None;
+        // What the camera has just turned to is asked for while it is filmed: then once more
+        for _ in 0..2 {
+            let (left, shape) = match late(&mut came, look, (steps, most), known.unwrap_or(0)) {
+                Ok(said) => return said,
+                Err(Some(last)) => last,
+                Err(None) => break,
+            };
+            let Some(new) = self.film(place, shape) else { break };
+            let now = look().map_or(left, |l| l.0);
+            film = Some((new, now));
+            if now <= left {
+                break;
+            }
+        }
+        if let Some((film, left)) = film {
+            view.left.set(Some(left));
+            let hangs = trip.and_then(|mut t| (t.is_there() == Ok(false)).then_some(t));
+            view.hangs.set(old.or(hangs));
+            return Ok(json!({"film": film, "left": left, "new": known.is_none()}));
+        }
+        let end = Instant::now() + secs(20);
+        loop {
+            self.has_filmed();
+            match self.patient(trip.take().map_or_else(ask, Ok)?, secs(60)) {
+                Err(e) if refused(&e) && Instant::now() < end => std::thread::sleep(secs(1)),
+                said => return said,
+            }
+        }
+    }
+
+    /// A film of a moment, and its first picture as a file of ours. Its own lies whole on the disk 0.1 s after the end was asked for, and
+    /// Roblox empties that folder whenever a game starts on this PC (F313). `None`: the job itself films just now, or it did not come.
+    fn film(&self, place: &Place, shape: f64) -> Option<PathBuf> {
+        self.has_filmed();
+        let film = |on: bool| {
+            self.send("video_capture", json!({"datamodel_type": "Client", "is_start": on}))
+        };
+        let had = films(self.program.pid);
+        let no = match film(true).ok()?.wait(secs(12)) {
+            Ok(said) => link::text(&said) != "Success",
+            Err(e) => !e.starts_with(link::SILENT), // then it may film all the same, and has to end
+        };
+        if no {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(100)); // two pictures, or three
+        let (mut end, since) = (film(false).ok()?, Instant::now());
+        let new = loop {
+            let over = end.is_there() != Ok(false) || since.elapsed() > secs(12);
+            let new = films(self.program.pid).into_iter().find(|f| !had.contains(f));
+            if over || new.is_some() {
+                break new;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let picture = place.file.with_extension("bmp");
+        let made = new.as_ref().map(|film| win::picture(film, None, f64::MAX, shape, &picture));
+        let over = std::thread::spawn(move || {
+            let _ = end.wait(secs(5));
+            new.as_ref().and_then(|film| film.parent()).map(fs::remove_dir_all);
+        });
+        place.view.filmed.set(Some(over));
+        made?.ok().map(|_| picture)
     }
 
     pub fn send(&self, name: &str, mut args: Value) -> Result<Trip, String> {
@@ -800,6 +964,31 @@ mod tests {
         let found = our_number(&mut deaf, &mut log, false, &["old".into()], || true, anew);
         assert_eq!(found, Ok("ours".into()));
         let _ = fs::remove_file(path);
+    }
+
+    /// Red when a picture is given up although files still come in, when kit waits 10 s because of a lamp that moves, or when a film shows a
+    /// thing half loaded that a job has just put into the game.
+    #[test]
+    fn a_picture_is_late_when_no_file_comes_in_any_more() {
+        let run = |comes: usize, left: &[u64], steps, known| {
+            let (mut asked, mut waited, mut looks) = (0, 0, left.iter().copied());
+            let came = |limit: Duration| {
+                (asked, waited) = (asked + 1, waited + limit.as_millis());
+                (asked == comes).then_some("picture")
+            };
+            let got = late(came, || looks.next().map(|n| (n, 0.5)), (steps, 24), known);
+            (got.map_err(|last| last.map(|l| l.0)), waited)
+        };
+        assert_eq!(run(2, &[0], 5, 0), (Ok("picture"), 1000));
+        assert_eq!(run(99, &[0; 9], 5, 0), (Err(Some(0)), 2500), "the first of a game: a lamp");
+        assert_eq!(run(99, &[0; 9], 1, 0), (Err(Some(0)), 500), "a later one: a lamp");
+        assert_eq!(run(99, &[0; 9], 0, 0), (Err(Some(0)), 0), "one hangs already");
+        assert_eq!(run(99, &[1; 9], 0, 1), (Err(Some(1)), 0), "a file that never comes");
+        assert_eq!(run(99, &[1; 9], 1, 0), (Err(Some(1)), 3000), "it is new: does it come?");
+        assert_eq!(run(99, &[3, 2, 1, 1, 0], 0, 0), (Err(Some(0)), 2000), "three new ones");
+        let falls: Vec<u64> = (0..30).rev().collect();
+        assert_eq!(run(20, &falls, 5, 0), (Ok("picture"), 10_000), "a big map loads");
+        assert_eq!(run(99, &[], 5, 0), (Err(None), 500), "the game does not answer");
     }
 
     /// Red when a Studio could be started or ended while another, or it itself, signs in: that signs the whole PC out.

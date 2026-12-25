@@ -552,7 +552,10 @@ impl<'a> Play<'a> {
         let said = match &self.players {
             Some(players) => players.picture(self.part(n).player, &raw, wide, &file),
             None => {
-                let ask = |tool: &str, args| self.studio.tool(tool, args);
+                let ask = |tool: &str, args| match tool {
+                    "screen_capture" if game => self.studio.snap(args),
+                    _ => self.studio.tool(tool, args),
+                };
                 let mut lent = vec![];
                 let said = crate::shot::take(&ask, game, of, &raw, wide, &file, &mut lent);
                 self.ear.lent.append(&mut lent);

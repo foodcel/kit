@@ -189,7 +189,7 @@ impl Players {
             if file.is_some_and(|f| {
                 fs::rename(&f, raw).or_else(|_| fs::copy(&f, raw).map(drop)).is_ok()
             }) {
-                let made = win::picture(raw, None, wide, to);
+                let made = win::picture(raw, None, wide, 0.0, to);
                 let _ = fs::remove_file(raw);
                 return made.map(|(wide, high, _)| format!("{wide} x {high}"));
             }
@@ -298,6 +298,18 @@ fn pictures(pid: u32, since: SystemTime) -> Vec<PathBuf> {
         is_of(&f.file_name().to_string_lossy(), pid) && born.is_ok_and(|t| t >= since)
     };
     files.into_iter().flatten().flatten().filter(ours).map(|f| f.path()).collect()
+}
+
+/// What one of our Studios has filmed: whole on the disk as soon as it has this name, each in a folder of its own (F356).
+pub fn films(pid: u32) -> Vec<PathBuf> {
+    let all = fs::read_dir(studio::local().join("Roblox/tmp-capture-storage/mcp"));
+    let inside = all.into_iter().flatten().flatten().filter_map(|d| fs::read_dir(d.path()).ok());
+    let files = inside.flatten().flatten().map(|f| f.path());
+    let name = |f: &PathBuf| f.file_stem().map(|n| n.to_string_lossy().into_owned());
+    let ours = |f: &PathBuf| {
+        f.extension().is_some_and(|e| e == "mp4") && name(f).is_some_and(|n| is_of(&n, pid))
+    };
+    files.filter(ours).collect()
 }
 
 /// `wob-<process><6 digits>` (F258): 1234 is not the beginning of 12345.

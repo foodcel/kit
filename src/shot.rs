@@ -25,6 +25,9 @@ const LOADING: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 900
 
 /// Under this mean brightness there is nothing to see: not drawn yet, or the game fades in (F109, F231).
 const DARK: u32 = 4;
+/// Said once, by the first of them.
+const FILM: &str =
+    "; out of a film, because the light never stands still: Roblox's own menu is not on it";
 
 /// How the folder with our twins of meshes is called: only an error over one of them says this word.
 pub const LENT: &str = "kit_lent";
@@ -43,20 +46,23 @@ pub fn take(
     let (mut began, mut long, mut lost) = (None, 0, 0);
     loop {
         let (plan, sent, still, took) = look(ask, game, of)?;
+        let film = plan["film"].as_u64(); // so many files were still on their way
         let urls = plan["lent"].as_array().into_iter().flatten();
         lent.extend(urls.filter_map(|u| u.as_str()).map(String::from));
         lost += plan["lost"].as_u64().unwrap_or(0); // each is asked for once in a place or a game
-        let loading = took > LOADING;
+        let loading = film.is_none() && took > LOADING;
         // The first one of a place or a game takes 1.0 to 2.8 s, the renderer starts (F230), and can be black or half drawn; later ones are
         // right at once. So the first is taken anew until two files are nearly as long, because a clock or a menu that moves may differ:
         // for 1 s once there is something to see, 3 while there is nothing. The same when a menu moved while Studio took it.
         let (first, since) = *began.get_or_insert_with(|| (plan["first"] == true, Instant::now()));
         std::fs::write(raw, &sent).map_err(|e| format!("{}: {e}", raw.display()))?;
-        let made = win::picture(raw, serde_json::from_value(plan["piece"].clone()).ok(), most, to);
+        let piece = serde_json::from_value(plan["piece"].clone()).ok();
+        let made = win::picture(raw, piece, most, 0.0, to);
         let _ = std::fs::remove_file(raw);
         let (wide, high, bright) = made?;
         let dark = bright < DARK;
-        let drawn = !first || !dark && sent.len().abs_diff(long) < long / 50;
+        let alike = film.is_some() || sent.len().abs_diff(long) < long / 50;
+        let drawn = !first || !dark && alike;
         let patience = Duration::from_secs(if first && dark { 3 } else { 1 });
         if still && drawn || loading || since.elapsed() > patience {
             let mut said = format!("{wide} x {high}{}", plan["say"].as_str().unwrap_or_default());
@@ -72,6 +78,12 @@ pub fn take(
             if loading {
                 said += "; Studio waited 10 s and was still loading, so things may be missing";
             }
+            if plan["new"] == true {
+                said += FILM;
+            }
+            if let Some(left @ 1..) = film {
+                said += &format!("; things may be missing, files still on their way: {left}");
+            }
             return Ok(said);
         }
         long = sent.len();
@@ -82,7 +94,7 @@ pub fn take(
 /// stands where it was cut (the first picture alone takes a second or two). And how long Studio took for the picture.
 fn look(ask: Ask, game: bool, of: &[String]) -> Result<(Value, Vec<u8>, bool, Duration), String> {
     let world = if game { "Client" } else { "Edit" };
-    let plan = aim(ask, world, of, true)?;
+    let mut plan = aim(ask, world, of, true)?;
     if let Some(wrong) = plan["error"].as_str() {
         // The server knows the whole place, a player only what lies near him (StreamingEnabled).
         let there = game && aim(ask, "Server", of, false).is_ok_and(|p| p["error"].is_null());
@@ -97,10 +109,16 @@ fn look(ask: Ask, game: bool, of: &[String]) -> Result<(Value, Vec<u8>, bool, Du
     // Nobody knows then how the place stands: so begins an error after which `play.rs` ends this try, and nothing is saved.
     back.map_err(|e| format!("{SILENT} that the camera is back: {e}"))?;
     let answer = answer?;
-    let parts = answer["content"].as_array().into_iter().flatten();
-    let sent = parts.filter_map(|c| c["data"].as_str()).next();
-    let sent = sent.ok_or_else(|| format!("Studio sent no picture: {answer}"))?;
-    let sent = bytes(sent)?;
+    let sent = if let Some(film) = answer["film"].as_str() {
+        (plan["film"], plan["new"]) = (answer["left"].clone(), answer["new"].clone()); // `Studio::snap`
+        let sent = std::fs::read(film).map_err(|e| format!("{film}: {e}"));
+        let _ = std::fs::remove_file(film);
+        sent?
+    } else {
+        let parts = answer["content"].as_array().into_iter().flatten();
+        let sent = parts.filter_map(|c| c["data"].as_str()).next();
+        bytes(sent.ok_or_else(|| format!("Studio sent no picture: {answer}"))?)?
+    };
     let still = plan["piece"].is_null() || aim(ask, world, of, false)?["piece"] == plan["piece"];
     Ok((plan, sent, still, took))
 }
@@ -206,11 +224,38 @@ mod tests {
         }
 
         std::fs::write(&sent, bytes(SENT).unwrap()).unwrap();
-        assert_eq!(win::picture(&sent, Some([0.5, 0.5, 0.5, 0.5]), 2.0, &png), Ok((4, 1, 255)));
-        assert_eq!(win::picture(&sent, Some([0.5, 0.0, 0.5, 0.5]), 2.0, &png), Ok((4, 1, 0)));
-        assert_eq!(win::picture(&sent, None, 4.0, &jpg).map(|p| (p.0, p.1)), Ok((4, 1)));
+        assert_eq!(
+            win::picture(&sent, Some([0.5, 0.5, 0.5, 0.5]), 2.0, 0.0, &png),
+            Ok((4, 1, 255))
+        );
+        assert_eq!(win::picture(&sent, Some([0.5, 0.0, 0.5, 0.5]), 2.0, 0.0, &png), Ok((4, 1, 0)));
+        assert_eq!(win::picture(&sent, None, 4.0, 0.0, &jpg).map(|p| (p.0, p.1)), Ok((4, 1)));
         assert!(std::fs::read(&jpg).unwrap().starts_with(&[0xff, 0xd8]));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Red when a picture out of a film (`Studio::snap`) is taken twice, is called cut though it is whole, or stays behind; and when nobody
+    /// hears that files were missing, or that it shows less than the screen.
+    #[test]
+    fn a_film_is_right_at_once() {
+        let film = std::env::temp_dir().join(format!("kit-film-{}.bmp", std::process::id()));
+        let (raw, png) = (film.with_extension("raw"), film.with_extension("png"));
+        let missing = "; things may be missing, files still on their way: 3";
+        for (left, new, says) in [(0, false, ""), (0, true, FILM), (3, false, missing)] {
+            std::fs::write(&film, bytes(SENT).unwrap()).unwrap();
+            let count = Cell::new(0);
+            let studio = |tool: &str, _: Value| {
+                if tool == "screen_capture" {
+                    count.set(count.get() + 1);
+                    return Ok(json!({ "film": film, "left": left, "new": new }));
+                }
+                Ok(json!({ "content": [{ "text": "{\"first\":true}" }] }))
+            };
+            let said = take(&studio, true, &[], &raw, WIDE, &png, &mut vec![]);
+            assert_eq!((said, count.get()), (Ok(format!("8 x 2{says}")), 1));
+            assert!(!film.exists() && !raw.exists());
+        }
+        std::fs::remove_file(png).unwrap();
     }
 
     /// Red when a Studio that is gone is asked once more, which costs a second wait and hides the true error.

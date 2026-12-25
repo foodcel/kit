@@ -456,33 +456,45 @@ impl Left {
 }
 
 /// The piece `[x, y, wide, high]` (shares of the whole) of a JPEG or PNG in its own size, or all of it, `most` wide at most, as a new file: a PNG
-/// when its name ends so, else a JPEG. By GDI+, which every Windows has. Gives the new size and the mean brightness of 16 x 9 dots, 0 to 255.
+/// or a BMP when its name ends so, else a JPEG. By GDI+, which every Windows has. Gives the new size and the mean brightness of 16 x 9 dots,
+/// 0 to 255. Of a film (.mp4) its first picture; Studio makes that a few rows lower, so it gets `shape` times its width as height again (0: as it is).
 pub fn picture(
     from: &Path,
     piece: Option<[f64; 4]>,
     most: f64,
+    shape: f64,
     to: &Path,
 ) -> Result<(i32, i32, u32), String> {
     use std::result::Result::Ok; // GDI+ has an `Ok` of its own
     use windows_sys::Win32::Graphics::GdiPlus::*;
     const RGB24: i32 = 0x21808;
-    let png = to.extension().is_some_and(|e| e.eq_ignore_ascii_case("png"));
-    // Windows' own numbers for its two writers.
-    let kind =
-        GUID::from_u128(0x557cf400_1a04_11d3_9a73_0000f81ef32e + ((if png { 6 } else { 1 }) << 96));
+    const RGB32: i32 = 0x22009;
+    let film = from.extension().is_some_and(|e| e == "mp4").then(|| first_of(from)).flatten();
+    let ends = |e: &str| to.extension().is_some_and(|t| t.eq_ignore_ascii_case(e));
+    // Windows' own numbers for its writers.
+    let kind = u128::from(!ends("bmp")) * if ends("png") { 6 } else { 1 };
+    let kind = GUID::from_u128(0x557cf400_1a04_11d3_9a73_0000f81ef32e + (kind << 96));
     let start = GdiplusStartupInput { GdiplusVersion: 1, ..Default::default() };
     let (mut token, mut old, mut new, mut on) = (0, null_mut(), null_mut(), null_mut());
     let (mut w, mut h) = (0, 0);
     unsafe {
         GdiplusStartup(&mut token, &start, null_mut());
-        GdipCreateBitmapFromFile(wide(from).as_ptr(), &mut old);
+        match &film {
+            Some((dots, w, h, row)) => {
+                let top = if *row < 0 { (h - 1) * -row } else { 0 };
+                let dots = dots.as_ptr().add(top as usize);
+                GdipCreateBitmapFromScan0(*w, *h, *row, RGB32, dots, &mut old)
+            }
+            None => GdipCreateBitmapFromFile(wide(from).as_ptr(), &mut old),
+        };
         GdipGetImageWidth(old.cast(), &mut w);
         GdipGetImageHeight(old.cast(), &mut h);
-        let (w, h) = (w as f64, h as f64);
-        let [x, y, w, h] =
-            piece.map_or([0.0, 0.0, w, h], |p| [p[0] * w, p[1] * h, p[2] * w, p[3] * h]);
+        let (all_w, all_h) = (w as f64, h as f64);
+        let [x, y, w, h] = piece.unwrap_or([0.0, 0.0, 1.0, 1.0]);
+        let [x, y, w, h] = [x * all_w, y * all_h, w * all_w, h * all_h];
         let by = if piece.is_none() { (most / w).min(1.0) } else { 1.0 };
-        let [x, y, w, h, tw, th] = [x, y, w, h, w * by, h * by].map(|n| n.round() as i32);
+        let tall = if film.is_some() && shape > 0.0 { shape * all_w / all_h } else { 1.0 };
+        let [x, y, w, h, tw, th] = [x, y, w, h, w * by, h * by * tall].map(|n| n.round() as i32);
         GdipCreateBitmapFromScan0(tw, th, 0, RGB24, null(), &mut new);
         GdipGetImageGraphicsContext(new.cast(), &mut on);
         GdipSetInterpolationMode(on, InterpolationModeHighQualityBicubic);
@@ -508,30 +520,91 @@ pub fn picture(
     }
 }
 
-/// An object of Windows' sound service: a table of functions that take whole words.
+/// An object of Windows' services for sound and film: a table of functions that take whole words.
 struct Com(*mut c_void);
 impl Com {
-    /// Function `n` of its table. All of them take fewer than these four words; Windows does not look at the others.
-    unsafe fn call(&self, n: usize, w: [usize; 4]) -> bool {
-        type F = unsafe extern "system" fn(*mut c_void, usize, usize, usize, usize) -> i32;
-        unsafe { (*(*(self.0 as *const *const F)).add(n))(self.0, w[0], w[1], w[2], w[3]) >= 0 }
+    /// Function `n` of its table. None of them takes more than six words; Windows does not look at those too many.
+    unsafe fn call(&self, n: usize, words: &[usize]) -> bool {
+        type W = usize;
+        type F = unsafe extern "system" fn(*mut c_void, W, W, W, W, W, W) -> i32;
+        let mut w = [0; 6];
+        w[..words.len()].copy_from_slice(words);
+        let [a, b, c, d, e, f] = w;
+        unsafe { (*(*(self.0 as *const *const F)).add(n))(self.0, a, b, c, d, e, f) >= 0 }
     }
     /// The object that function `n` hands out; its place is the word behind `w`.
     unsafe fn get(&self, n: usize, w: &[usize]) -> Option<Com> {
-        let (mut out, mut all) = (null_mut::<c_void>(), [0; 4]);
-        all[..w.len()].copy_from_slice(w);
-        all[w.len()] = &raw mut out as usize;
-        (unsafe { self.call(n, all) } && !out.is_null()).then(|| Com(out)) // not then_some: that makes it first, and to let go of nothing is a crash
+        let mut out = null_mut::<c_void>();
+        let all = [w, &[&raw mut out as usize]].concat();
+        (unsafe { self.call(n, &all) } && !out.is_null()).then(|| Com(out)) // not then_some: that makes it first, and to let go of nothing is a crash
     }
     unsafe fn number(&self, n: usize) -> u32 {
         let mut out = 0u32;
-        unsafe { self.call(n, [&raw mut out as usize, 0, 0, 0]) };
+        unsafe { self.call(n, &[&raw mut out as usize]) };
         out
     }
 }
 impl Drop for Com {
     fn drop(&mut self) {
-        unsafe { self.call(2, [0; 4]) };
+        unsafe { self.call(2, &[]) };
+    }
+}
+
+#[link(name = "mfplat", kind = "raw-dylib")]
+unsafe extern "system" {
+    fn MFStartup(version: u32, light: u32) -> i32;
+    fn MFCreateAttributes(out: *mut *mut c_void, size: u32) -> i32;
+    fn MFCreateMediaType(out: *mut *mut c_void) -> i32;
+}
+#[link(name = "mfreadwrite", kind = "raw-dylib")]
+unsafe extern "system" {
+    fn MFCreateSourceReaderFromURL(
+        film: *const u16,
+        how: *mut c_void,
+        out: *mut *mut c_void,
+    ) -> i32;
+}
+
+/// The first picture of a film: four bytes a dot, wide, high, and bytes from one row to the next (below 0: the lowest row comes first).
+fn first_of(film: &Path) -> Option<(Vec<u8>, i32, i32, i32)> {
+    const CONVERTS: GUID = GUID::from_u128(0xFB394F3D_CCF1_42EE_BBB3_F9B845D5681D);
+    const MAJOR: GUID = GUID::from_u128(0x48EBA18E_F8C9_4687_BF11_0A74C9F96A8F);
+    const MINOR: GUID = GUID::from_u128(0xF7E34C9A_42E8_4714_B74B_CB29D72C35E5);
+    const SIZE: GUID = GUID::from_u128(0x1652C33D_D6B2_4012_B834_72030849A37D);
+    const ROW: GUID = GUID::from_u128(0x644B4E48_1E02_4516_B0EB_C01CA9D49AC6);
+    const VIDEO: GUID = GUID::from_u128(0x73646976_0000_0010_8000_00AA00389B71);
+    const RGB32: GUID = GUID::from_u128(0x00000016_0000_0010_8000_00AA00389B71);
+    const PICTURES: usize = 0xFFFF_FFFC; // the first track that has some
+    let id = |g: &'static GUID| &raw const *g as usize;
+    let made = |f: &dyn Fn(*mut *mut c_void) -> i32| {
+        let mut out = null_mut();
+        (f(&mut out) >= 0 && !out.is_null()).then(|| Com(out))
+    };
+    unsafe {
+        CoInitializeEx(null(), 0);
+        MFStartup(0x20070, 1);
+        let how = made(&|out| MFCreateAttributes(out, 1))?;
+        how.call(21, &[id(&CONVERTS), 1]);
+        let dots = made(&|out| MFCreateMediaType(out))?;
+        dots.call(24, &[id(&MAJOR), id(&VIDEO)]);
+        dots.call(24, &[id(&MINOR), id(&RGB32)]);
+        let name = wide(film);
+        let film = made(&|out| MFCreateSourceReaderFromURL(name.as_ptr(), how.0, out))?;
+        film.call(7, &[PICTURES, 0, dots.0 as usize]);
+        // It says something else first now and then, with no picture
+        let (mut word, mut time) = ([0u32; 2], 0u64);
+        let more = [&raw mut word[0] as usize, &raw mut word[1] as usize, &raw mut time as usize];
+        let one = (0..9).find_map(|_| film.get(9, &[&[PICTURES, 0][..], &more].concat()))?;
+        let (kind, held) = (film.get(6, &[PICTURES])?, one.get(41, &[])?);
+        let (mut size, mut row, mut at, mut long) = (0u64, 0i32, null::<u8>(), 0u32);
+        kind.call(8, &[id(&SIZE), &raw mut size as usize]);
+        kind.call(7, &[id(&ROW), &raw mut row as usize]);
+        held.call(3, &[&raw mut at as usize, 0, &raw mut long as usize]);
+        let (w, h) = ((size >> 32) as i32, size as i32);
+        let whole = !at.is_null() && w > 0 && row.unsigned_abs() * h as u32 == long;
+        let all = whole.then(|| std::slice::from_raw_parts(at, long as usize).to_vec());
+        held.call(4, &[]);
+        Some((all?, w, h, row))
     }
 }
 
@@ -570,7 +643,7 @@ pub fn silence(pid: u32) -> bool {
         let one = |n| {
             let session = sessions.get(4, &[n])?.get(0, &[id(&SESSION)])?;
             let ours = session.number(14) == pid;
-            Some(ours && session.get(0, &[id(&VOLUME)])?.call(5, [1, 0, 0, 0]))
+            Some(ours && session.get(0, &[id(&VOLUME)])?.call(5, &[1]))
         };
         Some((0..sessions.number(3) as usize).filter_map(one).filter(|off| *off).count())
     };
@@ -592,6 +665,23 @@ pub fn silence(pid: u32) -> bool {
 mod tests {
     use super::*;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetDoubleClickTime, SetDoubleClickTime};
+
+    /// Red when a film gives no picture, or one on its head, or one of another shape than the screen. This one is white above and black below.
+    #[test]
+    fn the_first_picture_of_a_film() {
+        let dir = std::env::temp_dir().join(format!("kit-test-film-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let [film, half, whole] = ["film.mp4", "half.png", "whole.bmp"].map(|f| dir.join(f));
+        std::fs::write(&film, include_bytes!("../lab/shot/film.mp4")).unwrap();
+        let bright = |y| picture(&film, Some([0.0, y, 1.0, 0.5]), 9.0, 0.0, &half).unwrap();
+        assert!(matches!(bright(0.0), (64, 32, 250..)), "{:?}", bright(0.0));
+        assert!(matches!(bright(0.5), (64, 32, ..5)), "{:?}", bright(0.5));
+        assert_eq!(picture(&film, None, f64::MAX, 1.25, &whole).map(|p| (p.0, p.1)), Ok((64, 80)));
+        assert!(std::fs::read(&whole).unwrap().starts_with(b"BM"));
+        std::fs::write(&film, "no film").unwrap();
+        assert!(picture(&film, None, 9.0, 0.0, &half).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// Breaks: another program taken for the one that listens, so that a link helper goes on which the Studios of others hang.
     #[test]
