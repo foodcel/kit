@@ -963,8 +963,11 @@ impl Chair<'_> {
                 "Studio or kit ended after this had begun, and kit does not repeat it: {once}. {files}"
             ),
             _ if job.tries() >= 3 => {
-                let died = fs::read_to_string(job.path("died"));
-                let died = died.unwrap_or("kit's own fault, see hub.log in kit's folder".into());
+                let mut died = fs::read_to_string(job.path("died")).unwrap_or_default();
+                match unsaid(&died, job.tries()) {
+                    0 => (),
+                    n => died += &format!("kit itself ended {n}x, see hub.log in kit's folder"),
+                }
                 format!("Studio failed too often: {}. {files}", died.trim().replace('\n', "; "))
             }
             _ => {
@@ -1005,8 +1008,9 @@ impl Chair<'_> {
             self.set(|s| s.place.clear());
             if let Err(why) = studio.open(&quiet) {
                 // Is it the file and not Studio? Then our own reader stumbles over it, too, and no other Studio needs to try.
+                // Not when the job before or the link helper is to blame: then Studio has not even looked at this file.
                 return match place::ask("read", &[&place]) {
-                    Err(e) if studio.program.lives() => fail(format!(
+                    Err(e) if studio.program.lives() && !outside("", &why) => fail(format!(
                         "{} does not open. Studio: {why}. kit's own reader: {e}",
                         call.what
                     )),
@@ -1121,6 +1125,12 @@ fn outside(died: &str, why: &str) -> bool {
     is(why) && died.lines().filter(|l| is(l)).count() < FREE
 }
 
+/// So many of a job's tries have no death in `died`: they were lost with kit itself, whose own end leaves no line there.
+fn unsaid(died: &str, tries: usize) -> usize {
+    let free = died.lines().filter(|l| outside("", l)).count().min(FREE);
+    (tries + free).saturating_sub(died.lines().count())
+}
+
 /// Written down for the answer of a job that fails three times. What is no fault of the job, also while Roblox is away, costs it no try.
 fn died(job: &Folder, why: String) -> String {
     let why = why.replace('\n', " ");
@@ -1215,6 +1225,22 @@ mod tests {
         for own in ["Studio has ended", "Studio hangs", "the game has not said a word more"] {
             assert!(!outside("", own));
         }
+    }
+
+    /// Red when BROKEN names only the link helper, and kit itself had ended three times (job 830 of the night of 24 Dec).
+    #[test]
+    fn a_try_without_a_death_was_lost_with_kit_itself() {
+        let helper = format!("{}\n", crate::link::ENDED);
+        let hangs = "Studio hangs\n";
+        for (died, tries, own) in [
+            ("", 3, 3),
+            (&*helper, 3, 3),
+            (&*hangs.repeat(3), 3, 0),
+            (&*(helper.repeat(5) + hangs), 3, 2),
+        ] {
+            assert_eq!(unsaid(died, tries), own, "{died}");
+        }
+        assert_eq!(unsaid(&helper.repeat(8), 3), 0, "only five are free");
     }
 
     fn waiting(worlds: &[&'static str]) -> State {
