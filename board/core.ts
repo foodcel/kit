@@ -44,9 +44,6 @@ export class Day {
   readonly file: string;
   hours: number[] = Array(24).fill(0);
   fails: number[] = Array(24).fill(0);
-  /** What the Studios held in each five minutes of the day, in GB, by the jobs that ran then; and each job that waited over a minute. */
-  gb: number[] = Array(288).fill(0);
-  long_waits: [at: number, ms: number][] = [];
   /** By `Running.key`. */
   runs = new Map<string, Runs>();
   folders = new Map<string, { done: number; failed: number; ms: number; chats: Set<string>; last: number }>();
@@ -108,9 +105,6 @@ export class Day {
     this.runs.set(same, { ...ref, key: same, ok, ms, folder, n: (run?.n ?? 0) + 1, failed: (run?.failed ?? 0) + Number(!ok), failed_at: ok ? (run?.failed_at ?? 0) : l.ended, ...(l.picture ? { picture: l.picture, picture_at: l.ended } : { picture: run?.picture ?? "", picture_at: run?.picture_at ?? 0 }) });
     this.folders.set(folder, { done: f.done + 1, failed: f.failed + Number(!ok), ms: f.ms + ms, chats: f.chats.add(l.chat), last: l.ended });
     if (!ok) this.fails[new Date(l.ended).getHours()]!++;
-    if (l.began - l.sent > MIN) this.long_waits.push([l.began, l.began - l.sent]);
-    const midnight = new Date(l.ended).setHours(0, 0, 0, 0), bin = (t: number) => Math.max(0, (t - midnight) / (5 * MIN));
-    for (let i = Math.floor(bin(l.began || l.ended)); i < 288 && i < bin(l.ended); i++) this.gb[i]! += (l.gb ?? 0) * (Math.min(i + 1, bin(l.ended)) - Math.max(i, bin(l.began)));
     this.waited += l.ended - l.sent;
     this.hours[new Date(l.ended).getHours()]!++;
     if (l.verdict === "OK") this.okAt.set(same, l.ended);

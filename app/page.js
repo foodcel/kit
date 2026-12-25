@@ -153,7 +153,7 @@ function working(list, ps) {
 }
 function rows(list) {
   const groups = Map.groupBy(atWork(), (j) => gameOf(j.chat)), names = [...groups.keys()].sort(inOrder);
-  const row = (j) => { const s = stand(j, list); return `<div class="job ${ui.job === j.job ? "sel" : ""} ${j.ended ? "gone" : ""}" data-do="job:${j.job}" data-key="${j.job}" tabindex="0"><span class="cut">${esc(j.title)}<span class="soft chat">${esc(nameOf(j.chat))}</span></span><div class="row does">${s.bar}${s.say}</div>${age(j)}</div>`; };
+  const row = (j) => { const s = stand(j, list); return `<div class="job ${ui.job === j.job ? "sel" : ""} ${j.ended ? "gone" : ""}" data-do="job:${j.job}" data-key="${j.job}" tabindex="0"><span class="cut" title="${esc(j.title)}">${esc(j.title)}<span class="soft chat">${esc(nameOf(j.chat))}</span></span><div class="row does">${s.bar}${s.say}</div>${age(j)}</div>`; };
   return `<div class="page live" data-key="list">${names.map((g) => `<div class="group ${groups.get(g).every((j) => j.ended) ? "gone" : ""}" data-key="g:${esc(g)}">${names.length > 1 || g !== OTHER ? `<div class="cap">${esc(g)}</div>` : ""}${groups.get(g).map(row).join("")}</div>`).join("")}</div>${queue()}`;
 }
 /** What waits, under the list and under the wall. A click shows which jobs. */
@@ -161,7 +161,7 @@ const queue = () => (l.waiting.length ? `<div class="waits" data-key="waits">${l
 /** Jobs with a picture first; the others are words, and as low as words are. */
 function wall(list) {
   const all = atWork().map((j) => [j, pictureOf(j)]), few = all.length < 7 ? "few" : "";
-  const tile = ([j, p]) => { const s = stand(j, list); return `<div class="tile ${ui.job === j.job ? "sel" : ""} ${j.ended ? "gone" : ""}" data-do="job:${j.job}" data-key="${j.job}" tabindex="0">${p.url ? `<div class="pic" style="background-image:url(${p.url})">${p.at ? `<span class="flag">Last run, ${clock(p.at)}</span>` : ""}</div>` : ""}<div class="words"><div class="row"><b class="grow cut">${esc(j.title)}</b>${age(j)}</div><div class="soft row">${s.say}</div><div class="cap cut">${esc(from(j))}</div></div>${s.bar}</div>`; };
+  const tile = ([j, p]) => { const s = stand(j, list); return `<div class="tile ${ui.job === j.job ? "sel" : ""} ${j.ended ? "gone" : ""}" data-do="job:${j.job}" data-key="${j.job}" tabindex="0">${p.url ? `<div class="pic" style="background-image:url(${p.url})">${p.at ? `<span class="flag">Last run, ${clock(p.at)}</span>` : ""}</div>` : ""}<div class="words"><div class="row"><b class="grow cut" title="${esc(j.title)}">${esc(j.title)}</b>${age(j)}</div><div class="soft row">${s.say}</div><div class="cap cut">${esc(from(j))}</div></div>${s.bar}</div>`; };
   const grid = (some) => (some.length ? `<div class="wall ${few}">${some.map(tile).join("")}</div>` : "");
   return `<div class="page live" data-key="wall">${grid(all.filter((x) => x[1].url))}${grid(all.filter((x) => !x[1].url))}</div>${queue()}`;
 }
@@ -188,7 +188,7 @@ function pane(list) {
 
 function finished(ps) {
   const all = [...day.runs.values()].filter((r) => !ui.only || gameOf(r.chat) === ui.only), bad = all.filter((r) => !r.ok), shown = (ui.failing ? bad : all).sort((a, b) => b.at - a.at), g = ps.find((p) => p.name === ui.only), done = g ? g.jobs : day.done;
-  const row = (r) => `<div class="job ${ui.job === r.job ? "sel" : ""}" data-do="job:${r.job}" data-key="${esc(r.key)}" tabindex="0"><span class="cut">${esc(r.title)}<span class="soft chat">${esc(from(r))}</span></span>${r.ok ? `<span class="row tight soft">${TICK}Passed${r.failed ? ` after ${many(r.failed, "fail")}` : ""}</span>` : `<span class="row tight">${CLOSE}<span class="cut">${esc(r.why.split("\n")[0])}</span></span>`}<span class="soft num">${clock(r.at)}</span></div>`;
+  const row = (r) => `<div class="job ${ui.job === r.job ? "sel" : ""}" data-do="job:${r.job}" data-key="${esc(r.key)}" tabindex="0"><span class="cut" title="${esc(r.title)}">${esc(r.title)}<span class="soft chat">${esc(from(r))}</span></span>${r.ok ? `<span class="row tight soft">${TICK}Passed${r.failed ? ` after ${many(r.failed, "fail")}` : ""}</span>` : `<span class="row tight">${CLOSE}<span class="cut" title="${esc(r.why.slice(0, 300))}">${esc(r.why.split("\n")[0])}</span></span>`}<span class="soft num">${clock(r.at)}</span></div>`;
   return `${head(`${done.toLocaleString("en")} finished today`, line(bad.length ? `${many(bad.length, "job")} still ${bad.length === 1 ? "fails" : "fail"}` : done ? "Nothing fails now" : "", g?.all ? `${g.done} of ${many(g.all, "step")} done` : ""), `${ps.length > 1 ? `<select data-do="only"><option value="">All games</option>${ps.map((p) => `<option ${p.name === ui.only ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select>` : ""}${seg([["failing:", "All", !ui.failing], ["failing:1", "Still failing", ui.failing]])}`)}
    <div class="page" data-key="done">${shown.slice(0, 200).map(row).join("") || '<div class="none">Nothing here.</div>'}${shown.length > 200 ? `<div class="none">and ${(shown.length - 200).toLocaleString("en")} more</div>` : ""}</div>`;
 }

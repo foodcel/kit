@@ -146,8 +146,3 @@ test("a job that ran three times is one row, with its last result, its failures 
   assert.deepEqual([coins!.n, coins!.failed, coins!.ok, coins!.picture, coins!.job, other!.n], [3, 1, true, "a.jpg", 3, 1]);
   assert.deepEqual([...day.folders].map(([name, f]) => [name, f.done, f.failed]), [["Town", 3, 1], ["Hat", 1, 0]]);
 });
-
-test("what the Studios held is counted for the time a job ran", async (t) => {
-  const noon = new Date(NOW).setHours(12, 0, 0, 0), day = await dayOf(t, { sent: noon - 120_000, began: noon, ended: noon + 450_000, gb: 2 });
-  assert.deepEqual([day.gb[143], day.gb[144], day.gb[145], day.gb[146], day.long_waits], [0, 2, 1, 0, [[noon, 120_000]]]);
-});
