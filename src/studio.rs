@@ -124,6 +124,8 @@ struct View {
     filmed: Cell<Option<JoinHandle<()>>>,
     /// The job films by itself.
     theirs: Cell<bool>,
+    /// No picture came out of a film of ours: none is made again.
+    fails: Cell<bool>,
 }
 
 /// Waits for a picture, half a second at a time, `most` times. `Err`: it is late, and at the last `steps` looks no new file had been asked for
@@ -149,6 +151,11 @@ fn late<T>(
         }
     }
     Err(last)
+}
+
+/// While the light does not stand still, Studio takes no picture for 5 s after a film (F356).
+fn refused(why: &str) -> bool {
+    why.contains("A video recording is running")
 }
 
 /// What comes in while we wait.
@@ -401,15 +408,31 @@ impl Studio {
 
     /// Any tool of Studio's link, in the open place: the `result` of the call.
     pub fn tool(&self, name: &str, args: Value) -> Result<Value, String> {
-        if name.ends_with("_capture") {
-            self.has_filmed();
+        if name == "screen_capture" {
+            return self.shoot(args);
         }
         if name == "video_capture"
             && let Some(place) = &self.place
         {
+            self.has_filmed();
             place.view.theirs.set(args["is_start"] == true);
         }
         self.patient(self.send(name, args)?, secs(60))
+    }
+
+    /// Studio's own picture, however long it takes.
+    fn shoot(&self, args: Value) -> Result<Value, String> {
+        let theirs = self.place.as_ref().is_some_and(|p| p.view.theirs.get());
+        let end = Instant::now() + secs(20);
+        loop {
+            self.has_filmed();
+            match self.patient(self.send("screen_capture", args.clone())?, secs(60)) {
+                Err(e) if refused(&e) && !theirs && Instant::now() < end => {
+                    std::thread::sleep(secs(1));
+                }
+                said => return said,
+            }
+        }
     }
 
     /// Studio's picture of its running game. Studio waits until every file is there and the light stands still, 10 s at most, and a lamp that
@@ -426,13 +449,11 @@ impl Studio {
             let (left, shape) = said.split_once(' ')?;
             Some((left.parse().ok()?, shape.parse().ok()?))
         };
-        if view.theirs.get() {
-            return self.tool("screen_capture", args); // Studio says why not
+        if view.theirs.get() || view.fails.get() {
+            return self.shoot(args);
         }
         self.has_filmed();
         let ask = || self.send("screen_capture", args.clone());
-        // While the light does not stand still, Studio takes none for 5 s after a film
-        let refused = |e: &str| e.contains("A video recording is running");
         let old = view.hangs.take().and_then(|mut t| (t.is_there() == Ok(false)).then_some(t));
         let mut trip = if old.is_none() { Some(ask()?) } else { None };
         let mut came = |limit| {
@@ -449,20 +470,28 @@ impl Studio {
         };
         let steps = if view.seen.replace(true) { old.is_none().into() } else { 5 };
         // Studio waits 10 s at most by itself. In a game that never stands still nobody waits that long for files either
-        let known = view.left.take();
-        let most = if known.is_some() { 6 } else { 24 };
-        let mut film = None;
-        // What the camera has just turned to is asked for while it is filmed: then once more
+        let before = view.left.take();
+        let (known, most) = (before.unwrap_or(0), if before.is_some() { 6 } else { 24 });
+        let mut film: Option<(PathBuf, u64)> = None;
         for _ in 0..2 {
-            let (left, shape) = match late(&mut came, look, (steps, most), known.unwrap_or(0)) {
-                Ok(said) => return said,
+            let (left, shape) = match late(&mut came, look, (steps, most), known) {
+                Ok(said) => {
+                    film.map(|f| fs::remove_file(f.0));
+                    return said;
+                }
                 Err(Some(last)) => last,
                 Err(None) => break,
             };
-            let Some(new) = self.film(place, shape) else { break };
+            let Some(new) = self.film(place, shape) else {
+                view.fails.set(true);
+                break;
+            };
             let now = look().map_or(left, |l| l.0);
             film = Some((new, now));
-            if now <= left {
+            // What the camera has just turned to is asked for while it is filmed: then once more. Not when we have waited for files already
+            // shortcut: a file that comes in between the film and this look goes unnoticed (8 jumps over a town: never seen); if it ever shows,
+            // take the film's last picture
+            if now <= left || left > known {
                 break;
             }
         }
@@ -470,15 +499,11 @@ impl Studio {
             view.left.set(Some(left));
             let hangs = trip.and_then(|mut t| (t.is_there() == Ok(false)).then_some(t));
             view.hangs.set(old.or(hangs));
-            return Ok(json!({"film": film, "left": left, "new": known.is_none()}));
+            return Ok(json!({"film": film, "left": left, "new": before.is_none()}));
         }
-        let end = Instant::now() + secs(20);
-        loop {
-            self.has_filmed();
-            match self.patient(trip.take().map_or_else(ask, Ok)?, secs(60)) {
-                Err(e) if refused(&e) && Instant::now() < end => std::thread::sleep(secs(1)),
-                said => return said,
-            }
+        match trip {
+            Some(trip) => self.patient(trip, secs(60)),
+            None => self.shoot(args),
         }
     }
 
@@ -489,19 +514,20 @@ impl Studio {
         let film = |on: bool| {
             self.send("video_capture", json!({"datamodel_type": "Client", "is_start": on}))
         };
-        let had = films(self.program.pid);
+        let since = SystemTime::now() - Duration::from_millis(100); // the job's own took a second to end
         let no = match film(true).ok()?.wait(secs(12)) {
             Ok(said) => link::text(&said) != "Success",
             Err(e) => !e.starts_with(link::SILENT), // then it may film all the same, and has to end
         };
         if no {
+            let _ = film(false).and_then(|mut t| t.wait(secs(5))); // one of ours that has not ended
             return None;
         }
         std::thread::sleep(Duration::from_millis(100)); // two pictures, or three
-        let (mut end, since) = (film(false).ok()?, Instant::now());
+        let (mut end, asked) = (film(false).ok()?, Instant::now());
         let new = loop {
-            let over = end.is_there() != Ok(false) || since.elapsed() > secs(12);
-            let new = films(self.program.pid).into_iter().find(|f| !had.contains(f));
+            let over = end.is_there() != Ok(false) || asked.elapsed() > secs(12);
+            let new = films(self.program.pid, since).pop();
             if over || new.is_some() {
                 break new;
             }

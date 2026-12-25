@@ -202,6 +202,8 @@ impl State {
         let (floor, at_work, shows) = (self.floor(), self.at_work(None), self.shows());
         let warm = self.seats.values().filter(|s| s.idle()).map(|s| s.gb).reduce(f64::max);
         let ours: f64 = self.seats.values().map(|s| s.gb).sum();
+        let starts = self.seats.values().filter(|s| s.state == "starts");
+        let since = starts.map(|s| now_ms().saturating_sub(s.since) / 1000).max().unwrap_or(0);
         let alone = free.min(promise) + ours - line::FLOOR_OF_ONE.min(floor);
         let first = self.open().find(|w| Some(w.n) == self.first).map(|w| (w.n, self.needs(w)));
         let why = |w: &Wait| {
@@ -220,6 +222,9 @@ impl State {
                     format!("j{n} has waited longer and needs {gb:.1} GB: it goes first")
                 }
                 _ if !self.full.is_empty() => self.full.clone(),
+                _ if since > 20 => {
+                    format!("its Studio starts since {since} s: Roblox is slow to answer it")
+                }
                 _ => "its Studio starts".into(),
             }
         };
@@ -779,14 +784,8 @@ impl Hub {
             json!({"pid": s.studio.as_ref().map(|p| p.pid), "state": s.state, "job": s.job.as_ref().map(|j| j.n).or(s.held), "since": s.since,
                    "gb": s.gb, "cpu": s.burns, "needs": s.needs, "part": part, "window": s.job.as_ref().is_some_and(|j| st.has_window(j))})
         };
-        let starts = st.seats.values().filter(|s| s.state == "starts");
-        let since = starts.map(|s| now.saturating_sub(s.since) / 1000).max().unwrap_or(0);
-        let slow = format!("its Studio starts since {since} s: Roblox is slow to answer it");
-        let all = st.closed.or(match () {
-            () if st.trouble.as_ref().is_some_and(|t| t.0 == AWAY) => Some("no Studio can start"),
-            () if since > 20 => Some(&*slow),
-            () => None,
-        });
+        let away = st.trouble.as_ref().filter(|t| t.0 == AWAY).map(|_| "no Studio can start");
+        let all = st.closed.or(away);
         let whys = st.whys(win::memory()).into_iter();
         let waiting = whys.map(|(n, why)| json!({"job": n, "why": all.unwrap_or(&why)}));
         let what = |say: &str| match () {
@@ -1261,7 +1260,7 @@ fn weight(file: &Path) -> u64 {
     }
     const TOWN: u64 = 388_859;
     let things = u32::from_le_bytes([head[20], head[21], head[22], head[23]]).into();
-    (138 * TOWN.min(things) + 65 * things.saturating_sub(TOWN)).max(all.min(line::LIGHT))
+    (138 * TOWN.min(things) + 70 * things.saturating_sub(TOWN)).max(all.min(line::LIGHT))
 }
 
 /// The words by which the line knows what lies open: the place's path and its size. A wrong guess costs one opening, `Studio::open` compares.
@@ -1300,7 +1299,7 @@ mod tests {
         };
         let binary = b"<roblox!\x89\xff\r\n\x1a\n";
         assert_eq!([weigh(binary, 3_359), weigh(binary, 388_859)], [25_000_000, 53_662_542]);
-        assert_eq!(weigh(binary, 1_131_635), 101_942_982, "10.5 GB in its game, and it took 10.0");
+        assert_eq!(weigh(binary, 1_131_635), 105_656_862, "10.9 GB in its game, and it took 10.0");
         assert_eq!(weigh(b"<roblox xmlns:", 3_359), 51_000_000);
         fs::remove_file(&file).unwrap();
         assert_eq!(weight(&file), 0);
@@ -1678,6 +1677,17 @@ mod tests {
             &json!({"place": "C:/agent7/Big.rbxl", "size": SIZE, "world": "game", "gb": 4.65}),
         );
         assert_eq!(take(&mut st), 3, "4 GB more for each, and 6 stay free");
+    }
+
+    /// Red when a Studio that starts slowly is named as the reason of a job that has no memory anyway.
+    #[test]
+    fn a_slow_start_holds_up_only_who_could_begin() {
+        let mut st = waiting(&["edit", "window"]);
+        let since = now_ms() - 30_500;
+        st.seats.insert(1, Seat { state: "starts", since, needs: 0.8, ..Seat::default() });
+        let whys = st.whys((8.0, 40.0));
+        assert!(whys[0].1.starts_with("its Studio starts since 30 s"), "{whys:?}");
+        assert!(whys[1].1.starts_with("needs 4.0 GB of memory, 1.2 to give"), "{whys:?}");
     }
 
     /// Red when a game with two players begins where its last player would be one Studio too many, when more or fewer idle ones go for it than

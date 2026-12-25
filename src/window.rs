@@ -290,26 +290,26 @@ fn login_gets_old() -> bool {
     renewed(850) && !renewed(780)
 }
 
-/// The pictures of one of our copies. An older one is of a program that had the number before.
 fn pictures(pid: u32, since: SystemTime) -> Vec<PathBuf> {
-    let files = fs::read_dir(studio::local().join("Roblox").join("tmp-capture-storage"));
-    let ours = |f: &fs::DirEntry| {
-        let born = f.metadata().and_then(|m| m.created());
-        is_of(&f.file_name().to_string_lossy(), pid) && born.is_ok_and(|t| t >= since)
-    };
-    files.into_iter().flatten().flatten().filter(ours).map(|f| f.path()).collect()
+    made(&studio::local().join("Roblox/tmp-capture-storage"), pid, since)
 }
 
 /// What one of our Studios has filmed: whole on the disk as soon as it has this name, each in a folder of its own (F356).
-pub fn films(pid: u32) -> Vec<PathBuf> {
+pub fn films(pid: u32, since: SystemTime) -> Vec<PathBuf> {
     let all = fs::read_dir(studio::local().join("Roblox/tmp-capture-storage/mcp"));
-    let inside = all.into_iter().flatten().flatten().filter_map(|d| fs::read_dir(d.path()).ok());
-    let files = inside.flatten().flatten().map(|f| f.path());
-    let name = |f: &PathBuf| f.file_stem().map(|n| n.to_string_lossy().into_owned());
-    let ours = |f: &PathBuf| {
-        f.extension().is_some_and(|e| e == "mp4") && name(f).is_some_and(|n| is_of(&n, pid))
+    let ours = all.into_iter().flatten().flatten().flat_map(|d| made(&d.path(), pid, since));
+    ours.filter(|f| f.extension().is_some()).collect() // while Studio still films it has none
+}
+
+/// The pictures or films of one of our copies in this folder. An older one is of a program that had the number before, or of the job itself.
+fn made(folder: &Path, pid: u32, since: SystemTime) -> Vec<PathBuf> {
+    let ours = |f: &fs::DirEntry| {
+        let born = f.metadata().and_then(|m| m.created());
+        let name = f.file_name().to_string_lossy().into_owned();
+        is_of(name.trim_end_matches(".mp4"), pid) && born.is_ok_and(|t| t >= since)
     };
-    files.filter(ours).collect()
+    let files = fs::read_dir(folder);
+    files.into_iter().flatten().flatten().filter(ours).map(|f| f.path()).collect()
 }
 
 /// `wob-<process><6 digits>` (F258): 1234 is not the beginning of 12345.

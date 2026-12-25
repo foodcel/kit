@@ -590,7 +590,7 @@ fn first_of(film: &Path) -> Option<(Vec<u8>, i32, i32, i32)> {
         dots.call(24, &[id(&MINOR), id(&RGB32)]);
         let name = wide(film);
         let film = made(&|out| MFCreateSourceReaderFromURL(name.as_ptr(), how.0, out))?;
-        film.call(7, &[PICTURES, 0, dots.0 as usize]);
+        film.call(7, &[PICTURES, 0, dots.0 as usize]).then_some(())?;
         // It says something else first now and then, with no picture
         let (mut word, mut time) = ([0u32; 2], 0u64);
         let more = [&raw mut word[0] as usize, &raw mut word[1] as usize, &raw mut time as usize];
@@ -601,7 +601,9 @@ fn first_of(film: &Path) -> Option<(Vec<u8>, i32, i32, i32)> {
         kind.call(7, &[id(&ROW), &raw mut row as usize]);
         held.call(3, &[&raw mut at as usize, 0, &raw mut long as usize]);
         let (w, h) = ((size >> 32) as i32, size as i32);
-        let whole = !at.is_null() && w > 0 && row.unsigned_abs() * h as u32 == long;
+        let wide = row.unsigned_abs();
+        let rows = u64::from(wide) * h.max(0) as u64;
+        let whole = !at.is_null() && w > 0 && wide / 4 >= w as u32 && rows == u64::from(long);
         let all = whole.then(|| std::slice::from_raw_parts(at, long as usize).to_vec());
         held.call(4, &[]);
         Some((all?, w, h, row))
