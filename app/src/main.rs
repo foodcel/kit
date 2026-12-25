@@ -4,6 +4,8 @@
 mod data;
 #[allow(dead_code)] // until every part uses it
 mod op;
+#[allow(dead_code)] // until the window shows it
+mod town;
 mod view;
 #[cfg(windows)]
 mod win;
