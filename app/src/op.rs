@@ -18,6 +18,17 @@ impl Rect {
     }
 }
 
+/// What something covers that is seen from a corner: from and to along x, along y, and across the two slanting ways of
+/// the ground, y - x / 2 and y + x / 2. Two lie over each other only if they do so in all four.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Body(pub [f32; 8]);
+impl Body {
+    pub fn has(&self, (x, y): (f32, f32)) -> bool {
+        let at = [x, y, y - x / 2.0, y + x / 2.0];
+        (0..4).all(|i| at[i] >= self.0[2 * i] && at[i] < self.0[2 * i + 1])
+    }
+}
+
 /// Size over line height, as in swarm/design.md.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Type {
@@ -79,10 +90,17 @@ pub enum Role {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Spot<H> {
     pub r: Rect,
+    /// What a click has to hit when it is not all of `r`.
+    pub shape: Vec<Body>,
     pub does: H,
     pub role: Role,
     /// What a screen reader says.
     pub name: String,
     pub on: bool,
     pub off: bool,
+}
+impl<H> Spot<H> {
+    pub fn has(&self, at: (f32, f32)) -> bool {
+        self.r.has(at) && (self.shape.is_empty() || self.shape.iter().any(|b| b.has(at)))
+    }
 }

@@ -65,12 +65,14 @@ pub fn start(home: PathBuf, port: u16, origin: &str) -> Result<Phone, String> {
         let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
         t.map_or(0, |d| d.as_millis() as i64)
     };
-    start_in(store, home, port, origin, ARRIVE, Box::new(clock))
+    let player = data::player_home(&home);
+    start_in(store, home, player, port, origin, ARRIVE, Box::new(clock))
 }
 
 fn start_in(
     store: PathBuf,
     home: PathBuf,
+    player: PathBuf,
     port: u16,
     origin: &str,
     wait: Duration,
@@ -103,6 +105,7 @@ fn start_in(
         free: Condvar::new(),
         store,
         home,
+        player,
         origin,
         host,
         page,
@@ -256,6 +259,8 @@ fn sha256(text: &str) -> Result<[u8; 32], String> {
 
 struct All {
     home: PathBuf,
+    /// The folder of the Roblox Player's tool (app/player.md): what the page calls `player/`.
+    player: PathBuf,
     store: PathBuf,
     origin: String,
     host: String,
@@ -346,8 +351,11 @@ fn arrive(s: &mut TcpStream, until: Instant) -> Result<Ask, u16> {
         {
             return Err(400);
         }
-        // Said twice, two readers could take a different one of them.
-        if named.insert(name.to_ascii_lowercase(), value.trim().to_string()).is_some() {
+        let name = name.to_ascii_lowercase();
+        // Said twice, two readers could take a different one of them. What nobody reads here may be there twice.
+        let ours = ["host", "origin", "cookie", "x-once", "content-length", "transfer-encoding"];
+        let ours = ours.contains(&&*name);
+        if named.insert(name, value.trim().to_string()).is_some() && ours {
             return Err(400);
         }
     }
@@ -468,7 +476,9 @@ impl All {
                 include_str!("../phone/manifest.webmanifest"),
             ),
             (true, "/ask") => match serde_json::from_str(&a.body) {
-                Ok(Value::Array(all)) => said(all_of(&self.home, &self.store, &all, &day, 60 << 20)),
+                Ok(Value::Array(all)) => {
+                    said(all_of([&self.home, &self.player], &self.store, &all, &day, 60 << 20))
+                }
                 _ => no(400),
             },
             // Without https the login travels readable: whoever listens in could publish.
@@ -476,7 +486,7 @@ impl All {
             (true, "/once") => self.once(phone),
             (true, "/do") if !self.fresh(phone, a.is("x-once")) => no(403),
             (true, "/do") => match serde_json::from_str(&a.body) {
-                Ok(q) => said(told(change(&self.home, &q))),
+                Ok(q) => said(told(change([&self.home, &self.player], &q))),
                 Err(_) => no(400),
             },
             _ => no(404),
@@ -592,36 +602,48 @@ fn day(now: i64) -> String {
 // ---- What a phone may read
 
 /// Files are read whole: `left` bytes, so that one small request does not ask for all of the memory.
-fn all_of(home: &Path, store: &Path, all: &[Value], day: &str, mut left: usize) -> Value {
+fn all_of(homes: [&Path; 2], store: &Path, all: &[Value], day: &str, mut left: usize) -> Value {
     let one = |q| {
-        let a = if left > 0 { read(home, store, q, day) } else { Err("too much at once".into()) };
+        let a = if left > 0 { read(homes, store, q, day) } else { Err("too much at once".into()) };
         left = left.saturating_sub(a.as_ref().ok().and_then(Value::as_str).map_or(0, str::len));
         told(a)
     };
     all.iter().map(one).collect()
 }
 
-fn read(home: &Path, store: &Path, q: &Value, day: &str) -> Answer {
+/// Which folder a path means, kit's or the player's, and the path inside it. The same rules hold for both.
+fn whose<'a>([kit, player]: [&'a Path; 2], path: &'a str) -> (&'a Path, &'a str) {
+    path.strip_prefix("player/").map_or((kit, path), |rest| (player, rest))
+}
+
+fn read(homes: [&Path; 2], store: &Path, q: &Value, day: &str) -> Answer {
     let text = |k: &str| q[k].as_str().ok_or(format!("no {k}"));
+    let file = || {
+        let (home, path) = whose(homes, text("path")?);
+        shown(home, path)
+    };
     match text("what")? {
         "list" => {
-            let all = fs::read_dir(shown(home, text("path")?)?).map_err(say)?.flatten();
+            let all = fs::read_dir(file()?).map_err(say)?.flatten();
             Ok(all.map(|f| f.file_name().to_string_lossy().into_owned()).collect())
         }
         "stat" => {
-            let size = fs::metadata(shown(home, text("path")?)?).map_err(say)?.len();
+            let size = fs::metadata(file()?).map_err(say)?.len();
             Ok(json!({ "size": size }))
         }
         "read" => {
             let (from, most) =
                 (q["from"].as_u64().ok_or("no from")?, q["most"].as_u64().ok_or("no most")?);
-            let mut file = File::open(shown(home, text("path")?)?).map_err(say)?;
+            let mut file = File::open(file()?).map_err(say)?;
             let mut out = vec![];
             file.seek(SeekFrom::Start(from)).map_err(say)?;
             file.take(most.min(4_000_000)).read_to_end(&mut out).map_err(say)?;
             Ok(base64(&out).into())
         }
-        "picture" => picture(home, text("path")?, day),
+        "picture" => {
+            let (home, path) = whose(homes, text("path")?);
+            picture(home, path, day)
+        }
         "pc" => {
             let p = data::pc().ok_or("Windows does not say")?;
             Ok(
@@ -659,9 +681,13 @@ fn read(home: &Path, store: &Path, q: &Value, day: &str) -> Answer {
 /// The names in kit's folder that the page reads, and nothing else in there; no link either, wherever it leads.
 fn shown(home: &Path, path: &str) -> Result<PathBuf, String> {
     let job = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
+    let kind = |f: &str, all: &[&str]| f.rsplit_once('.').is_some_and(|(_, k)| all.contains(&&*k.to_lowercase()));
     let fine = match path.split('/').collect::<Vec<_>>()[..] {
-        ["now.json" | "pause" | "line" | "days" | "jobs"] | ["days", _] => true,
-        ["jobs", n] | ["jobs", n, _] => job(n),
+        ["now.json" | "pause" | "line" | "days" | "jobs"] => true,
+        ["days", f] => kind(f, &["jsonl"]),
+        ["jobs", n] => job(n),
+        ["jobs", n, "call.json" | "answer.json" | "asks" | "yes" | "no" | "tries" | "job.luau"] => job(n),
+        ["jobs", n, f] => job(n) && kind(f, &["png", "jpg", "jpeg"]),
         _ => false,
     };
     if !fine || path.contains('\\') {
@@ -738,8 +764,17 @@ fn base64(bytes: &[u8]) -> String {
 
 // ---- What a phone may change: these three, each whole in one request
 
-fn change(home: &Path, q: &Value) -> Answer {
-    let job = || q["job"].as_u64().filter(|n| *n > 0).ok_or("no job".to_string());
+/// `"in": "player"` means the player's tool. It is paused and stopped like kit, but asks nothing: a yes or no is for kit alone.
+fn change([kit, player]: [&Path; 2], q: &Value) -> Answer {
+    let (home, theirs) = match (&q["in"], q["what"].as_str()) {
+        (Value::Null, _) => (kit, false),
+        (Value::String(tool), Some("pause" | "stop")) if tool == "player" => (player, true),
+        _ => return Err("not for the phone".into()),
+    };
+    let job = || {
+        let n = q["job"].as_i64().map(|n| data::number(n, theirs)).filter(|n| *n > 0);
+        n.ok_or("no job".to_string())
+    };
     let text = |k: &str| q[k].as_str().map(String::from).ok_or(format!("no {k}"));
     match q["what"].as_str().unwrap_or("") {
         "answer" => {
@@ -793,7 +828,8 @@ mod tests {
     fn begin(top: &Path, clock: &Arc<AtomicI64>, origin: &str) -> Phone {
         let (c, wait) = (clock.clone(), Duration::from_millis(400));
         let clock = Box::new(move || c.load(SeqCst));
-        start_in(top.join("store"), top.join("home"), 0, origin, wait, clock).unwrap()
+        start_in(top.join("store"), top.join("home"), top.join("player"), 0, origin, wait, clock)
+            .unwrap()
     }
     fn kit(name: &str) -> Kit {
         kit_at(name, PC)
@@ -1061,9 +1097,9 @@ mod tests {
     #[test]
     fn one_request_does_not_fill_the_memory() {
         let k = kit("much");
-        fs::write(k.home.join("jobs/7/big"), [b'x'; 300]).unwrap();
-        let big = json!({ "what": "read", "path": "jobs/7/big", "from": 0, "most": 300 });
-        let got = all_of(&k.home, &k.top, &vec![big; 5], DAY, 1000);
+        fs::write(k.home.join("jobs/7/tries"), [b'x'; 300]).unwrap();
+        let big = json!({ "what": "read", "path": "jobs/7/tries", "from": 0, "most": 300 });
+        let got = all_of([&k.home, &k.home], &k.top, &vec![big; 5], DAY, 1000);
         let fine = got.as_array().unwrap().iter().map(|a| a["ok"].is_string());
         assert_eq!(fine.collect::<Vec<_>>(), [true, true, true, false, false]);
     }
@@ -1309,6 +1345,187 @@ mod tests {
         }
     }
 
+    /// Beside kit's folder the player's: a job, a line, pictures of its own, and the same traps.
+    fn with_player(name: &str) -> (Kit, PathBuf) {
+        let k = kit(name);
+        let home = k.top.join("player");
+        for d in ["line", "days", "jobs/7", "jobs/x", "player/line"] {
+            fs::create_dir_all(home.join(d)).unwrap();
+        }
+        for (p, b) in [
+            ("token", &b"SECRET"[..]),
+            ("jobs/7/token", b"SECRET"),
+            ("jobs/7/key", b"SECRET"),
+            ("days/key", b"SECRET"),
+            ("days/key.txt", b"SECRET"),
+            ("jobs/x/asks", b"SECRET"),
+            ("player/now.json", b"SECRET"),
+            ("example.json", b"SECRET"),
+            ("jobs/7/asks", br#"{"what":"publish","place":5,"file":"abc"}"#),
+            ("jobs/7/shot.png", PNG),
+            ("line/12", b""),
+        ] {
+            fs::write(home.join(p), b).unwrap();
+        }
+        fs::write(home.join("now.json"), json!({ "at": data::now() }).to_string()).unwrap();
+        (k, home)
+    }
+
+    #[test]
+    fn the_players_folder_has_the_same_rules() {
+        let k = kit("no-player");
+        let got = k.read(&k.sign_in(), json!({ "what": "stat", "path": "player/now.json" }));
+        // No such folder: to the page a file that is not there, no fault.
+        assert!(["os error 2", "os error 3"].iter().any(|e| got["error"].to_string().contains(e)));
+
+        let (k, home) = with_player("player");
+        let c = k.sign_in();
+        let ask = |what: &str, path: &str| {
+            k.read(&c, json!({ "what": what, "path": path, "from": 0, "most": 99 }))
+        };
+        assert_eq!(ask("list", "player/line")["ok"], json!(["12"]));
+        assert_eq!(ask("list", "line")["ok"], json!(["7"]));
+        assert_eq!(ask("picture", "player/jobs/7/shot.png")["ok"], base64(PNG));
+        assert!(ask("stat", "player/now.json")["ok"]["size"].is_number());
+        assert!(ask("read", "player/jobs/7/asks")["ok"].is_string());
+
+        // A folder that leads elsewhere, into kit's too, made as Windows makes one without asking.
+        let link = |to: &Path, name: &str| {
+            let at = home.join("jobs").join(name);
+            #[cfg(windows)]
+            assert!(
+                std::process::Command::new("cmd")
+                    .args(["/c", "mklink", "/J"])
+                    .args([at.as_os_str(), to.as_os_str()])
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            );
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(to, at).unwrap();
+        };
+        link(&k.top, "8");
+        link(&k.home.join("jobs").join("7"), "9"); // to `mklink` a "/7" is a switch
+        assert!(home.join("jobs/9/after.png").exists());
+        for path in [
+            "token",
+            "token.",
+            "TOKEN ",
+            "token::$DATA",
+            "./token",
+            "../token",
+            "../home/token",
+            "../home/now.json",
+            "../player/now.json",
+            "jobs/../token",
+            "jobs/7/../../token",
+            "jobs/7/token",
+            "jobs/7/TOKEN.",
+            "jobs/7/key",
+            "days/key",
+            "days/key.txt",
+            r"jobs\7\token",
+            r"..\home\now.json",
+            "jobs/8/token",
+            "jobs/8/home",
+            "jobs/9/asks",
+            "jobs/9/after.png",
+            "jobs/x/asks",
+            "example.json",
+            "player",
+            "player/now.json",
+            "",
+            ".",
+            "/",
+            "/now.json",
+            "//pc/x",
+            "C:/x",
+            &home.join("token").to_string_lossy(),
+            &home.join("now.json").to_string_lossy(),
+            &k.home.join("now.json").to_string_lossy(),
+        ] {
+            for what in ["read", "stat", "list", "picture"] {
+                let got = ask(what, &format!("player/{path}"));
+                assert!(got["error"].is_string(), "{what} {path}: {got}");
+            }
+        }
+        for path in ["player", "Player/now.json", r"player\now.json", "jobs/../player/now.json"] {
+            for what in ["read", "stat", "list", "picture"] {
+                assert!(ask(what, path)["error"].is_string(), "{what} {path}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_picture_elsewhere_is_shown_only_to_the_tool_that_named_it() {
+        let (k, home) = with_player("whose");
+        let (c, kits, theirs) = (k.sign_in(), k.top.join("kit.png"), k.top.join("theirs.png"));
+        for (home, file) in [(&k.home, &kits), (&home, &theirs)] {
+            fs::write(file, PNG).unwrap();
+            let line = json!({ "picture": file }).to_string() + "\n";
+            fs::write(home.join(format!("days/{DAY}.jsonl")), line).unwrap();
+        }
+        let ask = |from: &str, p: &Path| {
+            let path = format!("{from}{}", p.display());
+            k.read(&c, json!({ "what": "picture", "path": path }))["ok"].is_string()
+        };
+        assert!(ask("", &kits) && ask("player/", &theirs));
+        assert!(!ask("", &theirs) && !ask("player/", &kits));
+    }
+
+    #[test]
+    fn the_players_tool_is_paused_and_stopped_but_never_answered() {
+        let (k, home) = with_player("player-does");
+        let c = k.sign_in();
+        for on in [true, true, false] {
+            let q = json!({ "what": "pause", "in": "player", "on": on });
+            assert_eq!(k.act(&c, q), json!({ "ok": null }));
+            assert_eq!((home.join("pause").exists(), k.home.join("pause").exists()), (on, false));
+        }
+        k.act(&c, json!({ "what": "pause", "on": true }));
+        assert!(!home.join("pause").exists() && k.home.join("pause").exists());
+        for (key, v) in [
+            ("in", json!("kit")),
+            ("in", json!("")),
+            ("in", json!("player/")),
+            ("in", json!("../home")),
+            ("in", json!(true)),
+            ("in", json!(["player"])),
+        ] {
+            let mut q = json!({ "what": "pause", "on": false });
+            q[key] = v.clone();
+            assert!(k.act(&c, q)["error"].is_string() && k.home.join("pause").exists(), "{v}");
+        }
+        let mut q = yes(7);
+        q["in"] = "player".into();
+        assert!(k.act(&c, q)["error"].is_string());
+        let said = |n: &str| home.join("jobs/7").join(n).exists();
+        assert!(!said("yes") && !said("no") && !said("answer.part") && !k.said(7, "yes"));
+
+        // Stopped by its own program and in its own folder; kit's stays out of it.
+        let (exe, out) = (k.top.join("tool.cmd"), k.top.join("stopped"));
+        let text = if cfg!(windows) {
+            format!("@>\"{}\" echo %* in %KIT_HOME%", out.display())
+        } else {
+            format!("#!/bin/sh\necho \"$@\" in $KIT_HOME > '{}'\n", out.display())
+        };
+        fs::write(&exe, text).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let q = json!({ "what": "stop", "in": "player", "job": 7 });
+        assert!(k.act(&c, q.clone())["error"].is_string()); // its now.json names no program
+        fs::write(home.join("now.json"), json!({ "exe": exe }).to_string()).unwrap();
+        assert!(k.act(&c, json!({ "what": "stop", "job": 7 }))["error"].is_string());
+        assert!(!out.exists());
+        assert_eq!(k.act(&c, q), json!({ "ok": null }));
+        let done = fs::read_to_string(out).unwrap();
+        assert_eq!(done.trim(), format!("stop j7 in {}", home.display()));
+    }
+
     #[test]
     fn what_is_not_a_plain_request_is_refused() {
         let k = kit("http1");
@@ -1340,7 +1557,8 @@ mod tests {
         is(format!("GET / HTTP/1.1\r\n{good}X: {}", "x".repeat(3 * HEAD)), 431);
         is(post("Content-Length: 4097\r\n", &" ".repeat(4097)), 413);
         is(post("Content-Length: 99999999999999999999999\r\n", "[]"), 413);
-        for twice in ["Host: pc.tail.ts.net\r\n", "Origin: x\r\n", "Content-Length: 2\r\n"] {
+        let cookies = "Cookie: a=b\r\n".repeat(2);
+        for twice in ["Host: pc.tail.ts.net\r\n", "Origin: x\r\n", "Content-Length: 2\r\n", &cookies] {
             is(post(&format!("Content-Length: 2\r\n{twice}"), "[]"), 400);
         }
         for odd in ["Content-Length: +2\r\n", "Content-Length: \r\n"] {
@@ -1437,7 +1655,8 @@ mod tests {
         {
             let clock = Box::new(|| 0);
             assert!(
-                start_in(k.top.clone(), k.home.clone(), 0, origin, ARRIVE, clock).is_err(),
+                start_in(k.top.clone(), k.home.clone(), k.home.clone(), 0, origin, ARRIVE, clock)
+                    .is_err(),
                 "{origin}"
             );
         }

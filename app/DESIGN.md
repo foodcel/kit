@@ -20,7 +20,7 @@ Text widths decide some widths (buttons, switches): measure the text, add the pa
 | sea | #16303c | behind the Town |
 | shade | #000000 60 % | over the window while the question is open |
 
-Lines of a graph and the column that is pointed at: white, 12 %. The Town's drawings keep their own colours (`town.js`), except the Studios' blocks: kit.
+Lines of a graph and the column that is pointed at: white, 12 %. The Town's drawings keep their own colours (`town.rs`), except the Studios' blocks: kit.
 
 ## Type
 
@@ -60,10 +60,10 @@ One exception: the choice of game is 16 on the phone, or an iPhone zooms in. Num
 
 | State | Look |
 |---|---|
-| pointed at (mouse only) | row, tile, waiting line: card. Button: on. Tab, switch part, icon: ink. Island: name underlined. Fox: 1.25 times as large |
+| pointed at (mouse only) | row, tile, waiting line, card in Town: card. Button: on. Tab, switch part, icon: ink. Island: name underlined. Fox: 1.25 times as large |
 | pressed | row, tile, waiting line: up. Button: 0.97 times as large. Tabs do not shrink |
-| selected (its job is open) | row, tile: up; empty part of its bar: on. Fox: white ring 34 x 16, line 2.5 (Town units) |
-| focus by keyboard | ring 2, ink, 2 inside the box; Publish, Review and Switch on: 2 outside; in Town around the drawing, 2 at every `k` |
+| selected (its job is open) | row, tile: up; empty part of its bar: on. Fox: white ring 34 x 16, line 2.5 (times `s`) |
+| focus by keyboard | ring 2, ink, 2 inside the box; Publish, Review and Switch on: 2 outside; in Town around the drawing, 2 at every size |
 | disabled | 40 % opacity, no clicks ("Stopping", first and last arrow in the footer, Publish while kit is silent) |
 
 Colours change at once, never softly.
@@ -110,12 +110,12 @@ The parts of Now, out of the other folder (`player.md`). It opens as Wall; each 
 - Tile: as in Now. From 280 inside the chat stands behind the game: "Slime Shop · Shop chat · Walks to the shop".
 - A free player: "Player 3", "Open, nothing to do", since when; no bar, no "Stop this job". On the Wall behind the others at first, in the List under "Free", the last heading. Who has just ended a job is not there twice.
 - "Pause all" stops new jobs in the player only; its name for the screen reader says so.
-- Nobody is open: "No Roblox Player is open", below it one soft sentence, no switch and no "Pause all".
+- Nobody is open: "No Roblox Player is open", below it one soft sentence, no switch and no "Pause all". Now has the same kind of sentence on a day without any job.
 - A player's job that keeps failing joins the footer on every page; "Look" opens it here. That its folder cannot be read is said only here.
 
 ## Open job (text at 24, 24 free at the right)
 
-1. Picture over the whole width, 16:9, cut to `W of the job / 1440` of H, at most half: 360 x 190 at 1180 x 760. No radius, label "Last run, …". Close button 32 x 32, 16 from top and right, on bg 90 % with an edge of 1 in up.
+1. Picture over the whole width, 16:9, at most `W of the job / 1440` of H and never more than half (360 x 190 at 1180 x 760), a third where the job takes the page's place. No radius, label "Last run, …". Close button 32 x 32, 16 from top and right, on bg 90 % with an edge of 1 in up.
 2. 16, title (at most 3 lines, 32 free at the right when no picture is above), "game · chat" (one line).
 3. Label "Step 4 of 5", then steps, 28 each: icon 10, 8, text. Done: tick, soft. Now: arrow, ink, plate up, 12 wider at both sides. To come: no icon, soft. Before the steps are read their rows are there, empty. Over nine steps: only the seven around the one it is at, "21 done" with a tick above them, "20 more" below.
    Failed, and its answer says where: the same list, cross at that step, label "Step 3 of 5". It does not say: no steps.
@@ -139,11 +139,15 @@ As wide as the question. Title, one sentence that says the next step, well with 
 
 ## Town
 
-- Drawn in 1500 x 1072 units, as large as fits the page (`k` px for a unit), in the middle; the head lies over it. The open job never does from 800 wide: `k` follows the width that is left.
-- Words are 12 / 16 px at every `k`. Under k 0.45: only names, no second line, no card.
-- Island: name, below it "23 of 37 to-dos · 3 running"; no dot, the boat or the cloud says it. A click: Now, List, at that game; nothing runs there: Finished, that game. Boat: "Publish?" in need. Raft: "40 waiting", opens the list. PC: blocks for 1/32 of the memory, the Studios' in kit; "22 of 32 GB · 42% busy".
-- Card of a job that keeps failing: 192 px wide, bg, radius 8, two lines, joined by a line to the fox of that job, without one to its island.
-- Foxes stand before all houses. Each takes clicks in a circle of 24 px at every `k`; where two are closer, the front one has the shared part.
+- The islands lie in the sea as large as they fit, 12 from its edges and at least 10 apart, and the water between them is as even as it can be. One size of house and plot for all islands of a picture: a larger island has more to-dos. A unit is `s` px, the same everywhere: at 1180 x 760 with 4 games 0.8, at most 1.45 there and more in a larger window.
+- They stay where they are while jobs come and go and to-dos are done. Only a new game, more to-dos, a question, a cloud or another room lays them out again, from where they were.
+- At most 8 islands, none with `s` below 0.42; those that need the owner first, then those at work. The rest: "and 4 more" in the lower right corner.
+- A plot is one to-do; above 40 of them on one island a plot stands for several, on every island for as many. A game without to-dos: 4 plots.
+- Always in the lower left corner: the PC and, before it, the raft of those who wait for it. The head lies over the sea, 480 x 52 stay free for it. Without any game the PC stands large in the middle.
+- Words are 12 / 16 px at every size, 36 right of and 14 above the lowest corner of their island; nothing ever lies under them. Under 675 x 482: only names, no second line, no card.
+- Island: name, below it "23 of 37 to-dos · 3 running"; no dot, the boat or the cloud says it. A click: Now, List, at that game; nothing runs there: Finished, that game. It is hit where it is drawn, not in the box around it. Boat: "Publish?" in need, under it. Raft: "40 waiting", opens the list and in it the waiting line. PC: blocks for 1/32 of the memory, the Studios' in kit; "22 of 32 GB · 42% busy".
+- Fox: at least 20 px. The first of an island builds the next house, the others are in the last ones; each stays there while its job runs. The house it builds is as high as the job is far. Ended: a tick or a cross at its head for as long as the row stays in the list. Foxes stand before all houses. Each takes clicks in a square of at least 24 px.
+- Cards: up to 2 at 1180 x 760, 3 in a large window, 1 in a small one or beside the open job, at most a quarter of the width from its fox, and only where one covers nothing; water is kept free for them. First one that keeps failing (dot and "Same error 6 times"), then jobs with a picture, one of each game before a second, then others that keep failing: their clouds say so already. 168 wide (248 at most), bg, radius 8, frame of 4, picture 16 : 9 with radius 5, below it the job's name; a picture that is not of this run says so in a second line, soft: "Last run, 12:34 pm". What keeps failing never shows a picture of an earlier run. A line of 1.2 to the fox of that job, or to the cloud while that one is not there; it crosses no other island and no words, and goes past other foxes if it can.
 
 ## Question
 
@@ -156,16 +160,20 @@ As wide as the question. Title, one sentence that says the next step, well with 
 
 ## Phone (up to 560 wide; iPhone 393 x 852, safe areas `t` above, `b` below)
 
+Sizes here: names, buttons and steps 16 / 22, what stands second 14 / 20, labels 13 / 18, tabs 11 / 14; heads 24, titles of a sheet 22 / 28.
+
 | Box | x, y, w, h | Rules |
 |---|---|---|
-| Header | 0, t, W, 52 | Pause all at the right, 8 above; in "Now" the switch List / Wall at 16 |
-| Head | 16, 16 below, W - 32 | the soft line goes below the title when it does not fit; switches in a row of their own |
-| Page | text at 16, plates at 4 | rows as in a narrow page, 52 or 72; waiting line 44; Wall one column; cards below each other |
+| Head | 16, t + 8, W - 32 | title 36 high, Pause all at its right (only in Now and Player: elsewhere nothing runs), soft line below; then 12 lower one row of its own for switches, over the full width. Nothing at work: no switch List / Wall |
+| Page | text at 16, plates at 4 | rows 56, two lines, as in a narrow page: name and time; what it does and its bar, or how it ended and its game. Names of games 16 / 22, 600, 16 above. Waiting line 44 |
+| Wall | two columns, pictures at 16, 12 apart | picture, 4, bar, 4, name (one line), what it does and time. No picture: a card as tall as its neighbour with name, what it does, the error if it keeps failing, bar and time |
+| Player | the same wall (first choice) or list | below each tile also "game · chat". Open but free: card, "Player 3", "Open, nothing to do", soft, no click |
+| This PC | cards below each other | key of the bar: three names, each with its number below |
 | Footer | 0, above the tabs, W, 64 | title on at most two lines, no soft text; arrows with "1 of 2" between them |
-| Tabs | 0, H - b - 48, W, 48 + b | three equal parts, line of 1 above, chosen: line of 48 x 2 |
-| Open job, question | 0, 0, W, H | fill the screen; the picture runs under the status bar, words begin at t + 16, buttons end b + 16 above the edge. Foot of the job: "Close" and "Stop this job", halves, 8 apart; asked: note, "Stop now" over both, then "Close" and "Cancel" |
+| Tabs | 0, H - b - 50, W, 50 + b | Now, Player, Finished, This PC: icon 24, line 1.6, its name below; chosen: ink. A tap on the chosen one goes to the top |
+| Open job, question | a sheet: 0, on the lower edge, W, as high as what it says, at most H - t - 8 | card, radius 12 above, grip 36 x 5 at 6, shade behind it. x: a circle of 32, 16 from top and right; that, the shade and a pull down are the ways out. Foot 48 high, b + 12 above the edge. Job: "Stop this job"; asked: note, "Stop now", "Keep running" |
 
-Buttons, switches and choices are 44 high, icon buttons 44 x 44. No Town. Nothing is only there for a mouse. Zoom is allowed.
+Buttons, switches and choices are 36 high and take a finger within 44, those at the foot of a sheet 48. No Town. Nothing is only there for a mouse. Two fingers zoom, two taps do not.
 
 ## Movement
 
@@ -184,12 +192,18 @@ Curve "out": cubic-bezier(.2, .8, .2, 1). Only position, size (as a transform) a
 | tick or cross of who ended | 0.3 times as large | 1 | 220 | out |
 | open job comes: its field stands at once, opaque; what is in it | 24 to the right | in place | 220 | out |
 | open job goes | | gone at once | 0 | |
-| Town makes room | old place and size | new | 220 | out |
+| Town is laid out again: islands, boats, PC, cards | old place and size | new | 220 | out |
+| fox, its scaffold and crane, cloud, boat, card, island come | fox 8 higher, scaffold on the ground, boat to the left, card 8 lower; opacity 0 | in place | 220 | out |
+| fox goes, and what it was building; card goes | in place | the same way back | 220 | out |
+| job takes its next step | | its fox hops once (0.5 units), house and hook go on | 220 | out |
+| to-do is done: its house | 40 % high | whole | 220 | out |
+| chimneys of the PC | old height | new | 220 | out |
 | picture that was not read before arrives | opacity 0, over the last one | 1 | 220 | ease |
 | question comes / goes | opacity 0 / 1 | 1 / 0 | 140 / 110 | ease / ease-in |
 | footer comes | 12 lower, opacity 0 | in place | 220 | out |
 | button pressed | 1 | 0.97 | 100 | ease |
 | arrow of the waiting line | 0° | 90° | 220 | out |
-| fox comes | 8 higher, opacity 0 | in place | 220 | out |
-| phone: open job, question come | one screen lower | in place | 220 | out |
-| phone: they go | in place | one screen lower | 220 | ease-in |
+| phone: a sheet comes | below the edge, no shade | in place | 220 | out |
+| phone: it goes | in place, or where the finger left it | below the edge | 220 | ease-in, after a pull ease-out |
+| phone: a sheet gets another height | old upper edge | new | 220 | out |
+| phone: a sheet is pulled | follows the finger, the shade gets lighter. Let go after a third of its height or with a swing: it goes, else it springs back | | | |

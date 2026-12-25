@@ -85,7 +85,7 @@ pub fn word_at(text: &str, at: usize) -> (usize, usize) {
 
 /// The spot under the mouse: the last one lies on top.
 pub fn hit(s: &Scene, at: (f32, f32)) -> Option<&Spot<Hit>> {
-    s.spots.iter().rev().find(|s| s.role != Role::Text && s.r.has(at))
+    s.spots.iter().rev().find(|s| s.role != Role::Text && s.has(at))
 }
 
 /// The number of the spot that does this. Several may: then the one nearest to where it was.
@@ -157,7 +157,7 @@ mod tests {
     fn tab_goes_round_and_leaves_out_what_cannot_be_pressed() {
         let spot = |id: u64, role, off| {
             let does = Hit::Job(id);
-            Spot { r: rect(0.0, 0.0, 9.0, 9.0), does, role, name: String::new(), on: false, off }
+            Spot { r: rect(0.0, 0.0, 9.0, 9.0), shape: vec![], does, role, name: String::new(), on: false, off }
         };
         let (b, t) = (Role::Button, Role::Text);
         // Two do the same: both are reached.

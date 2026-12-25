@@ -35,6 +35,8 @@ test("a yes is one request with a fresh value, and is never sent again by itself
   assert.deepEqual(sent.map(([url, , once]) => [url, once]), [["/once", undefined], ["/do", "v1"]]);
   assert.deepEqual(sent[1][1], { what: "answer", job: 7, yes: true, asks: "publish", place: 5, file: "abc" });
   await host.rm("pause"); assert.deepEqual(sent.at(-1)[1], { what: "pause", on: false });
+  await host.writeFile("player/pause", ""); assert.deepEqual(sent.at(-1)[1], { what: "pause", on: true, in: "player" });
+  await host.ask("stop", { job: 7, in: "player" }); assert.deepEqual(sent.at(-1)[1], { what: "stop", job: 7, in: "player" });
   sent.length = 0; reply = (url, q) => { if (url === "/do") throw new TypeError("net"); return fine(url, q); };
   await assert.rejects(host.answerFar(7, true, { what: "publish", place: 5, file: "abc" }), /No answer from the PC/);
   assert.equal(sent.length, 2);
