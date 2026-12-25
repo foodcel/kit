@@ -82,8 +82,10 @@ struct State {
     most: usize,
     /// No new jobs: a newer kit is installed, or the owner said `pause`.
     closed: Option<&'static str>,
-    /// Why no job more begins, for those who wait.
+    /// The processor is full: no Studio more starts, for nobody.
     full: String,
+    /// This job has waited so long that nobody passes it any more: see `pick`.
+    first: Option<u32>,
     /// How often a Studio has tried to send something to the owner's account by itself. It never should (F271).
     uploads: u32,
     /// Why the last start of a Studio failed, and since when.
@@ -185,8 +187,43 @@ impl State {
             self.sizes.unseen(place, *size, world, *n, *shot)
         })
     }
+    /// One plays that nobody has seen before, and does not show yet what it takes.
+    fn shows(&self) -> bool {
+        let young = |s: &Seat| s.state == "starts" || now_ms().saturating_sub(s.since) < SHOWS;
+        let guessed = |s: &Seat| young(s) && s.job.as_ref().is_some_and(|j| self.unseen(j));
+        self.seats.values().any(guessed)
+    }
     fn floor(&self) -> f64 {
         self.given.unwrap_or(line::FLOOR)
+    }
+    /// Why each of the waiting jobs has not begun: its own need, or what holds up all of them. One reason for everybody said "needs 9.4 GB"
+    /// behind a blank place as well, and an agent made that a rule for its helpers.
+    fn whys(&self, (free, promise): (f64, f64)) -> Vec<(u32, String)> {
+        let (floor, at_work, shows) = (self.floor(), self.at_work(None), self.shows());
+        let warm = self.seats.values().filter(|s| s.idle()).map(|s| s.gb).reduce(f64::max);
+        let ours: f64 = self.seats.values().map(|s| s.gb).sum();
+        let alone = free.min(promise) + ours - line::FLOOR_OF_ONE.min(floor);
+        let first = self.open().find(|w| Some(w.n) == self.first).map(|w| (w.n, self.needs(w)));
+        let why = |w: &Wait| {
+            let (needs, warm) = (self.needs(w), warm.filter(|_| !self.has_window(w)));
+            if needs > alone {
+                return format!(
+                    "needs {needs:.1} GB of memory and would find {alone:.1} even alone: it begins when other programs give some back"
+                );
+            }
+            let new = || if warm.is_some() { Ok(()) } else { self.roof(1 + self.copies(w), 0) };
+            let room = line::room(free, promise, floor, &at_work, warm.unwrap_or(0.0), needs);
+            match (room.and_then(|()| new()), first) {
+                _ if shows && self.unseen(w) => line::FIRST.into(),
+                (Err(why), _) => why,
+                (_, Some((n, gb))) if n != w.n => {
+                    format!("j{n} has waited longer and needs {gb:.1} GB: it goes first")
+                }
+                _ if !self.full.is_empty() => self.full.clone(),
+                _ => "its Studio starts".into(),
+            }
+        };
+        self.open().map(|w| (w.n, why(w))).collect()
     }
     /// The others of ours that have a job or start: what each holds, and what it will need. One with a window between two jobs has a claim
     /// against a new Studio (`None`), but not against others: two that wait for memory would hold each other up.
@@ -261,7 +298,7 @@ impl State {
         };
         let mut open: Vec<Wait> = self.waiting().filter(ours).cloned().collect();
         if open.is_empty() {
-            return None; // `full` still says why the others wait
+            return None;
         }
         let none = Seat::default();
         let me = me.unwrap_or(&none);
@@ -273,15 +310,12 @@ impl State {
             others.iter().filter(|s| id.is_none() && s.idle()).map(|s| s.gb).collect();
         let ours: f64 = self.seats.values().map(|s| s.gb).sum();
         let served = |chat: &str| self.served.get(chat).copied().unwrap_or(0);
-        let (mut full, mut found, floor) = (String::new(), None, self.floor());
+        let (mut first, mut found, floor, shows) = (None, None, self.floor(), self.shows());
         while found.is_none()
             && let Some(i) = line::next(&open, me, &others, served)
         {
             let w = open.remove(i);
-            let young = |s: &Seat| s.state == "starts" || now_ms().saturating_sub(s.since) < SHOWS;
-            let guessed = |s: &&Seat| young(s) && s.job.as_ref().is_some_and(|j| self.unseen(j));
-            if me.held.is_none() && self.unseen(&w) && others.iter().any(guessed) {
-                full = if full.is_empty() { line::FIRST.into() } else { full };
+            if me.held.is_none() && shows && self.unseen(&w) {
                 open.retain(|o| !self.unseen(o)); // they are passed meanwhile: others need not wait for them
                 continue;
             }
@@ -295,7 +329,7 @@ impl State {
             let place = |gone| if new { self.roof(1 + copies, gone) } else { Ok(()) };
             // What one look says holds for all that need no less, or no more: 1,000 jobs do not cost 1,000 looks at the whole line
             match line::room(free, promise, floor, &beside, holds, needs).and_then(|()| place(0)) {
-                Err(why) if me.held.is_none() => {
+                Err(_) if me.held.is_none() => {
                     let gone = ours - holds; // the idle ones go, too: `in_the_way`
                     let (free, promise) = (free + gone, promise + gone);
                     let beside_nobody = line::room(free, promise, floor, &[], holds, needs)
@@ -303,10 +337,8 @@ impl State {
                     let last = |w: &Wait| {
                         beside_nobody.is_ok() && now_ms().saturating_sub(w.sent) > PASSED
                     };
-                    if full.is_empty() || last(&w) {
-                        full = why;
-                    }
                     if last(&w) {
+                        first = Some(w.n);
                         break;
                     }
                     let less = |o: &Wait| self.needs(o) < needs || self.copies(o) < copies;
@@ -320,7 +352,7 @@ impl State {
                 _ => found = Some(w), // a held game has its memory already
             }
         }
-        self.full = full;
+        self.first = first;
         found
     }
 }
@@ -537,6 +569,7 @@ impl Hub {
             // Roblox's own no holds until another Studio has gone: to ask often is only a burden for those that work
             let no = st.trouble.as_ref().is_some_and(|(why, _)| why.starts_with(studio::TOO_MANY));
             let rest = if no { 20 } else { 5 };
+            st.full.clear();
             if st.closed.is_none()
                 && !starts
                 && (st.trouble.is_none() || started.is_none_or(|t| t.elapsed().as_secs() >= rest))
@@ -749,13 +782,13 @@ impl Hub {
         let starts = st.seats.values().filter(|s| s.state == "starts");
         let since = starts.map(|s| now.saturating_sub(s.since) / 1000).max().unwrap_or(0);
         let slow = format!("its Studio starts since {since} s: Roblox is slow to answer it");
-        let why = st.closed.unwrap_or(match () {
-            () if st.trouble.as_ref().is_some_and(|t| t.0 == AWAY) => "no Studio can start",
-            () if since > 20 => &slow,
-            () if st.full.is_empty() => "its Studio starts",
-            () => &st.full,
+        let all = st.closed.or(match () {
+            () if st.trouble.as_ref().is_some_and(|t| t.0 == AWAY) => Some("no Studio can start"),
+            () if since > 20 => Some(&*slow),
+            () => None,
         });
-        let waiting = st.open().map(|w| json!({"job": w.n, "why": why}));
+        let whys = st.whys(win::memory()).into_iter();
+        let waiting = whys.map(|(n, why)| json!({"job": n, "why": all.unwrap_or(&why)}));
         let what = |say: &str| match () {
             () if say == AWAY => "roblox",
             () if say.starts_with("login:") => "login",
@@ -1468,7 +1501,18 @@ mod tests {
         assert_eq!(new(&mut st, memory), Some(3), "the window needs 4 GB, 2 are to give");
         waits_long(&mut st, 2);
         assert_eq!(new(&mut st, memory), None, "beside nobody it fits, so now it waits for that");
-        assert!(st.full.starts_with("needs 4.0 GB"), "{}", st.full);
+        let whys: Vec<String> = st.whys(memory).into_iter().map(|(_, why)| why).collect();
+        assert_eq!(
+            whys, // red when one says the need of another
+            [
+                "needs 4.0 GB of memory, 2.0 to give and 6 stay free; 1 at work",
+                "j2 has waited longer and needs 4.0 GB: it goes first"
+            ]
+        );
+        assert_eq!(
+            st.whys((5.0, 40.0))[0].1,
+            "needs 4.0 GB of memory and would find 2.8 even alone: it begins when other programs give some back"
+        );
         let (mut young, key) = st.jobs[&2].clone();
         (young.n, young.chat, young.sent) = (4, "another".into(), now_ms());
         st.jobs.insert(4, (young, key));
@@ -1616,7 +1660,8 @@ mod tests {
             }
             st.seats.values().filter(|s| s.job.is_some()).count()
         };
-        assert_eq!((take(&mut st), &*st.full), (1, line::FIRST), "nobody has seen it yet");
+        assert_eq!(take(&mut st), 1, "nobody has seen it yet");
+        assert!(st.whys((20.0, 40.0)).iter().all(|(_, why)| why == line::FIRST));
         let first = st.seats.get_mut(&1).unwrap();
         (first.since, first.most) = (first.since - SHOWS, 5.5);
         let second = st.pick(Some(2), (20.0, 40.0)).map(|w| st.needs(&w));
@@ -1644,7 +1689,7 @@ mod tests {
         st.seats.extend((1..=8).map(|id| (id, ready())));
         assert_eq!(st.pick(None, memory), None);
         let why = "needs 4 more Studios, 0 to give: at this hour kit opens 8 at most, 8 are open";
-        assert_eq!(st.full, why);
+        assert_eq!(st.whys(memory)[0], (1, why.into()));
         let mut gone = 0;
         while st.in_the_way(gone + 1, false, memory) {
             gone += 1;
