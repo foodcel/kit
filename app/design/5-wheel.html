@@ -1,0 +1,49 @@
+<!doctype html><meta charset="utf-8"><title>5: memory wheel</title><link rel="stylesheet" href="five.css"><script src="five.js"></script>
+<style>
+:root { --bg:#eceef0; --card:#fff; --line:#d3d7da; --ink:#15181a; --soft:#5b6268; --need:#c95300; --on:#fff; }
+button { background:#fff; border-color:#b9bfc4; } svg.w { position:absolute; left:0; top:0; }
+.lab { position:absolute; width:150px; line-height:17px; } .lab.l { text-align:right; } .lab b { display:block; }
+.col { position:absolute; top:48px; width:236px; } h1 { font:600 17px/24px "Segoe UI Variable Display","Segoe UI"; margin-bottom:10px; }
+.g { margin-bottom:17px; } .g .big { font:600 30px/34px Bahnschrift; } .g .big small { font-size:14px; font-weight:400; color:var(--soft); } .ln { height:8px; background:#cfd4d8; border-radius:2px; margin:5px 0 4px; } .ln div { height:8px; border-radius:2px; }
+</style>
+<body><script>
+// The circle is the PC's 32 GB. A slice is as wide as the memory it holds, and as long as the processor time it takes.
+const CX = 800, CY = 532, R0 = 172, DEG = 360 / PC.all, COL = { shop: "#1e8f4e", city: "#1f66c7", lab: "#cf3a2c", hat: "#8447b8" }, col = (g) => COL[g] ?? "#5f666c";
+const pt = (r, a, cx = CX, cy = CY) => [cx + r * Math.sin((a * Math.PI) / 180), cy - r * Math.cos((a * Math.PI) / 180)].map((n) => +n.toFixed(2));
+const slice = (r0, r1, a, b, cx, cy) => { const big = b - a > 180 ? 1 : 0; return `M${pt(r0, a, cx, cy)}L${pt(r1, a, cx, cy)}A${r1} ${r1} 0 ${big} 1 ${pt(r1, b, cx, cy)}L${pt(r0, b, cx, cy)}A${r0} ${r0} 0 ${big} 0 ${pt(r0, a, cx, cy)}Z`; };
+let a = 180 + (PC.others * DEG) / 2, svg = "", defs = ""; const labels = [];
+const len = (cpu) => 262 + cpu * 15;
+for (const s of S) {
+  const b = a + s.gb * DEG, m = (a + b) / 2, r = len(s.cpu), out = s.n === 8 ? 26 : 0, [dx, dy] = pt(out, m, 0, 0), g = 0.45;
+  const q = [pt(R0 + 18, a), pt(r, a), pt(r, m), pt(r, b), pt(R0 + 18, b)], x0 = Math.min(...q.map((p) => p[0])), x1 = Math.max(...q.map((p) => p[0])), y0 = Math.min(...q.map((p) => p[1])), y1 = Math.max(...q.map((p) => p[1]));
+  defs += `<clipPath id="c${s.n}"><path d="${slice(R0 + 18, r, a + g, b - g)}"/></clipPath>`;
+  const steps = Array.from({ length: s.of }, (_, i) => { const w = (b - a - 2 * g) / s.of; return `<path d="${slice(R0 + 3, R0 + 14, a + g + i * w, a + g + (i + 1) * w - (i < s.of - 1 ? 0.5 : 0))}" fill="${i < s.at ? col(s.g) : "#c3c9cd"}"/>`; }).join("");
+  svg += `<g transform="translate(${dx} ${dy})"><path d="${slice(R0 + 18, r, a + g, b - g)}" fill="#fff"/><image href="pics/${s.pic}.jpg" x="${x0}" y="${y0}" width="${x1 - x0}" height="${y1 - y0}" preserveAspectRatio="xMidYMid slice" clip-path="url(#c${s.n})"/><path d="${slice(r + 3, r + 10, a + g, b - g)}" fill="${col(s.g)}"/>${steps}</g>`;
+  const [ex, ey] = pt(r + 12 + out, m); labels.push({ s, ex, ey, left: ex < CX, y: ey }); a = b;
+}
+// What is left: 2 GB kit never touches, and the gap the next job must fit in.
+const gap = a, room = 2.6 * DEG;
+svg += `<path d="${slice(R0 + 18, 300, gap + 1, gap + room - 0.5)}" fill="none" stroke="#7b848a" stroke-width="1.6" stroke-dasharray="6 5"/><path d="${slice(R0 + 18, 300, gap + room + 0.5, gap + room + 2 * DEG - 1)}" fill="url(#h)"/>`;
+defs += '<pattern id="h" width="9" height="9" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="9" height="9" fill="#dfe3e6"/><rect width="3" height="9" fill="#c3c9cd"/></pattern>';
+let o = gap + room + 2 * DEG;
+for (const [n, gb, c] of [["Windows", 3.3, "#aeb5ba"], ["Browser", 2.9, "#b9c0c4"], ["Cloudroom", 3.4, "#a3abb0"]]) { const [x, y] = pt(238, o + (gb * DEG) / 2); svg += `<path d="${slice(R0 + 18, 286, o + 0.45, o + gb * DEG - 0.45)}" fill="${c}"/><text x="${x}" y="${y + 1}" text-anchor="middle" font-size="13">${n}</text><text x="${x}" y="${y + 17}" text-anchor="middle" font-size="12" fill="#3f464b">${gb} GB</text>`; o += gb * DEG; }
+const [gx, gy] = pt(245, gap + room / 2), [kx, ky] = pt(245, gap + room + DEG);
+svg += `<text x="${gx}" y="${gy}" text-anchor="middle" font-size="13" font-weight="600">2.6 GB</text><text x="${gx}" y="${gy + 16}" text-anchor="middle" font-size="12">room</text><text x="${kx}" y="${ky + 4}" text-anchor="middle" font-size="12" paint-order="stroke" stroke="#dfe3e6" stroke-width="5">kept free</text>`;
+// The names stand beside the wheel, never closer than 52 px to each other.
+let html = "";
+for (const left of [true, false]) { const l = labels.filter((x) => x.left === left).sort((p, q) => (left ? p.y - q.y : p.s.n - q.s.n)); let y = 0; const need = (l.length - 1) * 54, first = Math.max(66, Math.min(l[0].y - 20, 700 - need)); l.forEach((x, i) => { x.y = y = !left && i === 0 ? 96 : Math.max(i ? y + (l[i - 1].s.n === 8 ? 76 : 54) : first, Math.min(x.y, 720 - (l.length - 1 - i) * 54)); const lx = left ? 424 : 1176; svg += `<path d="M${x.ex} ${x.ey}${!left && !i ? `V${y}` : `L${left ? lx + 26 : lx - 26} ${y}`}H${left ? lx + 6 : lx - 6}" fill="none" stroke="#6b747a" stroke-width="1.2"/>`;
+  html += `<div class="lab ${left ? "l" : ""}" style="left:${left ? lx - 150 : lx}px;top:${y - 17}px"><b class="cut">${x.s.title}</b><span class="soft num">${x.s.gb} GB, ${x.s.s} s</span>${x.s.n === 8 ? '<br><span class="need">let go to stop it</span>' : ""}</div>`; }); }
+const mini = ([t, c, gb, g], i) => { const w = gb * DEG, y = 336 + i * 104, fits = gb <= 2.6; return `<path d="${slice(120, 200, 90 - w / 2, 90 + w / 2, 1216, y)}" fill="${fits ? "#fff" : "none"}" stroke="${col(g)}" stroke-width="2.5" ${fits ? "" : 'stroke-dasharray="6 5"'}/><text x="1376" y="${y + 5}" text-anchor="middle" font-size="14" font-weight="600">${gb}</text>`; };
+svg += WAIT.map(mini).join("");
+const waits = WAIT.map(([t, c, gb], i) => `<div style="position:absolute;left:1428px;top:${310 + i * 104}px;width:156px"><b>${t}</b><div class="soft">${gb > 2.6 ? "0.3 GB too big" : i === 1 ? "goes in next" : "fits, after that"}</div></div>`).join("");
+const game = (g) => `<div class="g"><div class="row"><b class="grow">${g.name}</b></div><div class="big num">${g.done} <small>of ${g.all} steps</small></div><div class="ln"><div style="width:${(g.done / g.all) * 100}%;background:${COL[g.id]}"></div></div><div class="soft">${g.now}</div></div>`;
+document.body.innerHTML = `<svg class="w" width="1600" height="1000" style="font-family:Segoe UI"><defs>${defs}</defs>${svg}
+  <text x="${CX}" y="${CY - 16}" text-anchor="middle" style="font:600 68px Bahnschrift">27.4</text><text x="${CX}" y="${CY + 14}" text-anchor="middle" font-size="17" fill="#5b6268">of 32 GB in use</text>
+  <text x="${CX}" y="${CY + 62}" text-anchor="middle" style="font:600 26px Bahnschrift">11 Studios</text><text x="${CX}" y="${CY + 84}" text-anchor="middle" font-size="14" fill="#5b6268">processor 44%</text></svg>${bar}${html}
+ <div class="col" style="left:22px"><h1>Your games</h1>${GAMES.map(game).join("")}<h1 style="margin-top:24px">Also being made</h1>${OTHER.map((o) => `<div style="margin-bottom:11px"><div class="row"><span class="grow cut">${o.name}</span><span class="soft num">${o.done} of ${o.all}</span></div><div class="ln" style="height:5px"><div style="height:5px;width:${(o.done / o.all) * 100}%;background:#5f666c"></div></div></div>`).join("")}</div>
+ <div style="position:absolute;left:1336px;top:48px;width:244px;background:#fff;border-radius:8px;padding:13px 15px"><div class="need">Publish Slime Shop, version 41?</div><div class="soft">212 changes, all 42 tests passed</div><button class="yes" style="width:100%;margin:10px 0 8px">Yes, publish</button><div class="row" style="gap:8px"><button class="grow">Look</button><button class="grow">No</button></div></div>
+ <div style="position:absolute;left:1336px;top:246px"><h1 style="margin:0">Waiting for a gap</h1></div>${waits}
+ <div style="position:absolute;left:1336px;top:640px;width:244px"><h1 style="margin-bottom:4px">Your hands on it</h1><div class="soft">Pull a slice out to stop its job.<br>Push a waiting one in to let it go first.<br>Turn the wheel back to see it an hour ago.</div></div>
+ <div style="position:absolute;left:1336px;top:770px;width:244px"><div class="row" style="margin-bottom:6px"><b class="grow">Memory, last 6 hours</b></div>${area(244, 84, "mo", "ms", "#aeb5ba", "#15181a")}</div>
+ <div class="soft" style="position:absolute;left:560px;width:480px;top:938px;text-align:center">Wide slice: much memory. Long slice: much processor. Inner ring: steps of the job.</div>`;
+</script>
