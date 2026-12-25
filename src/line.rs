@@ -97,15 +97,15 @@ impl Sizes {
     }
 
     /// GB to have ready for a job: the most of the last five of its sort. Never seen: what a 19 MB map needs (F62). A game with several
-    /// players is one Studio for each, one for the server and the one that asked: 6.4 to 7.4 GB for two (F256).
+    /// players is one Studio for each, one for the server and the one that asked, which only waits: 6.1 to 6.5 GB for two (F360).
     /// Of a bigger file (`size` in bytes) the part that the place itself takes grows with it, the window and the picture do not. A guess.
     pub fn need(&self, place: &str, size: u64, world: &str, players: u64, picture: bool) -> f64 {
         if let Some(last) = self.0.get(&sort(place, size, world, players, picture)) {
             return last.iter().copied().fold(0.0, f64::max);
         }
-        let studios = (players + 2) as f64;
+        let studios = (players + 1) as f64;
         let (all, places) = match () {
-            () if players > 1 => (1.9 * studios, 0.8 * studios),
+            () if players > 1 => (1.9 * studios + 0.8, 0.8 * studios),
             () if world == "window" => (4.0, 2.2), // F262; one of 53.5 MB on a phone's screen took 7.7 (F331)
             // The 19 MB map with the better light (F307); one of 53.5 MB took 5.9, and 5.1 without a picture (F331)
             () if picture => (1.8, 2.3),
@@ -324,7 +324,8 @@ mod tests {
         assert_eq!(need(&sizes, "game", 1, false), 1.2, "9 GB is long ago");
         assert_eq!(need(&sizes, "game", 1, true), 1.8, "a picture is another sort");
         assert_eq!(need(&sizes, "window", 1, false), 3.6);
-        assert_eq!(need(&sizes, "window", 2, true), 7.6, "one player says nothing about two");
+        let two = need(&sizes, "window", 2, true);
+        assert_eq!((two * 10.0).round(), 65.0, "one player says nothing about two");
         // The same name, but ten times the file: what the small one took says nothing
         let big = |world, players, picture| {
             let gb = sizes.need("Town.rbxl", 57 * MB, world, players, picture);
@@ -332,7 +333,7 @@ mod tests {
         };
         let all = [big("edit", 1, false), big("game", 1, false), big("game", 1, true)];
         assert_eq!(all, [2.4, 5.5, 6.4]);
-        assert_eq!([big("window", 1, false), big("window", 2, false)], [8.4, 14.0]);
+        assert_eq!([big("window", 1, false), big("window", 2, false)], [8.4, 11.3]);
     }
 
     /// Red when a number of one PC holds on every PC, or when by day the owner's own Studio finds no place.

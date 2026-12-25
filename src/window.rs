@@ -8,11 +8,12 @@ use crate::link::{self, SILENT};
 use crate::log::{Line, Log};
 use crate::play::as_player;
 use crate::studio::{self, Heard, MOST_GB, Studio};
-use crate::win;
+use crate::win::{self, Program};
 use serde_json::json;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -136,6 +137,8 @@ pub struct Players {
     since: SystemTime,
     /// When the part that plays began: a picture the game took before is not the one we asked for.
     pub part: SystemTime,
+    /// The Studio that asked for the test.
+    asked: Arc<Program>,
 }
 
 impl Players {
@@ -175,7 +178,7 @@ impl Players {
             let _ = fs::remove_file(&file); // he had none: this one is ours
         }
         ends?;
-        Ok(Players { pids: pids?, since, part: since })
+        Ok(Players { pids: pids?, since, part: since, asked: studio.program.clone() })
     }
 
     /// The picture that a player has just taken, as a file of ours; gives the line for the answer. `raw`: where it is safe until then, as any
@@ -204,6 +207,7 @@ impl Players {
 /// Takes the pictures away, also those the game itself has made.
 impl Drop for Players {
     fn drop(&mut self) {
+        self.asked.rests(false);
         for file in self.pids.values().flat_map(|pid| pictures(*pid, self.since)) {
             let _ = fs::remove_file(file);
         }
@@ -243,6 +247,7 @@ end) return 42"#
             let head = studio::head(&path); // up to 2 MB: read again only until it names its program, a second after its birth
             if let Some(pid) = studio.program.pids().into_iter().find(|p| studio::is_of(&head, *p))
             {
+                studio.program.rests(true); // its copies play now, and need the memory
                 logs.push((pid, Log::follow(&path)?));
             }
             if head.contains("for process '") {

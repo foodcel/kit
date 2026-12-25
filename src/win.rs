@@ -16,6 +16,9 @@ use std::time::{Duration, SystemTime};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Storage::FileSystem::*;
 use windows_sys::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoInitializeEx};
+use windows_sys::Win32::System::Memory::{
+    QUOTA_LIMITS_HARDWS_MAX_DISABLE, QUOTA_LIMITS_HARDWS_MAX_ENABLE, SetProcessWorkingSetSizeEx,
+};
 use windows_sys::Win32::System::Registry::*;
 use windows_sys::Win32::System::SystemInformation::*;
 use windows_sys::Win32::System::Threading::*;
@@ -313,6 +316,16 @@ impl Program {
         let class = if beside { NORMAL_PRIORITY_CLASS } else { BELOW_NORMAL_PRIORITY_CLASS };
         for h in self.pids().into_iter().filter_map(|pid| process(pid, PROCESS_SET_INFORMATION)) {
             unsafe { SetPriorityClass(h.as_raw_handle(), class) };
+        }
+    }
+
+    /// While it only waits, 0.6 GB of what it holds stay as they are, and Windows packs the rest to a quarter (F360).
+    pub fn rests(&self, yes: bool) {
+        let rights = PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION;
+        let how =
+            if yes { QUOTA_LIMITS_HARDWS_MAX_ENABLE } else { QUOTA_LIMITS_HARDWS_MAX_DISABLE };
+        if let Some(h) = process(self.pid, rights) {
+            unsafe { SetProcessWorkingSetSizeEx(h.as_raw_handle(), 1 << 20, 600 << 20, how) };
         }
     }
 
