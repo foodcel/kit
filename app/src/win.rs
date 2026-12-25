@@ -811,7 +811,7 @@ pub fn run(home: PathBuf, count: bool) -> Result<()> {
         let mut reader = Reader::new(home);
         let mut ui = Ui::default();
         ui.still = still();
-        ui.take(reader.read(now(), zone()), now());
+        ui.take(reader.read(now(), zone(), None), now());
         let app = App {
             hwnd,
             ui,
@@ -830,7 +830,7 @@ pub fn run(home: PathBuf, count: bool) -> Result<()> {
         std::thread::spawn(move || {
             loop {
                 std::thread::sleep(Duration::from_secs(1));
-                post(to, NEW_DATA, reader.read(now(), zone()));
+                post(to, NEW_DATA, reader.read(now(), zone(), None));
             }
         });
         let _ = ShowWindow(hwnd, SW_SHOWDEFAULT);
@@ -850,7 +850,7 @@ pub fn shot(home: PathBuf, file: &str, page: &str, scale: f32) -> Result<()> {
         let (now, fonts) = (now(), Fonts::new()?);
         let mut ui = Ui::default();
         (ui.still, ui.page) = (true, if page == "pc" { Page::Pc } else { Page::Now });
-        ui.take(Reader::new(home).read(now, zone()), now);
+        ui.take(Reader::new(home).read(now, zone(), None), now);
         if page == "job" {
             ui.open(
                 Some(

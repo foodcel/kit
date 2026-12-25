@@ -1,5 +1,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 #![cfg_attr(not(windows), allow(dead_code))]
+#[allow(dead_code)] // until every part uses it
 mod data;
 #[allow(dead_code)] // until every part uses it
 mod op;
