@@ -959,7 +959,14 @@ impl Reader {
             needs.push(nowhere(format!("{who} does not answer"), format!("{since}and jobs wait")));
         }
         for t in hub("trouble") {
-            needs.push(nowhere(text(&t["say"]), format!("since {}", at(time(&t["since"])))));
+            let say = text(&t["say"]);
+            // Whatever has happened there, this helps; kit's own sentence is too long for the bar.
+            let say = if say.starts_with(HIS_TURN) {
+                "Open Roblox Studio and sign in with your usual account".into()
+            } else {
+                say
+            };
+            needs.push(nowhere(say, format!("since {}", at(time(&t["since"])))));
         }
         for a in &asks {
             let wants = match &*a.what {
@@ -1543,6 +1550,8 @@ pub fn stop(home: &Path, job: u64) -> Result<(), String> {
 fn player_name(i: i64, s: &Value) -> String {
     or(text(&s["name"]), &format!("Player {i}"))
 }
+/// So begins kit's sentence when only the owner can help (src/studio.rs).
+const HIS_TURN: &str = "login: the owner has to look at Roblox Studio";
 /// What the line waits for, out of kit's words.
 fn lacks(why: &str) -> String {
     let (n, unit) = why
@@ -1555,6 +1564,8 @@ fn lacks(why: &str) -> String {
     } else if !n.contains('.') && ["more Studio", "more Player"].iter().any(|u| unit.starts_with(u))
     {
         "for a free Studio".into()
+    } else if why.starts_with(HIS_TURN) {
+        "for you to sign in to Studio".into()
     } else if why.starts_with("the processor") {
         "for the processor".into()
     } else if why.starts_with("its Studio starts") {
@@ -2547,6 +2558,10 @@ mod tests {
             (
                 "waits for the first job on a big place that kit has not seen yet: j7",
                 "for the first job on a big new place",
+            ),
+            (
+                "login: the owner has to look at Roblox Studio: nobody is signed in there. Open it",
+                "for you to sign in to Studio",
             ),
             ("needs a hand", "(needs a hand)"),
         ] {
