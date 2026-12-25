@@ -23,6 +23,7 @@ JOBS = {'a wait between two parts of the player': '--@ client\nreturn 1\n--@ wai
         'a tool of Studio of 7 s, then the server': '--@ server\nreturn 1\n--@ studio user_keyboard_input ' + HELD + '\n--@ server\nerror("my own")\n',
         'the same, then a wait': '--@ server\nreturn 1\n--@ studio user_keyboard_input ' + HELD + '\n--@ wait 1s\n--@ server\nerror("my own")\n',
         'max begins with the part, not with its first wait': '--@ server max=1s\nlocal t = os.clock() while os.clock() - t < 0.4 do end task.wait(0.8) return true\n',
+        'a frame of 0.9 s of its own, then a check that fails': '--@ server\nlocal t = os.clock() while os.clock() - t < 0.9 do end task.wait(0.2) error("my own")\n',
         'a key of 1 s in a frame of 1.2': HOLD,
         'a game that was kept': '--@ server\nreturn 1\n--@ keep\n'}
 def kit(what, text): return subprocess.Popen([here + '/kit.exe', 'do', what, text], cwd=here, env=env, stdout=subprocess.PIPE, text=True, encoding='utf-8')

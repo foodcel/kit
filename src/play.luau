@@ -145,12 +145,12 @@ local function say(n, word, text)
 	end
 end
 
-function alive() say(0, "alive", "") end
+function alive(how) say(0, "alive", how) end
 
 -- Runs one part with its time limit: is it right, what it says. Its value is then R[n].
 local function run(p)
 	local over, good, text, met, why, thread = false, false, "", not KIT.UNTIL[p.n], nil, nil
-	seen = os.clock() -- while the other side had its part nobody looked at the clock here: that was no standstill
+	anew() -- the other side has had its part
 	local before = stood
 	table.clear(said)
 	now, size = p.n, 0
@@ -312,12 +312,13 @@ end
 if SIDE == "Client" then
 	function KIT.go()
 		local ask = HOME:WaitForChild(N .. "ask")
-		function alive() task.spawn(pcall, ask.InvokeServer, ask) end
+		function alive(how) task.spawn(pcall, ask.InvokeServer, ask, how) end
 		if not game:IsLoaded() then game.Loaded:Wait() end
-		seen = os.clock() -- a big game takes its time to load
+		anew() -- a big game takes its time to load
 		-- A window is 1 x 1 until Studio has drawn it (F257), and a menu game has no character to wait for
 		wait_for(10, function() return workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize.X > 1 end)
 		ask.OnClientInvoke = function(p, values)
+			late = math.max(late, 0)
 			for k, v in values do KIT.R[tonumber(k)] = unpacked(v) end
 			local good, text = run(p)
 			return good, text, packed[p.n]
@@ -328,9 +329,9 @@ end
 
 function KIT.go()
 	local ask, lives = Instance.new("RemoteFunction"), false
-	function ask.OnServerInvoke() -- the player's side is `alive`
+	function ask.OnServerInvoke(_, how) -- the player's side is `alive`
 		lives = true
-		alive()
+		alive(how)
 	end
 	ask.Name, ask.Parent = N .. "ask", HOME
 	-- One player has the owner's name; more are Player1, Player2 in any order
@@ -346,6 +347,7 @@ function KIT.go()
 		if p.stand and stands then -- a game may spawn nobody, for ever: that is asked for once
 			stands = wait_for(5, function() local me = player(p) return me and me.Character and me.Character:IsDescendantOf(workspace) end)
 		end
+		late = math.max(late, 0)
 		say(p.n, "begins", "")
 		local good, text = true, ""
 		if p.kind == "server" then
@@ -370,7 +372,7 @@ function KIT.go()
 			end
 		else -- a picture, a tool of Studio: kit does it from outside, and says when it is over
 			while script:GetAttribute("over") ~= p.n do script:GetAttributeChangedSignal("over"):Wait() end
-			seen = os.clock()
+			anew()
 			continue
 		end
 		say(p.n, if good then "good" else "bad", text)

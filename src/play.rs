@@ -14,6 +14,7 @@ use crate::job::{Kind, Part, Target, starts};
 use crate::link::{self, SILENT, Trip};
 use crate::log::Line;
 use crate::studio::{Heard, Studio, secs};
+use crate::win;
 use crate::window::{self, Players};
 use serde_json::{Value, json};
 use std::fs;
@@ -78,9 +79,9 @@ struct Ear {
     warned: bool,
     /// Where it stands: `line 4`, or the game's own script and its line. Since the last part began.
     runs_on: Option<String>,
-    /// The last 5 s: how much processor Studio had used at each moment.
-    burnt: Vec<(Instant, f64)>,
-    /// Studio has stood still for seconds and did not compute in them: others had filled the PC (F346).
+    /// The last 5 s: how much processor Studio had used at each moment, and how much of it nobody on this PC.
+    burnt: Vec<(Instant, f64, f64)>,
+    /// On a full PC the game could not keep up: Studio has stood still for seconds and did not compute in them (F346), or was late (F351).
     starved: bool,
 }
 
@@ -128,7 +129,7 @@ impl Studio {
             if again {
                 return End::Dead(format!("the PC was full: {why}"));
             }
-            why += " (the PC was so full that Studio stood still for seconds: this may be wrong)";
+            why += " (the PC was so full that the game could not keep up: this may be wrong)";
         }
         if let Some(e) = play.ear.errors.iter().find(|e| e.contains(OURS)) {
             return End::Dead(format!("kit's own code failed: {e}"));
@@ -454,8 +455,9 @@ impl<'a> Play<'a> {
                     self.answered(&v, edit)?;
                     continue;
                 }
-                Got::Word(_, word, _) if word == "alive" => {
-                    self.ear.starved |= self.idle(); // it had stood still for 5 s
+                Got::Word(_, word, how) if word == "alive" => {
+                    // It had stood still for 5 s, or its physics is half a second behind the wall
+                    self.ear.starved |= if how == "late" { self.full() } else { self.idle() };
                     continue;
                 }
                 Got::Word(_, word, _) if word == "nobody" => {
@@ -639,8 +641,8 @@ impl<'a> Play<'a> {
                 return Err(Stop::Over(Verdict::Fail, "stopped by `kit stop`".into()));
             }
             let ear = &mut self.ear;
-            ear.burnt.push((Instant::now(), self.studio.program.cpu()));
-            ear.burnt.retain(|(at, _)| at.elapsed() < secs(5));
+            ear.burnt.push((Instant::now(), self.studio.program.cpu(), win::idle()));
+            ear.burnt.retain(|(at, ..)| at.elapsed() < secs(5));
             let hear = |h: Heard| match h {
                 Heard::Log(line) => ear.hear(line).map(|(n, word, text)| Got::Word(n, word, text)),
                 Heard::Link(v) => Some(Got::Answer(v)),
@@ -657,8 +659,16 @@ impl<'a> Play<'a> {
     /// Code that runs without a wait burns a whole processor. Has Studio had less than that in the last 5 s?
     fn idle(&self) -> bool {
         let burnt = |cpu| self.studio.program.cpu() - cpu;
-        let since = self.ear.burnt.first().map(|(at, cpu)| (at.elapsed().as_secs_f64(), *cpu));
+        let since = self.ear.burnt.first().map(|(at, cpu, _)| (at.elapsed().as_secs_f64(), *cpu));
         since.is_some_and(|(s, cpu)| s > 3.0 && burnt(cpu) < 0.8 * s)
+    }
+
+    /// Had the PC less than a fifth of its processors left in the last 5 s? Only then a slow game is not the game's own doing.
+    fn full(&self) -> bool {
+        let all = std::thread::available_parallelism().map_or(4, |n| n.get()) as f64;
+        self.ear.burnt.first().is_some_and(|(at, _, idle)| {
+            win::idle() - idle < 0.2 * all * at.elapsed().as_secs_f64()
+        })
     }
 
     /// The next thing that comes. Nothing for `limit`: does Studio still answer? If it does, work without a wait has held it for so long, and the

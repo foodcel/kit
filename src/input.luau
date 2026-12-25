@@ -23,14 +23,23 @@ end
 -- The clock of all that waits: the one on the wall, as the game's own timers go. But 2 s in one frame are no frame: other programs can take the
 -- whole processor for 15 s, and what the game had set going has had no turn in them (F346). They count for a quarter of a second, the rest is
 -- `stood`. Who listens outside takes a silent Studio for a dead one: so each 5 s of `stood` say that it is `alive`.
-local passed, stood, told, seen, alive = 0, 0, 0, os.clock(), nil
+-- And a game moves on by 1/15 s in a frame at most (F351): behind slower frames its `time()` and its physics are `late` for the wall. Half a
+-- second of that is said, too: a block that should have landed by now may still be in the air. It counts from the first part of a game on: while
+-- it starts each game is late, and in Edit `time()` stands.
+local passed, stood, told, late, seen, ran, alive = 0, 0, 0, -math.huge, os.clock(), time(), nil
+local function anew() seen, ran = os.clock(), time() end -- for a while nobody has looked at the clock: that was no standstill
 local function clock()
-	local took = os.clock() - seen
+	local took, moved = os.clock() - seen, time() - ran
 	local counts = if took < 2 then took else 0.25
-	passed, stood, seen = passed + counts, stood + took - counts, seen + took
+	passed, stood, late = passed + counts, stood + took - counts, late + took - moved
+	seen, ran = seen + took, ran + moved
 	if alive and stood - told > 5 then
 		told = stood
-		alive()
+		alive("")
+	end
+	if alive and late > 0.5 then
+		late = 0
+		alive("late")
 	end
 	return passed
 end
