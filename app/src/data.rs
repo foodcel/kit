@@ -5,8 +5,9 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The game of a chat nobody knows.
@@ -266,7 +267,7 @@ fn first(t: &str) -> &str {
 fn round(v: f64, by: f64) -> f64 {
     (v * by).round() / by
 }
-fn now() -> i64 {
+pub fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
 }
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -580,12 +581,29 @@ fn ask_names(names: &Shared, ask: impl Fn(&[&str]) -> Result<Value, String>) {
     }
 }
 
-/// A program without a window of its own: what it printed, or what it complained about.
+/// A program without a window of its own: what it printed, or what it complained about. After 20 s it is left alone,
+/// and eight that hang are enough.
 fn run(program: &str, args: &[&str]) -> Result<String, String> {
+    static RUN: AtomicUsize = AtomicUsize::new(0);
     let mut c = Command::new(program);
+    c.args(args).stdin(Stdio::null());
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000); // CREATE_NO_WINDOW
-    let out = c.args(args).output().map_err(|e| format!("{program}: {e}"))?;
+    if RUN.fetch_add(1, SeqCst) >= 8 {
+        RUN.fetch_sub(1, SeqCst);
+        return Err("too much at once".into());
+    }
+    let (tell, told) = mpsc::channel();
+    let went = std::thread::Builder::new().spawn(move || {
+        let out = c.output();
+        RUN.fetch_sub(1, SeqCst);
+        let _ = tell.send(out);
+    });
+    if went.is_err() {
+        RUN.fetch_sub(1, SeqCst);
+    }
+    let out = told.recv_timeout(Duration::from_secs(20)).map_err(|_| "no answer in 20 s")?;
+    let out = out.map_err(|e| format!("{program}: {e}"))?;
     let text = |b: &[u8]| String::from_utf8_lossy(b).trim().to_string();
     if out.status.success() {
         return Ok(text(&out.stdout));
@@ -593,22 +611,22 @@ fn run(program: &str, args: &[&str]) -> Result<String, String> {
     let said = [text(&out.stderr), text(&out.stdout)].into_iter().find(|t| !t.is_empty());
     Err(said.unwrap_or(format!("{program} failed")))
 }
-fn room_cli(args: &[&str]) -> Result<Value, String> {
+pub fn room_cli(args: &[&str]) -> Result<Value, String> {
     serde_json::from_str(&run("room-cli.cmd", args)?).map_err(|e| e.to_string())
 }
 
 // ---- This PC
 
 /// Memory in GB, and the processors' time since the start of Windows: two of them make a share.
-struct Pc {
-    total: f64,
-    free: f64,
-    busy: u64,
-    all: u64,
-    cores: usize,
+pub struct Pc {
+    pub total: f64,
+    pub free: f64,
+    pub busy: u64,
+    pub all: u64,
+    pub cores: usize,
 }
 #[cfg(windows)]
-fn pc() -> Option<Pc> {
+pub fn pc() -> Option<Pc> {
     use windows::Win32::Foundation::FILETIME;
     use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     use windows::Win32::System::Threading::GetSystemTimes;
@@ -631,7 +649,7 @@ fn pc() -> Option<Pc> {
     })
 }
 #[cfg(not(windows))]
-fn pc() -> Option<Pc> {
+pub fn pc() -> Option<Pc> {
     None
 }
 
@@ -756,7 +774,7 @@ impl Reader {
             Err(e) => {
                 let d = &mut self.last;
                 d.ended.retain(|j| now - j.at < STAYS);
-                if self.good == 0 || now - self.good > 5000 {
+                if self.good == 0 || (now - self.good).abs() > 5000 {
                     let title = "kit's folder cannot be read";
                     d.needs.retain(|n| n.title != title);
                     d.needs
@@ -1083,7 +1101,9 @@ impl Reader {
         let to = place(&a["place"]);
         let published = self.day.published.iter().rev().find(|p| p.0 == to);
         let since = published.map_or(0, |p| p.1);
-        let mine: Vec<&Run> = today.iter().filter(|r| r.folder == call.folder).collect();
+        // To Windows Town and town are one folder.
+        let same = |f: &str| f.eq_ignore_ascii_case(&call.folder);
+        let mine: Vec<&Run> = today.iter().filter(|r| same(&r.folder)).collect();
         let mut shots: Vec<(String, Picture)> =
             mine.iter().filter_map(|r| Some((r.title.clone(), r.picture.clone()?))).collect();
         shots.sort_by_key(|s| Reverse(s.1.at));
@@ -1104,7 +1124,7 @@ impl Reader {
                 any: !mine.is_empty(),
                 failing: mine.iter().filter(|r| !r.ok).map(|r| r.title.clone()).collect(),
                 good: mine.iter().filter(|r| r.ok && r.failed_at > since).count(),
-                running: running.iter().filter(|j| j.folder == call.folder).count(),
+                running: running.iter().filter(|j| same(&j.folder)).count(),
             },
             shots: shots.into_iter().filter(|s| s.1.path.exists()).take(3).collect(),
         }
@@ -1316,6 +1336,11 @@ pub fn respond(home: &Path, job: u64, yes: bool, shown: &Ask) -> Result<(), Stri
         || text(&asks["what"]) != shown.what
     {
         return Err("the job asks for something else now, look again".into());
+    }
+    // The question may be an old picture on a phone that slept; and a yes that nobody hears now would count later.
+    let hub = json(&home.join("now.json"))?.unwrap_or_default();
+    if yes && (now() - time(&hub["at"])).abs() > STALE {
+        return Err("kit does not answer right now, so nothing was sent".into());
     }
     write_answer(&dir, yes, &file)
 }
@@ -1700,6 +1725,9 @@ mod tests {
         let h = Home::new();
         let s = h.asks(1, 5, "f1");
         h.asks(2, 6, "f1");
+        h.says(now() - 11_000, json!([]));
+        is(h.respond(1, true, &s), "does not answer");
+        h.says(now(), json!([]));
         h.job(3, NOW);
         is(h.respond(2, true, &s), "something else");
         is(h.respond(1, true, &shown("publish", 5, "f0")), "something else");
@@ -1721,6 +1749,7 @@ mod tests {
     #[test]
     fn a_yes_and_a_no_at_the_same_moment() {
         let h = Home::new();
+        h.says(now(), json!([]));
         for id in 1..=40 {
             let s = &h.asks(id, 5, "f1");
             let fine = std::thread::scope(|t| {
@@ -1791,7 +1820,8 @@ mod tests {
         assert_eq!(r.read(NOW + 32 * MINUTE, 0, None).needs, [], "over an hour ago");
         assert_eq!(stuck(&[json!({})], &mut h.reader()), []);
         // Another job of that chat failed later, once: it is not the one that keeps failing.
-        let other = json!({ "title": "boats", "verdict": "FAIL", "why": "sank", "ended": NOW - MINUTE });
+        let other =
+            json!({ "title": "boats", "verdict": "FAIL", "why": "sank", "ended": NOW - MINUTE });
         assert_eq!(stuck(&[other], &mut h.reader())[0].title, "“coins” keeps failing");
         // Two times, or all within a few minutes, is no pattern yet.
         for few in [&fails[1..], &[fail(3), fail(2), fail(1)]] {
@@ -2183,6 +2213,7 @@ mod tests {
     fn an_answer_begun_by_another_is_left_alone() {
         let h = Home::new();
         let s = h.asks(1, 5, "f1");
+        h.says(now(), json!([]));
         h.put("jobs/1/answer.part", "his");
         is(h.respond(1, true, &s), "another answer is on its way");
         assert!(!h.has("jobs/1/yes"));

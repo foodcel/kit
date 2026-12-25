@@ -64,9 +64,12 @@ export class Day {
   /** Reads what was written since the last time. A line that is still being written stays for the next time. */
   read(): Promise<void> { return (this.busy ??= this.more().finally(() => { this.busy = null; })); }
   private async more() {
-    const f = await open(this.file).catch(() => null);
+    // Not there: no job has ended today. Any other fault is one, or a day with failures would look like a day without.
+    const f = await open(this.file).catch((e: Error) => { if (/ENOENT|os error [23]\b/.test(e.message)) return null; throw e; });
     if (!f) return;
     try {
+      // Shorter than what was read: the PC went off before its last lines were on the disk. It is counted anew.
+      if ((await f.stat()).size < this.at) { const { busy, ...anew } = new Day(this.file); Object.assign(this, anew); }
       for (;;) {
         const buf = new Uint8Array(1 << 20);
         const { bytesRead } = await f.read(buf, 0, buf.length, this.at);
@@ -191,7 +194,7 @@ export async function respond(home: string, job: number, as: "yes" | "no", shown
   // Whole in one move, and never over an answer that is there. One file for both answers: a yes and a no at once, from the board and the app, cannot both begin.
   // shortcut: a PC that dies between these lines leaves the file, and that one question can only be stopped; take over an old one if it ever happens.
   const part = join(dir, "answer.part");
-  await writeFile(part, asks.file, { flag: "wx" }).catch(() => { throw new Error("another answer is on its way, look again"); });
+  await writeFile(part, asks.file, { flag: "wx" }).catch(async (e: NodeJS.ErrnoException) => { if (e.code === "ENOSPC") await rm(part, { force: true }); throw new Error("another answer is on its way, look again"); });
   try {
     if (await answer(home, job)) throw new Error("this was answered already");
     await link(part, join(dir, as));

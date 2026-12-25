@@ -140,6 +140,19 @@ test("a line too long to read is counted once and the day goes on behind it", { 
   assert.deepEqual([day.done, day.unread], [2, 1]);
 });
 
+test("a day that cannot be read is no day without failures, and one that got shorter is counted anew", async (t) => {
+  const h = home(t), file = join(h.dir, "day.jsonl"), line = (job: number, verdict = "OK") => `${JSON.stringify({ job, chat: "a", title: `t${job}`, place: "Town.rbxl", verdict, why: "", sent: NOW, ended: NOW })}\n`;
+  const day = new Day(file);
+  await day.read(); // not there yet
+  mkdirSync(join(h.dir, "a folder"));
+  await assert.rejects(new Day(join(h.dir, "a folder")).read());
+  writeFileSync(file, line(1) + line(2) + line(3));
+  await day.read();
+  writeFileSync(file, line(1) + line(4, "FAIL"));
+  await day.read();
+  assert.deepEqual([day.done, day.chats.get("a")!.failed], [2, 1]);
+});
+
 test("a job that ran three times is one row, with its last result, its failures and its last picture", async (t) => {
   const day = await dayOf(t, { cwd: "C:\\Repos\\Town", picture: "a.jpg" }, { verdict: "FAIL", why: "no coins", cwd: "C:/Repos/Town" }, { cwd: "C:/Repos/Town" }, { title: "other", cwd: "C:/Repos/Hat" });
   const [coins, other] = [...day.runs.values()];

@@ -15,6 +15,9 @@ Object.assign(globalThis, {
 const host = await import(`data:text/javascript;base64,${Buffer.from(readFileSync(join(import.meta.dirname, "host.js"))).toString("base64")}`);
 const fine = (url, q) => head({ json: async () => (url === "/ask" ? q.map((x) => (x.path === "none" ? { error: "os error 2" } : { ok: x.path ?? x.what })) : url === "/once" ? "v1" : { ok: null }) });
 
+test("a folder keeps its name with a slash behind it", () => {
+  assert.deepEqual(["C:/Repos/Town/", "C:\\Repos\\Town\\", "Town.rbxl", ""].map(host.basename), ["Town", "Town", "Town.rbxl", ""]);
+});
 test("the PC's day and clock count", () => {
   assert.equal(host.pcDay(), "2026-12-24"); assert.ok(Math.abs(Date.now() - PC) < 5000);
 });

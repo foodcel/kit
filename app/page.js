@@ -257,7 +257,7 @@ function thisPc(ps) {
 
 /** The question itself. What he answers is what he was shown: `ui.review` is a copy, and core.ts compares it with the job's file. */
 function review() {
-  const a = ui.review, live_ = day.published.filter((r) => r.to === a.place).at(-1), mine = [...day.runs.values()].filter((r) => r.folder === a.folder), bad = mine.filter((r) => !r.ok), good = mine.filter((r) => r.ok && r.failed_at > (live_?.at ?? 0)).length, silent = l.stale !== null || unread() || Date.now() - heard > 10_000, busy = l.running.filter((j) => j.folder === a.folder).length;
+  const a = ui.review, live_ = day.published.filter((r) => r.to === a.place).at(-1), same = (j) => j.folder.toLowerCase() === a.folder.toLowerCase(), mine = [...day.runs.values()].filter(same), bad = mine.filter((r) => !r.ok), good = mine.filter((r) => r.ok && r.failed_at > (live_?.at ?? 0)).length, silent = l.stale !== null || unread() || Math.abs(Date.now() - heard) > 10_000, busy = l.running.filter(same).length;
   const go = a.what === "publish" ? "Publish" : a.what === "draft" ? "Save it" : "Run it", fail = bad.length ? `${many(bad.length, "job")} still ${bad.length === 1 ? "fails" : "fail"}: ${bad.map((r) => r.title).join(", ")}` : "", state = silent ? "No answer from kit, these results may be old" : fail || (mine.length ? "No job is failing" : "No job has run today");
   return `<div class="shade" data-key="ask" data-out="${phone() ? "translateY(100%)" : "none"}" data-do="back"><div class="box" data-do="" role="dialog" aria-modal="true" tabindex="-1"><h2>${a.what === "publish" ? `Publish ${esc(called(a))}?` : a.what === "draft" ? `Save ${esc(called(a))} on Roblox?` : `Run ${esc(called(a))} in Roblox's cloud?`}</h2><button class="bare shut" data-do="back" title="Later">${CLOSE}</button><div class="soft">${a.what === "publish" ? "Players get it at once. You can't take it back from here." : a.what === "draft" ? "Players do not get it." : "It runs on Roblox's own machines, not on this PC."}</div>
    <div class="well">${fact("Version", a.title)}${fact("Last published", live_ ? `${live_.why || "today"}, ${clock(live_.at)}` : "not today")}${fact("Place", a.place)}${fact("Asked by", `${nameOf(a.chat) || "an unknown chat"}, ${span(Date.now() - a.since)} ago`)}${a.say ? fact("Agent says", a.say, "soft") : ""}</div>
@@ -396,7 +396,7 @@ async function missed(all, now) {
   const none = (e) => { if (/ENOENT|os error [23]\b/.test(e.message)) return null; throw e; };
   const [said, line] = await Promise.all([readFile("now.json").catch(none).then(JSON.parse), readdir("line").catch(none)]);
   heard = said?.at ?? 0;
-  if (now - heard > 5000) return false;
+  if (Math.abs(now - heard) > 5000) return false;
   return (said.studios.length > 0 && !all.studios?.n) || (!all.waiting.length && !all.asks.length && said.waiting.some((w) => line?.includes(String(w.job))));
 }
 let ticking = null;
@@ -419,5 +419,5 @@ const tick = () => (ticking ??= (async () => {
 })().catch((e) => { error = e.message; }).finally(() => { ticking = null; draw(); }));
 // Nobody looks at a hidden window: it rests, and reads everything again when it comes back.
 setInterval(() => { if (!document.hidden) tick(); }, 1000);
-document.addEventListener("visibilitychange", () => { if (!document.hidden) tick(); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { if (l) draw(); tick(); } }); // drawn first: a question from before the sleep must not take a yes
 tick();
