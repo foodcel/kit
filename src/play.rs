@@ -956,9 +956,7 @@ pub fn as_player(part: &Part) -> Option<String> {
             format!("click(\"{how}\", {}, {hover}, {})", quoted(what), part.max.as_secs_f64())
         }
         // The player's frames, not the server's
-        Kind::Wait { time } if part.measure => {
-            return Some(format!("task.wait({})", time.as_secs_f64()));
-        }
+        Kind::Wait { time } if part.measure => format!("pass({})", time.as_secs_f64()),
         _ => return None,
     };
     Some(format!("return KIT.INPUT.{call}"))
@@ -995,7 +993,7 @@ return 1"#;
             r#"return KIT.INPUT.click("path", "PlayerGui.Shop.Buy", true, 9)"#,
             r#"return KIT.INPUT.type("a \"b\"")"#,
             r#"return KIT.INPUT.key("W", 2)"#,
-            "task.wait(3)",
+            "return KIT.INPUT.pass(3)",
             "",
             "",
         ];

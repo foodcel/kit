@@ -60,6 +60,7 @@ local function pass(seconds)
 	wait_for(seconds, function() end, 0)
 	wait_for(seconds, function() return time() - from >= seconds end, 0)
 end
+INPUT.pass = pass -- `--@ wait 3s measure`
 
 -- All gui things at a point, the topmost first. Points here count from the corner of the glass, as the mouse does; Roblox's own
 -- `AbsolutePosition` begins under the top bar.

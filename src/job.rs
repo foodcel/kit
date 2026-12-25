@@ -26,7 +26,7 @@ pub struct Part {
     pub line: usize,
     /// The Luau behind it and under it, as it was sent. Mostly its first line is empty.
     pub code: String,
-    /// `max=20s`: 30 s when nothing is said (and the part's own time on top: `wait 45s`), 30 minutes at most.
+    /// `max=20s`, 30 minutes at most. 30 s when nothing is said, and twice the part's own time on top: so long takes `wait 45s` in a slow game.
     pub max: Duration,
     /// `try`: its error does not end the job.
     pub go_on: bool,
@@ -379,7 +379,7 @@ impl Line {
             "noerrors" => Kind::NoErrors,
             _ => unreachable!("`{word}` stands in WORDS and nothing is made of it here"),
         };
-        let usual = (own + Duration::from_secs(30)).min(Duration::from_secs(1800));
+        let usual = own * 2 + Duration::from_secs(30);
         let max = self.take("max").map_or(usual, |max| self.time(&max));
         if word == "cloud" && max > Duration::from_secs(300) {
             self.say("Roblox ends such code after 5 minutes, so max=5m is the most".into()); // F184
@@ -707,9 +707,9 @@ mod tests {
             assert_eq!((part.max, part.go_on), (secs(max), go_on), "{line}");
         }
         assert_eq!(one("--@ client until x player=2").player, 2);
-        assert_eq!(one("--@ wait 45s").max, secs(75));
-        assert_eq!(one("--@ wait 30m").max, secs(1800));
-        assert_eq!(one("--@ key W").max, Duration::from_millis(30_100));
+        assert_eq!(one("--@ wait 45s").max, secs(120));
+        assert_eq!(one("--@ wait 30m").max, secs(3630));
+        assert_eq!(one("--@ key W").max, Duration::from_millis(30_200));
         // Code on the line of its part, its options before or behind it
         let here = one("--@ server try return workspace.Door.Value max=5s");
         assert_eq!(here.code, "return workspace.Door.Value\n");
