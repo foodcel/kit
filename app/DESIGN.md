@@ -10,7 +10,7 @@ Text widths decide some widths (buttons, switches): measure the text, add the pa
 | well | #141414 | recesses: facts, errors, printed text, a picture field before its picture is read, "Free" (with an edge of 1 in rest) |
 | bg | #1a1a1a | window, header, waiting line, card in Town; at 90 % (`#1a1a1ae6`) labels and the close button on a picture |
 | card | #222222 | footer, open job, question, cards of This PC, a tile without a picture; a row or tile the mouse points at |
-| up | #303030 | buttons ("Publish anyway" too), switches, empty part of a bar, 1 px lines, edge of the close button on a picture; a row, tile or step that is selected or pressed |
+| up | #303030 | buttons, the edge of "Publish anyway" and "Stop now", switches, empty part of a bar, 1 px lines, edge of the close button on a picture; a row, tile or step that is selected or pressed |
 | on | #404040 | button pointed at, chosen part of a switch, empty bar on a selected row, edge of the numbers at a graph, scroll thumb |
 | rest | #5c5c5c | other programs, passed runs in the hourly graph |
 | soft | #a3a3a3 | second-rank text and icons; in Town on the sea #a9bdc6 |
@@ -78,7 +78,7 @@ Keyboard: Tab reaches all that can be clicked, Enter and Space press it. Esc fir
 | Head | 24, 64, W - 48, 32 | title, 12, then one soft line on the same baseline, cut with an ellipsis; switches at the right |
 | Page | 0, 112, W, to the footer | scrolls; the head stays |
 | Open job | at the right, 48 to the footer | 360 wide; in a larger window what a list leaves (W - 1180), beside Wall and Town 28 % of W. The page gets the rest. Under 800 wide it takes the page's place |
-| Footer | 0, H - 56, W, 56 | only when something needs the owner. Dot at 24, 12, title 600, 12, soft text (one line, cut), arrows with "1 of 2", 12, room for the widest orange button, right edge W - 24 |
+| Footer | 0, H - 56, W, 56 | only when something needs the owner. Dot at 24, 12, title 600, 12, soft text (one line, cut; who wants to publish: "2 jobs still fail" when it is so, else what the agent says), arrows with "1 of 2", 12, room for the widest orange button, right edge W - 24 |
 
 Heads: "12 running" + "36 finished this hour · 5 failed"; "24 jobs today" + "409 runs today · 1 still failing"; "9.6 GB free" + "22.4 of 32 GB used · 40 waiting for a free Studio". Finished counts the runs of what the filter shows. Under Processor only jobs that wait for the processor are named.
 
@@ -86,20 +86,21 @@ Heads: "12 running" + "36 finished this hour · 5 failed"; "24 jobs today" + "40
 
 - No row is wider than on a page of 1180, whatever the window; the switches of Finished end where its rows do.
 - Plate x 12, w - 24, text at 24. Columns 5 : 7 : 4 of what is left after the time (72, right-aligned) and three gaps of 16: job (ink, all else soft), what it does, chat, time. Every column is one line, cut with an ellipsis.
-- "What it does": bar min(35 % of the column, 120), 12, text. Ended: tick "Passed", or cross and the error, no bar; it keeps its own result until it is gone. Keeps failing: dot and "Same error 6 times". How it ended and that it keeps failing are in ink.
-- Name of a game: 14 / 20, ink, 600; 10 above, nothing below (first: 0 above). 12 jobs in 4 games: 542 high.
-- Waiting line: 4 below the last row, line of 1 (as wide as the rows, in Wall as the page), then 4 + 36 + 4. It sticks to the lower edge while rows scroll under it. Open: arrow turned by 90°, no longer sticky; its rows have the same columns: job, "game · chat", nothing, time.
+- "What it does": bar min(35 % of the column, 120), 12, text. Ended: tick "Passed", or cross and the error, in the text's place, no bar; it keeps its own result until it is gone. Keeps failing: dot and "Same error 6 times". How it ended and that it keeps failing are in ink.
+- Name of a game: 14 / 20, ink, 600; 10 above, 4 below (first: 0 above). 12 jobs in 4 games: 558 high.
+- Waiting line: 4 below the last row, line of 1 (as wide as the rows, in Wall as the page), then 4 + 36 + 4. It sticks to the lower edge while rows scroll under it. Always one line, text at 24, soft, 10 behind it an arrow: "40 waiting for a free Studio", or "47 waiting · 40 for a free Studio · 7 for memory". A click opens who waits like a job, beside the page: "40 waiting", soft "for a free Studio", 12, rows of 52 (job and time, "game · chat"), nothing to click. Several reasons: over each group its name, "40 for a free Studio", 16 above. After 100 of one reason "and 12 more".
 - Finished: the same row. Second column: tick and "Passed after 2 fails" in soft, or cross and error in ink; third "game · chat". At most 200 rows.
-- Page narrower than 640 (small window, or beside the open job): every row h 52, two lines. Line 1: job, time at the right. Line 2: what it does or how it ended; at the right the bar, 64, or in Finished the game (at most 40 %). The chat is in the open job; who waits cannot be opened and has "game · chat" as line 2.
+- Page narrower than 640 (small window, or beside the open job): every row h 52, two lines. Line 1: job, time at the right. Line 2: what it does or how it ended; at the right the bar, 64, or in Finished the game (at most 40 %). The chat is in the open job.
 - Nothing runs: "Last finished" as the name of a game, below it at most five rows as in Finished, also in Wall. A click opens the job beside them.
 
 ## Wall
 
 - Tiles without a gap between them; each has padding 8 / 12, so pictures are 24 apart. First picture at 24, 120.
-- Picture, 4, bar, 4, title and time (20), "game · what it does now" (16; passed, failed, same error in ink with their icon). Height = picture + 64.
-- Columns: 3 to 6, the fewest with which all fit into H - 112, less 56 for the footer and 49 for the waiting line. A picture stays at least 200 wide: more jobs scroll, and a page too narrow for three has two. The same beside the open job. 12 jobs at 1180 x 760: 5 columns, pictures 207 x 116.5. One job less does not change the number.
+- Picture, 4, bar, 4, title over the whole width (20), "game · what it does now" and at the right the time (16; passed, failed, same error in ink with their icon). Height = picture + 64.
+- Picture less than 250 wide: no game; a title has up to two lines, and when one tile needs two, all are 20 higher.
+- Columns: 3 to 6, the fewest with which all fit into H - 112, less 56 for the footer and 49 for the waiting line. To fit, a picture gets lower than 16:9, down to 2.3 : 1, cut above and below. It stays at least 200 wide: more jobs scroll, and a page too narrow for three has two. The same beside the open job. 12 jobs at 1180 x 760: 4 columns, 3 rows, pictures 265 x 117. One job less does not change the number.
 - A tile keeps its place while its job runs. A free place goes to a new job, else to the last tile.
-- Label on a picture that is not of this run, always: "Last run, 12:34 pm" (the job has ended without a picture: "Earlier run, …"). No picture: field in card (pointed at: up), its words 16 from the left and 12 from below, where a picture has its label: what the job does, 14 / 20, soft (ink when it ended), at most three lines. Keeps failing: dot and "Same error 6 times", below it the error, 12 / 16, soft, at most two lines. Its second line is only the game. A picture that still loads: field in well.
+- Label on a picture that is not of this run, always: its time, "12:34 pm". No picture: field in card (pointed at: up), its words 16 from the left and 12 from below, where a picture has its label: what the job does, 14 / 20, soft (ink when it ended), at most three lines. Keeps failing: dot and "Same error 6 times", below it the error, 12 / 16, soft, at most two lines. Its second line is only the game. A picture that still loads: field in well.
 - Ended: no bar, its place stays.
 
 ## Roblox Player
@@ -107,20 +108,20 @@ Heads: "12 running" + "36 finished this hour · 5 failed"; "24 jobs today" + "40
 The parts of Now, out of the other folder (`player.md`). It opens as Wall; each page keeps its own view, places and pause.
 
 - Head: "5 players open" + "4 at work · 31 finished this hour · 2 failed". Paused: "Paused" + "5 players open · 4 still at work".
-- Tile: as in Now. From 280 inside the chat stands behind the game: "Slime Shop · Shop chat · Walks to the shop".
-- A free player: "Player 3", "Open, nothing to do", since when; no bar, no "Stop this job". On the Wall behind the others at first, in the List under "Free", the last heading. Who has just ended a job is not there twice.
+- Each player has a name: what the tool calls it, else "Player 1" by its place in the file. It stands before whose job it is: tile "Player 1 · Slime Shop · Walks to the shop"; tile under 250 a line of its own over the title, 12 / 16, soft, with the time at its right; list "Player 1 · Shop chat"; narrow row "Player 1 · Walks to the shop"; open job "Player 1 · Slime Shop · Shop chat".
+- A free player: "Open, nothing to do" as its title, soft, "Player 3", since when; an empty picture field, no bar, no "Stop this job". On the Wall always the last, in the List under "Free", the last heading. Who has just ended a job is not there twice.
 - "Pause all" stops new jobs in the player only; its name for the screen reader says so.
 - Nobody is open: "No Roblox Player is open", below it one soft sentence, no switch and no "Pause all". Now has the same kind of sentence on a day without any job.
 - A player's job that keeps failing joins the footer on every page; "Look" opens it here. That its folder cannot be read is said only here.
 
 ## Open job (text at 24, 24 free at the right)
 
-1. Picture over the whole width, 16:9, at most `W of the job / 1440` of H and never more than half (360 x 190 at 1180 x 760), a third where the job takes the page's place. No radius, label "Last run, …". Close button 32 x 32, 16 from top and right, on bg 90 % with an edge of 1 in up.
+1. Picture over the whole width, 16:9, at most `W of the job / 1440` of H and never more than half (360 x 190 at 1180 x 760), a third where the job takes the page's place. No radius, label "Last run, 12:34 pm" (it has ended without a picture: "Earlier run, …"). Close button 32 x 32, 16 from top and right, on bg 90 % with an edge of 1 in up.
 2. 16, title (at most 3 lines, 32 free at the right when no picture is above), "game · chat" (one line).
 3. Label "Step 4 of 5", then steps, 28 each: icon 10, 8, text. Done: tick, soft. Now: arrow, ink, plate up, 12 wider at both sides. To come: no icon, soft. Before the steps are read their rows are there, empty. Over nine steps: only the seven around the one it is at, "21 done" with a tick above them, "20 more" below.
    Failed, and its answer says where: the same list, cross at that step, label "Step 3 of 5". It does not say: no steps.
 4. 16 (from 750 wide on beside the steps, in the right half), well with facts ("Runs today 7 · 2 failed"; only 7 when "Failed 7 times" stands above). Ended: label "Printed" and mono well.
-5. Foot: 12, button over the full width (200 wide where the job is wider than 480), 16. "Stop this job" becomes, from above: "Its work so far is lost." (soft), "Stop now", "Keep running" where "Stop this job" was, both in up; 8 between.
+5. Foot: 12, button over the full width (200 wide where the job is wider than 480), 16. "Stop this job" becomes, from above: "Its work so far is lost." (soft), "Stop now", "Keep running" where "Stop this job" was; 8 between. "Keep running" in up, "Stop now" only an edge of 1 in up (pointed at: filled).
 
 It failed, or keeps failing: title, label "Failed 7 times since 2:00 pm", mono well with the error, 16, picture, then 3 to 5.
 
@@ -129,7 +130,7 @@ It failed, or keeps failing: title, label "Failed 7 times since 2:00 pm", mono w
 - Cards: x 24, w - 48, padding 16, 12 between. Title row 20 high, 16 below it. The heights below are the least; where the page is higher, the cards grow down to 24 above its end: 60 % for card 1, 40 % for those below it. Before the first run of the day only card 1 grows.
 - Page from 1600 wide: card 1 at the left over the full height, all others in a column at its right, 32 % of the width.
 - Card 1 (300 high), "Memory today" / "Processor today": bar of 12: Studios (kit), other programs (rest), free (well), without gaps. 12 below it the key: swatch, 8, name, 8, value; 24 between. 16 below that the graph, 148 high, 24 for the hours below. Scale at the left, 48 wide; lines at 0, half, all, from 320 high at each quarter. They lie over the areas. Areas from the ground line: all programs in rest, the Studios in front in kit, each a line of 2 over a quiet area of 35 % on card. One point for each five minutes, in its middle, joined by straight lines. At both ends the last line goes on, just as steep, for the half step to the edge. The five minutes that still run are left out, so the edge has no notch. More than ten minutes unmeasured: a gap. Not ten minutes measured yet: the lines stand, with one sentence. Memory that stays free: dashed line 4 / 4, ink, with its key at the right of the title.
-- Cards 2 and 3 side by side from 652 inside, else below each other. Runs an hour: the hours from the first run to now share the whole width, columns 3/4 of their share, at most 96 wide; 96 high on a line at 104; lines at round numbers, two above 0, from 160 high up to five; passed in rest, failed on top in ink, at least 3 high. Studio time: rows of 32 to 64, name 112, 12, bar 4 high, 12, time 88; from 56 on the bar has a line of its own, 8 below the name. At the right of its title "1 h 28 min in all", or "top 5" when not every game is shown (more than five only beside card 1).
+- Cards 2 and 3 side by side from 652 inside, else below each other. Runs an hour: the hours from the first run to now share the whole width, columns 3/4 of their share, at most 96 wide; 96 high on a line at 104; lines at round numbers, up to three above 0, from 160 high up to five, the last one not under the highest column; passed in rest, failed on top in ink, at least 3 high. Studio time: rows of 32 to 64, name 112, 12, bar 4 high, 12, time 88; from 56 on the bar has a line of its own, 8 below the name. At the right of its title "1 h 28 min in all", or "top 5" when not every game is shown (more than five only beside card 1).
 - Last, only in the Windows app: one row of 48, "iPhone", how it stands, and "Set up", which opens its dialog. At 1180 x 760 all of it fits without scrolling.
 - Pointing at a graph: its column turns lighter and the numbers stand beside it, at once: bg, edge of 1 in on, radius 8, padding 8 / 12; the time 600, then rows of 20 with swatch, name (soft), number (ink, right). 8 from the column, at its left where the right has no room, as high as the mouse and never outside the graph. On the phone the numbers stand above the graph in the place of the key: a tap, until the next tap elsewhere.
 
@@ -145,17 +146,17 @@ As wide as the question. Title, one sentence that says the next step, well with 
 - A plot is one to-do; above 40 of them on one island a plot stands for several, on every island for as many. A game without to-dos: 4 plots.
 - Always in the lower left corner: the PC and, before it, the raft of those who wait for it. The head lies over the sea, 480 x 52 stay free for it. Without any game the PC stands large in the middle.
 - Words are 12 / 16 px at every size, 36 right of and 14 above the lowest corner of their island; nothing ever lies under them. Under 675 x 482: only names, no second line, no card.
-- Island: name, below it "23 of 37 to-dos · 3 running"; no dot, the boat or the cloud says it. A click: Now, List, at that game; nothing runs there: Finished, that game. It is hit where it is drawn, not in the box around it. Boat: "Publish?" in need, under it. Raft: "40 waiting", opens the list and in it the waiting line. PC: blocks for 1/32 of the memory, the Studios' in kit; "22 of 32 GB · 42% busy".
+- Island: name, below it "23 of 37 to-dos · 3 running"; no dot, the boat or the cloud says it. A click: Now, List, at that game; nothing runs there: Finished, that game. It is hit where it is drawn, not in the box around it. Boat: "Publish?" in need, under it. Raft: "40 waiting", opens who waits beside the Town. PC: blocks for 1/32 of the memory, the Studios' in kit; "22 of 32 GB · 42% busy".
 - Fox: at least 20 px. The first of an island builds the next house, the others are in the last ones; each stays there while its job runs. The house it builds is as high as the job is far. Ended: a tick or a cross at its head for as long as the row stays in the list. Foxes stand before all houses. Each takes clicks in a square of at least 24 px.
 - Cards: up to 2 at 1180 x 760, 3 in a large window, 1 in a small one or beside the open job, at most a quarter of the width from its fox, and only where one covers nothing; water is kept free for them. First one that keeps failing (dot and "Same error 6 times"), then jobs with a picture, one of each game before a second, then others that keep failing: their clouds say so already. 168 wide (248 at most), bg, radius 8, frame of 4, picture 16 : 9 with radius 5, below it the job's name; a picture that is not of this run says so in a second line, soft: "Last run, 12:34 pm". What keeps failing never shows a picture of an earlier run. A line of 1.2 to the fox of that job, or to the cloud while that one is not there; it crosses no other island and no words, and goes past other foxes if it can.
 
 ## Question
 
-- 496 wide, in the middle, card, radius 8, padding 24 at the sides. 504 high when each fact and each name takes one line. It never changes its height or place while it is open.
-- 16, title, soft sentence, 16, well with facts, 16, tests (always 60 high), 12, three pictures 144 x 80, 8 apart, 4, below each its title (12 / 16, ink, at most two lines) and under that the time (soft), 24, buttons, 24.
+- 496 wide, in the middle, card, radius 8, padding 24 at the sides. 488 high when each fact and each name takes one line. It never changes its height or place while it is open.
+- 16, title, soft sentence, 16, tests (always 60 high), 12, well with facts, 16, three pictures 144 x 80 with their time as a label, 8 apart, 4, below each its title (12 / 16, ink, at most two lines), 24, buttons, 24.
 - Facts: Version (600), Last published, Place, Asked by ("Shop chat, 4 min ago"), Agent says (value soft: a claim).
 - Tests: tick "No job is failing", or cross and "2 jobs still fail: names" (every job of this folder whose last run today failed), at most two lines, then one soft line. kit silent or its folder unreadable: no icon, "No answer from kit, these results may be old", Publish disabled. Pictures are chosen when it opens; their fields are there first.
-- Buttons at the right, 8 apart: "Don't publish" (up), "Publish" (need, always 136 wide). While a job still fails: "Publish anyway" in up. A refusal stands at their left, 12 / 16.
+- Buttons at the right, 8 apart: "Don't publish" (up), "Publish" (need, always 136 wide). While a job still fails: "Publish anyway", only an edge of 1 in up. A refusal stands at their left, 12 / 16.
 - Under 512 high the text scrolls and the buttons stay.
 
 ## Phone (up to 560 wide; iPhone 393 x 852, safe areas `t` above, `b` below)
@@ -194,13 +195,12 @@ Only position, size and opacity move. "Less movement" in the system: nothing mov
 | tile that gets another column or row | 8 higher, opacity .3 | in place | 200, opacity 140 | spring, fade |
 | another job in the open job's place | opacity .3 | 1 | 140 | fade |
 | opened job or tile that is not all in sight | | the page scrolls to it | 200 | spring |
-| from Town to a game or to who waits | | the list begins there, nothing scrolls | 0 | |
+| from Town to a game | | the list begins there, nothing scrolls | 0 | |
 | ended row or tile | stays 2300 as it is | opacity 0 | 200 | ease |
 | gap after it | from 2500 on: the others glide | closed | 200 | spring |
 | job that was stopped or lost | as it is | opacity 0 | 110 | fade; the others close the gap meanwhile |
 | filling of a bar, shares of memory and processor | old share | new | 200 | spring |
 | tick or cross of who ended | 0.3 times as large | 1 | 200 | spring |
-| who waits: opened / closed | rows 0 high, arrow 0° | full, 90° / back | 200 | spring; the page scrolls there and back with it |
 | wheel, keys that scroll | | 100 for a notch | 200 | spring; turned round it goes back from what is seen. A touchpad: at once |
 | pointed at comes / goes; selected or held | | | 80 / 120; at once | fade |
 | Town is laid out again: islands, boats, PC, cards | old place and size | new | 200 | spring |

@@ -65,6 +65,8 @@ pub struct Data {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Job {
     pub id: u64,
+    /// Which Roblox Player it plays in, "Player 3". In kit: nothing.
+    pub player: String,
     /// The same for every run of the same job.
     pub key: String,
     pub title: String,
@@ -888,10 +890,11 @@ impl Reader {
         let (mut running, mut held, mut seen) = (vec![], vec![], HashSet::new());
         let free = if player { self.free(now, hub("studios")) } else { vec![] };
         let of = |v: &Value| number(time(&v["job"]), player);
-        for s in hub("studios").iter().filter(|s| s["state"] != "closes") {
+        for (i, s) in (1..).zip(hub("studios")).filter(|(_, s)| s["state"] != "closes") {
             let id = of(s);
             if id > 0 && seen.insert(id) {
-                let job = self.job(id, s, &stuck);
+                let player = if player { player_name(i, s) } else { String::new() };
+                let job = Job { player, ..self.job(id, s, &stuck) };
                 if s["state"] == "held" { held.push(job) } else { running.push(job) }
             }
         }
@@ -966,7 +969,13 @@ impl Reader {
                 other => format!("asks: {other}"),
             };
             let title = format!("{} {wants}", a.called);
-            needs.push(Need { title, text: a.say.clone(), go: Go::Review(a.id) });
+            // What kit has seen itself goes before what the agent says.
+            let text = match a.tests.failing.len() {
+                0 => a.say.clone(),
+                1 => "1 job still fails".into(),
+                n => format!("{n} jobs still fail"),
+            };
+            needs.push(Need { title, text, go: Go::Review(a.id) });
         }
         for (key, s) in &stuck {
             if let Some(Past { run, .. }) = self.day.jobs.get(key) {
@@ -1088,9 +1097,9 @@ impl Reader {
             self.free.insert(id, since);
             all.push(Job {
                 id,
-                title: or(text(&s["name"]), &format!("Player {i}")),
+                player: player_name(i, s),
+                title: "Open, nothing to do".into(),
                 game: FREE.into(),
-                does: "Open, nothing to do".into(),
                 since,
                 gb: round(num(&s["gb"]), 10.0),
                 ..Default::default()
@@ -1124,6 +1133,7 @@ impl Reader {
             of,
             steps,
             since: Some(time(&s["since"])).filter(|t| *t > 0).unwrap_or(call.sent),
+            player: String::new(),
             gb: round(num(&s["gb"]), 10.0),
             stuck: stuck.iter().find(|x| x.0 == call.key).map(|x| x.1.clone()),
             pictures: before.into_iter().chain(own).collect(),
@@ -1519,6 +1529,10 @@ pub fn stop(home: &Path, job: u64) -> Result<(), String> {
 
 // ---- Words
 
+/// What the tool calls the `i`th of its players, else its number.
+fn player_name(i: i64, s: &Value) -> String {
+    or(text(&s["name"]), &format!("Player {i}"))
+}
 /// What the line waits for, out of kit's words.
 fn lacks(why: &str) -> String {
     let (n, unit) = why
@@ -1536,6 +1550,8 @@ fn lacks(why: &str) -> String {
     } else if why.starts_with("its Studio starts") {
         if why.contains("slow") { "for a Studio, Roblox is slow" } else { "for a Studio to start" }
             .into()
+    } else if why.starts_with("waits for the first job") {
+        "for a first job on the same place".into()
     } else {
         format!("({why})")
     }
@@ -2163,7 +2179,7 @@ mod tests {
         let failing = vec!["old".to_string()]; // before the last publish, and still
         assert_eq!(a.tests, Tests { silent: false, any: true, failing, good: 1, running: 1 });
         assert_eq!(a.shots.iter().map(|s| &*s.0).collect::<Vec<_>>(), ["new", "old"]);
-        assert_eq!((&*d.needs[0].title, &*d.needs[0].text), ("TOWN! wants to publish", "all fine"));
+        assert_eq!((&*d.needs[0].title, &*d.needs[0].text), ("TOWN! wants to publish", "1 job still fails"));
         assert_eq!((d.needs[0].go.clone(), d.games[0].asks), (Go::Review(9), Some(9)));
     }
 
@@ -2457,7 +2473,7 @@ mod tests {
     #[test]
     fn a_folder_that_is_gone_says_nothing_any_more() {
         let h = Home::new();
-        let fail = |id: u64, at| json!({ "job": id, "at": at, "ok": false, "why": "same" });
+        let fail = |id: u64, at| json!({ "job": id, "ended": at, "verdict": "FAIL", "why": "same" });
         h.day(&[fail(1, NOW - 9000), fail(2, NOW - 6000), fail(3, NOW - 3000)]);
         let mut r = h.reader().player(h.0.clone());
         assert!(!r.read(NOW, 0, None).finished.is_empty());
@@ -2480,9 +2496,10 @@ mod tests {
         h.now(NOW, all, why);
         let mut r = h.reader().player(h.0.clone());
         let d = r.read(NOW, 0, None);
-        let names: Vec<_> = d.free.iter().map(|j| (&*j.title, j.since, j.gb)).collect();
+        let names: Vec<_> = d.free.iter().map(|j| (&*j.player, j.since, j.gb)).collect();
         assert_eq!(names, [("Player 3", NOW - 9000, 0.8), ("Player 3", NOW, 0.0)]);
         assert_eq!((&*d.running[0].does, d.running[0].at), ("Walks to the shop", 2));
+        assert_eq!(d.running[0].player, "Player 2", "nameless: by its place");
         assert_eq!((d.asks.len(), d.needs.len()), (0, 0), "a publish goes through kit alone");
         assert_eq!(d.waiting[0].on, "for a free Roblox Player");
         // A tool that says "now" every second does not turn his clock back; who worked meanwhile begins again.
@@ -2505,6 +2522,7 @@ mod tests {
             ("the processor is full: 9 Studios burn 14.2 of 16", "for the processor"),
             ("its Studio starts", "for a Studio to start"),
             ("its Studio starts, Roblox is slow", "for a Studio, Roblox is slow"),
+            ("waits for the first job on the same place", "for a first job on the same place"),
             ("needs a hand", "(needs a hand)"),
         ] {
             assert_eq!(lacks(why), is);

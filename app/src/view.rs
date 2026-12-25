@@ -27,6 +27,10 @@ const CLEAR: u32 = 0x00ff_ffff;
 /// The open job, at least. Beside the page from `BESIDE` on, below that it takes its place.
 const PANE: f32 = 360.0;
 const BESIDE: f32 = 800.0;
+/// The line of who waits is opened like a job, under a number that no job has.
+const QUEUE: u64 = 0;
+/// How high that line is, with the space around it.
+const QUEUED: f32 = 49.0;
 const HEADER: f32 = 48.0;
 const FOOT: f32 = 56.0;
 /// A page as narrow as this puts what a job does under its name.
@@ -39,10 +43,14 @@ const LEAVE: i64 = 110;
 const FRAME: i64 = 16;
 const HOUR: i64 = 3_600_000;
 const ROW: f32 = 36.0;
+/// The name of a game over its rows, and the space to the plate of the first.
+const NAME: f32 = 24.0;
 /// A row on a narrow page, with two lines.
 const TWO: f32 = 52.0;
 /// A list gets no wider: further apart its columns are no row any more.
 const WIDE: f32 = 1180.0;
+/// A tile whose picture is less wide has a line of its own for the player's name, and no game.
+const SMALL: f32 = 250.0;
 
 const TICK: &[(f32, f32)] = &[(1.0, 5.5), (4.0, 8.0), (9.0, 2.0)];
 const NEXT: &[(f32, f32)] = &[(3.0, 1.0), (7.0, 5.0), (3.0, 9.0)];
@@ -87,8 +95,8 @@ pub enum Hit {
     Pause,
     Job(u64),
     Town(town::Hit),
-    /// The jobs that wait for this.
-    Waits(String),
+    /// The line of who waits.
+    Waits,
     /// The choice of game, and one of it ("": all).
     Menu,
     Only(String),
@@ -413,6 +421,8 @@ fn say(icon: Icon, text: impl Into<String>, color: u32) -> Say {
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
     Plain,
+    /// Only an edge: what is better not pressed.
+    Edge,
     /// Orange: the owner is needed.
     Yes,
     /// Bright: the one that is meant, without a need.
@@ -701,6 +711,7 @@ impl Pen<'_> {
         let lit = if off { 0.0 } else { self.lit(r, &does) };
         let (color, ink, font) = match kind {
             Kind::Plain => (mix(UP, ON, lit), INK, Type::Body),
+            Kind::Edge => (mix(UP & CLEAR, UP, lit), INK, Type::Body),
             Kind::Yes => (mix(NEED, 0xffff9c4a, lit), 0xff1d0f02, Type::Bold),
             Kind::Strong => (mix(INK, 0xffffffff, lit), BG, Type::Bold),
         };
@@ -711,11 +722,36 @@ impl Pen<'_> {
         };
         self.faded((0.0, 0.0, if off { 0.4 } else { 1.0 }), |p| {
             let (w, h) = (r.w * small, r.h * small);
-            p.fill(rect(r.x + w, r.y + h, r.w - 2.0 * w, r.h - 2.0 * h), 6.0, color);
+            let plate = rect(r.x + w, r.y + h, r.w - 2.0 * w, r.h - 2.0 * h);
+            p.fill(plate, 6.0, color);
+            if kind == Kind::Edge {
+                p.edge(plate);
+            }
             p.middle(r, name, font, ink);
         });
-        self.ringed(r, 6.0, &does, kind != Kind::Plain);
+        self.ringed(r, 6.0, &does, matches!(kind, Kind::Yes | Kind::Strong));
         self.spot(r, does, Role::Button, name.into(), false, off);
+    }
+    /// Around a button, 1 wide: a `Ring` would be 2.
+    fn edge(&mut self, r: Rect) {
+        let (r, c) = (inside(r, 0.5), 5.5);
+        let mut edge = vec![];
+        for (n, (x, y)) in [
+            (r.x + r.w - c, r.y + c),
+            (r.x + r.w - c, r.y + r.h - c),
+            (r.x + c, r.y + r.h - c),
+            (r.x + c, r.y + c),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for i in 0..=6 {
+                let a = (n as f32 - 1.0 + i as f32 / 6.0) * std::f32::consts::FRAC_PI_2;
+                edge.push((x + c * a.cos(), y + c * a.sin()));
+            }
+        }
+        edge.push(edge[0]);
+        self.stroke(edge, 1.0, 0.0, UP);
     }
     fn button_wide(&self, name: &str, font: Type) -> f32 {
         self.wide(name, font) + 32.0
@@ -725,25 +761,7 @@ impl Pen<'_> {
         let lit = if off { 0.0 } else { self.lit(r, &does) };
         if on {
             self.fill(r, 6.0, mix(VEIL, UP, lit));
-            // The edge, 1 wide: a `Ring` would be 2.
-            let (r, c) = (inside(r, 0.5), 5.5);
-            let mut edge = vec![];
-            for (n, (x, y)) in [
-                (r.x + r.w - c, r.y + c),
-                (r.x + r.w - c, r.y + r.h - c),
-                (r.x + c, r.y + r.h - c),
-                (r.x + c, r.y + c),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                for i in 0..=6 {
-                    let a = (n as f32 - 1.0 + i as f32 / 6.0) * std::f32::consts::FRAC_PI_2;
-                    edge.push((x + c * a.cos(), y + c * a.sin()));
-                }
-            }
-            edge.push(edge[0]);
-            self.stroke(edge, 1.0, 0.0, UP);
+            self.edge(r);
         } else if lit > 0.0 {
             self.fill(r, 6.0, mix(ON & CLEAR, ON, lit));
         }
@@ -788,6 +806,9 @@ impl Pen<'_> {
 
     /// One piece for each step, filled up to the middle of the one it is at. `plate`: how bright it is below.
     fn bar(&mut self, r: Rect, id: u64, (at, of): (usize, usize), plate: f32) {
+        if of == 0 {
+            return;
+        }
         let n = if of > 12 { 1 } else { of.max(1) };
         let full = (at as f32 - 0.5).max(0.0) / of.max(1) as f32;
         let full = self.mv.to(("bar", id, 0), full, self.now) * r.w;
@@ -799,20 +820,22 @@ impl Pen<'_> {
         }
     }
     /// The newest lies on the one before it, which is seen until the new one has been read.
-    fn picture(&mut self, r: Rect, round: f32, all: &[&Picture], ended: bool) {
+    /// Of an earlier run: then a small plate says so, `when` and the time.
+    fn picture(&mut self, r: Rect, round: f32, all: &[&Picture], when: &str) {
         let last = &all[all.len().saturating_sub(2)..];
         for (i, p) in last.iter().enumerate() {
             let none = if i == 0 { WELL } else { 0 };
             self.s.ops.push(Op::Picture { r, round, path: p.path.clone(), at: p.at, none });
         }
         if let Some(p) = last.last().filter(|p| p.before) {
-            let when = if ended { "Earlier" } else { "Last" };
-            let t = format!("{when} run, {}", self.clock(p.at));
-            let w = (self.wide(&t, Type::Cap) + 16.0).min(r.w - 16.0);
-            let flag = rect(r.x + 8.0, r.y + r.h - 32.0, w, 24.0);
-            self.fill(flag, 4.0, VEIL);
-            self.text(flag.x + 8.0, flag.y + 4.0, w - 16.0, &t, Type::Cap, INK);
+            self.flag(r, &format!("{when}{}", self.clock(p.at)));
         }
+    }
+    fn flag(&mut self, r: Rect, t: &str) {
+        let w = (self.wide(t, Type::Cap) + 16.0).min(r.w - 16.0);
+        let flag = rect(r.x + 8.0, r.y + r.h - 32.0, w, 24.0);
+        self.fill(flag, 4.0, VEIL);
+        self.text(flag.x + 8.0, flag.y + 4.0, w - 16.0, t, Type::Cap, INK);
     }
 
     /// Over the rows of a list; 20 high.
@@ -992,6 +1015,9 @@ fn lower(t: &str) -> String {
 fn from(game: &str, chat: &str) -> String {
     dots(&[if game == OTHER { "" } else { game }, chat])
 }
+fn who_waits(d: &Data) -> String {
+    count(d.waiting.iter().map(|w| w.jobs.len()).sum())
+}
 fn line_up(d: &Data) -> impl Iterator<Item = (&str, String)> {
     d.waiting.iter().map(|w| (&*w.on, format!("{} waiting {}", count(w.jobs.len()), w.on)))
 }
@@ -1013,15 +1039,12 @@ enum Sheet {
     Ask(Ask),
     Phone,
 }
-/// Where the page has to scroll to.
-enum Jump {
-    Waits,
-    Game(String),
-}
-/// The open job.
+/// What is open beside the page.
 enum Opened<'a> {
     Runs(&'a Job),
     Ended(&'a Run),
+    /// Who waits.
+    Queue,
 }
 /// Right of the title.
 enum Aside<'a> {
@@ -1031,7 +1054,7 @@ enum Aside<'a> {
 struct Row<'a> {
     title: &'a str,
     does: Say,
-    /// Whose bar, at which step, of how many.
+    /// Whose bar, at which step, of how many. Of 0: only its room, that the words stand below each other.
     bar: Option<(u64, (usize, usize))>,
     chat: &'a str,
     /// On a narrow page at the right of the second line, where no bar is.
@@ -1065,7 +1088,6 @@ pub struct Ui {
     pausing: [Option<(bool, i64)>; 2],
     /// Which need the footer shows.
     need: String,
-    waits: String,
     failing: bool,
     only: String,
     cpu: bool,
@@ -1084,7 +1106,8 @@ pub struct Ui {
     reveal: Option<Hit>,
     /// The first and the last one that Tab reaches in a sheet.
     ends: Option<(Hit, Hit)>,
-    jump: Option<Jump>,
+    /// The list has to begin at this game.
+    jump: Option<String>,
     mouse: Option<(f32, f32)>,
     /// The Wall: who has which place, and for how many it has room.
     seats: Vec<u64>,
@@ -1139,7 +1162,7 @@ impl Ui {
             self.take_kit(data);
         }
         // Only the reading of its own folder says that the open job is gone.
-        if self.open.is_some_and(|id| is_player(id) == player)
+        if self.open.is_some_and(|id| id == QUEUE || is_player(id) == player)
             && self.opened(&self.here()).is_none()
         {
             self.shut();
@@ -1297,6 +1320,9 @@ impl Ui {
         self.job(d, self.open.filter(|_| self.page != Page::Pc)?)
     }
     fn job<'a>(&self, d: &'a Data, id: u64) -> Option<Opened<'a>> {
+        if id == QUEUE {
+            return (!d.waiting.is_empty()).then_some(Opened::Queue);
+        }
         let ended = || d.finished.iter().chain(d.ended.iter().map(|e| &e.run)).find(|r| r.id == id);
         d.running
             .iter()
@@ -1306,8 +1332,10 @@ impl Ui {
             .or_else(|| ended().map(Opened::Ended))
     }
     fn row_hit(&self, id: u64) -> Hit {
-        match (self.page, self.view()) {
-            (Page::Now, View::Town) => Hit::Town(town::Hit::Job(id)),
+        match (self.page, self.view(), id) {
+            (Page::Now, View::Town, QUEUE) => Hit::Town(town::Hit::Waiting),
+            (Page::Now, View::Town, _) => Hit::Town(town::Hit::Job(id)),
+            (.., QUEUE) => Hit::Waits,
             _ => Hit::Job(id),
         }
     }
@@ -1371,7 +1399,7 @@ impl Ui {
     }
 
     /// A click, or Enter or Space on what has the focus.
-    pub fn press(&mut self, hit: &Hit, _: i64) -> Option<Act> {
+    pub fn press(&mut self, hit: &Hit, now: i64) -> Option<Act> {
         // One answer at a time: the question stays until it is written.
         if self.answering {
             return None;
@@ -1402,32 +1430,25 @@ impl Ui {
                 town::Hit::Job(id) | town::Hit::Card(id) => return self.toggle(*id),
                 town::Hit::Publish(id) => self.review(*id),
                 town::Hit::Pc => return self.turn(Page::Pc),
-                town::Hit::Waiting => {
-                    self.view = View::List;
-                    // With the line of those who wait open.
-                    if let Some(w) = self.data.waiting.first() {
-                        (self.waits, self.jump) = (w.on.clone(), Some(Jump::Waits));
-                    }
-                    self.turn(Page::Now);
-                    return Some(Act::Keep);
-                }
+                town::Hit::Waiting => return self.press(&Hit::Waits, now),
                 town::Hit::Game(name) => {
                     let Some(first) = self.data.running.iter().find(|j| j.game == *name) else {
                         (self.only, self.failing) = (name.clone(), false);
                         return self.turn(Page::Done);
                     };
-                    (self.view, self.jump) = (View::List, Some(Jump::Game(name.clone())));
+                    (self.view, self.jump) = (View::List, Some(name.clone()));
                     self.focus = Some(Hit::Job(first.id));
                     self.turn(Page::Now);
                     return Some(Act::Keep);
                 }
             },
-            Hit::Waits(on) => {
-                if self.waits == *on {
-                    self.waits.clear();
-                } else {
-                    (self.waits, self.jump) = (on.clone(), Some(Jump::Waits));
+            Hit::Waits if self.open == Some(QUEUE) => return self.shut(),
+            Hit::Waits => {
+                (self.open, self.sure) = (Some(QUEUE), None);
+                if self.covers() {
+                    self.focus = Some(Hit::Close);
                 }
+                return Some(Act::Open(None));
             }
             Hit::Menu => {
                 self.menu = true;
@@ -1596,7 +1617,7 @@ impl Ui {
     }
 
     /// For `--shot`. What is to be read for it comes back as `Act::Open`.
-    pub fn page(&mut self, name: &str, now: i64) -> Option<Act> {
+    pub fn page(&mut self, name: &str, _: i64) -> Option<Act> {
         // "playerjob" is there what "job" is in Now.
         let (page, name) = match name.strip_prefix("player") {
             Some(name) => (Page::Player, if name.is_empty() { "wall" } else { name }),
@@ -1637,12 +1658,7 @@ impl Ui {
                     self.review(a.id);
                 }
             }
-            "queue" => {
-                if let Some(w) = d.waiting.first() {
-                    self.waits.clear();
-                    self.press(&Hit::Waits(w.on.clone()), now);
-                }
-            }
+            "queue" => open = (!d.waiting.is_empty()).then_some(QUEUE),
             _ => {}
         }
         self.open = open;
@@ -2001,7 +2017,7 @@ impl Ui {
     fn aloud(&self, j: &Job, says: &Say, ended: bool) -> String {
         let step =
             if j.of > 0 && !ended { format!("step {} of {}", j.at, j.of) } else { String::new() };
-        let all = [j.title.clone(), lower(&says.text), step, j.chat.clone()];
+        let all = [j.player.clone(), j.title.clone(), lower(&says.text), step, j.chat.clone()];
         all.into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(", ")
     }
 
@@ -2014,12 +2030,13 @@ impl Ui {
         let on = matches!(does, Some(Hit::Job(id)) if self.open == Some(id));
         let plate = does.as_ref().map_or(0.0, |does| p.plate(r, does, on));
         let (x, w) = (r.x + 12.0, r.w - 24.0);
+        let ink = if matches!(does, Some(Hit::Job(id)) if is_free(id)) { SOFT } else { INK };
         if r.h == ROW {
             let part = (w - 72.0 - 48.0).max(0.0) / 16.0;
             let b = (x + 5.0 * part + 16.0).round();
             let c = (x + 12.0 * part + 32.0).round();
             let (y, mut at) = (r.y + 8.0, b);
-            p.text(x, y, (5.0 * part).floor(), row.title, Type::Body, INK);
+            p.text(x, y, (5.0 * part).floor(), row.title, Type::Body, ink);
             if let Some((id, steps)) = row.bar {
                 let wide = ((c - 16.0 - b) * 0.35).min(120.0).round();
                 p.bar(rect(b, y + 8.0, wide, 4.0), id, steps, plate);
@@ -2030,11 +2047,11 @@ impl Ui {
             p.right(x + w - 72.0, y, 72.0, &row.time, Type::Body, SOFT);
         } else {
             let (y, time) = (r.y + 6.0, p.wide(&row.time, Type::Body));
-            p.text(x, y, w - time - 12.0, row.title, Type::Body, INK);
+            p.text(x, y, w - time - 12.0, row.title, Type::Body, ink);
             p.right(x + w - time, y, time, &row.time, Type::Body, SOFT);
             let y = y + 20.0;
             let mut long = w;
-            if let Some((id, steps)) = row.bar {
+            if let Some((id, steps)) = row.bar.filter(|b| b.1.1 > 0) {
                 p.bar(rect(x + w - 64.0, y + 8.0, 64.0, 4.0), id, steps, plate);
                 long -= 76.0;
             } else if !row.game.is_empty() {
@@ -2048,11 +2065,16 @@ impl Ui {
         p.spot(r, does.unwrap_or(Hit::Text), role, name, on, false);
     }
     fn job_row(&self, p: &mut Pen, r: Rect, j: &Job, ended: Option<&Ended>) {
-        let does = self.stand(j, ended);
+        let mut does = self.stand(j, ended);
         let name = self.aloud(j, &does, ended.is_some());
         let time = self.age(p, j, ended);
-        let bar = (j.of > 0 && ended.is_none()).then_some((j.id, (j.at, j.of)));
-        let row = Row { title: &j.title, does, bar, chat: &j.chat, game: "", time };
+        let bar = Some((j.id, (j.at, if ended.is_none() { j.of } else { 0 })));
+        // A narrow row has no room for the chat, but always says which player it is.
+        let chat = dots(&[&j.player, &j.chat]);
+        if r.h != ROW {
+            does.text = dots(&[&j.player, &does.text]);
+        }
+        let row = Row { title: &j.title, does, bar, chat: &chat, game: "", time };
         self.row(p, r, &row, Some(Hit::Job(j.id)), name);
     }
 
@@ -2070,7 +2092,7 @@ impl Ui {
                 // It goes with the last one of its jobs.
                 let last = group.iter().map(|j| j.1).max_by_key(|e| e.map_or(i64::MAX, |e| e.at));
                 names.push((game, y, last.flatten()));
-                y += 20.0;
+                y += NAME;
             }
             for (job, ended) in group {
                 rows.push((*job, *ended, y));
@@ -2078,15 +2100,13 @@ impl Ui {
             }
         }
         let part = Part::Page(1);
-        let jump = self.jump.take();
-        if let Some(Jump::Game(game)) = &jump
-            && let Some(n) = names.iter().find(|n| n.0 == game)
+        if let Some(game) = self.jump.take()
+            && let Some(n) = names.iter().find(|n| *n.0 == game)
         {
             p.mv.roll(part, n.1, MOVE, p.now);
         }
-        let jump = matches!(jump, Some(Jump::Waits));
         p.faded(come, |p| {
-            self.live(p, d, area, part, (w, y), jump, fresh, &|p, top| {
+            self.live(p, d, area, part, (w, y), fresh, &|p, top| {
                 for (game, y, last) in &names {
                     let (dx, dy, a) = p.mv.place(("name", hash(game)), (0.0, *y), fresh, p.now);
                     let a = a * self.going(p, *last);
@@ -2109,14 +2129,13 @@ impl Ui {
     fn rest(&mut self, p: &mut Pen, d: &Data, area: Rect) {
         let runs: Vec<&Run> = d.finished.iter().take(5).collect();
         let (fresh, come) = turned(p, ("rest", tall(p.page) as u64, 0));
-        let jump = matches!(self.jump.take(), Some(Jump::Waits));
-        let long = if runs.is_empty() { 0.0 } else { 20.0 + tall(p.page) * runs.len() as f32 };
+        let long = if runs.is_empty() { 0.0 } else { NAME + tall(p.page) * runs.len() as f32 };
         let w = area.w.min(WIDE) - 24.0;
         p.faded(come, |p| {
-            self.live(p, d, area, Part::Page(4), (w, long), jump, fresh, &|p, top| {
+            self.live(p, d, area, Part::Page(4), (w, long), fresh, &|p, top| {
                 if !runs.is_empty() {
                     p.heading(24.0, top, w - 24.0, "Last finished");
-                    self.ended(p, &runs, area.w, top + 20.0, fresh);
+                    self.ended(p, &runs, area.w, top + NAME, fresh);
                 }
             });
         });
@@ -2130,7 +2149,7 @@ impl Ui {
         }
     }
 
-    /// A page of jobs, `long` points high and `wide` wide, and below it who waits: at the lower edge while the jobs scroll, or opened as a part of the page.
+    /// A page of jobs, `long` points high and `wide` wide, and below it who waits: at the lower edge while the jobs scroll.
     #[allow(clippy::too_many_arguments)]
     fn live(
         &self,
@@ -2139,100 +2158,87 @@ impl Ui {
         area: Rect,
         part: Part,
         (wide, long): (f32, f32),
-        jump: bool,
         fresh: bool,
         body: &dyn Fn(&mut Pen, f32),
     ) {
-        let open = d.waiting.iter().position(|w| w.on == self.waits);
-        let tall = if d.waiting.is_empty() { 0.0 } else { self.waiting(p, d, area.w, wide, None) };
-        let all = if tall > 0.0 { long + 4.0 + tall } else { long };
-        if let Some(i) = open.filter(|_| jump) {
-            // It reaches further than in the scene before, when it was still closed.
-            if let Some((roll, _)) = p.mv.rolls.get_mut(&part) {
-                roll.reach = (all - area.h).max(0.0).round();
-            }
-            p.mv.roll(part, long + 9.0 + ROW * i as f32, MOVE, p.now);
-        }
-        let at = p.scrolled(part, area, all);
-        let low = area.y + area.h;
-        let mut end = low;
-        if tall > 0.0 {
-            // Below the jobs, with which it glides. While it is closed it sticks to the lower edge, however far they are scrolled.
+        let line = if d.waiting.is_empty() { 0.0 } else { QUEUED };
+        let at = p.scrolled(part, area, long + line);
+        let mut end = area.y + area.h;
+        if line > 0.0 {
+            // It glides with the jobs above it.
             let ms = if fresh { MOVE } else { 0 };
             let long = p.mv.go(("waits", 0, 0), long, long, ms, Curve::Out, p.now);
-            let free = p.mv.to(("waits", 0, 1), if open.is_some() { 1.0 } else { 0.0 }, p.now);
-            let y = area.y + long + 4.0 - at;
-            let edge = (low - 9.0 - ROW * d.waiting.len() as f32).max(area.y);
-            end = (y - (y - edge).max(0.0) * (1.0 - free)).round();
+            end = (area.y + long - at).min(end - line).max(area.y).round();
         }
-        let line = end.clamp(area.y, low);
-        p.clip(rect(area.x, area.y, area.w, line - area.y));
+        p.clip(rect(area.x, area.y, area.w, end - area.y));
         p.parts.push(part);
         body(p, area.y - at);
         p.parts.pop();
         p.unclip();
-        if tall > 0.0 {
-            p.clip(rect(area.x, line, area.w, low - line));
-            p.parts.extend(open.map(|_| part));
-            self.waiting(p, d, area.w, wide, Some(end));
-            p.parts.truncate(p.parts.len() - usize::from(open.is_some()));
+        if line > 0.0 {
+            p.clip(rect(area.x, end, area.w, area.y + area.h - end));
+            let r = rect(12.0, end + 9.0, area.w.min(WIDE) - 24.0, ROW);
+            p.fill(rect(12.0, end + 4.0, wide, 1.0), 0.0, UP);
+            p.plate(r, &Hit::Waits, self.open == Some(QUEUE));
+            let all: Vec<String> = line_up(d).map(|w| w.1).collect();
+            let say = match &*all {
+                [one] => one.clone(),
+                _ => {
+                    let (n, all) = (who_waits(d), all.join(" · ").replace(" waiting", ""));
+                    format!("{n} waiting · {all}")
+                }
+            };
+            let long = p.wide(&say, Type::Body).min(r.w - 44.0);
+            p.text(24.0, r.y + 8.0, long, &say, Type::Body, SOFT);
+            p.path(NEXT, 34.0 + long, r.y + 13.0, 1.0, 0.0, SOFT);
+            p.spot(r, Hit::Waits, Role::Row, say, self.open == Some(QUEUE), false);
             p.unclip();
         }
     }
-    /// One line for each thing that is waited for: fifty jobs that wait for the same are one thing to read. Draws from `y` on, or only says how high it is.
-    fn waiting(&self, p: &mut Pen, d: &Data, page: f32, wide: f32, y: Option<f32>) -> f32 {
-        let (x, w) = (12.0, page.min(WIDE) - 24.0);
-        let top = y.unwrap_or_default();
-        let mut at = top + 5.0;
-        if y.is_some() {
-            p.fill(rect(x, top, wide, 1.0), 0.0, UP);
+    /// Who waits, opened like a job: fifty that wait for the same are one thing to read, so what they wait for stands over them.
+    fn queue(&self, p: &mut Pen, d: &Data, x: f32, y: f32, w: f32) -> f32 {
+        let (top, title) = (y + 16.0, format!("{} waiting", who_waits(d)));
+        let mut y = top + p.lines(rect(x, top, w - 32.0, 0.0), &title, Type::Big, INK, 1.0, false);
+        let alone = d.waiting.len() == 1;
+        if alone {
+            p.text(x, y, w, &d.waiting[0].on, Type::Body, SOFT);
+            p.read(rect(x, top, w, y + 20.0 - top), format!("{title} {}", d.waiting[0].on));
+            y += 32.0;
+        } else {
+            p.read(rect(x, top, w, y - top), title);
         }
-        for (waits, (on, name)) in d.waiting.iter().zip(line_up(d)) {
-            let open = self.waits == on;
-            let r = rect(x, at, w, ROW);
-            // How far its rows are out.
-            let mut turn = if open { 1.0 } else { 0.0 };
-            if y.is_some() {
-                let does = Hit::Waits(on.into());
-                p.plate(r, &does, false);
-                turn = p.mv.to(("turn", hash(on), 0), turn, p.now);
-                p.path(NEXT, x + 12.0, at + 13.0, 1.0, turn, SOFT);
-                p.text(x + 34.0, at + 8.0, w - 46.0, &name, Type::Body, SOFT);
-                p.spot(r, does, Role::Button, name, open, false);
+        for all in &d.waiting {
+            if !alone {
+                p.heading(x, y + 16.0, w, &format!("{} {}", count(all.jobs.len()), all.on));
+                y += 16.0 + NAME;
             }
-            at += ROW;
-            let (n, tall) = (waits.jobs.len(), tall(p.page));
-            let more = if n > 100 { ROW } else { 0.0 };
-            let high = ((tall * n.min(100) as f32 + more) * turn).round();
-            if y.is_some() && turn > 0.0 {
-                p.clip(rect(x, at, w, high));
-                for (i, j) in waits.jobs.iter().take(100).enumerate() {
-                    let r = rect(x, at + tall * i as f32, w, tall);
-                    let whose = from(&j.game, &j.chat);
-                    let name = format!("{}, waiting, {whose}", j.title);
-                    // Only who is seen has a time that runs.
-                    let time = if p.sees(r) { p.age(j.since) } else { String::new() };
-                    // The line above says that they wait: here it says whose they are.
-                    let does = say(Icon::None, whose, SOFT);
-                    let row = Row { title: &j.title, does, bar: None, chat: "", game: "", time };
-                    p.muted(!open, |p| self.row(p, r, &row, None, name));
-                }
-                if n > 100 {
-                    let (more, y) = (format!("and {} more", count(n - 100)), at + tall * 100.0);
-                    p.text(x + 12.0, y + 8.0, w - 24.0, &more, Type::Body, SOFT);
-                }
-                p.unclip();
+            for j in all.jobs.iter().take(100) {
+                let r = rect(x - 12.0, y, w + 24.0, TWO);
+                let whose = from(&j.game, &j.chat);
+                let name = format!("{}, waiting, {whose}", j.title);
+                // Only who is seen has a time that runs.
+                let time = if p.sees(r) { p.age(j.since) } else { String::new() };
+                let does = say(Icon::None, whose, SOFT);
+                let row = Row { title: &j.title, does, bar: None, chat: "", game: "", time };
+                self.row(p, r, &row, None, name);
+                y += TWO;
             }
-            at += high;
+            if all.jobs.len() > 100 {
+                let more = format!("and {} more", count(all.jobs.len() - 100));
+                p.text(x, y + 8.0, w, &more, Type::Body, SOFT);
+                y += ROW;
+            }
         }
-        at + 4.0 - top
+        y + 24.0
     }
 
     /// Who runs keeps his place. A place that gets free is filled by a new job, else by the last one.
     fn seated(&mut self, all: &AtWork) {
-        let is = |id: &u64| all.iter().any(|j| j.0.id == *id);
+        // The players that are free always come last.
+        let ids = || all.iter().map(|j| j.0.id).filter(|id| !is_free(*id));
+        let is = |id: &u64| ids().any(|i| i == *id);
         let mut come: std::collections::VecDeque<u64> =
-            all.iter().map(|j| j.0.id).filter(|id| !self.seats.contains(id)).collect();
+            ids().filter(|id| !self.seats.contains(id)).collect();
         for seat in &mut self.seats {
             if !is(seat) {
                 *seat = come.pop_front().unwrap_or(0);
@@ -2246,23 +2252,34 @@ impl Ui {
     fn wall(&mut self, p: &mut Pen, d: &Data, area: Rect, needs: bool) {
         let all = self.at_work(p.now, d);
         self.seated(&all);
+        let player = self.page == Page::Player;
         // One job less does not change the size.
         let n = all.len();
         if n > self.room || n + 1 < self.room {
             self.room = n;
         }
-        // Three to six in a row: the fewest with which all fit, while a picture stays 200 wide.
+        // Three to six in a row: the fewest with which all fit, while a picture stays 200 wide. To fit it may get as low as 2.3 : 1.
         let w = p.page - 24.0;
         let most = ((w / 224.0) as usize).clamp(1, 6);
-        let line = if d.waiting.is_empty() { 0.0 } else { 49.0 };
+        let line = if d.waiting.is_empty() { 0.0 } else { QUEUED };
         let high = p.s.size.1 - 112.0 - line - if needs { FOOT } else { 0.0 };
-        let tile = |cols: usize| (w / cols as f32 - 24.0) * 9.0 / 16.0 + 64.0;
+        let within = |cols: usize| w / cols as f32 - 24.0;
+        let title = |cols| {
+            let two = |j: &(&Job, _)| p.wide(&j.0.title, Type::Bold) > within(cols);
+            within(cols) < SMALL && all.iter().any(two)
+        };
+        let below = |cols| 64.0 + tile_more(within(cols), player, title(cols));
+        let tile = |cols, flat: f32| within(cols) / flat + below(cols);
+        let rows = |cols| self.room.div_ceil(cols) as f32;
         let mut cols = most.min(3);
-        while cols < most && self.room.div_ceil(cols) as f32 * tile(cols) > high {
+        while cols < most && rows(cols) * tile(cols, 2.3) > high {
             cols += 1;
         }
+        let two = title(cols);
+        let (each, natural) = (w / cols as f32, tile(cols, 16.0 / 9.0));
+        let fits = (high / rows(cols).max(1.0)).floor();
+        let tall = if fits >= tile(cols, 2.3) { natural.min(fits) } else { natural };
         let (fresh, come) = turned(p, ("wall", 0, 0));
-        let (each, tall) = (w / cols as f32, tile(cols));
         let seat = |i: usize| {
             let (x, y) = ((i % cols) as f32, (i / cols) as f32);
             let (a, b) = ((12.0 + x * each).round(), (12.0 + (x + 1.0) * each).round());
@@ -2270,11 +2287,11 @@ impl Ui {
             rect(a, c, b - a, e - c)
         };
         let find = |id: &u64| all.iter().find(|j| j.0.id == *id);
-        let tiles: Vec<_> = self.seats.iter().filter_map(find).enumerate().collect();
-        let jump = matches!(self.jump.take(), Some(Jump::Waits));
+        let free = all.iter().filter(|j| is_free(j.0.id));
+        let tiles: Vec<_> = self.seats.iter().filter_map(find).chain(free).enumerate().collect();
         let long = (tiles.len().div_ceil(cols) as f32 * tall).round();
         p.faded(come, |p| {
-            self.live(p, d, area, Part::Page(2), (area.w - 24.0, long), jump, fresh, &|p, top| {
+            self.live(p, d, area, Part::Page(2), (area.w - 24.0, long), fresh, &|p, top| {
                 let mut all = vec![];
                 for (i, (job, ended)) in &tiles {
                     let (r, ms) = (seat(*i), if fresh { MOVE } else { 0 });
@@ -2308,22 +2325,25 @@ impl Ui {
                         if over > 0 {
                             p.fill(r, 8.0, BG);
                         }
-                        self.tile(p, r, job, ended);
+                        self.tile(p, r, job, ended, two);
                     });
                 }
                 self.ghosts(p, |p, job, (x, y)| {
-                    self.tile(p, rect(x, top + y, seat(0).w, seat(0).h), job, None);
+                    self.tile(p, rect(x, top + y, seat(0).w, seat(0).h), job, None, two);
                 });
             });
         });
     }
-    fn tile(&self, p: &mut Pen, r: Rect, j: &Job, ended: Option<&Ended>) {
+    /// `two`: a small one has room for two lines of title.
+    fn tile(&self, p: &mut Pen, r: Rect, j: &Job, ended: Option<&Ended>, two: bool) {
         let mut says = self.stand(j, ended);
         let (does, on) = (Hit::Job(j.id), self.open == Some(j.id));
         let name = self.aloud(j, &says, ended.is_some());
         if p.sees(r) {
             let plate = p.plate(r, &does, on);
-            let (x, w, pic) = (r.x + 12.0, r.w - 24.0, r.h - 64.0);
+            let (x, w, free) = (r.x + 12.0, r.w - 24.0, is_free(j.id));
+            let (small, player) = (w < SMALL, self.page == Page::Player);
+            let pic = r.h - 64.0 - tile_more(w, player, two);
             let at = rect(x, r.y + 8.0, w, pic);
             if says.icon == Icon::None {
                 says.color = SOFT;
@@ -2338,32 +2358,45 @@ impl Ui {
                 let text = rect(at.x + 16.0, at.y + 12.0, at.w - 32.0, at.h - 24.0);
                 self.told(p, text, &says, why.map_or("", |r| first(&r.why)));
             } else {
-                p.picture(at, 8.0, &all, ended.is_some());
+                p.picture(at, 8.0, &all, "");
             }
             let mut y = at.y + pic + 4.0;
-            if ended.is_none() && !is_free(j.id) {
+            if ended.is_none() && !free {
                 p.bar(rect(x, y, w, 4.0), j.id, (j.at, j.of), plate);
             }
             y += 8.0;
             let time = self.age(p, j, ended);
-            let wide = p.wide(&time, Type::Body);
-            p.text(x, y, w - wide - 12.0, &j.title, Type::Bold, INK);
-            p.right(x + w - wide, y, wide, &time, Type::Body, SOFT);
-            y += 20.0;
-            // By its width, not by its words: they change with every step.
-            let chat = if is_player(j.id) && w >= 280.0 { &*j.chat } else { "" };
-            let whose = dots(&[&j.game, chat]);
+            let color = if free { SOFT } else { INK };
+            // The title has the whole width: the time stands in the last line, or beside the player's name.
+            let wide = p.wide(&time, Type::Cap);
+            let mut left = w;
+            if small && player {
+                p.text(x, y, w - wide - 12.0, &j.player, Type::Cap, SOFT);
+                p.right(x + w - wide, y, wide, &time, Type::Cap, SOFT);
+                y += 16.0;
+            } else {
+                left -= wide + 12.0;
+            }
+            let lines = if two { 2.0 } else { 1.0 };
+            y += p.lines(rect(x, y, w, 0.0), &j.title, Type::Bold, color, lines, false);
+            if left < w {
+                p.right(x + w - wide, y, wide, &time, Type::Cap, SOFT);
+            }
+            let game = if free { "" } else { &*j.game };
+            let whose = if small { game.into() } else { dots(&[&j.player, game]) };
             if all.is_empty() {
-                p.text(x, y, w, &whose, Type::Cap, SOFT);
+                p.text(x, y, left, &whose, Type::Cap, SOFT);
+            } else if small {
+                p.say(x, y, left, &says, Type::Cap);
             } else {
                 // When both do not fit, both give way alike.
                 let game = format!("{whose} ·");
                 let a = p.wide(&game, Type::Cap);
                 let b = p.wide(&says.text, Type::Cap) + says.icon.wide();
-                let k = ((w - 4.0) / (a + b)).min(1.0);
+                let k = ((left - 4.0) / (a + b)).min(1.0);
                 let a = (a * k).floor();
                 p.text(x, y, a, &game, Type::Cap, SOFT);
-                p.say(x + a + 4.0, y, (w - a - 4.0).min(b), &says, Type::Cap);
+                p.say(x + a + 4.0, y, (left - a - 4.0).min(b), &says, Type::Cap);
             }
         }
         p.spot(r, does, Role::Row, name, on, false);
@@ -2794,6 +2827,11 @@ impl Ui {
         let names = (48.0 / each).ceil() as usize;
         let (left, deep) = (x + 48.0, h - (top - y) - 40.0);
         let low = top + deep;
+        // Round numbers, as many as have room; the last one is not under the highest bar.
+        let lines = if deep < 160.0 { 3 } else { 5 };
+        let mut steps = (0..).flat_map(|e| [10, 20, 25, 50].map(|n| n * 10usize.pow(e) / 10));
+        let step = steps.find(|s| most.div_ceil(*s) <= lines).unwrap_or(most);
+        let most = most.next_multiple_of(step);
         let tall = |n: usize| n as f32 / most as f32 * (deep - 8.0);
         for (i, n) in all.iter().enumerate() {
             let (hour_, bad, at) = (begin + i, d.fails[begin + i], left + i as f32 * each);
@@ -2807,10 +2845,6 @@ impl Ui {
                 p.middle(r, &name(hour_), Type::Cap, SOFT);
             }
         }
-        // Round numbers, as many as have room.
-        let lines = if deep < 160.0 { 2 } else { 5 };
-        let mut steps = (0..).flat_map(|e| [1, 2, 5].map(|n| n * 10usize.pow(e)));
-        let step = steps.find(|s| most / s <= lines).unwrap_or(most);
         for n in (0..=most).step_by(step) {
             let y = (low - tall(n)).round();
             p.fill(rect(left, y, w - 48.0, 1.0), 0.0, LINE);
@@ -2864,6 +2898,7 @@ impl Ui {
         let (id, running) = match open {
             Opened::Runs(j) => (j.id, !is_free(j.id)),
             Opened::Ended(e) => (e.id, false),
+            Opened::Queue => (QUEUE, false),
         };
         let (x, w) = (r.x + 24.0, r.w - 48.0);
         let says = if self.says.is_empty() {
@@ -2908,7 +2943,7 @@ impl Ui {
                 let (y, stop) = (y + more - 68.0, Hit::Stop(id));
                 p.text(x, y, w, "Its work so far is lost.", Type::Body, SOFT);
                 p.read(rect(x, y, w, 20.0), "Its work so far is lost.");
-                p.button(rect(x, y + 28.0, long, 32.0), "Stop now", Kind::Plain, stop, false);
+                p.button(rect(x, y + 28.0, long, 32.0), "Stop now", Kind::Edge, stop, false);
             };
             p.muted(!sure, |p| p.faded((0.0, 0.0, ask), body));
         }
@@ -2930,6 +2965,7 @@ impl Ui {
                 d.finished.iter().find(|r| r.key == j.key && !r.ok)
             }
             Opened::Ended(r) => Some(*r).filter(|r| !r.ok),
+            Opened::Queue => None,
         }
     }
     /// The pictures at the top, if that is where they are.
@@ -2939,13 +2975,14 @@ impl Ui {
     }
     fn words(&self, p: &mut Pen, d: &Data, open: &Opened, x: f32, y: f32, w: f32) -> f32 {
         let known = d.open.as_ref();
-        let (title, game, chat, folder, ended) = match open {
-            Opened::Runs(j) => (&j.title, &j.game, &j.chat, &j.folder, None),
-            Opened::Ended(r) => (&r.title, &r.game, &r.chat, &r.folder, Some(*r)),
-        };
-        let stuck = match open {
-            Opened::Runs(j) => j.stuck.as_ref(),
-            Opened::Ended(r) => r.stuck.as_ref(),
+        let (title, player, game, chat, folder, stuck, ended) = match open {
+            Opened::Runs(j) => {
+                (&j.title, &*j.player, &j.game, &j.chat, &j.folder, j.stuck.as_ref(), None)
+            }
+            Opened::Ended(r) => {
+                (&r.title, "", &r.game, &r.chat, &r.folder, r.stuck.as_ref(), Some(*r))
+            }
+            Opened::Queue => return self.queue(p, d, x, y, w),
         };
         let known = known.filter(|o| ended.is_some_and(|r| r.id == o.id));
         let (fails, all) = (self.fails(d, open), pictures_of(d, open));
@@ -2955,14 +2992,17 @@ impl Ui {
         let high = (page * 9.0 / 16.0).min(p.s.size.1 * part).round();
         // With room for it the facts stand beside the steps.
         let half = if w > 700.0 { ((w - 48.0) / 2.0).round() } else { w };
+        let when = if ended.is_some() { "Earlier run, " } else { "Last run, " };
         let mut y = y;
         let mut free = 32.0;
         if fails.is_none() && !all.is_empty() {
-            p.picture(rect(x - 24.0, y, page, high), 0.0, &all, ended.is_some());
+            p.picture(rect(x - 24.0, y, page, high), 0.0, &all, when);
             (y, free) = (y + high, 0.0);
         }
         y += 16.0;
+        let game = if game == FREE { "" } else { game };
         let from = Some(from(game, chat)).filter(|f| !f.is_empty()).unwrap_or(folder.clone());
+        let from = dots(&[player, &from]);
         let top = y;
         y += p.lines(rect(x, y, w - free, 0.0), title, Type::Big, INK, 3.0, false);
         p.text(x, y, w, &from, Type::Body, SOFT);
@@ -2976,7 +3016,7 @@ impl Ui {
             y = p.label(x, y, w, &t);
             y = p.printed(Part::Why(last.id), x, y, w, &last.why);
             if !all.is_empty() {
-                p.picture(rect(x - 24.0, y + 16.0, page, high), 0.0, &all, ended.is_some());
+                p.picture(rect(x - 24.0, y + 16.0, page, high), 0.0, &all, when);
                 y += 16.0 + high;
             }
         }
@@ -2988,7 +3028,9 @@ impl Ui {
                     (of, None) => format!("Step {} of {of}", j.at),
                     (of, _) => format!("Trying again, step {} of {of}", j.at),
                 };
-                y = p.label(x, y, w, &says);
+                if !is_free(j.id) {
+                    y = p.label(x, y, w, &says);
+                }
                 let at = j.at.max(1);
                 // Until its steps are read the ones to come have their empty rows: nothing below them moves.
                 let steps: Vec<&str> = if j.of > 0 && j.steps.len() == j.of {
@@ -2996,14 +3038,16 @@ impl Ui {
                 } else {
                     (1..=j.of.max(1)).map(|i| if i == at { &*j.does } else { "" }).collect()
                 };
-                y = p.steps(x, y, half, &steps, at, Icon::Next);
+                if !is_free(j.id) {
+                    y = p.steps(x, y, half, &steps, at, Icon::Next);
+                }
                 if j.of == 0 && !j.steps.is_empty() {
                     y = p.label(x, y, w, "Then");
                     let steps: Vec<&str> = j.steps.iter().map(|s| &**s).collect();
                     y = p.steps(x, y, half, &steps, 0, Icon::None);
                 }
             }
-            Opened::Ended(_) => {
+            _ => {
                 if let Some(o) = known.filter(|o| fails.is_some() && o.broke > 0) {
                     y = p.label(x, y, w, &format!("Step {} of {}", o.broke, o.steps.len()));
                     let steps: Vec<&str> = o.steps.iter().map(|s| &**s).collect();
@@ -3029,6 +3073,7 @@ impl Ui {
                     fact("Runs today", dots(&[&count(r.n), &failed]));
                 }
             }
+            Opened::Queue => {}
         }
         let low = y;
         let x = x + w - half;
@@ -3282,26 +3327,10 @@ impl Ui {
             Hit::Answer(false),
             false,
         );
-        let (name, kind) = if bad { (&*anyway, Kind::Plain) } else { (go, Kind::Yes) };
+        let (name, kind) = if bad { (&*anyway, Kind::Edge) } else { (go, Kind::Yes) };
         p.button(rect(x, r.y, yes, 32.0), name, kind, Hit::Answer(true), a.tests.silent);
     }
     fn question(&self, p: &mut Pen, _: &Data, a: &Ask, x: f32, y: f32, w: f32) -> f32 {
-        let chat = if a.chat.is_empty() { "an unknown chat" } else { &a.chat };
-        let last = a.published.as_ref().map(|(at, what)| {
-            format!("{}, {}", if what.is_empty() { "today" } else { what }, p.clock(*at))
-        });
-        let asked = format!("{chat}, {} ago", p.age(a.since));
-        let mut facts = vec![
-            ("Version", a.title.clone(), Type::Bold, INK),
-            ("Last published", last.unwrap_or("not today".into()), Type::Body, INK),
-            ("Place", a.place.clone(), Type::Body, INK),
-            ("Asked by", asked, Type::Body, INK),
-        ];
-        if !a.say.is_empty() {
-            facts.push(("Agent says", a.say.clone(), Type::Body, SOFT));
-        }
-        let y = p.facts(x, y, w, &facts) + 16.0;
-
         // Always 60 high.
         let t = &a.tests;
         let n = t.failing.len();
@@ -3329,10 +3358,25 @@ impl Ui {
             dots(&[if t.silent { &*fail } else { "" }, &good, &some(t.running, "still running")]);
         p.text(x, y + high, w, &more, Type::Body, SOFT);
         p.read(rect(x, y, w, 60.0), dots(&[says, &more]));
-        let mut y = y + 60.0;
 
+        let y = y + 72.0;
+        let chat = if a.chat.is_empty() { "an unknown chat" } else { &a.chat };
+        let last = a.published.as_ref().map(|(at, what)| {
+            format!("{}, {}", if what.is_empty() { "today" } else { what }, p.clock(*at))
+        });
+        let asked = format!("{chat}, {} ago", p.age(a.since));
+        let mut facts = vec![
+            ("Version", a.title.clone(), Type::Bold, INK),
+            ("Last published", last.unwrap_or("not today".into()), Type::Body, INK),
+            ("Place", a.place.clone(), Type::Body, INK),
+            ("Asked by", asked, Type::Body, INK),
+        ];
+        if !a.say.is_empty() {
+            facts.push(("Agent says", a.say.clone(), Type::Body, SOFT));
+        }
+        let mut y = p.facts(x, y, w, &facts);
         if !a.shots.is_empty() {
-            y += 12.0;
+            y += 16.0;
             let each = ((w - 16.0) / 3.0).floor();
             let high = (each * 5.0 / 9.0).round();
             let mut low = y;
@@ -3341,10 +3385,9 @@ impl Ui {
                 let (r, time) = (rect(x, y, each, high), p.clock(picture.at));
                 let (path, at) = (picture.path.clone(), picture.at);
                 p.s.ops.push(Op::Picture { r, round: 8.0, path, at, none: WELL });
+                p.flag(r, &time);
                 let name = rect(x, y + high + 4.0, each, 0.0);
-                let tall = p.lines(name, title, Type::Cap, INK, 2.0, false);
-                p.text(x, name.y + tall, each, &time, Type::Cap, SOFT);
-                low = low.max(name.y + tall + 16.0);
+                low = low.max(name.y + p.lines(name, title, Type::Cap, INK, 2.0, false));
                 p.read(r, format!("Picture: {title}, {time}"));
             }
             y = low;
@@ -3414,6 +3457,11 @@ impl Ui {
     }
 }
 
+/// How much higher a small tile is than a wide one: its player's name, and a second line of title.
+fn tile_more(w: f32, player: bool, two: bool) -> f32 {
+    let more = if player { 16.0 } else { 0.0 } + if two { 20.0 } else { 0.0 };
+    if w < SMALL { more } else { 0.0 }
+}
 /// How high a row is on a page this wide.
 fn tall(page: f32) -> f32 {
     if page > NARROW { ROW } else { TWO }
@@ -3442,6 +3490,7 @@ fn pictures_of<'a>(d: &'a Data, open: &Opened<'a>) -> Vec<&'a Picture> {
             // Its folder has not been read yet.
             None => r.picture.iter().collect(),
         },
+        Opened::Queue => vec![],
     }
 }
 
@@ -3553,6 +3602,7 @@ mod tests {
         let picture = Picture { path: "a.png".into(), at: T - HOUR, before: true };
         Job {
             id,
+            player: String::new(),
             key: format!("key {id}"),
             title: format!("Job {id}{more}"),
             chat: format!("Chat {}{more}", id % 7),
@@ -3686,7 +3736,9 @@ mod tests {
     fn players(n: u64, long: bool) -> Data {
         let of = |id: u64| number(id as i64, true);
         let mut d = Data { player: true, asks: vec![], ..data(n, long) };
-        d.running.iter_mut().for_each(|j| j.id = of(j.id));
+        d.running.iter_mut().for_each(|j| {
+            (j.player, j.id) = (format!("Player {}", j.id), of(j.id));
+        });
         let finished = d.finished.iter().map(|r| Run { id: of(r.id), ..r.clone() });
         d.finished = finished.collect::<Vec<_>>().into();
         d.needs.retain_mut(|n| match &mut n.go {
@@ -3695,9 +3747,9 @@ mod tests {
         });
         let free = |i| Job {
             id: of(5000 + i) + of(1),
-            title: format!("Player {i}"),
+            player: format!("Player {i}"),
+            title: "Open, nothing to do".into(),
             game: FREE.into(),
-            does: "Open, nothing to do".into(),
             since: T - 60_000,
             ..Default::default()
         };
@@ -3828,13 +3880,13 @@ mod tests {
     fn the_design_s_own_numbers() {
         let mut ui = still(data(12, false));
         let s = ui.scene(SIZE, T, &Wide);
-        // DESIGN.md: 12 jobs in 4 games are 542 high; the plate at 12, text at 24, columns 5 : 7 : 4.
+        // DESIGN.md: 12 jobs in 4 games are 558 high; the plate at 12, text at 24, columns 5 : 7 : 4.
         let place = |t| find(&s, t).map(|r| (r.x, r.y));
         assert_eq!(place("City"), Some((24.0, 112.0)));
         let rows: Vec<Rect> =
             s.spots.iter().filter(|s| matches!(s.does, Hit::Job(_))).map(|s| s.r).collect();
-        assert_eq!((rows[0], rows.len()), (rect(12.0, 132.0, 1156.0, 36.0), 12));
-        assert_eq!(rows[11].y + 36.0 - 112.0, 542.0);
+        assert_eq!((rows[0], rows.len()), (rect(12.0, 136.0, 1156.0, 36.0), 12));
+        assert_eq!(rows[11].y + 36.0 - 112.0, 558.0);
         assert_eq!(find(&s, "Holds W for 5 s").map(|r| r.x), Some(488.0));
         assert_eq!(place("2 of 2").or(place("1 of 2")).map(|p| p.1), Some(722.0));
         // A larger window gives a row no more width.
@@ -3844,16 +3896,16 @@ mod tests {
             let row = s.spots.iter().find(|s| matches!(s.does, Hit::Job(_)));
             assert_eq!(row.map(|s| (s.r.x, s.r.w)), Some((12.0, 1156.0)), "{page}");
         }
-        // 5 columns, pictures 207 x 116.5.
+        // 4 columns, 3 rows, all in sight.
         ui.page("wall", T);
         let s = ui.scene(SIZE, T, &Wide);
         let tiles: Vec<Rect> =
             s.spots.iter().filter(|s| matches!(s.does, Hit::Job(_))).map(|s| s.r).collect();
-        assert_eq!((tiles[0].y, tiles[4].y, tiles[5].y), (112.0, 112.0, 293.0));
-        // The question: 496 x 520 in the middle, with two lines for each name.
+        assert_eq!((tiles[0].y, tiles[3].y, tiles[4].y, tiles.len()), (112.0, 112.0, 293.0, 12));
+        // The question: 496 x 504 in the middle, with two lines for each name.
         ui.page("review", T);
         ui.scene(SIZE, T, &Wide);
-        assert_eq!(ui.menu_at, rect(342.0, 120.0, 496.0, 520.0));
+        assert_eq!(ui.menu_at, rect(342.0, 128.0, 496.0, 504.0));
     }
 
     #[test]
@@ -3989,7 +4041,7 @@ mod tests {
             };
             let all: Vec<Hit> = five.iter().map(|r| Hit::Job(r.id)).collect();
             assert_eq!(jobs(&s), all, "{page}");
-            assert!(hits(&s).iter().any(|h| matches!(h, Hit::Waits(_))));
+            assert!(hits(&s).iter().any(|h| matches!(h, Hit::Waits)));
             // A click opens it beside them.
             assert_eq!(ui.press(&all[1], T), Some(Act::Open(Some(five[1].id))));
             let s = ui.scene(SIZE, T, &Wide);
@@ -4009,18 +4061,25 @@ mod tests {
     }
 
     #[test]
-    fn who_waits_comes_into_sight_when_opened() {
-        let mut ui = Ui::default();
-        ui.take(data(12, false), T);
-        let small = (860.0, 600.0);
-        ui.scene(small, T, &Wide);
-        let first = &ui.data.waiting[0];
-        // Only a waiting row names game and chat in one text.
-        let (on, whose) = (first.on.clone(), from(&first.jobs[0].game, &first.jobs[0].chat));
-        ui.press(&Hit::Waits(on), T);
-        ui.scene(small, T, &Wide);
-        let s = ui.scene(small, T + 1000, &Wide);
-        assert!(find(&s, &whose).is_some_and(|r| r.y < 300.0));
+    fn who_waits_opens_beside_the_jobs() {
+        for page in ["list", "wall", "town", "playerlist"] {
+            let mut ui = still(data(12, false));
+            ui.take(players(12, false), T);
+            ui.page(page, T);
+            let line = if page == "town" { Hit::Town(town::Hit::Waiting) } else { Hit::Waits };
+            assert!(hits(&ui.scene(SIZE, T, &Wide)).contains(&&line), "{page}");
+            assert_eq!(ui.press(&line, T), Some(Act::Open(None)), "{page}");
+            let s = ui.scene(SIZE, T, &Wide);
+            // Two reasons, each over its own; the jobs that run are all still there.
+            assert!(find(&s, "37 waiting").is_some() && find(&s, "36 for a free Studio").is_some());
+            assert!(hits(&s).contains(&&line) && hits(&s).contains(&&Hit::Close), "{page}");
+            // When nobody waits any more it closes itself.
+            for d in [data(12, false), players(12, false)] {
+                ui.take(Data { waiting: vec![], ..d }, T);
+            }
+            let s = ui.scene(SIZE, T, &Wide);
+            assert!(ui.open.is_none() && find(&s, "37 waiting").is_none(), "{page}");
+        }
     }
 
     #[test]
