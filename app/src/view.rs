@@ -19,6 +19,8 @@ const INK: u32 = 0xffededed;
 const KIT: u32 = 0xff86b0c2;
 const NEED: u32 = 0xffff8a2a;
 const SHADE: u32 = 0x99000000;
+/// Lines of a graph and the column the mouse is on.
+const LINE: u32 = 0x1fffffff;
 
 /// The open job. Beside the page from `BESIDE` on, below that it lies over it.
 const PANE: f32 = 360.0;
@@ -33,6 +35,10 @@ const FADE: i64 = 140;
 const LEAVE: i64 = 110;
 const HOUR: i64 = 3_600_000;
 const ROW: f32 = 36.0;
+/// A row on a narrow page, with two lines.
+const TWO: f32 = 52.0;
+/// A list gets no wider: further apart its columns are no row any more.
+const WIDE: f32 = 1180.0;
 
 const TICK: &[(f32, f32)] = &[(1.0, 5.5), (4.0, 8.0), (9.0, 2.0)];
 const NEXT: &[(f32, f32)] = &[(3.0, 1.0), (7.0, 5.0), (3.0, 9.0)];
@@ -59,6 +65,7 @@ pub struct Scroll {
 pub enum Page {
     #[default]
     Now,
+    Player,
     Done,
     Pc,
 }
@@ -123,7 +130,11 @@ pub enum Act {
         ask: Ask,
         yes: bool,
     },
-    Pause(bool),
+    Pause {
+        on: bool,
+        /// The Roblox Player's jobs, not kit's.
+        player: bool,
+    },
     Stop(u64),
     /// `kept()` is to be written down.
     Keep,
@@ -717,6 +728,11 @@ impl Pen<'_> {
         }
     }
 
+    /// Over the rows of a list; 20 high.
+    fn heading(&mut self, x: f32, y: f32, w: f32, t: &str) {
+        self.text(x, y, w, t, Type::Bold, INK);
+        self.read(rect(x, y, w, 20.0), t);
+    }
     fn label(&mut self, x: f32, y: f32, w: f32, t: &str) -> f32 {
         self.text(x, y + 16.0, w, t, Type::Cap, SOFT);
         self.read(rect(x, y + 16.0, w, 16.0), t);
@@ -794,10 +810,41 @@ impl Pen<'_> {
         }
         y
     }
+    /// A piece of a graph or of its key. What is free is dark on dark: only its edge shows it.
+    fn block(&mut self, r: Rect, color: u32) {
+        self.fill(r, 0.0, color);
+        if color == WELL && r.w > 1.0 {
+            let r = inside(r, 0.5);
+            let (right, low) = (r.x + r.w, r.y + r.h);
+            let edge = vec![(r.x, r.y), (right, r.y), (right, low), (r.x, low), (r.x, r.y)];
+            self.stroke(edge, 1.0, 0.0, REST);
+        }
+    }
+    /// The numbers of the column `at` that the mouse is on, close beside it and inside `r`.
+    fn tip(&mut self, at: Rect, r: Rect, title: &str, all: &[(u32, String, String)]) {
+        self.fill(at, 0.0, LINE);
+        let each =
+            |k: &(u32, String, String)| self.wide(&k.1, Type::Body) + self.wide(&k.2, Type::Body);
+        let wide = all.iter().map(each).fold(self.wide(title, Type::Bold), f32::max) + 64.0;
+        let high = 20.0 * (all.len() + 1) as f32 + 16.0;
+        let right = at.x + at.w + 8.0;
+        let x = if right + wide > r.x + r.w { (at.x - 8.0 - wide).max(r.x) } else { right };
+        let y = self.mouse.map_or(r.y, |m| m.1 - high / 2.0).min(r.y + r.h - high).max(r.y);
+        let (x, y) = (x.round(), y.round());
+        self.fill(rect(x, y, wide, high), 8.0, ON);
+        self.fill(rect(x + 1.0, y + 1.0, wide - 2.0, high - 2.0), 7.0, BG);
+        self.text(x + 12.0, y + 8.0, wide - 24.0, title, Type::Bold, INK);
+        for (i, (color, name, value)) in all.iter().enumerate() {
+            let y = y + 28.0 + 20.0 * i as f32;
+            self.block(rect(x + 12.0, y + 6.0, 8.0, 8.0), *color);
+            self.text(x + 28.0, y, wide - 40.0, name, Type::Body, SOFT);
+            self.right(x + 12.0, y, wide - 24.0, value, Type::Body, INK);
+        }
+    }
     /// Colour, what it stands for, how much. Gives back its width.
     fn key(&mut self, x: f32, y: f32, (color, name, value): &(u32, String, String)) -> f32 {
         let (a, b) = (self.wide(name, Type::Body), self.wide(value, Type::Body));
-        self.fill(rect(x, y + 6.0, 8.0, 8.0), 0.0, *color);
+        self.block(rect(x, y + 6.0, 8.0, 8.0), *color);
         self.text(x + 16.0, y, a, name, Type::Body, INK);
         self.text(x + 24.0 + a, y, b, value, Type::Body, SOFT);
         let w = 16.0 + a + if value.is_empty() { 0.0 } else { 8.0 + b };
@@ -860,7 +907,7 @@ fn id(n: &Need) -> String {
     match &n.go {
         Go::Nowhere => n.title.clone(),
         Go::Review(id) => format!("review:{id}"),
-        Go::Job(_, key) => format!("job:{key}"),
+        Go::Job(run, key) => format!("job:{}:{key}", is_player(*run)),
     }
 }
 
@@ -894,6 +941,8 @@ struct Row<'a> {
     /// Whose bar, at which step, of how many.
     bar: Option<(u64, (usize, usize))>,
     chat: &'a str,
+    /// On a narrow page at the right of the second line, where no bar is.
+    game: &'a str,
     time: String,
 }
 type AtWork<'a> = Vec<(&'a Job, Option<&'a Ended>)>;
@@ -904,18 +953,23 @@ pub struct Ui {
     pub phone: Phone,
     data: Rc<Data>,
     known: bool,
+    /// What the Roblox Player's folder says.
+    player: Rc<Data>,
     size: (f32, f32),
     mv: Moves,
     page: Page,
     view: View,
-    /// The header has no room for the Town.
+    /// The page Roblox Player shows a list, not the wall.
+    listed: bool,
+    /// The header has no room for the Town, or for no view at all.
     tight: bool,
+    narrow: bool,
     open: Option<u64>,
     sure: Option<u64>,
     /// And if kit has said that it did.
     stopping: Option<(u64, bool)>,
-    /// What he has just chosen, until kit's folder says the same: a reading from before does not turn it back.
-    pausing: Option<(bool, i64)>,
+    /// What he has just chosen for kit and for the player, until its folder says the same: a reading from before does not turn it back.
+    pausing: [Option<(bool, i64)>; 2],
     /// Which need the footer shows.
     need: String,
     waits: String,
@@ -941,6 +995,8 @@ pub struct Ui {
     /// The Wall: who has which place, and for how many it has room.
     seats: Vec<u64>,
     room: usize,
+    /// The same of the other wall: Now and Roblox Player have one each.
+    others: (Vec<u64>, usize),
     /// Who was stopped or lost, since when, and where he stood.
     lost: Vec<(Job, i64, (f32, f32))>,
     /// The footer that was there last, and since when it goes.
@@ -954,27 +1010,44 @@ impl Ui {
     // ---- What comes in
 
     pub fn take(&mut self, data: Data, now: i64) {
-        let old = std::mem::take(&mut self.data);
+        let player = data.player;
+        let side = if player { &mut self.player } else { &mut self.data };
+        let old = std::mem::take(side);
         // Who left no result just goes, but not from one moment to the next.
         self.lost.retain(|l| now - l.1 < LEAVE);
         let kind = if self.view() == View::Wall { "tile" } else { "row" };
-        for j in &old.running {
+        for j in old.running.iter().chain(&old.free) {
             let there = |n| self.mv.all.get(&(kind, j.id, n)).map(|g| g.0.to);
             if let (Some(x), Some(y)) = (there(0), there(1))
-                && data.running.iter().all(|r| r.id != j.id)
+                && data.running.iter().chain(&data.free).all(|r| r.id != j.id)
                 && data.ended.iter().all(|e| e.job.id != j.id)
             {
                 self.lost.push((j.clone(), now, (x, y)));
             }
         }
-        self.stopping = self.stopping.filter(|s| !s.1);
+        self.stopping = self.stopping.filter(|s| !s.1 || is_player(s.0) != player);
         // It has ended after all: that it could not be stopped is no news any more.
         let runs = |d: &Data| d.running.iter().any(|j| Some(j.id) == self.open);
         if runs(&old) && !runs(&data) {
             self.says.clear();
         }
-        self.sure = self.sure.filter(|id| data.running.iter().any(|j| j.id == *id));
-        self.pausing = self.pausing.filter(|p| p.0 != data.paused && now < p.1);
+        let runs = |id: &u64| data.running.iter().any(|j| j.id == *id);
+        self.sure = self.sure.filter(|id| is_player(*id) != player || runs(id));
+        let choice = &mut self.pausing[usize::from(player)];
+        *choice = choice.filter(|p| p.0 != data.paused && now < p.1);
+        if player {
+            self.player = Rc::new(data);
+        } else {
+            self.take_kit(data, now);
+        }
+        // Only the reading of its own folder says that the open job is gone.
+        if self.open.is_some_and(|id| is_player(id) == player)
+            && self.opened(&self.here()).is_none()
+        {
+            self.shut();
+        }
+    }
+    fn take_kit(&mut self, data: Data, now: i64) {
         if !data.games.iter().any(|g| g.name == self.only) {
             self.only.clear();
         }
@@ -1006,9 +1079,6 @@ impl Ui {
         (self.isles, self.card) = town_of(&data);
         self.data = Rc::new(data);
         self.known = true;
-        if self.open.is_some() && self.opened(&self.data.clone()).is_none() {
-            self.shut();
-        }
     }
 
     /// Something is on its way, or due: draw again.
@@ -1076,38 +1146,50 @@ impl Ui {
         self.focus.as_ref()
     }
 
+    /// The view of Now, then that of Roblox Player.
     pub fn kept(&self) -> String {
-        match self.view {
+        let now = match self.view {
             View::List => "list",
             View::Wall => "wall",
             View::Town => "town",
-        }
-        .into()
+        };
+        format!("{now} {}", if self.listed { "list" } else { "wall" })
     }
     pub fn keep(&mut self, text: &str) {
-        self.view = match text.trim() {
-            "wall" => View::Wall,
-            "town" => View::Town,
+        let mut words = text.split_whitespace();
+        self.view = match words.next() {
+            Some("wall") => View::Wall,
+            Some("town") => View::Town,
             _ => View::List,
         };
+        self.listed = words.next() == Some("list");
     }
 
     // ---- What he does
 
     fn view(&self) -> View {
+        if self.page == Page::Player {
+            return if self.listed { View::List } else { View::Wall };
+        }
         if self.tight && self.view == View::Town { View::List } else { self.view }
     }
     fn covers(&self) -> bool {
         self.size.0 < BESIDE
     }
+    /// What the page is about: the Roblox Player's jobs or kit's.
+    fn here(&self) -> Rc<Data> {
+        if self.page == Page::Player { &self.player } else { &self.data }.clone()
+    }
     fn paused(&self) -> bool {
-        self.pausing.map_or(self.data.paused, |p| p.0)
+        let player = self.page == Page::Player;
+        self.pausing[usize::from(player)].map_or(self.here().paused, |p| p.0)
     }
     fn opened<'a>(&self, d: &'a Data) -> Option<Opened<'a>> {
         let id = self.open.filter(|_| self.page != Page::Pc)?;
         let ended = || d.finished.iter().chain(d.ended.iter().map(|e| &e.run)).find(|r| r.id == id);
         d.running
             .iter()
+            .chain(&d.free)
             .find(|j| j.id == id)
             .map(Opened::Runs)
             .or_else(|| ended().map(Opened::Ended))
@@ -1123,10 +1205,13 @@ impl Ui {
         if self.open == Some(id) {
             return self.shut();
         }
-        (self.open, self.sure) = (Some(id), None);
-        if self.page == Page::Pc {
-            self.page = Page::Now;
-        }
+        let page = match self.page {
+            _ if is_player(id) => Page::Player,
+            Page::Player | Page::Pc => Page::Now,
+            page => page,
+        };
+        self.turn(page);
+        self.open = Some(id);
         // Where it covers the page the focus goes into it, beside the list it stays there.
         if self.covers() {
             self.focus = Some(Hit::Close);
@@ -1142,6 +1227,16 @@ impl Ui {
         Some(Act::Open(None))
     }
     fn turn(&mut self, page: Page) -> Option<Act> {
+        if page != self.page {
+            // Now and Roblox Player are made of the same parts: nothing glides or stays scrolled from the one to the other.
+            self.mv.all.retain(|n, _| ["tab", "foot", "need"].contains(&n.0));
+            self.mv.rolls.clear();
+            self.lost.clear();
+        }
+        if (page == Page::Player) != (self.page == Page::Player) {
+            let mine = (std::mem::take(&mut self.seats), self.room);
+            (self.seats, self.room) = std::mem::replace(&mut self.others, mine);
+        }
         self.page = page;
         self.sure = None;
         self.open.take().map(|_| Act::Open(None))
@@ -1174,13 +1269,20 @@ impl Ui {
         match hit {
             Hit::Page(page) => return self.turn(*page),
             Hit::View(view) => {
-                self.view = *view;
-                self.turn(Page::Now);
+                match self.page {
+                    Page::Player => self.listed = *view == View::List,
+                    _ => self.view = *view,
+                }
+                self.turn(self.page);
                 return Some(Act::Keep);
             }
-            Hit::Pause if self.pausing.is_none_or(|p| p.1 < i64::MAX) => {
-                self.pausing = Some((!self.paused(), i64::MAX));
-                return self.pausing.map(|p| Act::Pause(p.0));
+            Hit::Pause => {
+                let (on, player) = (!self.paused(), self.page == Page::Player);
+                let choice = &mut self.pausing[usize::from(player)];
+                if choice.is_none_or(|p| p.1 < i64::MAX) {
+                    *choice = Some((on, i64::MAX));
+                    return Some(Act::Pause { on, player });
+                }
             }
             Hit::Job(id) | Hit::Look(id) => return self.toggle(*id),
             Hit::Town(hit) => match hit {
@@ -1267,7 +1369,7 @@ impl Ui {
             Hit::Paste => return Some(Act::Address(String::new())),
             Hit::Code => return Some(Act::Code),
             Hit::Forget(id) => return Some(Act::Forget(*id)),
-            Hit::Pause | Hit::Text => {}
+            Hit::Text => {}
         }
         None
     }
@@ -1320,9 +1422,9 @@ impl Ui {
             Key::Escape => return self.shut(),
             Key::NextPage | Key::LastPage if self.sheet.is_some() => return None,
             Key::NextPage | Key::LastPage => {
-                let all = [Page::Now, Page::Done, Page::Pc];
-                let step = if key == Key::NextPage { 1 } else { 2 };
-                return self.turn(all[(self.page as usize + step) % 3]);
+                let all = [Page::Now, Page::Player, Page::Done, Page::Pc];
+                let step = if key == Key::NextPage { 1 } else { all.len() - 1 };
+                return self.turn(all[(self.page as usize + step) % all.len()]);
             }
             Key::Down if self.focus == Some(Hit::Menu) => return self.press(&Hit::Menu, now),
             Key::Enter => return None,
@@ -1342,7 +1444,7 @@ impl Ui {
     /// How it went.
     pub fn said(&mut self, act: Act, done: Result<(), String>, now: i64) {
         let ok = done.is_ok();
-        let late = |id| self.data.running.iter().all(|j| j.id != id);
+        let late = |id| self.data.running.iter().chain(&self.player.running).all(|j| j.id != id);
         let late = matches!(act, Act::Stop(id) if late(id));
         match act {
             Act::Respond { .. } => {
@@ -1351,7 +1453,9 @@ impl Ui {
                     self.close(now);
                 }
             }
-            Act::Pause(on) => self.pausing = ok.then_some((on, now + 3000)),
+            Act::Pause { on, player } => {
+                self.pausing[usize::from(player)] = ok.then_some((on, now + 3000));
+            }
             Act::Stop(id) => {
                 if self.stopping.is_some_and(|s| s.0 == id) {
                     self.stopping = ok.then_some((id, true));
@@ -1371,15 +1475,24 @@ impl Ui {
 
     /// For `--shot`. What is to be read for it comes back as `Act::Open`.
     pub fn page(&mut self, name: &str, now: i64) -> Option<Act> {
-        let d = self.data.clone();
-        (self.page, self.sheet, self.menu) = (Page::Now, None, false);
+        // "playerjob" is there what "job" is in Now.
+        let (page, name) = match name.strip_prefix("player") {
+            Some(name) => (Page::Player, if name.is_empty() { "wall" } else { name }),
+            None => (Page::Now, name),
+        };
+        (self.sheet, self.menu) = (None, false);
+        self.turn(page);
+        self.listed = page == Page::Player && name == "list";
+        let d = self.here();
         let mut open = None;
         match name {
             "wall" => self.view = View::Wall,
             "town" => self.view = View::Town,
             "done" => self.page = Page::Done,
             "failing" | "fail" => {
-                (self.page, self.failing) = (Page::Done, true);
+                if page == Page::Now {
+                    (self.page, self.failing) = (Page::Done, true);
+                }
                 let bad = d.finished.iter().filter(|r| !r.ok);
                 open = bad.max_by_key(|r| r.stuck.is_some()).map(|r| r.id);
                 open = open.filter(|_| name == "fail");
@@ -1418,7 +1531,7 @@ impl Ui {
     // ---- What is seen
 
     pub fn scene(&mut self, size: (f32, f32), now: i64, m: &dyn Measure) -> Scene {
-        let d = self.data.clone();
+        let d = self.here();
         let mut mv = std::mem::take(&mut self.mv);
         if now >= mv.until {
             mv.until = 0;
@@ -1433,7 +1546,7 @@ impl Ui {
             m,
             mv,
             now,
-            zone: d.zone,
+            zone: self.data.zone,
             mouse: self.mouse.filter(|_| self.sheet.is_none() && !self.menu),
             focus: self.focus.clone(),
             ring: self.ring,
@@ -1444,7 +1557,8 @@ impl Ui {
             mute: false,
         };
         self.header(&mut p, &d);
-        if self.known {
+        // The player's first reading comes a moment after the window.
+        if if self.page == Page::Player { d.player } else { self.known } {
             self.body(&mut p, &d);
         }
         self.over(&mut p, &d);
@@ -1471,7 +1585,12 @@ impl Ui {
     /// Tabs at the left; the views and the pause at the right.
     fn header(&mut self, p: &mut Pen, d: &Data) {
         let mut x = 12.0;
-        for (page, name) in [(Page::Now, "Now"), (Page::Done, "Finished"), (Page::Pc, "This PC")] {
+        for (page, name) in [
+            (Page::Now, "Now"),
+            (Page::Player, "Roblox Player"),
+            (Page::Done, "Finished"),
+            (Page::Pc, "This PC"),
+        ] {
             let (w, does, on) = (p.wide(name, Type::Body), Hit::Page(page), self.page == page);
             let r = rect(x, 0.0, w + 24.0, HEADER);
             let color = if on || p.over(r) { INK } else { SOFT };
@@ -1486,27 +1605,46 @@ impl Ui {
             x += r.w + 8.0;
         }
         let end = p.s.size.0 - 24.0 - 96.0;
-        let is = |v| self.view == v;
-        let mut parts = vec![
-            ("List", Hit::View(View::List), is(View::List)),
-            ("Wall", Hit::View(View::Wall), is(View::Wall)),
-            ("Town", Hit::View(View::Town), is(View::Town)),
-        ];
-        // As on a phone: the page has no Town where it has no room.
-        self.tight = end - 12.0 - p.switch_wide(&parts) < x - 12.0;
-        if self.tight {
-            parts.pop();
-            parts[0].2 |= is(View::Town);
+        // As on a phone: the page has no Town where it has no room, and a small window has its views beside the title.
+        let room = |parts: &[(&str, Hit, bool)]| end - 12.0 - p.switch_wide(parts) >= x - 12.0;
+        self.tight = false;
+        self.tight = !room(&self.views());
+        let parts = self.views();
+        self.narrow = !room(&parts);
+        if self.page == Page::Player && self.nobody(p.now, d) {
+            return;
         }
-        if self.page == Page::Now {
+        if matches!(self.page, Page::Now | Page::Player) && !self.narrow {
             p.switch("view", end - 12.0 - p.switch_wide(&parts), 8.0, &parts);
         }
-        let name = if self.pausing.map_or(d.paused, |x| x.0) { "Resume" } else { "Pause all" };
+        let name = if self.paused() { "Resume" } else { "Pause all" };
         p.button(rect(end, 8.0, 96.0, 32.0), name, Kind::Plain, Hit::Pause, false);
+        if self.page == Page::Player
+            && let Some(s) = p.s.spots.last_mut()
+        {
+            s.name = format!("{name}, only what runs in the Roblox Player");
+        }
+    }
+    fn views(&self) -> Vec<(&'static str, Hit, bool)> {
+        let all = [("List", View::List), ("Wall", View::Wall), ("Town", View::Town)];
+        let n = if self.tight || self.page == Page::Player { 2 } else { 3 };
+        all[..n].iter().map(|(t, v)| (*t, Hit::View(*v), self.view() == *v)).collect()
+    }
+    /// The views when the header has no room for them.
+    fn aside(&self) -> Vec<Aside<'static>> {
+        self.narrow.then(|| Aside::Switch("view", self.views())).into_iter().collect()
     }
 
     fn needs(&self, d: &Data) -> Vec<Need> {
-        let mut all = d.needs.clone();
+        let mut all = self.data.needs.clone();
+        // What is wrong with the player's folder itself stands only where its players are.
+        for n in &self.player.needs {
+            match n.go {
+                Go::Nowhere if self.page == Page::Player => all.insert(0, n.clone()),
+                Go::Nowhere => {}
+                _ => all.push(n.clone()),
+            }
+        }
         if !self.says.is_empty() && self.opened(d).is_none() && self.sheet.is_none() {
             let (title, text) = ("That did not work".into(), self.says.clone());
             let at = usize::from(!d.error.is_empty()).min(all.len());
@@ -1528,8 +1666,10 @@ impl Ui {
         };
         let part = rect(0.0, HEADER, wide, (low - HEADER).max(0.0));
         p.clip(rect(0.0, HEADER, seen, part.h));
+        let beside = pane.is_some() && !self.covers();
         match self.page {
-            Page::Now => self.now(p, d, part, pane.is_some() && !self.covers(), !needs.is_empty()),
+            Page::Now => self.now(p, d, part, beside, !needs.is_empty()),
+            Page::Player => self.players(p, d, part, beside, !needs.is_empty()),
             Page::Done => self.finished(p, d, part),
             Page::Pc => self.pc(p, d, part),
         }
@@ -1562,7 +1702,13 @@ impl Ui {
         let room = if aside.is_empty() || below { w } else { w - long - 12.0 };
         let a = p.wide(title, Type::Big).min(room);
         p.text(x, y, a, title, Type::Big, INK);
-        p.text(x + a + 12.0, y + 10.0, room - a - 12.0, sub, Type::Body, soft);
+        // Beside title and views there is no room for the soft line.
+        let low = matches!(aside, [Aside::Switch("view", _)]) && !sub.is_empty();
+        if low {
+            p.text(x, y + 36.0, w, sub, Type::Body, soft);
+        } else {
+            p.text(x + a + 12.0, y + 10.0, room - a - 12.0, sub, Type::Body, soft);
+        }
         p.read(rect(x, y, room, 32.0), [title, sub].join(", ").trim_end_matches(", "));
         let (mut at, y) = if below { (x, y + 44.0) } else { (x + w - long, y) };
         for (a, wide) in aside.iter().zip(wides) {
@@ -1584,7 +1730,7 @@ impl Ui {
             }
             at += wide + 12.0;
         }
-        let top = y + 48.0;
+        let top = y + if low { 68.0 } else { 48.0 };
         rect(0.0, top, part.w, (part.y + part.h - top).max(0.0))
     }
     fn names(&self) -> Vec<String> {
@@ -1623,18 +1769,60 @@ impl Ui {
             self.head(p, part, &title, &sub, &[], 0xffa9bdc6);
             return;
         }
-        let area = self.head(p, part, &title, &sub, &[], SOFT);
+        let area = self.head(p, part, &title, &sub, &self.aside(), SOFT);
         match view {
+            _ if self.at_work(p.now, d).is_empty() => self.rest(p, d, area),
             View::Wall => self.wall(p, d, area, beside, needs),
             _ => self.list(p, d, area),
         }
     }
 
-    /// Who runs, and for a moment who has just ended.
+    // ---- Roblox Player
+
+    /// Everybody who plays, with the parts of Now.
+    fn players(&mut self, p: &mut Pen, d: &Data, part: Rect, beside: bool, needs: bool) {
+        let (busy, paused) = (d.running.len(), self.paused());
+        let open = many(busy + d.free.len(), "player") + " open";
+        let hour = (p.now + d.zone).div_euclid(HOUR).rem_euclid(24) as usize;
+        let done = [some(d.runs[hour], "finished this hour"), some(d.fails[hour], "failed")];
+        let (title, work) = match (paused, busy + d.free.len()) {
+            (true, 0) => ("Paused".into(), "New jobs wait until you resume".into()),
+            (true, _) => ("Paused".into(), dots(&[&open, &some(busy, "still at work")])),
+            (false, 0) if !d.error.is_empty() => ("Roblox Player".into(), String::new()),
+            (false, 0) => ("No Roblox Player is open".into(), String::new()),
+            (false, _) => (open, format!("{busy} at work")),
+        };
+        let nobody = self.nobody(p.now, d);
+        let aside = if nobody { vec![] } else { self.aside() };
+        let sub = if nobody { String::new() } else { dots(&[&work, &done[0], &done[1]]) };
+        let area = self.head(p, part, &title, &sub, &aside, SOFT);
+        if nobody && d.error.is_empty() {
+            let t =
+                "When an agent plays a game in Roblox, its picture and what it does show up here.";
+            let r = rect(24.0, area.y - 4.0, (area.w - 48.0).min(560.0), 0.0);
+            let h = p.lines(r, t, Type::Body, SOFT, 4.0, false);
+            p.read(Rect { h, ..r }, t);
+        } else if self.view() == View::List {
+            self.list(p, d, area);
+        } else {
+            self.wall(p, d, area, beside, needs);
+        }
+    }
+    /// Nothing to see on the page Roblox Player, and nothing to pause.
+    fn nobody(&self, now: i64, d: &Data) -> bool {
+        self.at_work(now, d).is_empty() && d.waiting.is_empty() && !self.paused()
+    }
+
+    /// Who runs, for a moment who has just ended, and the players that are free.
     fn at_work<'a>(&self, now: i64, d: &'a Data) -> AtWork<'a> {
-        let ended = d.ended.iter().filter(|e| now - e.at < STAYS).map(|e| (&e.job, Some(e)));
-        let mut all: AtWork = d.running.iter().map(|j| (j, None)).chain(ended).collect();
-        all.sort_by_key(|(j, _)| (j.since, j.id));
+        let ended = d.ended.iter().filter(|e| now - e.at < STAYS);
+        // One that has just ended its job is not there twice.
+        let twice = |j: &Job| ended.clone().any(|e| (e.at - j.since).abs() < STAYS);
+        let free = d.free.iter().filter(|j| !twice(j)).map(|j| (j, None));
+        let ended = ended.clone().map(|e| (&e.job, Some(e)));
+        let mut all: AtWork =
+            d.running.iter().map(|j| (j, None)).chain(ended).chain(free).collect();
+        all.sort_by_key(|(j, _)| (j.game == FREE, j.since, j.id));
         all
     }
     /// How strong somebody who ended still is.
@@ -1659,7 +1847,7 @@ impl Ui {
             (Some(e), _) if e.run.ok => Say { grows: Some(j.id), ..say(Icon::Tick, "Passed", INK) },
             (Some(e), _) => Say { grows: Some(j.id), ..say(Icon::Cross, first(&e.run.why), INK) },
             (None, Some(s)) => say(Icon::Dot, format!("Same error {} times", s.n), INK),
-            _ => say(Icon::None, &*j.does, INK),
+            _ => say(Icon::None, &*j.does, SOFT),
         }
     }
     /// How long it has run, or ran.
@@ -1689,56 +1877,41 @@ impl Ui {
             let part = (w - 72.0 - 48.0).max(0.0) / 16.0;
             let b = (x + 5.0 * part + 16.0).round();
             let c = (x + 12.0 * part + 32.0).round();
-            let y = r.y + 8.0;
+            let (y, mut at) = (r.y + 8.0, b);
             p.text(x, y, (5.0 * part).floor(), row.title, Type::Body, INK);
-            let mut long = c - 16.0 - b;
             if let Some((id, steps)) = row.bar {
-                let wide = (long * 0.35).min(140.0).round();
-                p.bar(rect(b + long - wide, y + 8.0, wide, 4.0), id, steps, on);
-                long -= wide + 12.0;
+                let wide = ((c - 16.0 - b) * 0.35).min(120.0).round();
+                p.bar(rect(b, y + 8.0, wide, 4.0), id, steps, on);
+                at += wide + 12.0;
             }
-            p.say(b, y, long, &row.does, Type::Body);
+            p.say(at, y, c - 16.0 - at, &row.does, Type::Body);
             p.text(c, y, (4.0 * part).floor(), row.chat, Type::Body, SOFT);
             p.right(x + w - 72.0, y, 72.0, &row.time, Type::Body, SOFT);
         } else {
             let (y, time) = (r.y + 6.0, p.wide(&row.time, Type::Body));
-            let (room, three) = (w - time - 12.0, r.h > 52.0);
-            let title = p.wide(row.title, Type::Body);
-            let title = title.min(if three { room } else { room.min((w * 0.7).floor()) });
-            p.text(x, y, title, row.title, Type::Body, INK);
+            p.text(x, y, w - time - 12.0, row.title, Type::Body, INK);
             p.right(x + w - time, y, time, &row.time, Type::Body, SOFT);
-            if three {
-                p.text(x, y + 40.0, w, row.chat, Type::Body, SOFT);
-            } else if !row.chat.is_empty() {
-                let chat = format!("· {}", row.chat);
-                p.text(x + title + 4.0, y, room - title - 4.0, &chat, Type::Body, SOFT);
-            }
+            let y = y + 20.0;
             let mut long = w;
             if let Some((id, steps)) = row.bar {
-                p.bar(rect(x + w - 64.0, y + 28.0, 64.0, 4.0), id, steps, on);
+                p.bar(rect(x + w - 64.0, y + 8.0, 64.0, 4.0), id, steps, on);
                 long -= 76.0;
+            } else if !row.game.is_empty() {
+                let wide = p.wide(row.game, Type::Body).min((w * 0.4).floor());
+                p.right(x + w - wide, y, wide, row.game, Type::Body, SOFT);
+                long -= wide + 12.0;
             }
-            p.say(x, y + 20.0, long, &row.does, Type::Body);
+            p.say(x, y, long, &row.does, Type::Body);
         }
         let role = if does.is_some() { Role::Row } else { Role::Text };
         p.spot(r, does.unwrap_or(Hit::Text), role, name, on, false);
-    }
-    /// How high a row gets that names game and chat: on a narrow page they need a third line when they do not fit beside the job.
-    fn tall(&self, p: &Pen, page: f32, title: &str, chat: &str, time: &str) -> f32 {
-        if page > NARROW {
-            return ROW;
-        }
-        let w = page - 48.0;
-        let (a, b) = (p.wide(title, Type::Body), p.wide(&format!("· {chat}"), Type::Body));
-        let fits = a <= w * 0.7 && a + 4.0 + b + 12.0 + p.wide(time, Type::Body) <= w;
-        if fits || chat.is_empty() { 52.0 } else { 72.0 }
     }
     fn job_row(&self, p: &mut Pen, r: Rect, j: &Job, ended: Option<&Ended>) {
         let does = self.stand(j, ended);
         let name = self.aloud(j, &does, ended.is_some());
         let time = self.age(p, j, ended);
         let bar = (j.of > 0 && ended.is_none()).then_some((j.id, (j.at, j.of)));
-        let row = Row { title: &j.title, does, bar, chat: &j.chat, time };
+        let row = Row { title: &j.title, does, bar, chat: &j.chat, game: "", time };
         self.row(p, r, &row, Some(Hit::Job(j.id)), name);
     }
 
@@ -1747,12 +1920,12 @@ impl Ui {
         let mut jobs = self.at_work(p.now, d);
         jobs.sort_by(|a, b| in_order(&a.0.game, &b.0.game));
         let named = jobs.iter().any(|j| j.0.game != OTHER);
-        let tall = if area.w <= NARROW { 52.0 } else { ROW };
+        let (tall, w) = (tall(area.w), area.w.min(WIDE) - 24.0);
         let (mut y, mut names, mut rows) = (0.0, vec![], vec![]);
         for group in jobs.chunk_by(|a, b| a.0.game == b.0.game) {
             let game = &group[0].0.game;
             if named {
-                y += if y > 0.0 { 8.0 } else { 0.0 };
+                y += if y > 0.0 { 10.0 } else { 0.0 };
                 // It goes with the last one of its jobs.
                 let last = group.iter().map(|j| j.1).max_by_key(|e| e.map_or(i64::MAX, |e| e.at));
                 names.push((game, y, last.flatten()));
@@ -1770,16 +1943,13 @@ impl Ui {
         {
             p.mv.roll(part, n.1, MOVE, p.now);
         }
-        let w = area.w - 24.0;
+        let jump = matches!(jump, Some(Jump::Waits));
         p.faded((0.0, 0.0, alpha), |p| {
-            self.live(p, d, area, part, y, matches!(jump, Some(Jump::Waits)), fresh, &|p, top| {
+            self.live(p, d, area, part, (w, y), jump, fresh, &|p, top| {
                 for (game, y, last) in &names {
                     let (dx, dy, a) = p.mv.place(("name", hash(game)), (0.0, *y), fresh, p.now);
                     let a = a * self.going(p, *last);
-                    p.faded((dx, dy, a), |p| {
-                        p.text(24.0, top + y, w - 24.0, game, Type::CapBold, SOFT);
-                    });
-                    p.read(rect(24.0, top + y, w - 24.0, 16.0), *game);
+                    p.faded((dx, dy, a), |p| p.heading(24.0, top + y, w - 24.0, game));
                 }
                 for (job, ended, y) in &rows {
                     let (dx, dy, a) = p.mv.place(("row", job.id), (12.0, *y), fresh, p.now);
@@ -1794,6 +1964,22 @@ impl Ui {
             });
         });
     }
+    /// Nobody works: what ended last, and who waits.
+    fn rest(&mut self, p: &mut Pen, d: &Data, area: Rect) {
+        let runs: Vec<&Run> = d.finished.iter().take(5).collect();
+        let (fresh, alpha) = turned(p, ("rest", 0, 0));
+        let jump = matches!(self.jump.take(), Some(Jump::Waits));
+        let long = if runs.is_empty() { 0.0 } else { 20.0 + tall(area.w) * runs.len() as f32 };
+        let w = area.w.min(WIDE) - 24.0;
+        p.faded((0.0, 0.0, alpha), |p| {
+            self.live(p, d, area, Part::Page(4), (w, long), jump, fresh, &|p, top| {
+                if !runs.is_empty() {
+                    p.heading(24.0, top, w - 24.0, "Last finished");
+                    self.ended(p, &runs, area.w, top + 20.0, fresh);
+                }
+            });
+        });
+    }
     /// Who was stopped or lost fades where he stood.
     fn ghosts(&self, p: &mut Pen, draw: impl Fn(&mut Pen, &Job, (f32, f32))) {
         let mute = std::mem::replace(&mut p.mute, true);
@@ -1805,7 +1991,7 @@ impl Ui {
         p.mute = mute;
     }
 
-    /// A page of jobs, `long` points high, and below it who waits: at the lower edge while the jobs scroll, or opened as a part of the page.
+    /// A page of jobs, `long` points high and `wide` wide, and below it who waits: at the lower edge while the jobs scroll, or opened as a part of the page.
     #[allow(clippy::too_many_arguments)]
     fn live(
         &self,
@@ -1813,13 +1999,13 @@ impl Ui {
         d: &Data,
         area: Rect,
         part: Part,
-        long: f32,
+        (wide, long): (f32, f32),
         jump: bool,
         fresh: bool,
         body: &dyn Fn(&mut Pen, f32),
     ) {
         let open = d.waiting.iter().position(|w| w.on == self.waits);
-        let tall = if d.waiting.is_empty() { 0.0 } else { self.waiting(p, d, area.w, None) };
+        let tall = if d.waiting.is_empty() { 0.0 } else { self.waiting(p, d, area.w, wide, None) };
         let all = if tall > 0.0 { long + 4.0 + tall } else { long };
         if let Some(i) = open.filter(|_| jump) {
             // It reaches further than in the scene before, when it was still closed.
@@ -1844,25 +2030,25 @@ impl Ui {
         p.parts.push(part);
         body(p, area.y - at);
         if open.is_some() {
-            self.waiting(p, d, area.w, Some(area.y + long + 4.0 - at));
+            self.waiting(p, d, area.w, wide, Some(area.y + long + 4.0 - at));
         }
         p.parts.pop();
         p.unclip();
         if sticks {
             p.clip(rect(area.x, end, area.w, (low - end).max(0.0)));
             p.faded((0.0, glide, 1.0), |p| {
-                self.waiting(p, d, area.w, Some(y));
+                self.waiting(p, d, area.w, wide, Some(y));
             });
             p.unclip();
         }
     }
     /// One line for each thing that is waited for: fifty jobs that wait for the same are one thing to read. Draws from `y` on, or only says how high it is.
-    fn waiting(&self, p: &mut Pen, d: &Data, page: f32, y: Option<f32>) -> f32 {
-        let (x, w) = (12.0, page - 24.0);
+    fn waiting(&self, p: &mut Pen, d: &Data, page: f32, wide: f32, y: Option<f32>) -> f32 {
+        let (x, w) = (12.0, page.min(WIDE) - 24.0);
         let top = y.unwrap_or_default();
         let mut at = top + 5.0;
         if y.is_some() {
-            p.fill(rect(x, top, w, 1.0), 0.0, UP);
+            p.fill(rect(x, top, wide, 1.0), 0.0, UP);
         }
         for (waits, (on, name)) in d.waiting.iter().zip(line_up(d)) {
             let open = self.waits == on;
@@ -1881,16 +2067,15 @@ impl Ui {
                 continue;
             }
             for j in waits.jobs.iter().take(100) {
-                let r = rect(x, at, w, if page > NARROW { ROW } else { 52.0 });
+                let r = rect(x, at, w, tall(page));
                 if y.is_some() {
                     let whose = from(&j.game, &j.chat);
                     let name = format!("{}, waiting, {whose}", j.title);
-                    // The line above says that they wait: on a narrow page the second line is for whose it is.
-                    let (low, chat) = if page > NARROW { ("", &*whose) } else { (&*whose, "") };
                     // Only who is seen has a time that runs.
                     let time = if p.sees(r) { p.age(j.since) } else { String::new() };
-                    let does = say(Icon::None, low, SOFT);
-                    let row = Row { title: &j.title, does, bar: None, chat, time };
+                    // The line above says that they wait: here it says whose they are.
+                    let does = say(Icon::None, whose, SOFT);
+                    let row = Row { title: &j.title, does, bar: None, chat: "", game: "", time };
                     self.row(p, r, &row, None, name);
                 }
                 at += r.h;
@@ -1953,7 +2138,7 @@ impl Ui {
         let jump = matches!(self.jump.take(), Some(Jump::Waits));
         let long = (tiles.len().div_ceil(cols) as f32 * tall).round();
         p.faded((0.0, 0.0, alpha), |p| {
-            self.live(p, d, area, Part::Page(2), long, jump, fresh, &|p, top| {
+            self.live(p, d, area, Part::Page(2), (w, long), jump, fresh, &|p, top| {
                 for (i, (job, ended)) in &tiles {
                     let r = seat(*i);
                     let (dx, dy, a) = p.mv.place(("tile", job.id), (r.x, r.y), fresh, p.now);
@@ -1981,16 +2166,18 @@ impl Ui {
             }
             let all = pictures(j, ended);
             if all.is_empty() {
-                p.fill(at, 8.0, WELL);
-                let icon = says.icon.wide();
-                let wide = (p.wide(&says.text, Type::Body) + icon).min(w - 24.0);
-                let left = (x + (w - wide) / 2.0).round();
-                p.say(left, (at.y + (pic - 20.0) / 2.0).round(), wide, &says, Type::Body);
+                // Under the mouse the plate has the field's own colour.
+                let same = p.over(r) && !on && !p.held(&does, r);
+                p.fill(at, 8.0, if same { UP } else { CARD });
+                let last = self.fails(&self.data, &Opened::Runs(j));
+                let why = last.filter(|_| says.icon == Icon::Dot);
+                let text = rect(at.x + 16.0, at.y + 12.0, at.w - 32.0, at.h - 24.0);
+                self.told(p, text, &says, why.map_or("", |r| first(&r.why)));
             } else {
                 p.picture(at, 8.0, &all, ended.is_some());
             }
             let mut y = at.y + pic + 4.0;
-            if ended.is_none() {
+            if ended.is_none() && j.game != FREE {
                 p.bar(rect(x, y, w, 4.0), j.id, (j.at, j.of), on);
             }
             y += 8.0;
@@ -1999,11 +2186,14 @@ impl Ui {
             p.text(x, y, w - wide - 12.0, &j.title, Type::Bold, INK);
             p.right(x + w - wide, y, wide, &time, Type::Body, SOFT);
             y += 20.0;
+            // By its width, not by its words: they change with every step.
+            let chat = if is_player(j.id) && w >= 280.0 { &*j.chat } else { "" };
+            let whose = dots(&[&j.game, chat]);
             if all.is_empty() {
-                p.text(x, y, w, &j.game, Type::Cap, SOFT);
+                p.text(x, y, w, &whose, Type::Cap, SOFT);
             } else {
                 // When both do not fit, both give way alike.
-                let game = format!("{} ·", j.game);
+                let game = format!("{whose} ·");
                 let a = p.wide(&game, Type::Cap);
                 let b = p.wide(&says.text, Type::Cap) + says.icon.wide();
                 let k = ((w - 4.0) / (a + b)).min(1.0);
@@ -2013,6 +2203,18 @@ impl Ui {
             }
         }
         p.spot(r, does, Role::Row, name, on, false);
+    }
+
+    /// Instead of a picture, from below: what the job does or how it ended; when it keeps failing, its error below that.
+    fn told(&self, p: &mut Pen, r: Rect, says: &Say, why: &str) {
+        let low = if why.is_empty() { 0.0 } else { p.m.high(why, Type::Cap, r.w).min(32.0) };
+        let (left, most) = (says.icon.wide(), if low > 0.0 { 1.0 } else { 3.0 });
+        let high = p.m.high(&says.text, Type::Body, r.w - left).min(most * 20.0);
+        let y = r.y + r.h - low - high;
+        p.say(r.x, y, r.w, &Say { text: String::new(), ..*says }, Type::Body);
+        let at = rect(r.x + left, y, r.w - left, 0.0);
+        p.lines(at, &says.text, Type::Body, says.color, most, false);
+        p.lines(rect(r.x, y + high, r.w, 0.0), why, Type::Cap, SOFT, 2.0, false);
     }
 
     /// The Town is only made again when something of it is new.
@@ -2121,44 +2323,45 @@ impl Ui {
         if d.games.len() > 1 {
             aside.insert(0, Aside::Menu);
         }
-        let area = self.head(p, part, &title, &sub, &aside, SOFT);
-
+        // The switches end where the rows do.
+        let list = Rect { w: part.w.min(WIDE), ..part };
+        let area = Rect { w: part.w, ..self.head(p, list, &title, &sub, &aside, SOFT) };
         let (fresh, alpha) = turned(p, ("done", 0, 0));
-        let w = area.w - 24.0;
-        let (mut y, mut rows) = (0.0, vec![]);
-        for r in shown.iter().take(200) {
-            let (chat, time) = (from(&r.game, &r.chat), p.clock(r.at));
-            let h = self.tall(p, area.w, &r.title, &chat, &time);
-            rows.push((*r, chat, time, y, h));
-            y += h;
-        }
         let more = shown.len().saturating_sub(200);
         p.faded((0.0, 0.0, alpha), |p| {
             p.rolled(Part::Page(3), area, &|p, top| {
-                for (r, chat, time, y, h) in &rows {
-                    let does = if r.ok {
-                        let after = format!("Passed after {}", many(r.failed, "fail"));
-                        say(Icon::Tick, if r.failed > 0 { &after } else { "Passed" }, SOFT)
-                    } else {
-                        say(Icon::Cross, first(&r.why), INK)
-                    };
-                    let how =
-                        if r.ok { lower(&does.text) } else { format!("failed: {}", does.text) };
-                    let name = format!("{}, {how}, {chat}, {time}", r.title);
-                    let row = Row { title: &r.title, does, bar: None, chat, time: time.clone() };
-                    let moved = p.mv.place(("done", hash(&r.key)), (12.0, *y), fresh, p.now);
-                    p.faded(moved, |p| {
-                        self.row(p, rect(12.0, top + y, w, *h), &row, Some(Hit::Job(r.id)), name);
-                    });
-                }
+                let y = self.ended(p, &shown[..shown.len() - more], area.w, top, fresh);
                 if more > 0 {
                     let t = format!("and {} more", count(more));
-                    p.text(24.0, top + y + 8.0, w - 24.0, &t, Type::Body, SOFT);
-                    return top + y + ROW + 24.0;
+                    p.text(24.0, y + 8.0, list.w - 48.0, &t, Type::Body, SOFT);
+                    return y + ROW + 24.0;
                 }
-                top + y + 24.0
+                y + 24.0
             });
         });
+    }
+    /// Rows of jobs that have ended, from `top` on; gives back where they end.
+    fn ended(&self, p: &mut Pen, runs: &[&Run], page: f32, top: f32, fresh: bool) -> f32 {
+        let (tall, w) = (tall(page), page.min(WIDE) - 24.0);
+        for (i, r) in runs.iter().enumerate() {
+            let does = if r.ok {
+                let after = format!("Passed after {}", many(r.failed, "fail"));
+                say(Icon::Tick, if r.failed > 0 { &after } else { "Passed" }, SOFT)
+            } else {
+                say(Icon::Cross, first(&r.why), INK)
+            };
+            let how = if r.ok { lower(&does.text) } else { format!("failed: {}", does.text) };
+            let (chat, time) = (from(&r.game, &r.chat), p.clock(r.at));
+            let name = format!("{}, {how}, {chat}, {time}", r.title);
+            let game = if r.game == OTHER { "" } else { &r.game };
+            let row = Row { title: &r.title, does, bar: None, chat: &chat, game, time };
+            let y = tall * i as f32;
+            let moved = p.mv.place(("done", hash(&r.key)), (12.0, y), fresh, p.now);
+            p.faded(moved, |p| {
+                self.row(p, rect(12.0, top + y, w, tall), &row, Some(Hit::Job(r.id)), name);
+            });
+        }
+        top + tall * runs.len() as f32
     }
 
     // ---- This PC
@@ -2186,34 +2389,64 @@ impl Ui {
         };
         let (_, alpha) = turned(p, ("pc", 0, 0));
         p.faded((0.0, 0.0, alpha), |p| {
-            p.rolled(Part::Page(4), area, &|p, y| self.cards(p, d, 24.0, y, area.w - 48.0) + 24.0);
+            p.rolled(Part::Page(4), area, &|p, y| {
+                self.cards(p, d, rect(24.0, y, area.w - 48.0, area.h - 24.0)) + 24.0
+            });
         });
     }
-    fn cards(&self, p: &mut Pen, d: &Data, x: f32, mut y: f32, w: f32) -> f32 {
-        if d.load.cpu >= 0.0 && d.load.total > 0.0 {
-            y += self.load(p, d, x, y, w) + 12.0;
-            let mut top: Vec<&Game> = d.games.iter().filter(|g| g.ms > 0).collect();
-            top.retain(|g| g.name != OTHER);
-            let worked = top.len();
-            top.sort_by_key(|g| std::cmp::Reverse(g.ms));
-            top.truncate(5);
-            let two = !top.is_empty() && w >= 652.0;
-            let half = if two { ((w - 12.0) / 2.0).floor() } else { w };
-            let h = 68.0 + 32.0 * top.len() as f32;
-            let first = p.dry(|p| self.hours(p, d, x, y, half, 0.0));
-            let tall = if two { first.max(h) } else { first };
-            self.hours(p, d, x, y, half, tall);
-            if !two {
-                y += tall + 12.0;
-            }
-            if !top.is_empty() {
-                let x = if two { x + w - half } else { x };
-                let all = top.len() == worked;
-                self.time(p, &top, all, rect(x, y, half, if two { tall } else { h }));
-                y += if two { tall } else { h } + 12.0;
-            }
+    /// All cards; where `r` has more room than they need, the graphs grow. Gives back where they end.
+    fn cards(&self, p: &mut Pen, d: &Data, r: Rect) -> f32 {
+        let Rect { x, mut y, w, h } = r;
+        if d.load.cpu < 0.0 || d.load.total <= 0.0 {
+            return self.way_in(p, x, y, w);
         }
-        // The iPhone's way in, one quiet row.
+        let mut top: Vec<&Game> = d.games.iter().filter(|g| g.ms > 0 && g.name != OTHER).collect();
+        let (worked, some) = (top.len(), !top.is_empty());
+        top.sort_by_key(|g| std::cmp::Reverse(g.ms));
+        // A window from 1600 on: the graph at the left over the full height, all others in a column beside it.
+        let beside = w >= 1552.0;
+        top.truncate(if beside { ((h / 2.0 - 104.0) / 56.0).max(5.0) as usize } else { 5 });
+        let col = if beside { (w * 0.32).floor() } else { w };
+        let two = !beside && some && w >= 652.0;
+        let half = if two { ((w - 12.0) / 2.0).floor() } else { col };
+        // As low as they can be, and what is left.
+        let graph = if beside { 0.0 } else { p.dry(|p| self.load(p, d, x, y, w, 0.0)) + 12.0 };
+        let runs = p.dry(|p| self.hours(p, d, x, y, half, 0.0));
+        let time = |each: f32| if some { 68.0 + each * top.len() as f32 } else { 0.0 };
+        let low = if two { runs.max(time(32.0)) } else { runs + time(32.0) };
+        let gap = if some && !two { 12.0 } else { 0.0 };
+        let more = (h - graph - low - gap - 60.0).max(0.0);
+        // Without a run there is nothing that could grow.
+        let grow = if d.runs.iter().all(|n| *n == 0) {
+            0.0
+        } else if beside {
+            1.0
+        } else {
+            0.4
+        };
+        let low = low + (more * grow).floor();
+        if beside {
+            self.load(p, d, x, y, w - col - 12.0, h.max(low + gap + 60.0));
+        } else {
+            y +=
+                self.load(p, d, x, y, w, h.max(graph + low + gap + 60.0) - low - gap - 72.0) + 12.0;
+        }
+        let x = x + w - col;
+        let (runs, time) = if two {
+            (low, low)
+        } else {
+            let time = (low / 2.0).min(time(64.0)).min(low - runs).max(time(32.0)).floor();
+            (low - time, time)
+        };
+        self.hours(p, d, x, y, half, runs);
+        if some {
+            let y = if two { y } else { y + runs + 12.0 };
+            self.time(p, &top, top.len() == worked, rect(x + col - half, y, half, time));
+        }
+        self.way_in(p, x, y + low + gap + 12.0, col)
+    }
+    /// The iPhone's way in, one quiet row.
+    fn way_in(&self, p: &mut Pen, x: f32, y: f32, w: f32) -> f32 {
         let r = rect(x, y, w, 48.0);
         p.fill(r, 8.0, CARD);
         let name = p.wide("iPhone", Type::Bold);
@@ -2224,7 +2457,7 @@ impl Ui {
                 let last = self.phone.phones.iter().map(|f| f.2).max().unwrap_or(0);
                 format!("{}, last here {} ago", many(n, "phone"), p.age(last))
             }
-            (e, ..) => e.into(),
+            (e, ..) => upper(e),
         };
         let wide = p.button_wide("Set up", Type::Body);
         p.text(x + 16.0, y + 14.0, name, "iPhone", Type::Bold, INK);
@@ -2245,13 +2478,15 @@ impl Ui {
         y + 48.0
     }
 
-    /// Memory or processor: how it is now, and today. Gives back how high the card is.
-    fn load(&self, p: &mut Pen, d: &Data, x: f32, y: f32, w: f32) -> f32 {
+    /// Memory or processor: how it is now, and today. Gives back how high the card is, at least `least`.
+    fn load(&self, p: &mut Pen, d: &Data, x: f32, y: f32, w: f32, least: f32) -> f32 {
         let (l, cpu) = (&d.load, self.cpu);
         let (all, used) = if cpu { (100.0, l.cpu.min(100.0)) } else { (l.total, l.used) };
         let studios = if cpu { l.studios_cpu } else { l.studios }.min(used);
-        let unit = |v: f64| if cpu { format!("{v:.0}%") } else { format!("{v:.1} GB") };
-        let (x, w, top) = (x + 16.0, w - 32.0, y);
+        // "+ 0.0": no Studio at all is a sum of -0.0.
+        let unit =
+            |v: f64| if cpu { format!("{:.0}%", v + 0.0) } else { format!("{:.1} GB", v + 0.0) };
+        let (x, w) = (x + 16.0, w - 32.0);
         let keys = [
             (KIT, "Studios".into(), unit(studios)),
             (REST, "Other programs".into(), unit(used - studios)),
@@ -2259,7 +2494,7 @@ impl Ui {
         ];
         // They go into a second line when they do not fit into one.
         let mut at = vec![];
-        let (mut kx, mut ky) = (0.0, 0.0);
+        let (mut kx, mut ky) = (0.0f32, 0.0f32);
         for key in &keys {
             let wide = p.dry(|p| p.key(0.0, 0.0, key));
             if kx > 0.0 && kx + wide > w {
@@ -2268,18 +2503,15 @@ impl Ui {
             at.push((kx, ky));
             kx += wide + 24.0;
         }
-        let graph = y + 112.0 + ky;
-        let short = l.bins.len() < 2;
-        let none = "The graph begins now and grows while this window is open.";
-        let low = if short { 16.0 + p.m.high(none, Type::Body, w) } else { 172.0 };
-        let h = graph + low + 16.0 - top;
+        let graph = 112.0 + ky;
+        let h = (graph + 188.0).max(least);
         p.fill(rect(x - 16.0, y, w + 32.0, h), 8.0, CARD);
         let title = if cpu { "Processor today" } else { "Memory today" };
         let wide = p.wide(title, Type::Bold);
         p.text(x, y + 16.0, wide, title, Type::Bold, INK);
         p.read(rect(x, y + 16.0, wide, 20.0), title);
         let keep = if cpu { 0.0 } else { l.stay_free };
-        if keep > 0.0 && !short {
+        if keep > 0.0 {
             let t = format!("{keep} GB stay free");
             let a = p.wide(&t, Type::Cap);
             p.text(x + w - a, y + 18.0, a, &t, Type::Cap, SOFT);
@@ -2291,31 +2523,19 @@ impl Ui {
         let strip = |v: f64| x + (w * (v / all).clamp(0.0, 1.0) as f32).round();
         let mut from = x;
         for (to, color) in [(strip(studios), KIT), (strip(used), REST), (x + w, WELL)] {
-            p.fill(rect(from, y + 52.0, to - from, 12.0), 0.0, color);
+            p.block(rect(from, y + 52.0, to - from, 12.0), color);
             from = to.max(from);
         }
-
-        let mut lit = None;
-        if short {
-            p.lines(rect(x, graph + 8.0, w, 0.0), none, Type::Body, SOFT, f32::MAX, false);
-        } else {
-            let (_, alpha) = turned(p, ("graph", u64::from(cpu), 0));
-            p.faded((0.0, 0.0, alpha), |p| {
-                lit = self.graph(p, d, rect(x, graph, w, 148.0), all, keep, &unit);
-            });
+        for (key, (a, b)) in keys.iter().zip(at) {
+            p.key(x + a, y + 76.0 + b, key);
         }
-        // The numbers under the mouse stand in the place of the key.
-        match lit {
-            Some(t) => p.right(x, graph - 35.0, w, &t, Type::Cap, SOFT),
-            None => {
-                for (key, (a, b)) in keys.iter().zip(at) {
-                    p.key(x + a, y + 76.0 + b, key);
-                }
-            }
-        }
+        let (_, alpha) = turned(p, ("graph", u64::from(cpu), 0));
+        p.faded((0.0, 0.0, alpha), |p| {
+            self.graph(p, d, rect(x, y + graph, w, h - graph - 40.0), all, keep, &unit);
+        });
         h
     }
-    /// Today in steps of five minutes; what was not measured is a gap. Gives back what is under the mouse.
+    /// Today in steps of five minutes; what was not measured is a gap.
     fn graph(
         &self,
         p: &mut Pen,
@@ -2324,23 +2544,14 @@ impl Ui {
         all: f64,
         keep: f64,
         unit: &dyn Fn(f64) -> String,
-    ) -> Option<String> {
+    ) {
         let (bins, cpu) = (&d.load.bins, self.cpu);
         let (left, low) = (r.x + 48.0, r.y + r.h);
         let wide = r.w - 48.0;
-        let begin = bins.first()?.at;
+        let begin = bins.first().map_or(p.now.div_euclid(STEP) * STEP, |b| b.at);
         let to = (p.now.div_euclid(STEP) * STEP).max(begin + HOUR);
         let x = |t: i64| left + (t - begin) as f32 / (to - begin) as f32 * wide;
         let y = |v: f64| low - (v / all).clamp(0.0, 1.0) as f32 * r.h;
-        for (i, v) in [0.0, all / 2.0, all].into_iter().enumerate() {
-            p.fill(rect(left, y(v).round(), wide, 1.0), 0.0, ON);
-            let t = match (cpu, i) {
-                (true, _) => format!("{v:.0}%"),
-                (_, 2) => format!("{v:.0} GB"),
-                _ => format!("{v:.0}"),
-            };
-            p.text(r.x, y(v).round() - 9.0, 48.0, &t, Type::Cap, SOFT);
-        }
         let values = |b: &Bin| if cpu { (b.cpu, b.studios_cpu) } else { (b.used, b.studios) };
         for run in bins.chunk_by(|a, b| b.at - a.at <= 2 * STEP) {
             for (nth, color) in [REST, KIT].into_iter().enumerate() {
@@ -2356,6 +2567,18 @@ impl Ui {
                 points.push((x(z.at + STEP), low));
                 p.s.ops.push(Op::Shape { points, color });
             }
+        }
+        // Over the areas, so that a big one can be read too.
+        let lines = if r.h < 320.0 { 2 } else { 4 };
+        for i in 0..=lines {
+            let v = all * f64::from(i) / f64::from(lines);
+            p.fill(rect(left, y(v).round(), wide, 1.0), 0.0, LINE);
+            let t = match (cpu, i == lines) {
+                (true, _) => format!("{v:.0}%"),
+                (_, true) => format!("{v:.0} GB"),
+                _ => format!("{v:.0}"),
+            };
+            p.text(r.x, y(v).round() - 9.0, 48.0, &t, Type::Cap, SOFT);
         }
         if keep > 0.0 {
             let y = y(all - keep).round() + 0.5;
@@ -2375,12 +2598,26 @@ impl Ui {
             }
             t += every;
         }
-        let at = |b: &&Bin| p.over(rect(x(b.at), r.y, x(b.at + STEP) - x(b.at), r.h));
-        let b = bins.iter().find(at)?;
-        p.fill(rect(x(b.at), r.y, x(b.at + STEP) - x(b.at), r.h), 0.0, 0x1fffffff);
-        let (used, studios) = values(b);
-        let rest = unit(used - studios);
-        Some(format!("{}: Studios {}, other programs {rest}", p.clock(b.at), unit(studios)))
+        if bins.len() < 2 {
+            let none = "The graph begins now and grows while this window is open.";
+            // Beside the first step, below the dashed line.
+            let from = x(begin + STEP) + 12.0;
+            let at = rect(from, r.y + r.h / 2.0 + 12.0, r.x + r.w - 12.0 - from, 0.0);
+            p.lines(at, none, Type::Body, SOFT, 3.0, false);
+        }
+        let column = |b: &Bin| rect(x(b.at), r.y, x(b.at + STEP) - x(b.at), r.h);
+        if let Some(b) = bins.iter().find(|b| p.over(column(b))) {
+            // Rounded first: what is shown adds up.
+            let by = if cpu { 1.0 } else { 10.0 };
+            let round = |v: f64| (v * by).round() / by;
+            let (used, studios) = (round(values(b).0), round(values(b).1));
+            let all = [
+                (KIT, "Studios".into(), unit(studios)),
+                (REST, "Other programs".into(), unit(used - studios)),
+                (WELL, "Free".into(), unit(all - used)),
+            ];
+            p.tip(column(b), r, &p.clock(b.at), &all);
+        }
     }
     /// Runs an hour. The card is as high as it has to be, at least `least`.
     fn hours(&self, p: &mut Pen, d: &Data, x: f32, y: f32, w: f32, least: f32) -> f32 {
@@ -2391,62 +2628,63 @@ impl Ui {
             (INK, format!("{} failed", count(failed)), String::new()),
         ];
         let title = "Runs an hour";
-        let name = p.wide(title, Type::Bold);
+        let long = p.wide(title, Type::Bold);
         let wides = keys.each_ref().map(|k| p.dry(|p| p.key(0.0, 0.0, k)));
         let wide = wides[0] + 24.0 + wides[1];
-        let lift = if done > 0 && name + 24.0 + wide > w { 28.0 } else { 0.0 };
+        let lift = if done > 0 && long + 24.0 + wide > w { 28.0 } else { 0.0 };
         let top = y + 52.0 + lift;
         let h = (top - y + if done > 0 { 128.0 } else { ROW } + 16.0).max(least);
         p.fill(rect(x - 16.0, y, w + 32.0, h), 8.0, CARD);
-        p.text(x, y + 16.0, name, title, Type::Bold, INK);
-        p.read(rect(x, y + 16.0, name, 20.0), title);
+        p.text(x, y + 16.0, long, title, Type::Bold, INK);
+        p.read(rect(x, y + 16.0, long, 20.0), title);
         if done == 0 {
             p.text(x, top + 8.0, w, "Nothing yet today", Type::Body, SOFT);
             return h;
         }
+        let name = |h: usize| hour(h as i64 * HOUR);
         let last = (p.now + d.zone).div_euclid(HOUR).rem_euclid(24) as usize;
         let begin = d.runs.iter().position(|n| *n > 0).unwrap_or(0).min(last);
         let all = &d.runs[begin..=last];
         let most = all.iter().copied().max().unwrap_or(0).max(1);
-        let each = ((w - 48.0) / all.len().max(6) as f32).min(48.0);
-        let (left, low) = (x + 48.0, top + 104.0);
-        p.fill(rect(left, low, w - 48.0, 1.0), 0.0, ON);
-        p.text(x, top - 1.0, 48.0, &count(most), Type::Cap, SOFT);
-        p.text(x, top + 95.0, 48.0, "0", Type::Cap, SOFT);
-        let mut lit = None;
+        // The hours share the whole width; a bar alone does not become a wall.
+        let each = (w - 48.0) / all.len() as f32;
+        let thick = (each * 0.75).min(96.0).round();
+        let names = (48.0 / each).ceil() as usize;
+        let (left, deep) = (x + 48.0, h - (top - y) - 40.0);
+        let low = top + deep;
+        let tall = |n: usize| n as f32 / most as f32 * (deep - 8.0);
         for (i, n) in all.iter().enumerate() {
             let (hour_, bad, at) = (begin + i, d.fails[begin + i], left + i as f32 * each);
-            let tall = |n: usize| n as f32 / most as f32 * 96.0;
             let up = if bad > 0 { tall(bad).max(3.0) } else { 0.0 };
             let high = tall(*n).max(up);
-            p.fill(rect(at, low - high, each - 4.0, high), 0.0, REST);
-            p.fill(rect(at, low - high, each - 4.0, up), 0.0, INK);
-            let name = hour(hour_ as i64 * HOUR);
-            if i % all.len().div_ceil(6) == 0 {
-                p.middle(
-                    rect(at + each / 2.0 - 32.0, low + 7.0, 60.0, 16.0),
-                    &name,
-                    Type::Cap,
-                    SOFT,
-                );
-            }
-            let r = rect(at - 2.0, top, each, 104.0);
-            if p.over(r) {
-                p.fill(r, 0.0, 0x1fffffff);
-                let good = count(n.saturating_sub(bad));
-                lit = Some(format!("{name}: {good} passed, {} failed", count(bad)));
+            let bar = (at + (each - thick) / 2.0).round();
+            p.fill(rect(bar, low - high, thick, high), 0.0, REST);
+            p.fill(rect(bar, low - high, thick, up), 0.0, INK);
+            if i % names == 0 {
+                let r = rect(at + each / 2.0 - 30.0, low + 7.0, 60.0, 16.0);
+                p.middle(r, &name(hour_), Type::Cap, SOFT);
             }
         }
-        match lit {
-            Some(t) => {
-                let from = if lift > 0.0 { 0.0 } else { name + 12.0 };
-                p.right(x + from, top - 35.0, w - from, &t, Type::Cap, SOFT);
-            }
-            None => {
-                p.key(x + w - wide, y + 16.0 + lift, &keys[0]);
-                p.key(x + w - wides[1], y + 16.0 + lift, &keys[1]);
-            }
+        // Round numbers, as many as have room.
+        let lines = if deep < 160.0 { 2 } else { 5 };
+        let mut steps = (0..).flat_map(|e| [1, 2, 5].map(|n| n * 10usize.pow(e)));
+        let step = steps.find(|s| most / s <= lines).unwrap_or(most);
+        for n in (0..=most).step_by(step) {
+            let y = (low - tall(n)).round();
+            p.fill(rect(left, y, w - 48.0, 1.0), 0.0, LINE);
+            p.text(x, y - 9.0, 48.0, &count(n), Type::Cap, SOFT);
         }
+        let column = |i: usize| rect(left + i as f32 * each, top, each, deep);
+        if let Some(i) = (0..all.len()).find(|i| p.over(column(*i))) {
+            let (n, bad) = (all[i], d.fails[begin + i]);
+            let all = [
+                (REST, "Passed".into(), count(n.saturating_sub(bad))),
+                (INK, "Failed".into(), count(bad)),
+            ];
+            p.tip(column(i), rect(left, top, w - 48.0, deep), &name(begin + i), &all);
+        }
+        p.key(x + w - wide, y + 16.0 + lift, &keys[0]);
+        p.key(x + w - wides[1], y + 16.0 + lift, &keys[1]);
         h
     }
     fn time(&self, p: &mut Pen, top: &[&Game], all: bool, r: Rect) {
@@ -2457,17 +2695,24 @@ impl Ui {
         p.text(x, r.y + 16.0, name, title, Type::Bold, INK);
         p.read(rect(x, r.y + 16.0, name, 20.0), title);
         let ms = top.iter().map(|g| g.ms).sum::<i64>();
-        let t = if all { format!("{} in all", span(ms)) } else { "top 5".into() };
+        let t = if all { format!("{} in all", span(ms)) } else { format!("top {}", top.len()) };
         p.right(x + name + 12.0, r.y + 18.0, w - name - 12.0, &t, Type::Cap, SOFT);
+        let each = ((r.h - 68.0) / top.len() as f32).clamp(32.0, 64.0).floor();
         for (i, g) in top.iter().enumerate() {
-            let y = r.y + 52.0 + 32.0 * i as f32;
-            p.text(x, y + 6.0, 112.0, &g.name, Type::Body, INK);
-            let bar = rect(x + 124.0, y + 14.0, w - 224.0, 4.0);
+            let (y, part) = (r.y + 52.0 + each * i as f32, g.ms as f32 / top[0].ms.max(1) as f32);
+            // With room for it the bar gets a line of its own.
+            let own = each >= 56.0;
+            let at = y + ((each - if own { 32.0 } else { 20.0 }) / 2.0).floor();
+            let (name, bar) = if own {
+                (w - 100.0, rect(x, at + 28.0, w, 4.0))
+            } else {
+                (112.0, rect(x + 124.0, at + 8.0, w - 224.0, 4.0))
+            };
+            p.text(x, at, name, &g.name, Type::Body, INK);
+            p.right(x + w - 88.0, at, 88.0, &span(g.ms), Type::Body, SOFT);
             p.fill(bar, 0.0, UP);
-            let part = g.ms as f32 / top[0].ms.max(1) as f32;
             p.fill(rect(bar.x, bar.y, bar.w * part, 4.0), 0.0, KIT);
-            p.right(x + w - 88.0, y + 6.0, 88.0, &span(g.ms), Type::Body, SOFT);
-            p.read(rect(x, y, w, 32.0), format!("{}: {}", g.name, span(g.ms)));
+            p.read(rect(x, y, w, each), format!("{}: {}", g.name, span(g.ms)));
         }
     }
 
@@ -2475,7 +2720,7 @@ impl Ui {
 
     fn pane(&self, p: &mut Pen, d: &Data, open: &Opened, r: Rect) {
         let (id, running) = match open {
-            Opened::Runs(j) => (j.id, true),
+            Opened::Runs(j) => (j.id, j.game != FREE),
             Opened::Ended(e) => (e.id, false),
         };
         let (x, w) = (r.x + 24.0, r.w - 48.0);
@@ -2490,7 +2735,7 @@ impl Ui {
         };
         let sure = running && self.sure == Some(id);
         let buttons = if sure {
-            96.0
+            100.0
         } else if running {
             32.0
         } else {
@@ -2525,11 +2770,11 @@ impl Ui {
         if self.stopping.is_some_and(|s| s.0 == id) {
             p.button(rect(x, y, w, 32.0), "Stopping", Kind::Plain, Hit::Text, true);
         } else if sure {
-            // "Cancel" stands where "Stop this job" was: a double click stops nothing.
-            p.text(x, y, w, "Its work so far is lost.", Type::Cap, SOFT);
-            p.read(rect(x, y, w, 16.0), "Its work so far is lost.");
-            p.button(rect(x, y + 24.0, w, 32.0), "Stop now", Kind::Strong, Hit::Stop(id), false);
-            p.button(rect(x, y + 64.0, w, 32.0), "Cancel", Kind::Plain, Hit::Cancel, false);
+            // "Keep running" stands where "Stop this job" was: a double click stops nothing.
+            p.text(x, y, w, "Its work so far is lost.", Type::Body, SOFT);
+            p.read(rect(x, y, w, 20.0), "Its work so far is lost.");
+            p.button(rect(x, y + 28.0, w, 32.0), "Stop now", Kind::Plain, Hit::Stop(id), false);
+            p.button(rect(x, y + 68.0, w, 32.0), "Keep running", Kind::Plain, Hit::Cancel, false);
         } else {
             p.button(rect(x, y, w, 32.0), "Stop this job", Kind::Plain, Hit::Sure(id), false);
         }
@@ -2622,7 +2867,7 @@ impl Ui {
         let mut fact = |name, value| facts.push((name, value, Type::Body, INK));
         match open {
             Opened::Runs(j) => {
-                fact("Running for", p.age(j.since));
+                fact(if j.game == FREE { "Free for" } else { "Running for" }, p.age(j.since));
                 fact("Memory", format!("{:.1} GB", j.gb));
             }
             Opened::Ended(r) => {
@@ -2798,17 +3043,21 @@ impl Ui {
             ),
             Sheet::Phone => (
                 "Your iPhone".into(),
-                if self.phone.on {
-                    "Open the address on your iPhone and type in the code."
-                } else {
-                    "Copy the address that Tailscale shows for this PC, then paste it here."
+                match (self.phone.on, self.phone.address.is_empty(), self.phone.phones.is_empty()) {
+                    (false, true, _) => {
+                        "First this PC's address: copy it in Tailscale, then paste it here."
+                    }
+                    (false, false, _) => "Switch it on, and a code for your iPhone appears here.",
+                    (true, _, true) => "Open this address on your iPhone and type in the code.",
+                    _ => "Open this address on your iPhone, at home or away.",
                 },
             ),
         };
         let (left, wide) = (x + 24.0, w - 48.0);
         let body = |p: &mut Pen, top: f32| {
             let cross = rect(x + w - 48.0, top + 16.0, 32.0, 32.0);
-            p.small(cross, Icon::Cross, "Later", Hit::Back, false, false);
+            let name = if matches!(sheet, Sheet::Ask(_)) { "Later" } else { "Close" };
+            p.small(cross, Icon::Cross, name, Hit::Back, false, false);
             let mut y = top + 16.0;
             y += p.lines(rect(left, y, wide - 32.0, 0.0), &title, Type::Big, INK, 3.0, false);
             y += p.lines(rect(left, y, wide, 0.0), sentence, Type::Body, SOFT, 3.0, false);
@@ -2830,15 +3079,19 @@ impl Ui {
             match sheet {
                 Sheet::Ask(a) => self.answers(p, a, foot),
                 Sheet::Phone => {
-                    let on = self.phone.on;
-                    let (name, kind) =
-                        if on { ("Switch off", Kind::Plain) } else { ("Switch on", Kind::Strong) };
-                    let font = if on { Type::Body } else { Type::Bold };
-                    let b = p.button_wide(name, font);
+                    let (on, why) = (self.phone.on, upper(&self.phone.error));
+                    // It waits for the address: until then the bright button is "Paste address".
                     let off = !on && self.phone.address.is_empty();
+                    let name = if on { "Switch off" } else { "Switch on" };
+                    let kind = if on || off { Kind::Plain } else { Kind::Strong };
+                    let b = p.button_wide(name, Type::Bold);
                     let r = rect(foot.x + wide - b, foot.y, b, 32.0);
                     p.button(r, name, kind, Hit::Phone(!on), off);
-                    self.refusal(p, rect(foot.x, foot.y, wide - b - 8.0, 32.0), &self.phone.error);
+                    if off && why.is_empty() {
+                        let t = "Needs the address first";
+                        p.right(foot.x, foot.y + 8.0, wide - b - 12.0, t, Type::Cap, SOFT);
+                    }
+                    self.refusal(p, rect(foot.x, foot.y, wide - b - 8.0, 32.0), &why);
                 }
             }
         });
@@ -2928,34 +3181,42 @@ impl Ui {
             y += 12.0;
             let each = ((w - 16.0) / 3.0).floor();
             let high = (each * 5.0 / 9.0).round();
+            let mut low = y;
             for (i, (title, picture)) in a.shots.iter().take(3).enumerate() {
                 let x = x + (each + 8.0) * i as f32;
                 let (r, time) = (rect(x, y, each, high), p.clock(picture.at));
                 let (path, at) = (picture.path.clone(), picture.at);
                 p.s.ops.push(Op::Picture { r, round: 8.0, path, at, none: WELL });
-                let wide = p.wide(&time, Type::Cap);
-                p.text(x, y + high + 4.0, each - wide - 4.0, title, Type::Cap, SOFT);
-                p.right(x + each - wide, y + high + 4.0, wide, &time, Type::Cap, SOFT);
+                let name = rect(x, y + high + 4.0, each, 0.0);
+                let tall = p.lines(name, title, Type::Cap, INK, 2.0, false);
+                p.text(x, name.y + tall, each, &time, Type::Cap, SOFT);
+                low = low.max(name.y + tall + 16.0);
                 p.read(r, format!("Picture: {title}, {time}"));
             }
-            y += high + 20.0;
+            y = low;
         }
         y
     }
     fn phone(&self, p: &mut Pen, x: f32, y: f32, w: f32) -> f32 {
         let f = &self.phone;
         let none = f.address.is_empty();
-        let address = if none { "none yet" } else { &f.address };
+        let address = if none { "Not here yet" } else { &f.address };
         let color = if none { SOFT } else { INK };
-        let mut y = p.facts(x, y, w, &[("Address", address.into(), Type::Body, color)]) + 8.0;
-        let wide = p.button_wide("Paste address", Type::Body);
-        p.button(rect(x, y, wide, 32.0), "Paste address", Kind::Plain, Hit::Paste, false);
-        y += 32.0;
+        let mut y = p.facts(x, y, w, &[("Address", address.into(), Type::Body, color)]);
         if !f.on {
-            return y;
+            let (name, kind) = if none {
+                ("Paste address", Kind::Strong)
+            } else {
+                ("Paste another address", Kind::Plain)
+            };
+            let wide = p.button_wide(name, Type::Bold);
+            p.button(rect(x, y + 8.0, wide, 32.0), name, kind, Hit::Paste, false);
+            // As high as with a code: the box stays where it is when he switches it on.
+            return y + 72.0;
         }
-        y = p.label(x, y, w, "Code");
-        let new = p.button_wide("New code", Type::Body);
+        let nobody = f.phones.is_empty();
+        y = p.label(x, y, w, if nobody { "Code" } else { "Code for another phone" });
+        let new = p.button_wide("New code", Type::Bold);
         let code = f.code.as_ref().filter(|c| c.1 > p.now);
         let mut left = x;
         let says = if let Some((code, until)) = code {
@@ -2969,12 +3230,14 @@ impl Ui {
             p.mv.change(until - step * 1000);
             if s > 60 { format!("{} min left", (s + 59) / 60) } else { format!("{s} s left") }
         } else {
-            "No code is valid now".into()
+            "None now".into()
         };
         p.text(left, y + 6.0, x + w - new - 12.0 - left, &says, Type::Body, SOFT);
-        p.button(rect(x + w - new, y, new, 32.0), "New code", Kind::Plain, Hit::Code, false);
+        // Nobody is in and there is no code: a new one is the next step.
+        let kind = if nobody && code.is_none() { Kind::Strong } else { Kind::Plain };
+        p.button(rect(x + w - new, y, new, 32.0), "New code", kind, Hit::Code, false);
         y += 32.0;
-        if f.phones.is_empty() {
+        if nobody {
             return y;
         }
         y = p.label(x, y, w, "Phones");
@@ -2997,6 +3260,10 @@ impl Ui {
     }
 }
 
+/// How high a row is on a page this wide.
+fn tall(page: f32) -> f32 {
+    if page > NARROW { ROW } else { TWO }
+}
 /// Is this page still the one of the scene before, and how strong is it: a new one is never an empty frame.
 fn turned(p: &mut Pen, name: Name) -> (bool, f32) {
     let had = p.mv.had(name);
@@ -3105,9 +3372,11 @@ mod tests {
     }
     const T: i64 = 1_800_000_000_000;
     const SIZE: (f32, f32) = (1180.0, 760.0);
-    const PAGES: [&str; 14] = [
+    #[rustfmt::skip]
+    const PAGES: [&str; 20] = [
         "list", "wall", "town", "done", "failing", "pc", "cpu", "job", "fail", "review", "stop",
         "queue", "donejob", "phone",
+        "player", "playerlist", "playerjob", "playerstop", "playerfail", "playerqueue",
     ];
 
     fn job(id: u64, long: bool) -> Job {
@@ -3251,6 +3520,28 @@ mod tests {
         }
         d
     }
+    /// The same jobs under the same numbers, but in the Roblox Player; one player in four is free.
+    fn players(n: u64, long: bool) -> Data {
+        let of = |id: u64| number(id as i64, true);
+        let mut d = Data { player: true, asks: vec![], ..data(n, long) };
+        d.running.iter_mut().for_each(|j| j.id = of(j.id));
+        let finished = d.finished.iter().map(|r| Run { id: of(r.id), ..r.clone() });
+        d.finished = finished.collect::<Vec<_>>().into();
+        d.needs.retain_mut(|n| match &mut n.go {
+            Go::Job(id, _) => std::mem::replace(id, of(*id)) > 0,
+            _ => false,
+        });
+        let free = |i| Job {
+            id: of(5000 + i),
+            title: format!("Player {i}"),
+            game: FREE.into(),
+            does: "Open, nothing to do".into(),
+            since: T - 60_000,
+            ..Default::default()
+        };
+        d.free = (1..=n.div_ceil(4)).map(free).collect();
+        d
+    }
     fn still(d: Data) -> Ui {
         let mut ui = Ui { still: true, ..Default::default() };
         ui.take(d, T);
@@ -3311,10 +3602,14 @@ mod tests {
                         (60, false),
                         (60, true),
                     ] {
-                        let d = data(n, long);
+                        let mut d = data(n, long);
+                        if n == 0 {
+                            d.finished = data(12, true).finished;
+                        }
                         for page in PAGES {
                             for menu in [false, true] {
                                 let mut ui = still(d.clone());
+                                ui.take(players(n, long), T);
                                 ui.phone = Phone {
                                     on: long,
                                     address: "https://pc.name.ts.net".into(),
@@ -3371,25 +3666,72 @@ mod tests {
     fn the_design_s_own_numbers() {
         let mut ui = still(data(12, false));
         let s = ui.scene(SIZE, T, &Wide);
-        // DESIGN.md: 12 jobs in 4 games are 536 high; the plate at 12, text at 24, columns 5 : 7 : 4.
+        // DESIGN.md: 12 jobs in 4 games are 542 high; the plate at 12, text at 24, columns 5 : 7 : 4.
         let place = |t| find(&s, t).map(|r| (r.x, r.y));
         assert_eq!(place("City"), Some((24.0, 112.0)));
         let rows: Vec<Rect> =
             s.spots.iter().filter(|s| matches!(s.does, Hit::Job(_))).map(|s| s.r).collect();
         assert_eq!((rows[0], rows.len()), (rect(12.0, 132.0, 1156.0, 36.0), 12));
-        assert_eq!(rows[11].y + 36.0 - 112.0, 536.0);
-        assert_eq!(find(&s, "Holds W for 5 s").map(|r| r.x), Some(356.0));
+        assert_eq!(rows[11].y + 36.0 - 112.0, 542.0);
+        assert_eq!(find(&s, "Holds W for 5 s").map(|r| r.x), Some(488.0));
         assert_eq!(place("2 of 2").or(place("1 of 2")).map(|p| p.1), Some(722.0));
+        // A larger window gives a row no more width.
+        for page in ["list", "done"] {
+            ui.page(page, T);
+            let s = ui.scene((2560.0, 1400.0), T, &Wide);
+            let row = s.spots.iter().find(|s| matches!(s.does, Hit::Job(_)));
+            assert_eq!(row.map(|s| (s.r.x, s.r.w)), Some((12.0, 1156.0)), "{page}");
+        }
         // 5 columns, pictures 207 x 116.5.
         ui.page("wall", T);
         let s = ui.scene(SIZE, T, &Wide);
         let tiles: Vec<Rect> =
             s.spots.iter().filter(|s| matches!(s.does, Hit::Job(_))).map(|s| s.r).collect();
         assert_eq!((tiles[0].y, tiles[4].y, tiles[5].y), (112.0, 112.0, 293.0));
-        // The question: 496 x 488 in the middle.
+        // The question: 496 x 520 in the middle, with two lines for each name.
         ui.page("review", T);
         ui.scene(SIZE, T, &Wide);
-        assert_eq!(ui.menu_at, rect(342.0, 136.0, 496.0, 488.0));
+        assert_eq!(ui.menu_at, rect(342.0, 120.0, 496.0, 520.0));
+    }
+
+    #[test]
+    fn this_pc_uses_the_whole_window_and_no_more() {
+        for (size, beside) in [
+            (SIZE, false),
+            ((1500.0, 1100.0), false),
+            ((700.0, 1300.0), false),
+            ((1600.0, 720.0), true),
+            ((1700.0, 1000.0), true),
+            ((2560.0, 1400.0), true),
+        ] {
+            for (n, page) in [(12, "pc"), (12, "cpu"), (0, "pc")] {
+                let mut ui = still(data(n, false));
+                ui.page(page, T);
+                let s = ui.scene(size, T, &Wide);
+                let cards: Vec<Rect> = s
+                    .ops
+                    .iter()
+                    .filter_map(|o| match o {
+                        Op::Fill { r, round: 8.0, color: CARD } => Some(*r),
+                        _ => None,
+                    })
+                    .collect();
+                let low = size.1 - 24.0 - if n > 0 { FOOT } else { 0.0 };
+                let end = |r: &Rect| r.y + r.h;
+                assert_eq!(s.scrolls[0].reach, 0.0, "{size:?} {n}");
+                assert_eq!(cards.iter().map(end).fold(0.0, f32::max), low, "{size:?} {n}");
+                assert_eq!(end(&cards[0]) == low, beside, "{size:?} {n}");
+                // The hours reach the right edge, and what the mouse is on says its numbers.
+                if n > 0 {
+                    let hours = cards[1];
+                    let last = (hours.x + hours.w - 24.0, end(&hours) - 60.0);
+                    ui.mouse(Some(last), T);
+                    let s = ui.scene(size, T, &Wide);
+                    let told = find(&s, "1,227").unwrap();
+                    assert!(told.x > hours.x && told.x < last.0 && told.y < end(&hours));
+                }
+            }
+        }
     }
 
     #[test]
@@ -3473,6 +3815,27 @@ mod tests {
     }
 
     #[test]
+    fn nothing_runs_and_the_last_five_stand_there() {
+        for page in ["list", "wall"] {
+            let d = Data { running: vec![], ..data(3, false) };
+            let (five, mut ui) = (d.finished[..5].to_vec(), still(d));
+            ui.page(page, T);
+            let s = ui.scene(SIZE, T, &Wide);
+            assert!(find(&s, "Nothing is running").is_some());
+            let jobs = |s: &Scene| -> Vec<Hit> {
+                hits(s).into_iter().filter(|h| matches!(h, Hit::Job(_))).cloned().collect()
+            };
+            let all: Vec<Hit> = five.iter().map(|r| Hit::Job(r.id)).collect();
+            assert_eq!(jobs(&s), all, "{page}");
+            assert!(hits(&s).iter().any(|h| matches!(h, Hit::Waits(_))));
+            // A click opens it beside them.
+            assert_eq!(ui.press(&all[1], T), Some(Act::Open(Some(five[1].id))));
+            let s = ui.scene(SIZE, T, &Wide);
+            assert!(hits(&s).contains(&&Hit::Close) && jobs(&s) == all && ui.page == Page::Now);
+        }
+    }
+
+    #[test]
     fn a_long_list_shows_the_steps_around_the_one_it_is_at() {
         let of = |at, n| (around(at, n).start, around(at, n).end);
         assert_eq!([of(5, 5), of(9, 9), of(0, 10)], [(0, 5), (0, 9), (0, 7)]);
@@ -3517,15 +3880,18 @@ mod tests {
             for page in PAGES {
                 let (mut a, mut b) = (Ui::default(), still(data(12, false)));
                 a.take(data(12, false), T);
+                a.take(players(12, false), T);
+                b.take(players(12, false), T);
                 a.scene(size, T, &Wide);
                 b.scene(size, T, &Wide);
                 for ui in [&mut a, &mut b] {
                     ui.page(page, T);
                     ui.scene(size, T, &Wide);
-                    let mut d = data(14, false);
-                    d.running.retain(|j| j.id != 3);
-                    d.running.iter_mut().for_each(|j| j.at = 5);
-                    ui.take(d, T + 100);
+                    for mut d in [data(14, false), players(14, false)] {
+                        d.running.retain(|j| j.id != number(3, d.player));
+                        d.running.iter_mut().for_each(|j| j.at = 5);
+                        ui.take(d, T + 100);
+                    }
                 }
                 let mut now = T + 100;
                 while a.moves(now) || now == T + 100 {
@@ -3589,15 +3955,117 @@ mod tests {
     }
 
     #[test]
+    fn job_7_here_and_job_7_there_are_two_jobs() {
+        let mut ui = still(data(12, false));
+        ui.take(players(12, false), T);
+        let (kit, player) = (7, number(7, true));
+        let shown = |ui: &mut Ui| {
+            let s = ui.scene(SIZE, T, &Wide);
+            let on = |id| s.spots.iter().any(|s| s.does == Hit::Job(id) && s.on);
+            (on(kit), on(player), hits(&s).contains(&&Hit::Sure(kit)), ui.page)
+        };
+        for view in ["", "list"] {
+            assert_eq!(ui.press(&Hit::Look(kit), T), Some(Act::Open(Some(kit))));
+            assert_eq!(shown(&mut ui), (true, false, true, Page::Now), "{view}");
+            // "Look" goes to the page of the job.
+            assert_eq!(ui.press(&Hit::Look(player), T), Some(Act::Open(Some(player))));
+            ui.listed = view == "list";
+            assert_eq!(shown(&mut ui), (false, true, false, Page::Player), "{view}");
+            ui.press(&Hit::Sure(player), T);
+            // Kit's own job 7 ends: that is nobody's business here.
+            let mut d = data(12, false);
+            d.running.retain(|j| j.id != kit);
+            ui.take(d, T);
+            assert!(hits(&ui.scene(SIZE, T, &Wide)).contains(&&Hit::Stop(player)));
+            assert_eq!(ui.press(&Hit::Stop(player), T), Some(Act::Stop(player)));
+            ui.said(Act::Stop(player), Ok(()), T);
+            assert_eq!(ui.open, None);
+            ui.take(data(12, false), T);
+            ui.take(players(12, false), T);
+        }
+    }
+
+    #[test]
+    fn a_missing_or_broken_player_folder_changes_nothing_in_now() {
+        let error = "now.json is not whole".to_string();
+        let need = Need {
+            title: "The Roblox Player's folder cannot be read".into(),
+            text: error.clone(),
+            go: Go::Nowhere,
+        };
+        let none = Data { player: true, ..Default::default() };
+        let broken = Data { error, needs: vec![need.clone()], ..none.clone() };
+        for page in ["list", "wall", "town", "job", "stop", "done", "pc", "review"] {
+            let [mut a, mut b, mut c] = [(); 3].map(|_| still(data(3, false)));
+            b.take(none.clone(), T);
+            c.take(broken.clone(), T);
+            let [a, b, c] = [&mut a, &mut b, &mut c].map(|ui| {
+                ui.page(page, T);
+                ui.scene(SIZE, T, &Wide)
+            });
+            assert!(a == b && a == c, "{page}");
+        }
+        // On its own page it says so, and there is nothing to pause.
+        let mut ui = still(data(3, false));
+        ui.page("player", T);
+        ui.take(none, T);
+        let s = ui.scene(SIZE, T, &Wide);
+        assert!(find(&s, "No Roblox Player is open").is_some() && find(&s, &need.title).is_none());
+        assert!(!hits(&s).contains(&&Hit::Pause));
+        ui.take(broken, T);
+        let s = ui.scene(SIZE, T, &Wide);
+        assert!(find(&s, "No Roblox Player is open").is_none() && find(&s, &need.title).is_some());
+    }
+
+    #[test]
+    fn a_player_that_has_just_ended_its_job_is_there_once() {
+        let mut d = players(4, false);
+        let gone = d.running.remove(0);
+        d.free[0].since = T - 500;
+        let (free, run) = (Hit::Job(d.free[0].id), run(&gone, true));
+        let job = Hit::Job(gone.id);
+        d.ended = vec![Ended { job: gone, at: T, run }];
+        let mut ui = still(data(3, false));
+        ui.take(d, T);
+        ui.page("player", T);
+        for (at, ended) in [(T, true), (T + STAYS, false)] {
+            let s = ui.scene(SIZE, at, &Wide);
+            assert_eq!((hits(&s).contains(&&job), hits(&s).contains(&&free)), (ended, !ended));
+            assert!(find(&s, "4 players open").is_some(), "the head counts who is open");
+        }
+    }
+
+    #[test]
+    fn each_page_pauses_its_own() {
+        let mut ui = still(data(3, false));
+        ui.take(players(3, false), T);
+        ui.press(&Hit::Page(Page::Player), T);
+        assert_eq!(ui.press(&Hit::Pause, T), Some(Act::Pause { on: true, player: true }));
+        let s = ui.scene(SIZE, T, &Wide);
+        assert!(find(&s, "Paused").is_some());
+        let name = s.spots.iter().find(|s| s.does == Hit::Pause).map(|s| &*s.name);
+        assert_eq!(name, Some("Resume, only what runs in the Roblox Player"));
+        ui.press(&Hit::Page(Page::Now), T);
+        assert!(find(&ui.scene(SIZE, T, &Wide), "3 running").is_some());
+        // His view of each is kept, and an older file has only one word.
+        ui.press(&Hit::View(View::Wall), T);
+        ui.press(&Hit::Page(Page::Player), T);
+        ui.press(&Hit::View(View::List), T);
+        assert_eq!((ui.kept().as_str(), ui.page), ("wall list", Page::Player));
+        ui.keep("town");
+        assert_eq!(ui.kept(), "town wall");
+    }
+
+    #[test]
     fn a_pause_is_not_turned_back_by_an_older_reading() {
         let mut ui = still(data(3, false));
-        assert_eq!(ui.press(&Hit::Pause, T), Some(Act::Pause(true)));
+        assert_eq!(ui.press(&Hit::Pause, T), Some(Act::Pause { on: true, player: false }));
         assert_eq!(ui.press(&Hit::Pause, T), None);
-        ui.said(Act::Pause(true), Ok(()), T);
+        ui.said(Act::Pause { on: true, player: false }, Ok(()), T);
         ui.take(data(3, false), T + 10);
         assert!(find(&ui.scene(SIZE, T, &Wide), "Paused").is_some());
         ui.press(&Hit::Pause, T);
-        ui.said(Act::Pause(false), Err("the disk is full".into()), T);
+        ui.said(Act::Pause { on: false, player: false }, Err("the disk is full".into()), T);
         let s = ui.scene(SIZE, T, &Wide);
         assert!(find(&s, "That did not work").is_some() && find(&s, "3 running").is_some());
     }
