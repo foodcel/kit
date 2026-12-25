@@ -1311,7 +1311,7 @@ impl Keep {
             // The open job and what keeps failing go first: then all of them look for a place anew.
             let first = t.cards.first().filter(|c| c.fails || t.open == Some(c.job));
             let new = plan.key != self.plan || first.filter(lost).is_some();
-            let (mut hung, mut full): (Vec<Hung>, Vec<(u64, f32)>) = (vec![], vec![]);
+            let mut hung: Vec<Hung> = vec![];
             let slots = plan.mids[plan.at.len()..].iter();
             let slots: Vec<f32> =
                 slots.map(|p| t.room.x + p.0 * t.room.w - size.wide / 2.0).collect();
@@ -1329,10 +1329,6 @@ impl Keep {
                     let Some((isle, goal)) = of(c).and_then(|i| Some((i, i.goal(c)?))) else {
                         continue;
                     };
-                    // What had no place for another card of this game has none for this one.
-                    if !stay && full.iter().any(|f| f.0 == isle.id && f.1 <= high) {
-                        continue;
-                    }
                     let mut never: Vec<Body> = hung.iter().map(|h| Body::of(&h.r)).collect();
                     let lines = hung.iter().filter_map(|h| h.line(isles));
                     never.extend(lines.map(|[a, b]| Body::line(a, b)));
@@ -1360,11 +1356,7 @@ impl Keep {
                             .into_iter()
                             .find_map(|gap| way.place((size.wide, high), gap)),
                     };
-                    match r {
-                        Some(r) => hung.push(Hung { card: c.clone(), r }),
-                        None if stay => {}
-                        None => full.push((isle.id, high)),
-                    }
+                    hung.extend(r.map(|r| Hung { card: c.clone(), r }));
                 }
             }
             // The most wanted first, also when another one kept its place.

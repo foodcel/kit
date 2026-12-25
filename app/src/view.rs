@@ -498,11 +498,11 @@ impl Pen<'_> {
         self.mv.change(since + next * 1000 - 500);
         span(self.now - since)
     }
-    /// The same for a job that runs.
+    /// The same for a job that runs. All of them tick together: one new frame a second, not one for each job.
     fn runs(&mut self, since: i64) -> String {
-        let s = ((self.now - since).max(0) + 500) / 1000;
-        self.mv.change(since + (s + 1) * 1000 - 500);
-        watch(self.now - since)
+        let tick = self.now.div_euclid(1000) * 1000;
+        self.mv.change(tick + 1000);
+        watch(tick - since)
     }
 
     fn fill(&mut self, r: Rect, round: f32, color: u32) {
@@ -3918,6 +3918,15 @@ mod tests {
         let tiles: Vec<Rect> =
             s.spots.iter().filter(|s| matches!(s.does, Hit::Job(_))).map(|s| s.r).collect();
         assert_eq!((tiles[0].y, tiles[3].y, tiles[4].y, tiles.len()), (112.0, 112.0, 314.0, 12));
+        // How old a picture is only the tile says that the mouse is on.
+        let dated = |s: &Scene| {
+            let says = |o: &&Op| matches!(o, Op::Text { text, .. } if text.starts_with("Last run, "));
+            s.ops.iter().filter(says).count()
+        };
+        assert_eq!(dated(&s), 0);
+        ui.mouse(Some((tiles[5].x + 30.0, tiles[5].y + 30.0)), T);
+        assert_eq!(dated(&ui.scene(SIZE, T, &Wide)), 1);
+        ui.mouse(None, T);
         // The question: 496 x 504 in the middle, with two lines for each name.
         ui.page("review", T);
         ui.scene(SIZE, T, &Wide);
