@@ -3,7 +3,8 @@ web server, and in what the agents' calls printed. Never from what the hub says 
 
     python -I -X utf8 lab/lost/night.py <kit.exe> <minutes> <agents> <seconds between two kills> [GB to book, less when less is free] [seed]
 
-Killed at random: a Studio that has signed in, the hub, an agent's call, our link helper (only while no Studio of others can hang on it).
+Killed at random: a Studio that has signed in, the hub, an agent's call, our link helper (only while no Studio of others can hang on it: all of
+the PC hang on the one that listens, F254).
 One line for each run goes to C:/tmp/kit-new/lost/ledger.txt; the last line of the output is the result. It ends by itself after <minutes> + 4;
 is NIGHT_END set (seconds since 1970), a long wait at the desk makes the run shorter and never its slot longer,
 and the tool leaves as many GB free as the desk does: 6 by day, at night what the lead has written down."""
@@ -17,9 +18,9 @@ EXE, MINUTES, AGENTS, GAP = Path(sys.argv[1]).resolve(), float(sys.argv[2]), int
 SEED = int(sys.argv[6]) if len(sys.argv) > 6 else int(time.time()); END = float(os.environ.get('NIGHT_END', 'inf'))
 NIGHT, FLOOR = desk.night(), desk.floor_now()
 BOOK = min(float(sys.argv[5]) if len(sys.argv) > 5 else 2.6, max(2.6, free()[0] - FLOOR - 1))
-HOME = Path(f'C:/tmp/kit-new/lost/n{SEED}'); WORK = Path(f'{HOME}-work'); HOME.mkdir(); WORK.mkdir(); (HOME / 'floor').write_text(str(FLOOR))
-LEAST, LONG = (1.5, 5) if NIGHT else (2.5, 2); NICE = 0x08004000; lock = threading.Lock(); did, said, hits = collections.Counter(), collections.Counter(), collections.Counter()
-jobs, theirs, live, bad, times, stops = [], [], {}, [], [], set(); halt = ''; T0 = until = 0; low = 99.
+HOME = Path(f'C:/tmp/kit-new/lost/n{SEED}'); WORK = Path(f'{HOME}-work'); HOME.mkdir(); WORK.mkdir(); (HOME / 'floor').write_text(str(FLOOR if NIGHT else FLOOR + 1))      # by day a grown Studio still leaves the 6 GB free
+LEAST, LONG = (1.5 if NIGHT else 6), 5; NICE = 0x08004000; lock = threading.Lock(); did, said, hits = collections.Counter(), collections.Counter(), collections.Counter()
+jobs, theirs, kills, live, bad, times, stops = [], [], [], {}, [], [], set(); halt = ''; T0 = until = 0; low = 99.; go = threading.Event(); go.set()
 def tick(what):
     with lock: did[what] += 1
 def say(*a): print(f'{time.time() - T0:6.1f}s', *a, flush=True)
@@ -45,8 +46,9 @@ def text(uid, kind):
         'endless': one + '--@ edit max=4s\n' + P(uid, 2, 'while true do end') + '--@ save\n',
         'web': one + '--@ game web\n' + server(3, f'return game:GetService("HttpService"):RequestAsync({{Url="http://localhost:{web.server_port}/{uid}",Method="POST",Body="x"}}).Body') + '--@ save\n',
         'on': one + server(2, f'return workspace:FindFirstChild("m_{uid}")~=nil') + '--@ keep\n',
+        'shot': one + server(2, f'return workspace:FindFirstChild("m_{uid}")~=nil') + '--@ shot\n--@ studio get_studio_state\n--@ save\n',      # the helper may end under a picture or a tool
     }[kind]
-KINDS = {'save': 40, 'attr': 12, 'game': 16, 'long': 4, 'error': 8, 'endless': 2, 'web': 10, 'on': 8}
+KINDS = {'save': 40, 'attr': 12, 'game': 16, 'long': 4, 'error': 8, 'endless': 2, 'web': 10, 'on': 8, 'shot': 16}
 
 def call(agent, args):
     "one call of an agent; None: it was killed before it had printed"
@@ -79,6 +81,7 @@ def somebody(place, name):
 def agent(me):
     dice, n, place = random.Random(SEED * 100 + me), 0, WORK / f'a{me}.rbxl'; shutil.copy(HERE.parent / 'saved.rbxl', place)
     while time.time() < until:
+        if not go.wait(.5): continue
         n += 1; uid = f'{me}x{n}'; kind = dice.choices(list(KINDS), KINDS.values())[0]; J = {'uid': uid, 'kind': kind, 'place': place}; t = time.time()
         event = dice.choices(('', 'his', 'stop'), (82, 12, 6))[0]
         if event: threading.Timer(dice.uniform(0, 4), stop if event == 'stop' else somebody, [me, J] if event == 'stop' else [place, 'H_' + uid]).start(); J[event] = True
@@ -115,13 +118,13 @@ def attacker():
                 with lock: pid = dice.choice(list(live) or [0])
             if what == 'helper':
                 pid = next((p.pid for p in ours('StudioMCP.exe')), 0)
-                if pid and strangers(): tick('helper not killed, others may hang on it'); continue
+                if pid and strangers() and pid in {c.pid for c in psutil.net_connections('tcp') if c.status == 'LISTEN'}: tick('helper not killed, others may hang on it'); continue
             if what == 'Studio' and pid and pid not in [p.pid for p in ours('RobloxStudioBeta.exe')]: continue
         except psutil.Error: continue
-        if pid and end(pid): tick('killed ' + what)
+        if pid and end(pid): tick('killed ' + what); kills.append((time.time(), what, pid))
 
 def guard():
-    "the PC is signed out, Roblox does not answer twice in a row, or too little memory is free for too long (by day under 2.5 GB for 2 s, at night 1.5 GB for 5 s): nobody starts anything more"
+    "the PC is signed out, Roblox does not answer twice in a row, or too little memory is free for too long (at night under 1.5 GB for 5 s): nobody starts anything more. By day, under 6 GB for 5 s, the agents wait until 7.5 are free: others' programs take and give"
     global halt, until, low
     sys.path.insert(0, str(HERE.parent.parent / 'proof')); from adapter import detect_signout
     def away():
@@ -131,11 +134,15 @@ def guard():
     while True:
         why = k % 15 == 0 and away() and (time.sleep(10) or away()) and 'Roblox does not answer' or k % 60 == 0 and (f := detect_signout(T0)) and f'the PC may be SIGNED OUT, see {f}'
         gb = free()[0]; low = min(low, gb); short = short + 1 if gb < LEAST else 0
-        if short >= LONG: why = f'only {gb:.1f} GB of memory free'
+        if short >= LONG and NIGHT: why = f'only {gb:.1f} GB of memory free'
+        elif short >= LONG and go.is_set(): go.clear(); tick('paused for memory'); say(f'the agents wait, {gb:.1f} GB free')
+        elif not go.is_set() and gb >= LEAST + 1.5: go.set(); say(f'they go on, {gb:.1f} GB free')
         if why: halt = why; until = time.time(); (HOME / 'pause').write_text(''); say('HALT:', why); return
         k += 1; time.sleep(1)
 
 def judge():
+    # for somebody else's count: every answer, every kill, who was stopped, who else saved, how often the web was asked
+    (HOME / 'count.json').write_text(json.dumps({'began': T0, 'jobs': [{**J, 'place': str(J['place'])} for J in jobs], 'kills': kills, 'stops': sorted(stops), 'theirs': [(str(p), name) for p, name in theirs], 'web': hits, 'did': did}, indent=1), 'utf8')
     has = {f: list(marks) for f, marks in json.loads(lune('list', *sorted({J['place'] for J in jobs}))).items()} if jobs else {}; runs, packs = collections.Counter(), 0      # no mark at all comes as {}
     for f in glob.glob(raw.LOGS + r'\*Studio*.log'):
         if os.path.getctime(f) > T0 - 5:
@@ -155,9 +162,10 @@ def judge():
         if why == ' stopped' and not stops & set(re.findall(r'\bj\d+\b', out)) or why == ' changed' and not J.get('his'): bad.append(f'{uid} {kind}:{why}, but nobody did: {out[:300]!r}')
         if kind == 'error' and v == 'FAIL' and not why and not re.search(r'line \d+: .*oh', out): bad.append(f'{uid}: wrong error: {out[:200]!r}')
         if v == 'OK':
-            values = J.get('first', '') + out; right = {'game': values.count('true') == 2, 'long': 'slept' in values, 'web': 'yes' in values, 'on': 'true' in values}.get(kind, True)
+            values = J.get('first', '') + out; right = {'game': values.count('true') == 2, 'long': 'slept' in values, 'web': 'yes' in values, 'on': 'true' in values, 'shot': 'true' in values}.get(kind, True)
             if not right or kind != 'attr' and uid not in values: bad.append(f'{uid} {kind}: wrong values {values[:200]!r}')
             if not any(u == uid for u, _, _ in runs): bad.append(f'{uid} {kind}: OK, but no log says that it ran')
+        if v == 'FAIL' and 'link helper has ended' in out: bad.append(f'{uid} {kind}: FAIL for the end of the helper: {out[:300]!r}')
         if kind == 'web' and (hits[uid] > 1 or v == 'OK' and hits[uid] != 1): bad.append(f'{uid}: the web was asked {hits[uid]} times, answer {v}')
     # Three deaths for each BROKEN, and nobody dies but by our hand; a job that had reached the web needs only one
     if (c := sum(J['verdict'] == 'BROKEN' and J['kind'] != 'web' for J in jobs)) * 3 > did['killed Studio'] + did['killed hub'] + 21 * did['killed helper']:        # a dead helper takes up to 7 Studios with it, and may cost a job two tries

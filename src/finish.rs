@@ -5,7 +5,7 @@
 //! later, after a kill or after the owner's yes, goes on behind it. What `cloud.rs` had begun and not ended, it says itself.
 
 use crate::answer::{Answer, Ended, Verdict};
-use crate::folder::{Call, Folder, Home, Write, at, read_answer};
+use crate::folder::{Call, Folder, Home, Write, at, emptied, flush, read_answer};
 use crate::job::{Kind, Part};
 use crate::{answer, cloud, place, pull, save};
 use std::fs;
@@ -23,7 +23,8 @@ pub fn takes_time(kind: &Kind) -> bool {
 pub fn note(job: &Folder, so_far: &Answer) -> Result<(), String> {
     let (new, file) = (job.path("played.new"), job.path("played.json"));
     let all = serde_json::to_vec(so_far).map_err(at(&file))?;
-    fs::write(&new, all).and_then(|()| fs::rename(&new, &file)).map_err(at(&file))
+    let write = fs::write(&new, all).and_then(|()| flush(&new)); // after a crash of the PC it is whole, or not there
+    write.and_then(|()| fs::rename(&new, &file)).map_err(at(&file))
 }
 
 /// Ends the job. `edits`: a part has changed the place. `false`: it waits for the owner's yes; ask again when his word lies there.
@@ -35,7 +36,7 @@ pub fn finish(
     so_far: Answer,
     edits: bool,
 ) -> Result<bool, String> {
-    let (mut a, mut files, mut emptied) = (so_far, call.saves.clone(), vec![]);
+    let (mut a, mut files, mut bare) = (so_far, call.saves.clone(), vec![]);
     if a.verdict != Verdict::Ok {
         files.clear();
     }
@@ -46,6 +47,7 @@ pub fn finish(
     let keeps = |p: &Part| matches!(p.kind, Kind::Diff { .. } | Kind::Publish { .. });
     if a.verdict == Verdict::Ok && (!files.is_empty() || parts.iter().any(keeps)) {
         let whole = fs::metadata(job.path(place)).is_ok_and(|m| m.len() > 0);
+        let whole = whole && !emptied(&job.path(place));
         if !whole || edits && place != &saved {
             return Err(format!(
                 "{} is gone or empty, so nothing was saved",
@@ -85,7 +87,7 @@ pub fn finish(
                     }
                     if !dry {
                         files.extend(p.writes);
-                        emptied.extend(p.emptied);
+                        bare.extend(p.emptied);
                     }
                     say.join("\n")
                 })
@@ -132,7 +134,7 @@ pub fn finish(
         .map_err(at(&job.dir))?;
     // A refused save has another reason in its answer: then all lies as before.
     let done = job.answer().is_some_and(|now| now.why == a.why);
-    for dir in emptied.iter().filter(|_| done) {
+    for dir in bare.iter().filter(|_| done) {
         let _ = fs::remove_dir(dir); // Windows takes away an empty folder only
     }
     Ok(true)

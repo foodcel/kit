@@ -15,7 +15,12 @@ _RBXL_LUAU = os.path.join(_HERE, "rbxl.luau")
 NIGHT_FLOOR_FILE = r"C:\tmp\kit-new\exe\floor.txt"
 NIGHT_FLOOR_DEFAULT = 3.5
 NIGHT_ALARM_GB = 1.5
-DAY_ALARM_GB = 6.0
+DAY_FLOOR_GB = 10.0
+DAY_ALARM_GB = 7.0
+DAY_RESUME_GB = 10.0
+DAY_RESUME_HOLD_S = 10.0
+DAY_PAUSE_NOTIFY_S = 1200.0
+DAY_ALARM_HOLD_S = 2.0
 ALARM_HOLD_S = 5.0
 
 
@@ -34,13 +39,18 @@ def read_floor_gb(path: str = NIGHT_FLOOR_FILE, default: float = NIGHT_FLOOR_DEF
     return default
 
 
-def configure_home_floor(home: str, floor_file: str | None = None) -> tuple[float | None, float]:
+def configure_home_floor(home: str, floor_file: str | None = None, day_mode: bool = False) -> tuple[float | None, float]:
     """Write `<home>/floor` before kit's first call; returns (written_floor_or_None, alarm_gb).
+    Day mode (`day_mode=True`): writes `10` GB (or `floor_file`), pause threshold = 7.0 GB for 2 s, resume >= 10.0 GB for 10 s.
     Night (2026-12-24+ 00:00..08:00): reads `floor_file` or `NIGHT_FLOOR_FILE` (default 3.5), alarm = 1.5 GB for 5 s.
-    Day: leaves `<home>/floor` absent unless `floor_file` is explicitly passed (e.g. daytime test with 6), alarm = 6.0 GB for 5 s.
+    Default day: leaves `<home>/floor` absent unless `floor_file` is explicitly passed, alarm = 7.0 GB for 5 s.
     """
-    night = is_night_window()
     f_path = os.path.join(home, "floor")
+    if day_mode:
+        val = read_floor_gb(floor_file, DAY_FLOOR_GB) if floor_file else DAY_FLOOR_GB
+        with open(f_path, "w", encoding="utf-8") as f: f.write(f"{val:g}\n")
+        return val, DAY_ALARM_GB
+    night = is_night_window()
     if night:
         val = read_floor_gb(floor_file or NIGHT_FLOOR_FILE, NIGHT_FLOOR_DEFAULT)
         with open(f_path, "w", encoding="utf-8") as f: f.write(f"{val:g}\n")
@@ -551,9 +561,19 @@ class KitCliAdapter:
     def witness_log_paths(self, home: str) -> list[str]:
         if not self.is_real_studio:
             d = os.path.join(home, "logs")
-            return [os.path.join(d, n) for n in os.listdir(d) if n.startswith("Studio_") and n.endswith(".log")] if os.path.isdir(d) else []
+            try:
+                return [os.path.join(d, n) for n in os.listdir(d) if n.startswith("Studio_") and n.endswith(".log")]
+            except OSError:
+                return []
         if not os.path.isdir(_ROBLOX_LOGS): return []
-        return [f for f in glob.glob(os.path.join(_ROBLOX_LOGS, "*Studio*.log")) if os.path.exists(f) and os.path.getctime(f) >= self._run_start_ts - 2]
+        out: list[str] = []
+        for f in glob.glob(os.path.join(_ROBLOX_LOGS, "*Studio*.log")):
+            try:
+                if os.path.getctime(f) >= self._run_start_ts - 2:
+                    out.append(f)
+            except OSError:
+                continue
+        return out
 
     def as_adapter(self) -> ToolAdapter:
         return ToolAdapter(self.name, self.start, self.stop, self.submit, self.wait, self.pids, self.witness_log_paths, self.is_real_studio, self.cmd_prefix[0] if self.is_real_studio else None)

@@ -45,7 +45,7 @@ return game:GetService("Players").LocalPlayer == game:GetService("Players"):GetP
 --@ client
 return workspace.CurrentCamera.ViewportSize
 
---@ job C10 frame times => no times, and about 30 frames in 0.5 s
+--@ job C10 frame times => no times, and about 120 frames in 0.5 s
 --@ server measure
 task.wait(0.5) return "no times"
 

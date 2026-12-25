@@ -20,9 +20,36 @@ local function named(x)
 	return (string.gsub(x:GetFullName(), "^Players%.[^.]*%.", ""))
 end
 
-local function wait_for(seconds, f)
-	local began = os.clock()
-	while not f() and os.clock() - began < seconds do task.wait() end
+-- The clock of all that waits: the one on the wall, as the game's own timers go. But 2 s in one frame are no frame: other programs can take the
+-- whole processor for 15 s, and what the game had set going has had no turn in them (F346). They count for a quarter of a second, the rest is
+-- `stood`. Who listens outside takes a silent Studio for a dead one: so each 5 s of `stood` say that it is `alive`.
+-- And a game moves on by 1/15 s in a frame at most (F351): behind slower frames its `time()` and its physics are `late` for the wall. Half a
+-- second of that is said, too: a block that should have landed by now may still be in the air. It counts from the first part of a game on: while
+-- it starts each game is late, and in Edit `time()` stands.
+local passed, stood, told, late, seen, ran, alive = 0, 0, 0, -math.huge, os.clock(), time(), nil
+local function anew() seen, ran = os.clock(), time() end -- for a while nobody has looked at the clock: that was no standstill
+local function clock()
+	local took, moved = os.clock() - seen, time() - ran
+	local counts = if took < 2 then took else 0.25
+	passed, stood, late = passed + counts, stood + took - counts, late + took - moved
+	seen, ran = seen + took, ran + moved
+	if alive and stood - told > 5 then
+		told = stood
+		alive("")
+	end
+	if alive and late > 0.5 then
+		late = 0
+		alive("late")
+	end
+	return passed
+end
+
+-- A minute longer than on the wall is the most: code that takes 5 s in each frame would be waited for 20 times too long.
+local function wait_for(seconds, f, pause)
+	local began, before = clock(), stood
+	while not f() and clock() - began + math.max(stood - before - 60, 0) < seconds do
+		task.wait(pause or 1 / 60) -- not in each of 240 frames: `f` may read a whole screen
+	end
 	return f()
 end
 
@@ -121,7 +148,7 @@ function INPUT.onscreen(x)
 	return why == nil, why and `{named(x)}: {why}`
 end
 
--- Frame times until the function it gives back is called. 60 a second is the most our Studio makes (F272).
+-- Frame times until the function it gives back is called. 240 a second is the most our Studio makes (F344).
 function INPUT.frames()
 	local Run, all, began = game:GetService("RunService"), {}, os.clock()
 	local hook = Run[if ME then "PreRender" else "Heartbeat"]:Connect(function(dt) table.insert(all, dt * 1000) end)
@@ -272,20 +299,20 @@ end
 -- What the hand does. A new game runs for a while before its input is connected, up to 1.2 s on a full PC: Studio refuses then, and loses without
 -- a word what comes in the very frame that connects it (F332). So a game's first input goes out once more if `got` says that it did not arrive.
 local function send(got, what, ...)
-	local began, sure = os.clock(), INPUT.hand ~= nil or not got
+	local began, sure = clock(), INPUT.hand ~= nil or not got
 	while true do
 		local hand = INPUT.hand or UIS:CreateVirtualInput()
 		local fine, e = pcall(hand[what], hand, ...)
 		if fine and not sure then
-			local frames = 0 -- drawn ones: only they bring input
+			local sent, frames = clock(), 0 -- drawn ones: only they bring input
 			local hook = game:GetService("RunService").RenderStepped:Connect(function() frames += 1 end)
-			wait_for(10, function() return got() or frames > 3 end)
+			wait_for(10, function() return got() or frames > 3 and clock() - sent > 0.05 end)
 			hook:Disconnect()
 			sure = true -- by now it is connected
 			if not got() then continue end
 		end
 		if fine then INPUT.hand = hand return end
-		if os.clock() - began > 10 or not string.find(tostring(e), "input pipeline", 1, true) then fail(`Studio does not do this in a game: {e}`) end
+		if clock() - began > 10 or not string.find(tostring(e), "input pipeline", 1, true) then fail(`Studio does not do this in a game: {e}`) end
 		INPUT.hand, sure = nil, not got
 		task.wait()
 	end
@@ -302,13 +329,22 @@ local function bring(x)
 	end
 end
 
--- `find` is "words" or "path". What still slides in or lies under a lid gets 3 s; a screen without any button is still loading: `max`.
+-- What the picture leaves for the gui. A new game's picture shrinks once, and its gui moves one drawn frame later: a click whose place is
+-- from before that goes past the button (F341).
+local function room()
+	local camera = workspace.CurrentCamera -- a game may be without one for a moment
+	return camera and camera.ViewportSize - inset()
+end
+
+-- `find` is "words" or "path". What still slides in or lies under a lid gets 3 s from when it is there, a screen without it 3 s, one without
+-- any button is still loading: `max`.
 function INPUT.click(find, text, hover, max)
-	local began, last, x, button, at = os.clock(), nil, nil, nil, nil
+	local began, since, last, size, x, button, at = clock(), clock(), nil, nil, nil, nil, nil
 	while true do -- until it stands still where he sees it
 		look()
-		local why, none
+		local had, now, why, none = x, room(), nil, nil
 		x, button, none = (if find == "words" then by_words else by_path)(text)
+		if none or x and not had then since = clock() end
 		if x then
 			why, at = unseen(x)
 			if why == CUT then bring(x) end
@@ -316,13 +352,16 @@ function INPUT.click(find, text, hover, max)
 		else
 			why = button
 		end
-		local since = os.clock() - began
-		if why and since > math.min(if none then max else 3, max * 0.9) then fail(why) end
-		if not why and last and ((at - last).Magnitude < 1 or since > 3) then break end
-		last = not why and at
+		local late = clock() - since > 3
+		if why and (late or clock() - began > max * 0.9) then fail(why) end
+		if not why and last and ((at - last).Magnitude < 1 and now == size or late) then
+			send(function() return (UIS:GetMouseLocation() - at).Magnitude < 1 end, "SendMousePosition", at)
+			task.wait()
+			if room() == now or late then break end
+		end
+		last, size = not why and at, now
+		task.wait(1 / 60) -- at 240 frames a second what slides in slowly would seem to stand
 	end
-	send(function() return (UIS:GetMouseLocation() - at).Magnitude < 1 end, "SendMousePosition", at)
-	task.wait()
 	if hover then return "" end
 
 	local done, o, detector, before = false, x, nil, read(ME.PlayerGui, {})
@@ -336,7 +375,7 @@ function INPUT.click(find, text, hover, max)
 		else { UIS.InputBegan }
 	for i, sign in signs do signs[i] = sign:Connect(function() done = true end) end
 	send(nil, "SendMouseButton", at, LEFT, true)
-	task.wait()
+	task.wait(1 / 60)
 	send(nil, "SendMouseButton", at, LEFT, false)
 	local came = wait_for(1, function() return done or UIS:GetFocusedTextBox() == button or not button:IsDescendantOf(game) end)
 	for _, hook in signs do hook:Disconnect() end
@@ -354,7 +393,7 @@ function INPUT.click(find, text, hover, max)
 		for s in before do if fresh[s] then fresh[s], gone[s] = nil, nil end end
 		return next(fresh) or next(gone)
 	end)
-	return `clicked {named(x)}. ` .. if next(fresh) then `New on the screen: {some(fresh, "")}`
+	return `clicked {named(x)}, and it reacted. ` .. if next(fresh) then `New on the screen: {some(fresh, "")}`
 		elseif next(gone) then `Gone from the screen: {some(gone, "")}`
 		else "No word on the screen has changed"
 end
@@ -364,7 +403,7 @@ function INPUT.key(name, seconds)
 	local hook = UIS.InputBegan:Connect(function(i) came = came or i.KeyCode == key end)
 	local function got() return came end
 	send(got, "SendKey", true, key)
-	task.wait(seconds)
+	wait_for(seconds, function() end, 0)
 	send(nil, "SendKey", false, key)
 	wait_for(1, got)
 	hook:Disconnect()

@@ -71,7 +71,7 @@ def turn(gb, minutes, who, alone=False, wait_minutes=60, quiet=False, core=False
     one = one or bool(os.environ.get('ONE')); alone = alone or one   # ONE=1 python check.py: a whole check as one job at a time
     assert not alone or minutes <= 5, 'alone for 5 minutes at most'
     assert gb <= 2.6 or minutes <= 15 or night(), 'several Studios open for more than 15 minutes need the owner\'s word'
-    me = os.getpid(); row = {'pid': me, 'born': born(me), 'who': who, 'gb': gb, 'since': time.time() - 7200 * core, 'until': 0, 'in': False, 'alone': alone}; t0 = said = time.time()
+    me = os.getpid(); row = {'pid': me, 'born': born(me), 'who': who, 'gb': gb, 'since': time.time() - 7200 * core, 'until': 0, 'in': False, 'alone': alone, 'floor': min(3.0, floor_now()) if one else floor_now()}; t0 = said = time.time()
     def ask(rows):
         mine = next((r for r in rows if r['pid'] == me and r['since'] == row['since']), None)
         if not mine: rows.append(row); mine = row
@@ -79,7 +79,7 @@ def turn(gb, minutes, who, alone=False, wait_minutes=60, quiet=False, core=False
         kids = tree(); held = {r['pid']: used(r['pid'], kids) for r in rows if r['in']}; promised = sum(max(0, r['gb'] - held[r['pid']]) for r in rows if r['in'])
         ram, commit = free(); room = min(ram, commit - 4) - (min(3.0, floor_now()) if one else floor_now()) - promised
         # one who would not fit even if nothing of ours ran (others hold the memory) keeps nobody waiting
-        ahead = [r for r in ahead if r['gb'] <= room + promised + sum(held.values())]
+        ahead = [r for r in ahead if r['gb'] <= min(ram, commit - 4) - r.get('floor', floor_now()) + sum(held.values())]      # with the floor that HE must leave
         # first come, first served; a small one may pass as long as the first has waited under 3 minutes (a core run stands in the line as if it had come 2 hours before)
         inside = [r for r in rows if r['in']]; clash = alone and inside or any(r['alone'] for r in inside)
         if not clash and gb <= room and (not ahead or gb <= 2.6 and not alone and time.time() - min(r['since'] + 7200 * (time.time() - r['since'] > 7000) for r in ahead) < 180):

@@ -145,17 +145,21 @@ local function say(n, word, text)
 	end
 end
 
+function alive(how) say(0, "alive", how) end
+
 -- Runs one part with its time limit: is it right, what it says. Its value is then R[n].
 local function run(p)
-	local began, over, good, text, met, why = os.clock(), false, false, "", not KIT.UNTIL[p.n], nil
+	local over, good, text, met, why, thread = false, false, "", not KIT.UNTIL[p.n], nil, nil
+	anew() -- the other side has had its part
+	local before = stood
 	table.clear(said)
 	now, size = p.n, 0
 	local frames = p.measure and INPUT.frames()
-	local thread = task.spawn(function()
+	local function code()
 		while not met do
 			local fine, v, more = pcall(KIT.UNTIL[p.n]) -- an error in it counts as not yet, and `onscreen` says why not
 			met, why = fine and v, if fine then more else v
-			if not met then task.wait() end
+			if not met then task.wait(1 / 60) end -- in each of 240 frames a second a heavy look would hold up what it waits for
 		end
 		local v
 		good, text = xpcall(function()
@@ -173,13 +177,19 @@ local function run(p)
 			if lost > 0 then text = `(in other worlds R[{p.n}] lacks {lost} of its things: {if probe then "a kind that no attribute can hold" else "a function"}, a table inside itself or 100 deep, or more than 20,000 things)\n{text}` end
 		end
 		over = true
-	end)
-	while not over and os.clock() - began < p.max do task.wait() end
-	if over and good and frames then text ..= (if text == "" then "" else "\n") .. frames() end
+	end
+	wait_for(p.max, function() -- what it does before its first wait counts, too
+		thread = thread or task.spawn(code)
+		return over
+	end, 0)
+	clock() -- its last frame, too: `alive` comes before how it ended
+	local measured = frames and frames() -- also of a part that failed, or it would go on
+	if over and good and measured then text ..= (if text == "" then "" else "\n") .. measured end
 	if over then return good, text end
 	pcall(task.cancel, thread)
 	why = if why == nil then "" else ": " .. string.gsub(words(why), "^[^:]*:%d+: ", "")
-	return false, prints() .. "\0" .. (if met then `not over after {p.max} s` else `not true within {p.max} s{why}`) .. "\0"
+	local more = if stood - before < 1 then "" else `, and Studio stood still for {(stood - before) // 1} s more`
+	return false, prints() .. "\0" .. (if met then `not over after {p.max} s{more}` else `not true within {p.max} s{more}{why}`) .. "\0"
 end
 
 if SIDE == "Edit" then
@@ -302,10 +312,13 @@ end
 if SIDE == "Client" then
 	function KIT.go()
 		local ask = HOME:WaitForChild(N .. "ask")
+		function alive(how) task.spawn(pcall, ask.InvokeServer, ask, how) end
 		if not game:IsLoaded() then game.Loaded:Wait() end
+		anew() -- a big game takes its time to load
 		-- A window is 1 x 1 until Studio has drawn it (F257), and a menu game has no character to wait for
 		wait_for(10, function() return workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize.X > 1 end)
 		ask.OnClientInvoke = function(p, values)
+			late = math.max(late, 0)
 			for k, v in values do KIT.R[tonumber(k)] = unpacked(v) end
 			local good, text = run(p)
 			return good, text, packed[p.n]
@@ -315,7 +328,11 @@ if SIDE == "Client" then
 end
 
 function KIT.go()
-	local ask = Instance.new("RemoteFunction")
+	local ask, lives = Instance.new("RemoteFunction"), false
+	function ask.OnServerInvoke(_, how) -- the player's side is `alive`
+		lives = true
+		alive(how)
+	end
 	ask.Name, ask.Parent = N .. "ask", HOME
 	-- One player has the owner's name; more are Player1, Player2 in any order
 	local function player(p) return if COUNT > 1 then Players:FindFirstChild("Player" .. p.player) else Players:GetPlayers()[1] end
@@ -330,12 +347,13 @@ function KIT.go()
 		if p.stand and stands then -- a game may spawn nobody, for ever: that is asked for once
 			stands = wait_for(5, function() local me = player(p) return me and me.Character and me.Character:IsDescendantOf(workspace) end)
 		end
+		late = math.max(late, 0)
 		say(p.n, "begins", "")
 		local good, text = true, ""
 		if p.kind == "server" then
 			good, text = run(p)
 		elseif p.kind == "wait" then
-			task.wait(p.seconds)
+			wait_for(math.max(p.seconds, 0.001), function() end, 0) -- one frame at least: `--@ game` alone waits 0 s
 		elseif p.kind == "client" then
 			local got
 			task.spawn(function()
@@ -343,7 +361,8 @@ function KIT.go()
 				for k, v in packed do values[tostring(k)] = v end
 				got = table.pack(pcall(ask.InvokeClient, ask, player(p), p, values))
 			end)
-			if not wait_for(p.max + 10, function() return got end) then
+			repeat lives = false until not wait_for(p.max + 10, function() return got or lives end) or got
+			if not got then
 				good, text = false, "\0the player's side does not answer any more: does its code run for ever without a task.wait()?\0"
 			elseif not got[1] then
 				good, text = false, "\0the player's side broke off: " .. safe(tostring(got[2])) .. "\0"
@@ -353,6 +372,7 @@ function KIT.go()
 			end
 		else -- a picture, a tool of Studio: kit does it from outside, and says when it is over
 			while script:GetAttribute("over") ~= p.n do script:GetAttributeChangedSignal("over"):Wait() end
+			anew()
 			continue
 		end
 		say(p.n, if good then "good" else "bad", text)

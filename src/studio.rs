@@ -17,18 +17,24 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
-/// Roblox's own switches, in our copy of Studio's folder only. 60 frames a second, as players have them; else the owner's own Studio
-/// setting counts, and an open place burns 18 % of a core instead of 9 (F272). And when Roblox refuses the web call that Studio's assistant
+/// Roblox's own switches, in our copy of Studio's folder only. 240 frames a second: each trip into Studio, and each step of a game that
+/// loads piece by piece, waits for a frame; at 60 one real map took 16 s to load, not 6 (F344). And when Roblox refuses the web call that Studio's assistant
 /// makes in each new place, Studio's web client does not rest for 5 s before the place answers (F278): one rule more behind Roblox's own.
 /// The log tells of each message from the link, for `whose`. And no surface sends a second file of its own for a trial of Roblox's (F319).
+/// A simulated phone does not play a slow phone: for that, Studio writes picture level 1 into the settings of the owner's own Studio (F342).
+/// And files of the map take 12 of the 16 lines of Studio's web client, never all: a picture of a big map's Edit orders 24,000 at once, and
+/// until the last one is there no player would get his character, and the next job not even an answer (F345).
+/// And Roblox lets 12 Studios run on a PC, or fewer when 2 GB for each are more than it has: one too many ends itself as it starts (F349).
+/// Ours without a window need less than half. How many run is decided in line.rs, by the memory and the processors that are there.
 fn switches() -> String {
     // Studio keeps what Roblox sends it in this file, so a new version brings its own rules (F286)
     let file = local().join("Roblox").join("ClientSettings").join("StudioAppSettings.json");
     let theirs: Value =
         fs::read(file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     // The picture's level: this Windows user's Studios stand on 1, where glow and smooth edges are missing, with a window too
-    let mut all = json!({"DFIntDebugFRMQualityLevelOverride": "21", "DFIntTaskSchedulerTargetFps": "60", "FFlagGameBasicSettingsFramerateCap5": "False", "DFLogWebSocketTrace": "7",
-        "FFlagTexturePackShadowUploadPropertySets": "False", "FIntTexturePackShadowUploadPropertySetsHundredthPercent": "0"});
+    let mut all = json!({"DFIntDebugFRMQualityLevelOverride": "21", "DFIntTaskSchedulerTargetFps": "240", "FFlagGameBasicSettingsFramerateCap5": "False", "DFLogWebSocketTrace": "7",
+        "FFlagDeviceSimulatorPerformanceV1": "False", "FFlagTexturePackShadowUploadPropertySets": "False", "FIntTexturePackShadowUploadPropertySetsHundredthPercent": "0",
+        "DFIntHttpParallelLimit_RequestContentProvider": "12", "FIntStudioMaxInstanceCount": "256", "FIntStudioPerInstanceMemoryMB": "500"});
     for name in ["DFStringHttpRetryOverridesDsv2", "FStringHttpRetryOverridesDsv2Static"] {
         let theirs = theirs["applicationSettings"][name].as_str().or(theirs[name].as_str());
         let rules = theirs.filter(|t| !t.is_empty()).into_iter().chain([NO_REST]);
@@ -45,9 +51,18 @@ for _, s in was.ours do s:Destroy() end
 was.ours, was.n = {}, nil
 game:GetService("HttpService").HttpEnabled = was.web
 return #was.all() == was.before"#;
+/// What is not Archivable stays out of the file that Studio writes as it closes.
+const LEFT_OUT: &str = r#"
+for _, s in { "Workspace", "ServerStorage", "ReplicatedStorage", "ServerScriptService", "StarterGui", "Lighting" } do
+	for _, c in game:GetService(s):GetChildren() do
+		pcall(function() c.Archivable = false end)
+	end
+end"#;
+const BIG_MB: u64 = 4;
 const STUDIO: &str = "RobloxStudioBeta.exe";
 /// Stands before the reason when a Studio is lost to what the job before has left in it: the new one has no part in that.
 pub const BEFORE: &str = "after the job before: ";
+pub const TOO_MANY: &str = "Roblox lets no more than";
 /// What one Studio may take at most, so that a job that eats memory ends itself and not the PC. And so much more for each 19 MB that its
 /// place is bigger: one of 53.5 MB had promised 7.1 GB after its first minute of play, and still grew (F331).
 pub const MOST_GB: f64 = 8.0;
@@ -146,7 +161,8 @@ impl Studio {
             hangs: false,
         };
         let line = |h| matches!(h, Heard::Log(Line::SignedIn)).then_some(());
-        if studio.wait(secs(180), None, line)?.is_none() {
+        let signed_in = studio.wait(secs(180), None, line);
+        if signed_in.map_err(|why| too_many(&log).unwrap_or(why))?.is_none() {
             end_after_sign_in();
             return Err("login: the new Studio has not signed in for 3 minutes. Is the owner signed in to Roblox Studio on this PC?".into());
         }
@@ -301,6 +317,12 @@ impl Studio {
             return Err("Studio hangs".into());
         }
         let Some(id) = self.place.as_ref().map(|p| p.id.clone()) else { return Ok(()) };
+        // Studio saves what was changed as it closes (F112), here into a copy that goes the next moment: 5.6 s of 7 for a town of 53.5 MB (F338)
+        if self.mb() >= BIG_MB {
+            self.changed(); // no job gets it, should it not close
+            self.luau("Edit", LEFT_OUT, secs(10))
+                .map_err(|e| format!("the place does not close: {e}"))?;
+        }
         // A game that still runs is not stopped first: Studio takes no stop for a second after the game is up, but it closes at once (F306)
         self.ends("close_place", json!({}), Line::Closed(id))
             .map_err(|e| format!("the place does not close: {e}"))?;
@@ -453,7 +475,7 @@ fn whose(
     window: bool,
     others: &[String],
 ) -> Result<Option<String>, String> {
-    const MANY: usize = 20;
+    const MANY: usize = 20; // it answers one in each frame, so they hold up the first place by 0.7 s; fewer could be lists of others (F339)
     let new: Vec<_> =
         numbers(link, window)?.into_iter().filter(|id| !others.contains(id)).collect();
     // Another kit that asks for our number at this moment would be counted, too
@@ -532,13 +554,28 @@ pub fn is_of(log: &str, pid: u32) -> bool {
 /// The log of the Studio that we have just started. When Roblox is slow, it names itself only after 64 s and signs in the second after.
 fn our_log(program: &Program, born: SystemTime) -> Option<PathBuf> {
     let end = Instant::now() + secs(80);
-    while Instant::now() < end && program.lives() {
-        if let Some(log) = logs_since(born - secs(1)).find(|l| is_of(&head(l), program.pid)) {
-            return Some(log);
+    loop {
+        let over = Instant::now() > end || !program.lives(); // first this: one that has ended at once has a log, too
+        let log = logs_since(born - secs(1)).find(|l| is_of(&head(l), program.pid));
+        if log.is_some() || over {
+            return log;
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    None
+}
+
+/// Why it has ended at its start: with this as its last words Roblox does not let one more run (F328). So our switch for that is of no more use.
+fn too_many(log: &Path) -> Option<String> {
+    let text = fs::read(log).ok()?;
+    let text = String::from_utf8_lossy(&text);
+    let n: usize = text.rsplit_once("Running instance count at launch ")?.1.trim().parse().ok()?;
+    Some(format!("{TOO_MANY} {} Studios run on this PC", n.saturating_sub(1)))
+}
+
+/// So many Studios Roblox lets run on this PC, whoever started them, before the next one ends itself: 12, and 2,000 MB for each (F349).
+/// shortcut: both numbers are Roblox's of today; look at the owner's own log when his Studio ends at its start.
+pub fn his_most() -> usize {
+    ((win::installed() * 1024.0 / 2000.0) as usize).min(12)
 }
 
 fn age(born: SystemTime) -> Duration {

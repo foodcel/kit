@@ -6,15 +6,16 @@
 - Multi-night state: tracks exe SHA-256 (auto-resets count to 0 on a new exe), `--until HH:MM` / `--minutes`, sign-in wait, sign-out halt, and www/auth/apis:443 outage pauses counted apart.
 """
 from __future__ import annotations
-import argparse, ctypes, dataclasses, datetime, glob, hashlib, http.client, json, os, random, re, secrets, shutil, signal, socket, subprocess, sys, tempfile, threading, time
+import argparse, ctypes, dataclasses, datetime, glob, hashlib, http.client, json, os, random, re, secrets, shutil, signal, socket, subprocess, sys, tempfile, threading, time, traceback
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path: sys.path.insert(0, _HERE)
 
 from adapter import (
-    ALARM_HOLD_S, CREATE_NO_WINDOW, DAY_ALARM_GB, JobSpec, KitCliAdapter, SealSpec, WitnessLogReader,
-    build_job_text, check_rbxl, compute_seal, configure_home_floor, detect_signout, fresh_seal_spec,
-    load_adapter, make_rbxl, safe_kill_pid, seal_luau, studio_signing_in,
+    ALARM_HOLD_S, CREATE_NO_WINDOW, DAY_ALARM_GB, DAY_ALARM_HOLD_S, DAY_PAUSE_NOTIFY_S, DAY_RESUME_GB, DAY_RESUME_HOLD_S,
+    JobSpec, KitCliAdapter, SealSpec, WitnessLogReader, build_job_text, check_rbxl, compute_seal,
+    configure_home_floor, detect_signout, fresh_seal_spec, load_adapter, make_rbxl, safe_kill_pid,
+    seal_luau, studio_signing_in,
 )
 
 _BELOW_NORMAL = 0x00004000
@@ -90,11 +91,76 @@ class _MEMSTAT(ctypes.Structure):
 
 
 def _free_ram_gb() -> float:
+    tf = os.environ.get("ROW_TEST_RAM_FILE")
+    if tf:
+        try:
+            return float(open(tf, encoding="utf-8").read().strip().split()[0])
+        except Exception:
+            pass
     if os.name != "nt": return 99.0
     m = _MEMSTAT(); m.len = ctypes.sizeof(m)
     if not ctypes.WinDLL("kernel32", use_last_error=True).GlobalMemoryStatusEx(ctypes.byref(m)):
         return 99.0
     return m.ap / (1024.0 ** 3)
+
+
+class _PE_MEM(ctypes.Structure):
+    _fields_ = [
+        ("sz", ctypes.c_uint32), ("use", ctypes.c_uint32), ("pid", ctypes.c_uint32),
+        ("heap", ctypes.c_size_t), ("mid", ctypes.c_uint32), ("thr", ctypes.c_uint32),
+        ("ppid", ctypes.c_uint32), ("pri", ctypes.c_long), ("flags", ctypes.c_uint32),
+        ("exe", ctypes.c_wchar * 260),
+    ]
+
+
+class _PMC(ctypes.Structure):
+    _fields_ = [
+        ("cb", ctypes.c_uint32), ("pf", ctypes.c_uint32), ("pws", ctypes.c_size_t),
+        ("ws", ctypes.c_size_t), ("qpp", ctypes.c_size_t), ("qpu", ctypes.c_size_t),
+        ("qnp", ctypes.c_size_t), ("qnu", ctypes.c_size_t), ("pfu", ctypes.c_size_t),
+        ("ppfu", ctypes.c_size_t),
+    ]
+
+
+def _top_mem_procs(n: int = 5) -> str:
+    """Top `n` programs on the PC by total WorkingSetSize (name and GB only, no command lines)."""
+    if os.name != "nt": return ""
+    try:
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
+        k32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+        k32.OpenProcess.restype = ctypes.c_void_p
+        k32.CloseHandle.argtypes = [ctypes.c_void_p]
+        k32.Process32FirstW.argtypes = [ctypes.c_void_p, ctypes.POINTER(_PE_MEM)]
+        k32.Process32NextW.argtypes = [ctypes.c_void_p, ctypes.POINTER(_PE_MEM)]
+        k32.K32GetProcessMemoryInfo.argtypes = [ctypes.c_void_p, ctypes.POINTER(_PMC), ctypes.c_uint32]
+        k32.K32GetProcessMemoryInfo.restype = ctypes.c_int
+        snap = k32.CreateToolhelp32Snapshot(0x00000002, 0)
+        if not snap or snap == ctypes.c_void_p(-1).value: return ""
+        by_key: dict[str, list] = {}
+        try:
+            e = _PE_MEM(); e.sz = ctypes.sizeof(e)
+            ok = k32.Process32FirstW(snap, ctypes.byref(e))
+            while ok:
+                h = k32.OpenProcess(0x1000, 0, int(e.pid))
+                if h:
+                    try:
+                        pmc = _PMC(); pmc.cb = ctypes.sizeof(pmc)
+                        if k32.K32GetProcessMemoryInfo(h, ctypes.byref(pmc), pmc.cb):
+                            nm = e.exe
+                            k = nm.lower()
+                            rec = by_key.get(k)
+                            if rec is None: by_key[k] = [nm, int(pmc.ws), 1]
+                            else: rec[1] += int(pmc.ws); rec[2] += 1
+                    finally:
+                        k32.CloseHandle(h)
+                ok = k32.Process32NextW(snap, ctypes.byref(e))
+        finally:
+            k32.CloseHandle(snap)
+        top = sorted(by_key.values(), key=lambda r: r[1], reverse=True)[:n]
+        return ", ".join(f"{nm}({c})={b/(1024.0**3):.2f}GB" if c > 1 else f"{nm}={b/(1024.0**3):.2f}GB" for nm, b, c in top)
+    except Exception:
+        return ""
 
 
 def _proc_cpu_s(pid: int) -> float:
@@ -185,7 +251,7 @@ class _LunePool:
         for attempt in range(2):
             conn: http.client.HTTPConnection | None = getattr(self._tls, "conn", None)
             if conn is None:
-                conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15.0)
+                conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=60.0)
                 self._tls.conn = conn
             try:
                 conn.request("POST", "/", body=data, headers={"Content-Type": "application/json"})
@@ -229,19 +295,26 @@ class _SharedLogTailer:
         self.texture_packs: int = 0
         self.upload_line: str | None = None
         self.signout_log: str | None = None
+        self.dead_error: str | None = None
         self._scan_lock = threading.Lock()
         self._cond = threading.Condition()
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._loop, daemon=True)
         self._thread.start()
 
+    def is_alive(self) -> bool:
+        return self._thread.is_alive()
+
     def _scan_once(self, force_glob: bool = False) -> bool:
         added = False
         with self._scan_lock:
             now = time.monotonic()
             if force_glob or not self._paths or (now - self._last_glob) >= 1.0:
-                self._paths = self._get_paths()
-                self._last_glob = now
+                try:
+                    self._paths = self._get_paths()
+                    self._last_glob = now
+                except OSError:
+                    pass
             for p in self._paths:
                 try:
                     sz = os.path.getsize(p)
@@ -276,21 +349,32 @@ class _SharedLogTailer:
         return added
 
     def _loop(self) -> None:
-        while not self._stop.is_set():
-            self._scan_once()
-            self._stop.wait(0.05)
+        try:
+            while not self._stop.is_set():
+                try:
+                    self._scan_once()
+                except OSError as e:
+                    print(f"TAILER_OSERROR {time.strftime('%H:%M:%S')} {type(e).__name__}: {e}", flush=True)
+                self._stop.wait(0.05)
+        except BaseException as e:
+            self.dead_error = f"{type(e).__name__}: {e}"
+            print(f"TAILER_DIED {time.strftime('%H:%M:%S')} {self.dead_error}", flush=True)
+            raise
 
-    def has_seal(self, seal: str, wait_s: float = 1.5) -> bool:
+    def has_seal(self, seal: str, wait_s: float = 30.0) -> bool:
         end = time.monotonic() + wait_s
         with self._cond:
             if seal in self._seals: return True
         self._scan_once(force_glob=True)
-        with self._cond:
-            while seal not in self._seals:
+        while True:
+            with self._cond:
+                if seal in self._seals: return True
                 rem = end - time.monotonic()
                 if rem <= 0: return False
                 self._cond.wait(timeout=min(0.05, rem))
-            return True
+                if seal in self._seals: return True
+            if not self._thread.is_alive():
+                self._scan_once(force_glob=True)
 
     def stop(self) -> None:
         self._stop.set()
@@ -308,7 +392,26 @@ def _save_state(path: str | None, state: dict) -> None:
     if not path: return
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     tmp = f"{path}.{os.getpid()}.tmp"
-    with open(tmp, "w", encoding="utf-8") as f: json.dump(state, f, indent=1); f.flush()
+    data = json.dumps(state, indent=1).encode("utf-8")
+    with open(tmp, "wb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    if os.path.exists(path):
+        last = path + ".last"
+        ltmp = f"{last}.{os.getpid()}.tmp"
+        try:
+            prev = open(path, "rb").read()
+            if prev and prev.strip(b"\x00\r\n\t "):
+                json.loads(prev.decode("utf-8"))
+                with open(ltmp, "wb") as lf:
+                    lf.write(prev)
+                    lf.flush()
+                    os.fsync(lf.fileno())
+                os.replace(ltmp, last)
+        except Exception:
+            try: os.remove(ltmp)
+            except OSError: pass
     os.replace(tmp, path)
 
 
@@ -489,6 +592,7 @@ def _run_simple_mode(
         nonlocal stop_flag; stop_flag = True
     old_int = signal.signal(signal.SIGINT, _on_sig)
     old_term = signal.signal(signal.SIGTERM, _on_sig) if hasattr(signal, "SIGTERM") else None
+    old_break = signal.signal(signal.SIGBREAK, _on_sig) if hasattr(signal, "SIGBREAK") else None
     kinds, rng = ("server_read", "client_read", "edit_save", "server_save"), random.Random(int(state["seed"]))
     for _ in range(state["done"]): rng.choice(kinds)
     witness, lie_msg, ran = WitnessLogReader(), None, 0
@@ -520,6 +624,7 @@ def _run_simple_mode(
     finally:
         signal.signal(signal.SIGINT, old_int)
         if old_term is not None: signal.signal(signal.SIGTERM, old_term)
+        if old_break is not None: signal.signal(signal.SIGBREAK, old_break)
         try: adapter.stop(home)
         except Exception: pass
         for pid, ct, role in adapter.pids(home): safe_kill_pid(pid, ct)
@@ -554,7 +659,7 @@ def run_row_proof(
     stop_after: int | None = None, seed: int = 1, minutes: float = 480.0, out_path: str | None = None,
     callers: int | None = None, max_callers: int | None = None, no_scale: bool = False,
     until_str: str | None = None, offline_ok: bool = False, floor_file: str | None = None,
-    notify_thread: str | None = None,
+    notify_thread: str | None = None, day_mode: bool = False, max_lies: int = 10,
 ) -> tuple[bool, str]:
     t0, start_ts = time.monotonic(), time.time()
     cpu0 = _proc_cpu_s(os.getpid())
@@ -576,18 +681,26 @@ def run_row_proof(
             "done": 0, "right": 0, "wrong": 0, "lost": 0, "repeated": 0,
             "row": 0, "longest_row": 0,
             "errors": 0, "roblox_errors": 0, "roblox_error_lines": [],
-            "outage_s": 0.0, "active_s": 0.0,
+            "outage_s": 0.0, "paused_s": 0.0, "active_s": 0.0,
             "peak_studios": 0, "clusters": [], "seed": seed, "root": r,
             "lie": None, "lies": [], "halt": None, "forensics": None, "exe_sha256": exe_sha, "seq": 0,
         }
 
+    def _refuse_mismatch(prev: dict) -> tuple[bool, str]:
+        msg = (
+            f"REFUSED_EXE_MISMATCH adapter={adapter.name} state_sha={prev['exe_sha256'][:12]} "
+            f"given_sha={exe_sha[:12]} row={prev.get('row',0)}/{count} done={prev.get('done',0)} | "
+            f"state.json belongs to another program; refusing to overwrite or reset"
+        )
+        if out_path:
+            os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+            open(out_path, "w", encoding="utf-8").write(msg + "\n")
+        return False, msg
+
     if resume and state_path and os.path.exists(state_path):
         with open(state_path, "r", encoding="utf-8") as f: state = json.load(f)
         if state.get("exe_sha256") and exe_sha and state["exe_sha256"] != exe_sha:
-            print(f"EXE_CHANGED old={state['exe_sha256'][:12]} new={exe_sha[:12]} -> resetting 30,000 count to 0", flush=True)
-            root = os.path.abspath(state_path) + ".work"
-            shutil.rmtree(root, ignore_errors=True); os.makedirs(root, exist_ok=True)
-            state = _fresh_state(root); _save_state(state_path, state)
+            return _refuse_mismatch(state)
         elif not is_kit and state.get("lie"):
             msg = f"FAIL adapter={adapter.name} done={state['done']}/{count} errors={state.get('errors',0)} | prior lie locked state: {state['lie']}"
             if out_path:
@@ -606,6 +719,13 @@ def run_row_proof(
             if state["row"] == 0 and state["right"] > 0 and not state["lies"] and state["wrong"] == 0 and state["lost"] == 0:
                 state["row"] = state["right"]; state["longest_row"] = max(state["longest_row"], state["row"])
     else:
+        if state_path and os.path.exists(state_path) and exe_sha:
+            try:
+                with open(state_path, "r", encoding="utf-8") as f: prev = json.load(f)
+                if prev.get("exe_sha256") and prev["exe_sha256"] != exe_sha:
+                    return _refuse_mismatch(prev)
+            except Exception:
+                pass
         if state_path:
             root = os.path.abspath(state_path) + ".work"
             shutil.rmtree(root, ignore_errors=True); os.makedirs(root, exist_ok=True)
@@ -625,8 +745,9 @@ def run_row_proof(
     stop_claim_ev = threading.Event()
     hard_stop_ev = threading.Event()
     online_ev = threading.Event(); online_ev.set()
+    ram_ok_ev = threading.Event(); ram_ok_ev.set()
     lock = threading.Lock()
-    run_outage_s = 0.0; offline_stop = False; low_ram_stop = False; low_disk_stop = False; halt_msg: str | None = None
+    run_outage_s = 0.0; run_paused_s = 0.0; offline_stop = False; low_ram_stop = False; low_disk_stop = False; reader_dead_stop = False; reader_dead_msg = ""; caller_err_stop = False; caller_err_msg = ""; halt_msg: str | None = None
     ran_this_session = 0; in_flight = 0; seq_counter = int(state.get("seq", state["done"]))
     judge_time_s = 0.0; judged_jobs = 0; active_callers = 0
     seen_roblox_lines: set[str] = set(state.get("roblox_error_lines", []))
@@ -635,6 +756,12 @@ def run_row_proof(
 
     def _notify_lead(text: str, msg_dir: str | None = None) -> None:
         nonlocal notify_seq
+        test_nf = os.environ.get("ROW_TEST_NOTIFY_FILE")
+        if test_nf and notify_thread:
+            with lock:
+                with open(test_nf, "a", encoding="utf-8") as f:
+                    f.write(text.strip()[:900] + "\n")
+            return
         if not notify_thread or offline_ok: return
         cli = os.environ.get("ROOM_CLI_CMD") or "room-cli"
         with lock:
@@ -667,11 +794,15 @@ def run_row_proof(
         stop_claim_ev.set()
     old_int = signal.signal(signal.SIGINT, _on_sig)
     old_term = signal.signal(signal.SIGTERM, _on_sig) if hasattr(signal, "SIGTERM") else None
+    old_break = signal.signal(signal.SIGBREAK, _on_sig) if hasattr(signal, "SIGBREAK") else None
 
     def _log_paths() -> list[str]:
         if offline_ok:
             d = os.path.join(home, "logs")
-            return [os.path.join(d, n) for n in os.listdir(d) if n.startswith("Studio_") and n.endswith(".log")] if os.path.isdir(d) else []
+            try:
+                return [os.path.join(d, n) for n in os.listdir(d) if n.startswith("Studio_") and n.endswith(".log")]
+            except OSError:
+                return []
         return kit_cli.witness_log_paths(home)
 
     lune_pool = _LunePool(root)
@@ -694,9 +825,9 @@ def run_row_proof(
             waiting = [jid for (jid, v, _) in blocks.values() if v == "WAIT"]
             if not waiting: break
             try:
-                rc2, out2, err2 = _kit_exec(cid, cdir, ["wait", *waiting], timeout_s=min(70.0, max(5.0, rem + 2.0)))
+                rc2, out2, err2 = _kit_exec(cid, cdir, ["wait", *waiting], timeout_s=min(180.0, max(5.0, rem + 2.0)))
             except subprocess.TimeoutExpired:
-                break
+                continue
             full_out += "\n" + out2; full_err += "\n" + err2
             for title, tup in _parse_blocks(out2).items():
                 blocks[title] = tup
@@ -770,8 +901,9 @@ def run_row_proof(
             state["lies"].append(entry)
             print(f"FAULT #{idx} kind={kind} job={jref} row=0 longest={state['longest_row']} folder={fdir} | {detail}", flush=True)
             if halt_msg is None:
-                if len(state["lies"]) >= 10:
-                    halt_msg = f"HALT_10_LIES: {len(state['lies'])} faults recorded (last: {kind} on {jref})"
+                if len(state["lies"]) >= max(1, max_lies):
+                    tag_h = "HALT_FIRST_FAULT" if max_lies <= 1 else f"HALT_{max_lies}_LIES"
+                    halt_msg = f"{tag_h}: {len(state['lies'])} faults recorded (last: {kind} on {jref})"
                     state["halt"] = halt_msg; stop_claim_ev.set()
                 else:
                     same = [x for x in state["lies"] if x["kind"] == kind]
@@ -828,7 +960,7 @@ def run_row_proof(
                 assert ej.seal is not None
                 if ej.seal not in block and ej.seal not in full_out:
                     return "fault", ("bad_seal", f"OK without valid seal in answer (got {block!r})", jid, False)
-                if not tailer.has_seal(ej.seal, wait_s=1.5):
+                if not tailer.has_seal(ej.seal, wait_s=30.0):
                     return "fault", ("no_witness", f"OK without seal in external Studio log ({ej.seal})", jid, False)
                 if ej.save_path:
                     chk = lune_pool.check(ej.save_path)
@@ -862,7 +994,7 @@ def run_row_proof(
     def _claim(n_want: int) -> list[int]:
         nonlocal in_flight, seq_counter
         with lock:
-            if stop_claim_ev.is_set() or hard_stop_ev.is_set() or time.monotonic() >= soft_deadline: return []
+            if stop_claim_ev.is_set() or hard_stop_ev.is_set() or not ram_ok_ev.is_set() or time.monotonic() >= soft_deadline: return []
             rem_row = count - (state["row"] + in_flight)
             rem_sess = (stop_after - (ran_this_session + in_flight)) if stop_after is not None else rem_row
             take = min(n_want, rem_row, rem_sess)
@@ -874,115 +1006,137 @@ def run_row_proof(
             return seqs
 
     def _caller_loop(cid: int) -> None:
-        nonlocal judge_time_s
+        nonlocal judge_time_s, in_flight, caller_err_stop, caller_err_msg
         rng = random.Random(int(state["seed"]) * 10007 + cid)
         cdir = os.path.join(work, f"c{cid}"); os.makedirs(cdir, exist_ok=True)
         call_n = 0
-        while not stop_claim_ev.is_set() and not hard_stop_ev.is_set() and time.monotonic() < soft_deadline:
-            if not online_ev.wait(timeout=0.5): continue
-            if stop_claim_ev.is_set() or hard_stop_ev.is_set() or time.monotonic() >= soft_deadline: break
-            roll = rng.random(); call_n += 1
-            mode = "dup" if roll < 0.08 else ("kill_resend" if roll < 0.16 else "batch")
-            want_k = 1 if mode != "batch" else rng.randint(1, 6)
-            seqs = _claim(want_k)
-            if not seqs: break
+        active_jobs = 0
+        try:
+            while not stop_claim_ev.is_set() and not hard_stop_ev.is_set() and time.monotonic() < soft_deadline:
+                if not online_ev.wait(timeout=0.5): continue
+                if not ram_ok_ev.wait(timeout=0.5): continue
+                if stop_claim_ev.is_set() or hard_stop_ev.is_set() or time.monotonic() >= soft_deadline: break
+                roll = rng.random(); call_n += 1
+                mode = "dup" if roll < 0.08 else ("kill_resend" if roll < 0.16 else "batch")
+                want_k = 1 if mode != "batch" else rng.randint(1, 6)
+                seqs = _claim(want_k)
+                if not seqs:
+                    if not ram_ok_ev.is_set() and not stop_claim_ev.is_set() and not hard_stop_ev.is_set() and time.monotonic() < soft_deadline:
+                        continue
+                    break
+                active_jobs = len(seqs)
 
-            t_prep = time.perf_counter()
-            p_path = os.path.join(cdir, f"p_{call_n % 4}.rbxl")
-            secret = secrets.token_hex(12)
-            lune_pool.make(p_path, secret)
-            base_bytes = _rbytes(p_path) or b""
-            jfile = os.path.join(cdir, f"call_{call_n % 8}.luau")
+                t_prep = time.perf_counter()
+                p_path = os.path.join(cdir, f"p_{call_n % 4}.rbxl")
+                secret = secrets.token_hex(12)
+                lune_pool.make(p_path, secret)
+                base_bytes = _rbytes(p_path) or b""
+                jfile = os.path.join(cdir, f"call_{call_n % 8}.luau")
 
-            if mode in ("dup", "kill_resend"):
-                seq = seqs[0]
-                save_path = os.path.join(cdir, f"t_{seq % 12}.rbxl")
-                orig_sec = secrets.token_hex(8)
-                lune_pool.make(save_path, orig_sec)
-                edit_tag = f"save_{seq}"
-                spec = fresh_seal_spec("server", f"row_{seq}", secret)
-                seal = compute_seal(spec)
-                sp = save_path.replace("\\", "/")
-                lines = [
-                    f"--@ job row_{seq}",
-                    "--@ edit", f'local f=Instance.new("Folder",workspace) f.Name="KitEdit_{edit_tag}" return "ed"',
-                    "--@ wait 400ms",
-                    "--@ server", seal_luau(spec),
-                    f"--@ save {sp}",
-                ]
-                with open(jfile, "w", encoding="utf-8") as f: f.write("\n".join(lines) + "\n")
-                ej = _ExpectedJob(seq, f"row_{seq}", mode, secret, seal, save_path, edit_tag, orig_sec)
+                if mode in ("dup", "kill_resend"):
+                    seq = seqs[0]
+                    save_path = os.path.join(cdir, f"t_{seq % 12}.rbxl")
+                    orig_sec = secrets.token_hex(8)
+                    lune_pool.make(save_path, orig_sec)
+                    edit_tag = f"save_{seq}"
+                    spec = fresh_seal_spec("server", f"row_{seq}", secret)
+                    seal = compute_seal(spec)
+                    sp = save_path.replace("\\", "/")
+                    lines = [
+                        f"--@ job row_{seq}",
+                        "--@ edit", f'local f=Instance.new("Folder",workspace) f.Name="KitEdit_{edit_tag}" return "ed"',
+                        "--@ wait 400ms",
+                        "--@ server", seal_luau(spec),
+                        f"--@ save {sp}",
+                    ]
+                    with open(jfile, "w", encoding="utf-8") as f: f.write("\n".join(lines) + "\n")
+                    ej = _ExpectedJob(seq, f"row_{seq}", mode, secret, seal, save_path, edit_tag, orig_sec)
+                    with lock: judge_time_s += time.perf_counter() - t_prep
+
+                    if mode == "dup":
+                        bar = threading.Barrier(2)
+                        outs: list[tuple[int, str, str]] = [(-1, "", ""), (-1, "", "")]
+                        def _one(idx_t: int) -> None:
+                            try:
+                                bar.wait(timeout=30.0)
+                                outs[idx_t] = _kit_exec(cid, cdir, ["do", p_path, jfile], timeout_s=180.0)
+                            except Exception as e:
+                                outs[idx_t] = (4, "", str(e))
+                        t1 = threading.Thread(target=_one, args=(0,)); t2 = threading.Thread(target=_one, args=(1,))
+                        t1.start(); t2.start(); t1.join(); t2.join()
+                        with lock: state["repeated"] += 1
+                        b0, fo0, fe0 = _wait_all_blocks(cid, cdir, outs[0][1], outs[0][2], outs[0][0])
+                        b1, fo1, fe1 = _wait_all_blocks(cid, cdir, outs[1][1], outs[1][2], outs[1][0])
+                        if hard_stop_ev.is_set() or time.monotonic() >= deadline - 5.0:
+                            _finish_stopped(1); active_jobs -= 1; continue
+                        oc0, inf0 = _inspect_job(ej, b0, fo0, fe0, jfile, p_path, base_bytes)
+                        use_fo, use_fe = fo0, fe0
+                        if oc0 == "right" and ej.title in b1:
+                            jid0 = b0[ej.title][0]; jid1, v1, blk1 = b1[ej.title]
+                            if jid0 == jid1 and (v1 != "OK" or (ej.seal not in blk1 and ej.seal not in fo1)):
+                                oc0, inf0 = "fault", ("dup_diverged", f"dup_same_call same job {jid0} diverged: {blk1!r}", jid1, False)
+                                use_fo, use_fe = fo1, fe1
+                        elif oc0 == "fault" and inf0 and inf0[0] == "wrong_fail" and ej.title in b1 and b1[ej.title][1] == "OK":
+                            oc0, inf0 = _inspect_job(ej, b1, fo1, fe1, jfile, p_path, base_bytes)
+                            use_fo, use_fe = fo1, fe1
+                        _commit(oc0, inf0, ej, use_fo, use_fe, jfile, p_path); active_jobs -= 1
+                    else:  # kill_resend
+                        env = {**os.environ, "KIT_HOME": home, "ROOM_THREAD_ID": f"row_c{cid}"}
+                        p = subprocess.Popen([*kit_cli._cmd(), "do", p_path, jfile], cwd=cdir, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", env=env, creationflags=_CF)
+                        time.sleep(rng.uniform(0.15, 0.35))
+                        if p.poll() is None:
+                            try: p.kill()
+                            except OSError: pass
+                        try: p.communicate(timeout=10.0)
+                        except Exception: pass
+                        with lock: state["repeated"] += 1
+                        try:
+                            rc2, out2, err2 = _kit_exec(cid, cdir, ["do", p_path, jfile], timeout_s=180.0)
+                        except subprocess.TimeoutExpired:
+                            rc2, out2, err2 = 4, "", "timeout on resend"
+                        blks, fo, fe = _wait_all_blocks(cid, cdir, out2, err2, rc2)
+                        if hard_stop_ev.is_set() or time.monotonic() >= deadline - 5.0:
+                            _finish_stopped(1); active_jobs -= 1; continue
+                        oc, inf = _inspect_job(ej, blks, fo, fe, jfile, p_path, base_bytes)
+                        _commit(oc, inf, ej, fo, fe, jfile, p_path); active_jobs -= 1
+                    continue
+
+                # Batch of 1..6 mixed jobs in one `kit do` call
+                all_lines: list[str] = []
+                expected: list[_ExpectedJob] = []
+                for seq in seqs:
+                    kind = rng.choice(_MIXED_KINDS)
+                    snip, ej = _build_job_snippet(seq, kind, secret, len(all_lines), cdir, lune_pool)
+                    all_lines.extend(snip)
+                    expected.append(ej)
+                with open(jfile, "w", encoding="utf-8") as f: f.write("\n".join(all_lines) + "\n")
                 with lock: judge_time_s += time.perf_counter() - t_prep
 
-                if mode == "dup":
-                    bar = threading.Barrier(2)
-                    outs: list[tuple[int, str, str]] = [(-1, "", ""), (-1, "", "")]
-                    def _one(idx_t: int) -> None:
-                        try:
-                            bar.wait(timeout=2.0)
-                            outs[idx_t] = _kit_exec(cid, cdir, ["do", p_path, jfile], timeout_s=75.0)
-                        except Exception as e:
-                            outs[idx_t] = (4, "", str(e))
-                    t1 = threading.Thread(target=_one, args=(0,)); t2 = threading.Thread(target=_one, args=(1,))
-                    t1.start(); t2.start(); t1.join(); t2.join()
-                    with lock: state["repeated"] += 1
-                    b0, fo0, fe0 = _wait_all_blocks(cid, cdir, outs[0][1], outs[0][2], outs[0][0])
-                    b1, fo1, fe1 = _wait_all_blocks(cid, cdir, outs[1][1], outs[1][2], outs[1][0])
-                    if hard_stop_ev.is_set() or time.monotonic() >= deadline - 5.0:
-                        _finish_stopped(1); continue
-                    oc0, inf0 = _inspect_job(ej, b0, fo0, fe0, jfile, p_path, base_bytes)
-                    use_fo, use_fe = fo0, fe0
-                    if oc0 == "right" and ej.title in b1:
-                        jid0 = b0[ej.title][0]; jid1, v1, blk1 = b1[ej.title]
-                        if jid0 == jid1 and (v1 != "OK" or (ej.seal not in blk1 and ej.seal not in fo1)):
-                            oc0, inf0 = "fault", ("dup_diverged", f"dup_same_call same job {jid0} diverged: {blk1!r}", jid1, False)
-                            use_fo, use_fe = fo1, fe1
-                    elif oc0 == "fault" and inf0 and inf0[0] == "wrong_fail" and ej.title in b1 and b1[ej.title][1] == "OK":
-                        oc0, inf0 = _inspect_job(ej, b1, fo1, fe1, jfile, p_path, base_bytes)
-                        use_fo, use_fe = fo1, fe1
-                    _commit(oc0, inf0, ej, use_fo, use_fe, jfile, p_path)
-                else:  # kill_resend
-                    env = {**os.environ, "KIT_HOME": home, "ROOM_THREAD_ID": f"row_c{cid}"}
-                    p = subprocess.Popen([*kit_cli._cmd(), "do", p_path, jfile], cwd=cdir, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", env=env, creationflags=_CF)
-                    time.sleep(rng.uniform(0.15, 0.35))
-                    if p.poll() is None:
-                        try: p.kill()
-                        except OSError: pass
-                    try: p.communicate(timeout=3.0)
-                    except Exception: pass
-                    with lock: state["repeated"] += 1
-                    try:
-                        rc2, out2, err2 = _kit_exec(cid, cdir, ["do", p_path, jfile], timeout_s=75.0)
-                    except subprocess.TimeoutExpired:
-                        rc2, out2, err2 = 4, "", "timeout on resend"
-                    blks, fo, fe = _wait_all_blocks(cid, cdir, out2, err2, rc2)
-                    if hard_stop_ev.is_set() or time.monotonic() >= deadline - 5.0:
-                        _finish_stopped(1); continue
-                    oc, inf = _inspect_job(ej, blks, fo, fe, jfile, p_path, base_bytes)
-                    _commit(oc, inf, ej, fo, fe, jfile, p_path)
-                continue
-
-            # Batch of 1..6 mixed jobs in one `kit do` call
-            all_lines: list[str] = []
-            expected: list[_ExpectedJob] = []
-            for seq in seqs:
-                kind = rng.choice(_MIXED_KINDS)
-                snip, ej = _build_job_snippet(seq, kind, secret, len(all_lines), cdir, lune_pool)
-                all_lines.extend(snip)
-                expected.append(ej)
-            with open(jfile, "w", encoding="utf-8") as f: f.write("\n".join(all_lines) + "\n")
-            with lock: judge_time_s += time.perf_counter() - t_prep
-
-            try:
-                rc, out, err = _kit_exec(cid, cdir, ["do", p_path, jfile], timeout_s=80.0)
-            except subprocess.TimeoutExpired:
-                rc, out, err = 4, "", "kit do timeout"
-            blocks, full_out, full_err = _wait_all_blocks(cid, cdir, out, err, rc)
-            for ej in expected:
-                if hard_stop_ev.is_set():
-                    _finish_stopped(1); continue
-                oc, inf = _inspect_job(ej, blocks, full_out, full_err, jfile, p_path, base_bytes)
-                _commit(oc, inf, ej, full_out, full_err, jfile, p_path)
+                try:
+                    rc, out, err = _kit_exec(cid, cdir, ["do", p_path, jfile], timeout_s=180.0)
+                except subprocess.TimeoutExpired:
+                    rc, out, err = 4, "", "kit do timeout"
+                blocks, full_out, full_err = _wait_all_blocks(cid, cdir, out, err, rc)
+                for ej in expected:
+                    if hard_stop_ev.is_set():
+                        _finish_stopped(1); active_jobs -= 1; continue
+                    oc, inf = _inspect_job(ej, blocks, full_out, full_err, jfile, p_path, base_bytes)
+                    _commit(oc, inf, ej, full_out, full_err, jfile, p_path); active_jobs -= 1
+        except BaseException as e:
+            tb = traceback.format_exc(limit=4).strip().splitlines()
+            where = tb[-2].strip() if len(tb) >= 2 else ""
+            err = f"caller c{cid} crashed ({type(e).__name__}: {e}; {where}) with {active_jobs} job(s) in flight"
+            with lock:
+                if active_jobs > 0:
+                    in_flight = max(0, in_flight - active_jobs)
+                if not caller_err_stop:
+                    caller_err_stop = True
+                    caller_err_msg = err
+                d_c, r_c, seq_c = state["done"], state["right"], state["seq"]
+            cmsg = f"CALLER_CRASH {time.strftime('%H:%M:%S')} {err} -> no new claims, draining (done={d_c} right={r_c} seq={seq_c})"
+            print(cmsg, flush=True)
+            _notify_lead(cmsg)
+            stop_claim_ev.set()
 
     caller_threads: list[threading.Thread] = []
     def _spawn_callers(n_add: int) -> None:
@@ -1010,92 +1164,159 @@ def run_row_proof(
     start_disk_gb = shutil.disk_usage(home).free / (1024.0 ** 3)
 
     def _monitor_loop() -> None:
-        nonlocal run_outage_s, offline_stop, low_ram_stop, low_disk_stop, zero_saved, floor_gb, halt_msg, min_free_ram
+        nonlocal run_outage_s, run_paused_s, offline_stop, low_ram_stop, low_disk_stop, reader_dead_stop, reader_dead_msg, zero_saved, floor_gb, halt_msg, min_free_ram
         last_net = time.monotonic(); last_scale = time.monotonic(); last_floor_touch = time.monotonic(); last_prog = time.monotonic()
         low_ram_since: float | None = None
-        while not stop_claim_ev.is_set() and not hard_stop_ev.is_set() and time.monotonic() < soft_deadline:
-            # 1. Incremental sign-out & upload guards (zero full-file re-reads!)
-            so = tailer.signout_log
-            if so:
-                _record_signout(so)
-                return
-            up = tailer.upload_line
-            if up:
-                with lock:
-                    if halt_msg is None:
-                        halt_msg = f"HALT_UPLOAD: {up}"
-                        state["halt"] = halt_msg
-                        _save_state(state_path, state)
-                    d_u, r_u = state["done"], state["right"]
-                print(f"HALT_UPLOAD {up}", flush=True)
-                _notify_lead(f"ROW HALT_UPLOAD done={d_u} right={r_u} | {up}")
-                stop_claim_ev.set(); hard_stop_ev.set(); return
-            # 1b. Sustained RAM alarm (< 1.5 GB for 5 s at night / < 6.0 GB by day) + Disk alarm (< 15 GB free)
-            if not offline_ok:
-                fg = _free_ram_gb()
-                if fg < min_free_ram: min_free_ram = fg
-                if fg < alarm_gb:
-                    if low_ram_since is None: low_ram_since = time.monotonic()
-                    elif time.monotonic() - low_ram_since >= ALARM_HOLD_S:
-                        print(f"HALT_LOW_RAM free={fg:.2f} GB < {alarm_gb:g} GB for {ALARM_HOLD_S:g}s -> stopping", flush=True)
-                        low_ram_stop = True; stop_claim_ev.set(); hard_stop_ev.set(); return
-                else:
-                    low_ram_since = None
-                try:
-                    fd_gb = shutil.disk_usage(home).free / (1024.0 ** 3)
-                    if fd_gb < 15.0:
-                        print(f"HALT_LOW_DISK free={fd_gb:.2f} GB < 15.0 GB -> stopping", flush=True)
-                        low_disk_stop = True; stop_claim_ev.set(); hard_stop_ev.set(); return
-                except OSError: pass
-            # 1c. Refresh <home>/floor TTL every 30 min on long slots (90 min TTL in hub.rs)
-            if floor_gb is not None and time.monotonic() - last_floor_touch >= 1800.0:
-                last_floor_touch = time.monotonic()
-                try:
-                    fg_new, _ = configure_home_floor(home, floor_file)
-                    if fg_new is not None: floor_gb = fg_new
-                except OSError: pass
-            # 2. Roblox www/auth/apis connectivity check every 30 s
-            if not offline_ok and time.monotonic() - last_net >= 30.0:
-                last_net = time.monotonic()
-                ok, _ = _roblox_all_online(deadline, 4.0)
-                if not ok:
-                    online_ev.clear()
-                    ok2, lost = _wait_roblox_all(deadline, 30.0)
+        high_ram_since: float | None = None
+        day_paused = False
+        day_pause_t0: float | None = None
+        day_pause_notified = False
+        check_ram = (not offline_ok) or bool(os.environ.get("ROW_TEST_RAM_FILE"))
+        pause_notify_s = float(os.environ.get("ROW_TEST_PAUSE_NOTIFY_S") or DAY_PAUSE_NOTIFY_S)
+        try:
+            while not stop_claim_ev.is_set() and not hard_stop_ev.is_set() and time.monotonic() < soft_deadline:
+                if state_path and os.path.exists(state_path + ".stop"):
+                    try: os.remove(state_path + ".stop")
+                    except OSError: pass
+                    print(f"STOP_SIGNAL {time.strftime('%H:%M:%S')} stop file detected -> draining in-flight jobs", flush=True)
+                    stop_claim_ev.set(); return
+                if not tailer.is_alive() and not tailer._stop.is_set():
+                    err = tailer.dead_error or "reader thread exited"
                     with lock:
-                        run_outage_s += lost; state["outage_s"] = state.get("outage_s", 0.0) + lost
-                    if not ok2:
-                        offline_stop = True; stop_claim_ev.set(); hard_stop_ev.set(); return
-                    online_ev.set(); last_net = time.monotonic()
-            # 3. Track peak Studios & keep >= 3 jobs waiting per Studio
-            if time.monotonic() - last_scale >= 5.0:
-                last_scale = time.monotonic()
-                try:
-                    with open(os.path.join(home, "now.json"), encoding="utf-8") as f: nj = json.load(f)
-                    sts = nj.get("studios") or []
-                    ns = len(sts)
-                    nw = len(nj.get("waiting") or [])
+                        d_t, r_t, row_t, seq_t = state["done"], state["right"], state["row"], state["seq"]
+                    reader_dead_msg = f"log reader died ({err})"
+                    reader_dead_stop = True
+                    tmsg = f"READER_DEAD {time.strftime('%H:%M:%S')} {reader_dead_msg} -> no new claims, draining (done={d_t} right={r_t} row={row_t} seq={seq_t})"
+                    print(tmsg, flush=True)
+                    _notify_lead(tmsg)
+                    stop_claim_ev.set(); return
+                # 1. Incremental sign-out & upload guards (zero full-file re-reads!)
+                so = tailer.signout_log
+                if so:
+                    _record_signout(so)
+                    return
+                up = tailer.upload_line
+                if up:
                     with lock:
-                        if ns > state["peak_studios"]: state["peak_studios"] = ns
-                        need_more = (state["row"] + in_flight) < count
-                    if not no_scale and ns > 0 and nw < 3 * ns and active_callers < max_c and need_more:
-                        add = min(4, max_c - active_callers)
-                        _spawn_callers(add)
-                    if time.monotonic() - last_prog >= 300.0:
-                        last_prog = time.monotonic()
-                        el_h = max(1e-4, (time.monotonic() - run_t0 - run_outage_s) / 3600.0)
-                        busy = sum(1 for s in sts if s.get("state") in ("plays", "opens", "starts", "closes"))
-                        idle = ns - busy
-                        fd_now = shutil.disk_usage(home).free / (1024.0 ** 3)
+                        if halt_msg is None:
+                            halt_msg = f"HALT_UPLOAD: {up}"
+                            state["halt"] = halt_msg
+                            _save_state(state_path, state)
+                        d_u, r_u = state["done"], state["right"]
+                    print(f"HALT_UPLOAD {up}", flush=True)
+                    _notify_lead(f"ROW HALT_UPLOAD done={d_u} right={r_u} | {up}")
+                    stop_claim_ev.set(); hard_stop_ev.set(); return
+                # 1b. RAM guard (day_mode: <7 GB for 2s => PAUSE new claims, resume >=10 GB for 10s; night: <1.5 GB for 5s => HALT) + Disk guard (<15 GB)
+                if check_ram:
+                    now_m = time.monotonic()
+                    fg = _free_ram_gb()
+                    if fg < min_free_ram: min_free_ram = fg
+                    if day_mode:
+                        if not day_paused:
+                            if fg < alarm_gb:
+                                if low_ram_since is None: low_ram_since = now_m
+                                elif now_m - low_ram_since >= DAY_ALARM_HOLD_S:
+                                    day_paused = True; day_pause_t0 = now_m; day_pause_notified = False; high_ram_since = None
+                                    ram_ok_ev.clear()
+                                    top5 = _top_mem_procs(5)
+                                    top_s = f" | top5: {top5}" if top5 else ""
+                                    print(f"DAY_RAM_PAUSE {time.strftime('%H:%M:%S')} free={fg:.2f} GB < {alarm_gb:g} GB for {DAY_ALARM_HOLD_S:g}s -> pausing new claims (in-flight finish); resume at >= {DAY_RESUME_GB:g} GB for {DAY_RESUME_HOLD_S:g}s{top_s}", flush=True)
+                            else:
+                                low_ram_since = None
+                        else:
+                            assert day_pause_t0 is not None
+                            if not day_pause_notified and (now_m - day_pause_t0) >= pause_notify_s:
+                                day_pause_notified = True
+                                with lock: d_p, r_p, row_p = state["done"], state["right"], state["row"]
+                                pmsg = f"ROW DAY_RAM_PAUSE {time.strftime('%H:%M:%S')} >{pause_notify_s/60:.0f}m ({(now_m - day_pause_t0)/60:.1f}m) free={fg:.2f} GB done={d_p} right={r_p} row={row_p}; still waiting for >={DAY_RESUME_GB:g} GB for {DAY_RESUME_HOLD_S:g}s"
+                                print(pmsg, flush=True)
+                                _notify_lead(pmsg)
+                            if fg >= DAY_RESUME_GB:
+                                if high_ram_since is None: high_ram_since = now_m
+                                elif now_m - high_ram_since >= DAY_RESUME_HOLD_S:
+                                    dur = now_m - day_pause_t0
+                                    with lock:
+                                        run_paused_s += dur
+                                        state["paused_s"] = state.get("paused_s", 0.0) + dur
+                                    day_paused = False; day_pause_t0 = None; low_ram_since = None; high_ram_since = None
+                                    ram_ok_ev.set()
+                                    print(f"DAY_RAM_RESUME {time.strftime('%H:%M:%S')} free={fg:.2f} GB >= {DAY_RESUME_GB:g} GB for {DAY_RESUME_HOLD_S:g}s after {dur:.1f}s pause -> resuming", flush=True)
+                            else:
+                                high_ram_since = None
+                    else:
+                        if fg < alarm_gb:
+                            if low_ram_since is None: low_ram_since = now_m
+                            elif now_m - low_ram_since >= ALARM_HOLD_S:
+                                print(f"HALT_LOW_RAM {time.strftime('%H:%M:%S')} free={fg:.2f} GB < {alarm_gb:g} GB for {ALARM_HOLD_S:g}s -> stopping", flush=True)
+                                low_ram_stop = True; stop_claim_ev.set(); hard_stop_ev.set(); return
+                        else:
+                            low_ram_since = None
+                if not offline_ok:
+                    try:
+                        fd_gb = shutil.disk_usage(home).free / (1024.0 ** 3)
+                        if fd_gb < 15.0:
+                            print(f"HALT_LOW_DISK free={fd_gb:.2f} GB < 15.0 GB -> stopping", flush=True)
+                            low_disk_stop = True; stop_claim_ev.set(); hard_stop_ev.set(); return
+                    except OSError: pass
+                # 1c. Refresh <home>/floor TTL every 30 min on long slots
+                if floor_gb is not None and time.monotonic() - last_floor_touch >= 1800.0:
+                    last_floor_touch = time.monotonic()
+                    try:
+                        fg_new, _ = configure_home_floor(home, floor_file, day_mode=day_mode)
+                        if fg_new is not None: floor_gb = fg_new
+                    except OSError: pass
+                # 2. Roblox www/auth/apis connectivity check every 30 s
+                if not offline_ok and time.monotonic() - last_net >= 30.0:
+                    last_net = time.monotonic()
+                    ok, _ = _roblox_all_online(deadline, 4.0)
+                    if not ok:
+                        online_ev.clear()
+                        ok2, lost = _wait_roblox_all(deadline, 30.0)
                         with lock:
-                            d_n, r_n, row_cur, l_n = state["done"], state["right"], state["row"], len(state["lies"])
-                        print(f"PROG {time.strftime('%H:%M:%S')} done={d_n} right={r_n} row={row_cur} lies={l_n} jph={ran_this_session/el_h:.0f} callers={active_callers} studios={busy}busy/{idle}idle wait={nw} min_ram={min_free_ram:.2f}GB disk={fd_now:.1f}GB(delta={start_disk_gb-fd_now:+.2f}GB)", flush=True)
-                except Exception: pass
-            # 4. If session stays at 0 new jobs for 60 s, preserve full home (minus studio hardlinks) before anything cleans it
-            if not offline_ok and zero_saved is None and (time.monotonic() - run_t0) >= 60.0:
-                with lock: still_zero = (ran_this_session == 0)
-                if still_zero:
-                    zero_saved = _snapshot_zero_home("60s")
-            stop_claim_ev.wait(0.5 if low_ram_since is not None else 1.0)
+                            run_outage_s += lost; state["outage_s"] = state.get("outage_s", 0.0) + lost
+                        if not ok2:
+                            offline_stop = True; stop_claim_ev.set(); hard_stop_ev.set(); return
+                        online_ev.set(); last_net = time.monotonic()
+                # 3. Track peak Studios & keep >= 3 jobs waiting per Studio
+                if time.monotonic() - last_scale >= 5.0:
+                    last_scale = time.monotonic()
+                    try:
+                        with open(os.path.join(home, "now.json"), encoding="utf-8") as f: nj = json.load(f)
+                        sts = nj.get("studios") or []
+                        ns = len(sts)
+                        nw = len(nj.get("waiting") or [])
+                        with lock:
+                            if ns > state["peak_studios"]: state["peak_studios"] = ns
+                            need_more = (state["row"] + in_flight) < count
+                        if not no_scale and not day_paused and ns > 0 and nw < 3 * ns and active_callers < max_c and need_more:
+                            add = min(4, max_c - active_callers)
+                            _spawn_callers(add)
+                        if time.monotonic() - last_prog >= 300.0:
+                            last_prog = time.monotonic()
+                            cur_p = run_paused_s + ((time.monotonic() - day_pause_t0) if (day_paused and day_pause_t0 is not None) else 0.0)
+                            el_h = max(1e-4, (time.monotonic() - run_t0 - run_outage_s - cur_p) / 3600.0)
+                            busy = sum(1 for s in sts if s.get("state") in ("plays", "opens", "starts", "closes"))
+                            idle = ns - busy
+                            fd_now = shutil.disk_usage(home).free / (1024.0 ** 3)
+                            with lock:
+                                d_n, r_n, row_cur, l_n = state["done"], state["right"], state["row"], len(state["lies"])
+                            print(f"PROG {time.strftime('%H:%M:%S')} done={d_n} right={r_n} row={row_cur} lies={l_n} jph={ran_this_session/el_h:.0f} callers={active_callers} studios={busy}busy/{idle}idle wait={nw} paused={cur_p:.0f}s({'ON' if day_paused else 'off'}) min_ram={min_free_ram:.2f}GB disk={fd_now:.1f}GB(delta={start_disk_gb-fd_now:+.2f}GB)", flush=True)
+                    except Exception: pass
+                # 4. If session stays at 0 new jobs for 60 active seconds, preserve full home (minus studio hardlinks)
+                cur_p2 = run_paused_s + ((time.monotonic() - day_pause_t0) if (day_paused and day_pause_t0 is not None) else 0.0)
+                if not offline_ok and zero_saved is None and (time.monotonic() - run_t0 - run_outage_s - cur_p2) >= 60.0:
+                    with lock: still_zero = (ran_this_session == 0)
+                    if still_zero:
+                        zero_saved = _snapshot_zero_home("60s")
+                stop_claim_ev.wait(0.5 if (low_ram_since is not None or high_ram_since is not None or day_paused) else 1.0)
+        finally:
+            if day_paused and day_pause_t0 is not None:
+                dur = time.monotonic() - day_pause_t0
+                with lock:
+                    run_paused_s += dur
+                    state["paused_s"] = state.get("paused_s", 0.0) + dur
+                day_paused = False; day_pause_t0 = None
+            ram_ok_ev.set()
 
     try:
         # Initial Roblox check BEFORE starting any Studio
@@ -1105,10 +1326,11 @@ def run_row_proof(
             if not ok:
                 offline_stop = True
         if not offline_stop:
-            if not offline_ok or floor_file:
-                floor_gb, alarm_gb = configure_home_floor(home, floor_file)
+            if not offline_ok or floor_file or day_mode:
+                floor_gb, alarm_gb = configure_home_floor(home, floor_file, day_mode=day_mode)
                 if floor_gb is not None:
-                    print(f"HOME_FLOOR {floor_gb:g} GB -> {os.path.join(home, 'floor')} (alarm < {alarm_gb:g} GB for {ALARM_HOLD_S:g}s)", flush=True)
+                    mode_desc = f"day_mode pause < {alarm_gb:g} GB for {DAY_ALARM_HOLD_S:g}s, resume >= {DAY_RESUME_GB:g} GB for {DAY_RESUME_HOLD_S:g}s" if day_mode else f"alarm < {alarm_gb:g} GB for {ALARM_HOLD_S:g}s"
+                    print(f"HOME_FLOOR {floor_gb:g} GB -> {os.path.join(home, 'floor')} ({mode_desc})", flush=True)
             kit_cli.start(home)
             run_t0 = time.monotonic()
             mon = threading.Thread(target=_monitor_loop, daemon=True)
@@ -1138,6 +1360,7 @@ def run_row_proof(
     finally:
         signal.signal(signal.SIGINT, old_int)
         if old_term is not None: signal.signal(signal.SIGTERM, old_term)
+        if old_break is not None: signal.signal(signal.SIGBREAK, old_break)
         own_cpu_s = max(0.0, _proc_cpu_s(os.getpid()) - cpu0) + lune_pool.cpu_s()
         tailer.stop(); lune_pool.close()
         try: kit_cli.stop(home)
@@ -1149,7 +1372,7 @@ def run_row_proof(
                 aexe = (kit_cli._src_exe or kit_cli.cmd_prefix[0]) if role == "hub" else None
                 safe_kill_pid(pid, ct, allowed_prefix=pref, allowed_exe=aexe)
         sec = time.monotonic() - t0
-        active_s = max(0.001, sec - run_outage_s)
+        active_s = max(0.001, sec - run_outage_s - run_paused_s)
         state["active_s"] = state.get("active_s", 0.0) + active_s
         _save_state(state_path, state)
         for nt in list(notify_threads):
@@ -1168,7 +1391,7 @@ def run_row_proof(
             if tr: trouble_note = " trouble=" + "; ".join(str(x.get("say", "")) for x in tr)
         except Exception: pass
         if zero_saved: trouble_note += f" zero_home={zero_saved}"
-    tot_out, tot_act = state["outage_s"], max(0.001, state["active_s"])
+    tot_out, tot_pause, tot_act = state["outage_s"], state.get("paused_s", 0.0), max(0.001, state["active_s"])
     jph = (done / tot_act) * 3600.0 if done > 0 else 0.0
     own_ms = (judge_time_s / max(1, judged_jobs)) * 1000.0
     own_cpu_ms = (own_cpu_s / max(1, judged_jobs)) * 1000.0
@@ -1176,10 +1399,14 @@ def run_row_proof(
     stats = (
         f"row={row_n}/{count} longest_row={best_row} done={done} right={right} wrong={wrong} lost={lost_n} "
         f"lies={len(lies)} repeated={rep_n} roblox_err={r_err} jobs/h={jph:.0f} peak_studios={peak_s} "
-        f"own={own_ms:.1f}ms/job(cpu={own_cpu_ms:.1f}ms,{own_cores:.2f}core) outage={tot_out:.1f}s active={tot_act:.1f}s elapsed={sec:.1f}s{trouble_note}"
+        f"own={own_ms:.1f}ms/job(cpu={own_cpu_ms:.1f}ms,{own_cores:.2f}core) paused={tot_pause:.1f}s outage={tot_out:.1f}s active={tot_act:.1f}s elapsed={sec:.1f}s{trouble_note}"
     )
     if halt_msg:
         ok, head = False, f"FAIL adapter={adapter.name} {stats} | {halt_msg}"
+    elif reader_dead_stop:
+        ok, head = False, f"STOPPED_READER_DEAD adapter={adapter.name} {stats} | {reader_dead_msg}"
+    elif caller_err_stop:
+        ok, head = False, f"STOPPED_CALLER_ERR adapter={adapter.name} {stats} | {caller_err_msg}"
     elif low_ram_stop:
         ok, head = False, f"STOPPED_LOW_RAM adapter={adapter.name} {stats} | free RAM < {alarm_gb:g} GB for {ALARM_HOLD_S:g}s"
     elif low_disk_stop:
@@ -1217,9 +1444,11 @@ if __name__ == "__main__":
     ap.add_argument("--offline-ok", action="store_true", help="skip roblox.com TCP probes (for offline stand-in tests)")
     ap.add_argument("--floor-file", default=None, help="override floor file to write <home>/floor")
     ap.add_argument("--notify-thread", default=None, help="thread id to immediately notify on fault/halt via room-cli thread tell")
+    ap.add_argument("--day-mode", action="store_true", help="daytime mode: <home>/floor=10 GB, pause new claims <7 GB for 2s, resume >=10 GB for 10s, notify >20m")
+    ap.add_argument("--max-lies", type=int, default=10, help="halt once this many wrong/lost faults occur (use 1 to stop on first fault)")
     a = ap.parse_args()
     ok, msg = run_row_proof(
         a.adapter, a.count, a.state, a.resume, a.stop_after, a.seed, a.minutes, a.out,
-        a.callers, a.max_callers, a.no_scale, a.until, a.offline_ok, a.floor_file, a.notify_thread,
+        a.callers, a.max_callers, a.no_scale, a.until, a.offline_ok, a.floor_file, a.notify_thread, a.day_mode, a.max_lies,
     )
     print(msg, flush=True); sys.exit(0 if ok else 1)

@@ -6,7 +6,9 @@
 
 use crate::answer::{Answer, Verdict};
 use crate::finish::{asks, finish, note, so_far, takes_time};
-use crate::folder::{Call, Folder, Home, Write, alike, append, at, list, now_ms, patient};
+use crate::folder::{
+    Call, Folder, Home, Write, alike, append, at, emptied, flush, list, now_ms, patient,
+};
 use crate::job::{self, Kind, Part, starts};
 use crate::line::{self, Sizes, Wait};
 use crate::place;
@@ -17,7 +19,7 @@ use crate::win::{self, Program};
 use crate::window;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
-use std::fs;
+use std::fs::{self, File};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -50,6 +52,7 @@ const NEW_KIT: &str = "a new kit takes over";
 const DISK: &str = "less than 5 GB are free on the drive with kit's folder, so no job begins";
 /// Nobody can sign in then, and each try would leave one more Studio hanging in its sign-in: no start until it answers.
 const AWAY: &str = "Roblox does not answer from this PC";
+const EMPTIED: &str = "the PC went down just after this was sent, and kit's own copy of it is empty. Right: send it again. Your files are as before";
 /// All jobs together may take so much of the disk, and so much stays free for others.
 const MOST_GB: u64 = 20;
 
@@ -74,8 +77,8 @@ struct State {
     sizes: Sizes,
     /// GB that stay free in hours when the owner gives us the PC: see `Hub::given`.
     given: Option<f64>,
-    /// Studios on this PC that are not in our seats, a second ago.
-    others: usize,
+    /// So many Studios of ours may be open at this hour: `line::most`.
+    most: usize,
     /// No new jobs: a newer kit is installed, or the owner said `pause`.
     closed: Option<&'static str>,
     /// Why no job more begins, for those who wait.
@@ -157,7 +160,12 @@ impl State {
     /// Do so many more Studios find a place once `gone` of ours have left? Players count from the start of their job, before they are there.
     fn roof(&self, more: usize, gone: usize) -> Result<(), String> {
         let ours: usize = self.seats.values().map(Seat::studios).sum();
-        line::roof(self.others, ours.saturating_sub(gone), more, self.given.is_none())
+        line::roof(ours.saturating_sub(gone), more, self.most)
+    }
+    /// More of ours are open than this hour allows: the owner's hours are over. Those that end just now count no more.
+    fn too_many(&self) -> bool {
+        let stay = self.seats.values().filter(|s| s.state != "ends");
+        stay.map(Seat::studios).sum::<usize>() > self.most
     }
     fn needs(&self, w: &Wait) -> f64 {
         let key = |w: &Wait| self.jobs.get(&w.n).and_then(|(_, key)| key.as_ref());
@@ -240,6 +248,9 @@ impl State {
             !here && there > 0 && now_ms().saturating_sub(w.sent) < 1000 && first()
         };
         let me = id.and_then(|id| self.seats.get(&id));
+        if me.is_some_and(|s| s.held.is_none()) && self.too_many() {
+            return None; // the owner's hours are over, and this one has played its last job
+        }
         let at_window = me.filter(|s| s.again);
         let ours = |w: &&Wait| match (at_window, self.has_window(w)) {
             _ if self.taken(w) => false,
@@ -459,6 +470,7 @@ impl Hub {
         // Behind the first jobs, unless there is no room for them.
         let mut sweep = Instant::now() + Duration::from_secs(if self.full() { 0 } else { 30 });
         let all = std::thread::available_parallelism().map_or(4, |n| n.get()) as f64;
+        let (mut idle, mut beside, his) = (win::idle(), false, studio::his_most());
         loop {
             let line = self.home.line();
             let mut new = line.clone();
@@ -488,13 +500,9 @@ impl Hub {
                 st.guess.take_if(|g| now_ms().saturating_sub(g.since) > 60_000); // he has gone, or his job has been here
                 let paused = || self.home.dir.join("pause").exists();
                 st.given = self.given();
-                let all = studio::programs("RobloxStudioBeta");
-                let ours: Vec<u32> = (st.seats.values().filter_map(|s| s.studio.as_ref()))
-                    .flat_map(|p| p.pids())
-                    .collect();
-                st.others = all.iter().filter(|(pid, _)| !ours.contains(pid)).count();
+                st.most = line::most(st.given.is_none(), his, all as usize);
                 for w in st.open().cloned().collect::<Vec<_>>() {
-                    let never = line::never(1 + st.copies(&w), st.given.is_none());
+                    let never = line::never(1 + st.copies(&w), st.most);
                     if never.is_some() {
                         st.jobs.entry(w.n).and_modify(|(_, key)| *key = None);
                         threads.spawn(move || self.without_studio(w.n, never));
@@ -510,6 +518,10 @@ impl Hub {
                     (s.gb, s.burns, s.cpu) = (p.gb(), (cpu - s.cpu) / second.unwrap_or(1.0), cpu);
                     s.most = s.most.max(s.gb);
                 }
+                let was = std::mem::replace(&mut idle, win::idle());
+                let ours = st.seats.values().map(|s| s.burns).sum();
+                beside = line::beside(beside, all, (idle - was) / second.unwrap_or(1.0), ours);
+                st.seats.values().filter_map(|s| s.studio.as_ref()).for_each(|p| p.rank(beside));
                 self.tell(&st);
             }
             if Instant::now() > sweep && st.closed != Some(NEW_KIT) {
@@ -521,9 +533,12 @@ impl Hub {
             }
             // One start after the other: they wait for each other's sign-in anyway, and until then the jobs may be done.
             let starts = st.seats.values().any(|s| s.state == "starts");
+            // Roblox's own no holds until another Studio has gone: to ask often is only a burden for those that work
+            let no = st.trouble.as_ref().is_some_and(|(why, _)| why.starts_with(studio::TOO_MANY));
+            let rest = if no { 20 } else { 5 };
             if st.closed.is_none()
                 && !starts
-                && (st.trouble.is_none() || started.is_none_or(|t| t.elapsed().as_secs() >= 5))
+                && (st.trouble.is_none() || started.is_none_or(|t| t.elapsed().as_secs() >= rest))
                 && let memory = win::memory()
                 && let w = st.pick(None, memory)
                 && let Some(needs) =
@@ -561,8 +576,15 @@ impl Hub {
     fn given(&self) -> Option<f64> {
         let file = self.home.dir.join("floor");
         let age = fs::metadata(&file).ok()?.modified().ok()?.elapsed().ok()?;
-        let gb: f64 = fs::read_to_string(file).ok()?.trim().parse().ok()?;
-        (age.as_secs() < 90 * 60 && gb >= 1.0).then_some(gb)
+        if age.as_secs() >= 90 * 60 {
+            return None;
+        }
+        // Somebody writes it anew just now, and it is empty for a moment: half of our Studios would go (`too_many`)
+        let gb: f64 = [0, 20, 40].iter().find_map(|ms| {
+            sleep(Duration::from_millis(*ms));
+            fs::read_to_string(&file).ok()?.trim().parse().ok()
+        })?;
+        (gb >= 1.0).then_some(gb)
     }
 
     /// A new job in the line, and what it asks of the PC; `None` there: it needs no Studio (any more).
@@ -570,6 +592,19 @@ impl Hub {
     fn look(&self, n: u32) -> Option<(Wait, Option<MemoryKey>)> {
         let job = self.home.waits(n)?;
         let c = job.call().unwrap_or_default();
+        let old = c.saves.iter().filter_map(|w| w.old.as_deref());
+        let files = ["call.json", "job.luau", &c.copy].map(Path::new);
+        // Sent before the PC was started: later, a file of zeros is his own
+        if c.sent < now_ms().saturating_sub(win::uptime())
+            && job.once().is_none()
+            && files.into_iter().chain(old).any(|f| emptied(&job.dir.join(f)))
+        {
+            if job.end(&Answer::short(Verdict::Broken, EMPTIED)).is_ok() {
+                self.log(&job, now_ms(), None);
+                let _ = File::create(job.path("call.json")); // its name in `same/` is a link to this: empty, and the same call makes a new job
+            }
+            return None;
+        }
         let (before, own) = self.parts(&c);
         let file = !own.is_empty() && world(&own) == "file";
         let file = file && (c.after.is_none() || own[0].kind == Kind::Tree);
@@ -609,7 +644,8 @@ impl Hub {
             Ok(studio) => studio,
             Err(why) => {
                 // A reason other than the sign-in may be the job's own fault, like a screen of a size that does not exist: that costs it a try.
-                if let Some(job) = its.filter(|_| !why.starts_with("login:"))
+                let robloxs = ["login:", studio::TOO_MANY].iter().any(|w| why.starts_with(w));
+                if let Some(job) = its.filter(|_| !robloxs)
                     && matches!(seat.begin(&job), Ok(Some(_)))
                 {
                     died(&job, why.clone());
@@ -770,7 +806,7 @@ impl Hub {
         st.sizes.learn(&line);
         drop(st);
         let day = self.home.dir.join("days").join(win::today() + ".jsonl");
-        let _ = append(&day, &format!("{line}\n"));
+        let _ = append(&day, &format!("{line}\n")).and_then(|()| flush(&day)); // a crash of the PC took eight minutes of it (F348)
     }
 }
 
@@ -866,7 +902,10 @@ impl Chair<'_> {
                 if goes || free.elapsed() > patience {
                     held = None;
                 }
-            } else if goes || st.in_the_way(self.id, free.elapsed() > IDLE, win::memory()) {
+            } else if goes
+                || st.too_many()
+                || st.in_the_way(self.id, free.elapsed() > IDLE, win::memory())
+            {
                 st.seats.entry(self.id).and_modify(|s| s.state = "ends"); // at once, so that the next one counts one less
                 return Ok(());
             } else if let Some((file, place)) = last.take() {
@@ -958,8 +997,11 @@ impl Chair<'_> {
                 "Studio or kit ended after this had begun, and kit does not repeat it: {once}. {files}"
             ),
             _ if job.tries() >= 3 => {
-                let died = fs::read_to_string(job.path("died"));
-                let died = died.unwrap_or("kit's own fault, see hub.log in kit's folder".into());
+                let mut died = fs::read_to_string(job.path("died")).unwrap_or_default();
+                match unsaid(&died, job.tries()) {
+                    0 => (),
+                    n => died += &format!("kit itself ended {n}x, see hub.log in kit's folder"),
+                }
                 format!("Studio failed too often: {}. {files}", died.trim().replace('\n', "; "))
             }
             _ => {
@@ -1000,8 +1042,9 @@ impl Chair<'_> {
             self.set(|s| s.place.clear());
             if let Err(why) = studio.open(&quiet) {
                 // Is it the file and not Studio? Then our own reader stumbles over it, too, and no other Studio needs to try.
+                // Not when the job before or the link helper is to blame: then Studio has not even looked at this file.
                 return match place::ask("read", &[&place]) {
-                    Err(e) if studio.program.lives() => fail(format!(
+                    Err(e) if studio.program.lives() && !outside("", &why) => fail(format!(
                         "{} does not open. Studio: {why}. kit's own reader: {e}",
                         call.what
                     )),
@@ -1020,7 +1063,7 @@ impl Chair<'_> {
                 let more = |kind| Part { kind, ..parts[0].clone() };
                 let more = [more(Kind::Keep), more(Kind::Save { to: None })];
                 parts.extend(more.into_iter().take(if saves { 2 } else { 1 }));
-                match studio.play(job, &parts) {
+                match studio.play(job, &parts, job.tries() < 2) {
                     End::Dead(why) => return Err(why),
                     End::Done { answer, .. } if answer.verdict != Verdict::Ok => {
                         let why = answer.why;
@@ -1042,7 +1085,9 @@ impl Chair<'_> {
             // `kit stop` marks first and looks for `once` then, we the other way round: so one of us sees the other.
             return fail(STOPPED.into());
         }
-        let (mut answer, saved, held) = match studio.play(job, &own) {
+        // What has reached the web, here or in the game that goes on, happens once
+        let again = job.tries() < 2 && !before.iter().flatten().chain(&own).any(web);
+        let (mut answer, saved, held) = match studio.play(job, &own, again) {
             End::Dead(why) => return Err(why),
             End::Done { answer, saved, held } => (answer, saved.or(file), held),
         };
@@ -1068,6 +1113,8 @@ impl Chair<'_> {
         } else if saves && edits && saved.is_none() {
             return Err("all parts passed, but Studio gave no file to save".into());
         } else if own.iter().any(is(takes_time)) {
+            // What the next kit would save after a crash of the PC is on the disk before `played.json` names it (F348)
+            saved.map_or(Ok(()), |file| flush(&file).map_err(at(&file)))?;
             // Behind `State::over` the first thread finds it anew, as one that needs no Studio, and this Studio takes the next job.
             note(job, &answer)?;
         } else {
@@ -1112,6 +1159,12 @@ const FREE: usize = 5;
 fn outside(died: &str, why: &str) -> bool {
     let is = |why: &str| why.starts_with(studio::BEFORE) || why.contains(crate::link::ENDED);
     is(why) && died.lines().filter(|l| is(l)).count() < FREE
+}
+
+/// So many of a job's tries have no death in `died`: they were lost with kit itself, whose own end leaves no line there.
+fn unsaid(died: &str, tries: usize) -> usize {
+    let free = died.lines().filter(|l| outside("", l)).count().min(FREE);
+    (tries + free).saturating_sub(died.lines().count())
 }
 
 /// Written down for the answer of a job that fails three times. What is no fault of the job, also while Roblox is away, costs it no try.
@@ -1186,6 +1239,7 @@ fn world(parts: &[Part]) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::folder::Made;
 
     #[test]
     fn the_board_gets_the_version_out_of_what_publish_says() {
@@ -1210,8 +1264,58 @@ mod tests {
         }
     }
 
+    /// Red when BROKEN names only the link helper, and kit itself had ended three times (job 830 of the night of 24 Dec).
+    #[test]
+    fn a_try_without_a_death_was_lost_with_kit_itself() {
+        let helper = format!("{}\n", crate::link::ENDED);
+        let hangs = "Studio hangs\n";
+        for (died, tries, own) in [
+            ("", 3, 3),
+            (&*helper, 3, 3),
+            (&*hangs.repeat(3), 3, 0),
+            (&*(helper.repeat(5) + hangs), 3, 2),
+        ] {
+            assert_eq!(unsaid(died, tries), own, "{died}");
+        }
+        assert_eq!(unsaid(&helper.repeat(8), 3), 0, "only five are free");
+    }
+
+    /// Red when a crash of the PC is taken for a fault of his place (42 jobs of 24 Dec), when a job plays three times for it, or when the same call
+    /// gets that answer for ever.
+    #[test]
+    fn what_a_crash_of_the_pc_has_emptied_is_to_be_sent_again() {
+        let dir = std::env::temp_dir().join(format!("kit-test-crash-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (state, bell, quiets) = (Mutex::default(), Condvar::new(), Mutex::default());
+        let hub = Hub { home: Home::at(dir).unwrap(), state, bell, quiets };
+        let make = |text: String, sent: u64| {
+            let job = hub.home.new_folder().unwrap();
+            fs::write(job.path("place.rbxl"), "<roblox!").unwrap();
+            let call = Call { copy: "place.rbxl".into(), text, sent, ..Call::default() };
+            match hub.home.make(&call, &job).unwrap() {
+                Made::New(job) => Some(job),
+                Made::Same { .. } => None,
+            }
+        };
+        let send = |lost: &str, sent: u64| {
+            let text = || format!("--@ edit\nreturn \"{lost} {sent}\"");
+            let job = make(text(), sent).unwrap();
+            if !lost.is_empty() {
+                let size = fs::metadata(job.path(lost)).map_or(9, |m| m.len());
+                fs::write(job.path(lost), vec![0; size as usize]).unwrap();
+            }
+            let plays = hub.look(job.n).is_some();
+            (plays, job.answer().map(|a| a.verdict), make(text(), now_ms()).is_some())
+        };
+        assert_eq!(send("", 0), (true, None, false));
+        assert_eq!(send("place.rbxl", now_ms()), (true, None, false), "his own is empty");
+        for lost in ["place.rbxl", "job.luau", "call.json"] {
+            assert_eq!(send(lost, 0), (false, Some(Verdict::Broken), true), "{lost}");
+        }
+    }
+
     fn waiting(worlds: &[&'static str]) -> State {
-        let mut st = State::default();
+        let mut st = State { most: 8, ..State::default() };
         for (n, world) in (1..).zip(worlds) {
             let wait = Wait { n, sent: now_ms(), ..Wait::default() };
             st.jobs.insert(n, (wait, Some((String::new(), world, 1, false, 0))));
@@ -1224,7 +1328,7 @@ mod tests {
 
     #[test]
     fn a_guess_never_goes_before_a_job() {
-        let mut st = State::default();
+        let mut st = State { most: 8, ..State::default() };
         let (file, place) = ("".into(), "Town 5".into());
         st.guess = Some(Guess { file, place, needs: 1.0, since: 0 });
         let memory = (7.5, 40.0);
@@ -1290,7 +1394,7 @@ mod tests {
     #[test]
     fn idle_studios_go_when_they_hold_the_room_of_a_job() {
         let mut st = waiting(&["game"; 12]);
-        st.given = Some(3.5);
+        (st.given, st.most) = (Some(3.5), 16);
         st.jobs.values_mut().for_each(|(_, key)| key.as_mut().unwrap().3 = true); // a picture: 1.8 GB
         for id in 1..=10 {
             let job = (id < 3).then(|| st.jobs[&(id as u32)].0.clone());
@@ -1359,6 +1463,30 @@ mod tests {
         };
         assert_eq!(needs(&mut st, 5.2), None, "alone it has 6.2 + 1.6 - 3, and 0.8 of its own");
         assert_eq!(needs(&mut st, 5.7), Some(3), "it lacks 0.1 even alone");
+    }
+
+    /// Red when the Studios of the owner's hours go on by day, where his own then finds no place, or when more go than must.
+    #[test]
+    fn when_the_hours_are_over_no_more_stay_than_the_day_allows() {
+        let mut st = State { most: 8, ..State::default() };
+        let plays = || Seat { state: "plays", ..Seat::default() };
+        st.seats = (1..=16).map(|id| (id, plays())).collect();
+        for id in 1..=16 {
+            if st.too_many() {
+                st.seats.get_mut(&id).unwrap().state = "ends"; // as `work` does
+            }
+        }
+        assert_eq!(st.seats.values().filter(|s| s.state == "plays").count(), 8);
+        // One too many, and it asks for its next job: only the one that goes on with a game it holds
+        st.jobs = waiting(&["edit", "game"]).jobs;
+        st.jobs.get_mut(&2).unwrap().0.after = Some(7);
+        let holds = Seat { state: "held", held: Some(7), ..Seat::default() };
+        st.seats = (1..=9).map(|id| (id, plays())).collect();
+        st.seats.insert(9, holds);
+        let next = |st: &mut State, id| st.pick(Some(id), (90.0, 90.0)).map(|w| w.n);
+        assert_eq!([next(&mut st, 1), next(&mut st, 9)], [None, Some(2)]);
+        st.seats.remove(&8);
+        assert_eq!(next(&mut st, 1), Some(1));
     }
 
     /// Red when each screen starts a Studio of its own, when one that plays a changed place is waited for, or when others never get their turn.
@@ -1485,7 +1613,7 @@ mod tests {
         let ready = || Seat { state: "ready", ..Seat::default() };
         st.seats.extend((1..=8).map(|id| (id, ready())));
         assert_eq!(st.pick(None, memory), None);
-        let why = "needs 4 more Studios, 0 to give: by day kit opens 8 at most, 8 are open";
+        let why = "needs 4 more Studios, 0 to give: at this hour kit opens 8 at most, 8 are open";
         assert_eq!(st.full, why);
         let mut gone = 0;
         while st.in_the_way(gone + 1, false, memory) {
@@ -1495,9 +1623,6 @@ mod tests {
         assert_eq!(gone, 4);
         assert_eq!(st.pick(None, memory), None, "they are still there");
         st.seats.retain(|id, _| *id > 4);
-        st.others = 5;
-        assert_eq!(st.pick(None, memory), None, "with those of others its last player is the 13th");
-        st.others = 4;
         let job = st.pick(None, memory);
         assert_eq!(job.as_ref().map(|w| w.n), Some(1));
 
@@ -1506,21 +1631,21 @@ mod tests {
         st.seats.values_mut().for_each(|s| s.state = "plays"); // nobody is idle
         st.seats.values_mut().for_each(|s| s.job = s.job.take().or(Some(Wait::default())));
         assert_eq!(st.pick(None, memory), None, "its players come in a moment");
-        (st.given, st.others) = (Some(3.5), 3);
+        st.most = 9;
         assert_eq!(st.pick(None, memory).map(|w| w.n), Some(2), "the owner gives us the PC");
-        st.others = 4;
-        assert_eq!(st.pick(None, memory), None, "Studio lets no 13th run");
 
         // Eight work, and one of them asks for its next job
-        (st.given, st.others) = (None, 0);
+        st.most = 8;
         st.seats = (1..=8).map(|id| (id, ready())).collect();
         st.seats.values_mut().skip(1).for_each(|s| s.job = Some(Wait::default()));
         let warm = |st: &mut State| st.pick(Some(1), memory).map(|w| w.n);
         assert_eq!(warm(&mut st), Some(2), "it is passed");
         waits_long(&mut st, 1);
         assert_eq!(warm(&mut st), None, "not for ever");
-        st.others = 9;
-        assert_eq!(warm(&mut st), Some(2), "it fits not even alone: it stops nobody");
+        st.most = 3;
+        assert_eq!(warm(&mut st), None, "five of the eight are too many, and go");
+        st.seats.retain(|id, _| *id <= 3);
+        assert_eq!(warm(&mut st), Some(2), "the game fits not even alone: it stops nobody");
     }
 
     #[test]

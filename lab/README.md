@@ -31,6 +31,9 @@ When it refuses, it is right, and nothing has been opened:
 
 **Without Studio, on any PC:**
 - `crash.py`: plays the rules of `DESIGN.md` part 3 (save, publish, die, send twice, go on) with a crash at every step. 25 s; it must find nothing. `crash.py teeth` leaves out one rule after the other and must find something each time (10 s).
+- `freeze.py <exe> <folder>`: this one does need Studio, 45 s, 3 GB: stops Studio for 16 s in the middle of a part, as a full PC does (F346). Every job must still get its one right answer. Nothing else beside it, and no Studio of others open: a stopped Studio holds up all the others (F132). `lune run lab/clock.luau` proves the same clock without Studio, in 0.1 s. `quiet.py <exe> <folder>` is the other half, 45 s, 4.5 GB: a job that only waits for 7 s and then fails must fail once and not blame a full PC, and one long frame must not make a wait, a held key or a part's `max` longer.
+- `late.py <exe> <folder>`: Studio again, 40 s, and the whole processor, so only while the PC is ours: a game that falls behind on a full PC, and a check in it that fails for that (F351). Right is the second try.
+- `priority.py <exe> <folder>`: how much kit gets done, and how much others feel it, when foreign programs want every processor (F347). By day on 4 threads only, 6 min.
 - `replace_kill.py`: what a killed replace leaves on the disk (F268). 10 s.
 
 **Not run yet:** `owner.py` = try 8. It refuses while anybody else has a Studio or a link helper open, and today's tool has one all day. Like `two_link.py` it needs five quiet minutes from the owner.

@@ -14,6 +14,7 @@ use crate::job::{Kind, Part, Target, starts};
 use crate::link::{self, SILENT, Trip};
 use crate::log::Line;
 use crate::studio::{Heard, Studio, secs};
+use crate::win;
 use crate::window::{self, Players};
 use serde_json::{Value, json};
 use std::fs;
@@ -78,6 +79,10 @@ struct Ear {
     warned: bool,
     /// Where it stands: `line 4`, or the game's own script and its line. Since the last part began.
     runs_on: Option<String>,
+    /// The last 5 s: how much processor Studio had used at each moment, and how much of it nobody on this PC.
+    burnt: Vec<(Instant, f64, f64)>,
+    /// On a full PC the game could not keep up: Studio has stood still for seconds and did not compute in them (F346), or was late (F351).
+    starved: bool,
 }
 
 enum Got {
@@ -93,8 +98,8 @@ fn ours() -> String {
 }
 
 impl Studio {
-    /// The place is open, or the game of the job before is still held. Writes into the job's folder only.
-    pub fn play(&mut self, job: &Folder, parts: &[Part]) -> End {
+    /// The place is open, or the game of the job before is still held. Writes into the job's folder only. `again`: it may be played once more.
+    pub fn play(&mut self, job: &Folder, parts: &[Part], again: bool) -> End {
         let began = Instant::now();
         self.begin();
         let name = format!("KIT{:x}", RandomState::new().build_hasher().finish());
@@ -114,11 +119,18 @@ impl Studio {
             Err(Stop::Over(verdict, why)) => (verdict, why),
             Err(Stop::Dead(why)) => return End::Dead(why),
         };
-        let why = match &why[..] {
+        let mut why = match &why[..] {
             "" if alone => "the server alone".into(),
             _ if alone && !why.contains("server alone") => format!("the server alone: {why}"),
             _ => why,
         };
+        // What should have happened may not have had its turn: the first time such a FAIL is not believed, and the job is played again
+        if verdict == Verdict::Fail && play.ear.starved && !job.has("stop") {
+            if again {
+                return End::Dead(format!("the PC was full: {why}"));
+            }
+            why += " (the PC was so full that the game could not keep up: this may be wrong)";
+        }
         if let Some(e) = play.ear.errors.iter().find(|e| e.contains(OURS)) {
             return End::Dead(format!("kit's own code failed: {e}"));
         }
@@ -443,10 +455,16 @@ impl<'a> Play<'a> {
                     self.answered(&v, edit)?;
                     continue;
                 }
+                Got::Word(_, word, how) if word == "alive" => {
+                    // It had stood still for 5 s, or its physics is half a second behind the wall
+                    self.ear.starved |= if how == "late" { self.full() } else { self.idle() };
+                    continue;
+                }
                 Got::Word(_, word, _) if word == "nobody" => {
                     format!("no player came into the game within {} s", self.start())
                 }
                 Got::Word(_, word, _) if word == TOO_LONG => {
+                    self.ear.starved |= self.idle();
                     let why = format!("line {}: {}", self.part(n).line, self.ear.ended_by());
                     return Err(Stop::Over(Verdict::Fail, why));
                 }
@@ -547,8 +565,12 @@ impl<'a> Play<'a> {
         let mut cut = text.splitn(3, '\0');
         let mut field = |or| cut.next().unwrap_or(or);
         let (prints, error, way) = (field(""), field(text), field(""));
-        // Code of the job runs for ever over there, so this Studio is good for nothing any more
-        self.studio.hangs |= error.starts_with("the player's side does not answer");
+        if error.starts_with("the player's side does not answer") {
+            // Code of the job runs for ever over there, so this Studio is good for nothing any more
+            self.studio.hangs = true;
+            // His side may be a Studio of its own, and stand still alone
+            self.ear.starved |= self.players.is_some() && self.idle();
+        }
         let prints = &self.ear.words(prints).0;
         let (mut error, line) = self.ear.words(error);
         // `error(why, 2)` at the top of a part blames who called the part, and that is us. Whose error it is, says where it was raised
@@ -619,6 +641,8 @@ impl<'a> Play<'a> {
                 return Err(Stop::Over(Verdict::Fail, "stopped by `kit stop`".into()));
             }
             let ear = &mut self.ear;
+            ear.burnt.push((Instant::now(), self.studio.program.cpu(), win::idle()));
+            ear.burnt.retain(|(at, ..)| at.elapsed() < secs(5));
             let hear = |h: Heard| match h {
                 Heard::Log(line) => ear.hear(line).map(|(n, word, text)| Got::Word(n, word, text)),
                 Heard::Link(v) => Some(Got::Answer(v)),
@@ -632,6 +656,21 @@ impl<'a> Play<'a> {
         Ok(None)
     }
 
+    /// Code that runs without a wait burns a whole processor. Has Studio had less than that in the last 5 s?
+    fn idle(&self) -> bool {
+        let burnt = |cpu| self.studio.program.cpu() - cpu;
+        let since = self.ear.burnt.first().map(|(at, cpu, _)| (at.elapsed().as_secs_f64(), *cpu));
+        since.is_some_and(|(s, cpu)| s > 3.0 && burnt(cpu) < 0.8 * s)
+    }
+
+    /// Had the PC less than a fifth of its processors left in the last 5 s? Only then a slow game is not the game's own doing.
+    fn full(&self) -> bool {
+        let all = std::thread::available_parallelism().map_or(4, |n| n.get()) as f64;
+        self.ear.burnt.first().is_some_and(|(at, _, idle)| {
+            win::idle() - idle < 0.2 * all * at.elapsed().as_secs_f64()
+        })
+    }
+
     /// The next thing that comes. Nothing for `limit`: does Studio still answer? If it does, work without a wait has held it for so long, and the
     /// word of it came before the answer. If not, code runs for ever in it: the job's or the game's, if Studio has said so, or the job's when it
     /// happens a second time, in another Studio. Else it may be something of Studio itself.
@@ -639,10 +678,19 @@ impl<'a> Play<'a> {
         if let Some(got) = self.next(limit)? {
             return Ok(got);
         }
-        let sound = match self.studio.luau("Edit", "return 42", secs(5)) {
-            Err(e) if e.contains(link::ENDED) => return Err(Stop::Dead(e)), // that says nothing about Studio
-            said => said.is_ok(),
-        };
+        // A loop burns a processor in these 5 s. Who gets less than half of one has no turn on a full PC, and is asked again (F346)
+        let (mut sound, mut loops) = (false, false);
+        for _ in 0..6 {
+            let cpu = self.studio.program.cpu();
+            sound = match self.studio.luau("Edit", "return 42", secs(5)) {
+                Err(e) if e.contains(link::ENDED) => return Err(Stop::Dead(e)), // that says nothing about Studio
+                said => said.is_ok(),
+            };
+            loops = self.studio.program.cpu() - cpu > 2.5;
+            if sound || loops {
+                break;
+            }
+        }
         if let Some(got) = self.next(Duration::from_millis(if sound { 2000 } else { 1 }))? {
             return Ok(got);
         }
@@ -651,7 +699,7 @@ impl<'a> Play<'a> {
         }
         self.studio.hangs = true;
         let twice = runs.filter(|_| self.job.tries() > 1).map(|p| format!("line {}", p.line));
-        Err(match self.ear.runs_on.take().or(twice) {
+        Err(match self.ear.runs_on.take().or(twice).filter(|_| loops) {
             Some(place) => Stop::Over(Verdict::Fail, format!("{place}: {ENDLESS}")),
             None => Stop::Dead("Studio hangs".into()),
         })

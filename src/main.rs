@@ -521,7 +521,8 @@ fn wake(home: &Home, source: Option<&Path>) -> Result<(), String> {
     let made = m.modified().unwrap_or(UNIX_EPOCH);
     let made = made.duration_since(UNIX_EPOCH).unwrap_or_default();
     let exe = home.dir.join(format!("kit-{}-{}.exe", made.as_millis(), m.len()));
-    if !exe.exists() {
+    // A crash of the PC may have emptied it (F348)
+    if !alike(source, &exe).unwrap_or(false) {
         let new = exe.with_extension("new");
         let copied = fs::copy(source, &new).and_then(|_| fs::rename(&new, &exe));
         copied.map_err(at(&exe))?;
@@ -621,6 +622,27 @@ mod tests {
         assert_eq!(lies(), None);
         t.write("default.project.json", "{}");
         assert_eq!(lies().as_deref(), Some(""));
+    }
+
+    /// Red when a file whose bytes a crash of the PC has taken goes over his place: his work would be gone, and the answer OK.
+    #[test]
+    fn what_a_crash_has_emptied_is_never_saved() {
+        let t = Try::new("emptied");
+        t.write("Town.rbxl", "his work");
+        let p = t.next("Town.rbxl", "--@ edit\nreturn 1\n--@ save").unwrap();
+        let (job, parts) = (t.0.new_folder().unwrap(), &job::read(&p.call.text).unwrap()[0].parts);
+        p.copies.iter().for_each(|(from, to)| assert!(fs::copy(from, job.path(to)).unwrap() > 0));
+        t.0.make(&p.call, &job).unwrap();
+        let save = |bytes: &str| {
+            fs::write(job.path(&p.call.saved()), bytes).unwrap();
+            let end =
+                finish::finish(&t.0, &job, &p.call, parts, Answer::short(Verdict::Ok, ""), true);
+            (end.is_ok(), fs::read_to_string(t.1.join("Town.rbxl")).unwrap())
+        };
+        for lost in ["\0\0\0\0", "new wo\0\0\0\0\0\0\0\0", ""] {
+            assert_eq!(save(lost), (false, "his work".into()), "{lost:?}");
+        }
+        assert_eq!(save("new work"), (true, "new work".into()));
     }
 
     #[test]

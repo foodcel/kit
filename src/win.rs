@@ -172,6 +172,25 @@ pub fn memory() -> (f64, f64) {
     (m.ullAvailPhys as f64 / GB, m.ullAvailPageFile as f64 / GB)
 }
 
+/// GB of memory built into this PC, also what Windows keeps for itself; 0 when it does not say.
+pub fn installed() -> f64 {
+    let mut kb = 0;
+    unsafe { GetPhysicallyInstalledSystemMemory(&mut kb) };
+    kb as f64 * 1024.0 / GB
+}
+
+/// Milliseconds since this PC was started.
+pub fn uptime() -> u64 {
+    unsafe { GetTickCount64() }
+}
+
+/// Seconds that the processors have had nothing to do, all of them together, since the PC was started.
+pub fn idle() -> f64 {
+    let mut t = FILETIME::default();
+    unsafe { GetSystemTimes(&mut t, null_mut(), null_mut()) };
+    (u64::from(t.dwHighDateTime) << 32 | u64::from(t.dwLowDateTime)) as f64 / 1e7
+}
+
 /// Like `2026-12-23`.
 pub fn today() -> String {
     let mut t = SYSTEMTIME::default();
@@ -190,8 +209,9 @@ pub fn start_alone(exe: &Path, args: &[&str], cwd: &Path) -> io::Result<()> {
 /// Itself, its first thread, its number.
 type New = (OwnedHandle, OwnedHandle, u32);
 
-/// A program without a window, behind everything else on the processor, that gets none of our handles: one of them can be the output of
-/// some other call, and whoever reads that would wait for this program, too (F147; 59 of 72 calls sent at once hung).
+/// A program without a window that gets none of our handles: one of them can be the output of some other call, and whoever reads that would wait
+/// for this program, too (F147; 59 of 72 calls sent at once hung). Only a Studio stands behind everything else on the processor: the hub, and the
+/// link that it starts, need next to nothing, and need it at once (F347).
 fn create(exe: &Path, args: &[&str], cwd: &Path, desktop: *mut u16, how: u32) -> io::Result<New> {
     let args: String = args.iter().map(|a| format!(" \"{a}\"")).collect();
     let mut line = wide(format!("\"{}\"{args}", exe.display()).as_ref());
@@ -203,6 +223,7 @@ fn create(exe: &Path, args: &[&str], cwd: &Path, desktop: *mut u16, how: u32) ->
         // alone: our window station without the right to change it (0x10). It takes it because the name of its desktop has no station in front.
         let (us, mut station) = (GetCurrentProcess(), null_mut());
         let (rights, studio) = (0xF037F & !0x10, !desktop.is_null());
+        let rank = if studio { BELOW_NORMAL_PRIORITY_CLASS } else { NORMAL_PRIORITY_CLASS };
         let (mut room, mut size) = ([0usize; 16], size_of::<[usize; 16]>());
         if studio {
             check(DuplicateHandle(us, GetProcessWindowStation(), us, &mut station, rights, 1, 0))?;
@@ -223,7 +244,7 @@ fn create(exe: &Path, args: &[&str], cwd: &Path, desktop: *mut u16, how: u32) ->
             null(),
             null(),
             studio.into(),
-            how | CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS | EXTENDED_STARTUPINFO_PRESENT,
+            how | rank | CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT,
             null(),
             wide(cwd).as_ptr(),
             (&raw const start).cast(),
@@ -285,6 +306,14 @@ impl Program {
         let mut list = [0usize; 65]; // how many, then each
         self.ask(JobObjectBasicProcessIdList, &mut list);
         list[1..].iter().map(|pid| *pid as u32).take_while(|pid| *pid != 0).collect()
+    }
+
+    /// Beside everybody's programs, or behind them, as at its start. What it starts later stands where it stands.
+    pub fn rank(&self, beside: bool) {
+        let class = if beside { NORMAL_PRIORITY_CLASS } else { BELOW_NORMAL_PRIORITY_CLASS };
+        for h in self.pids().into_iter().filter_map(|pid| process(pid, PROCESS_SET_INFORMATION)) {
+            unsafe { SetPriorityClass(h.as_raw_handle(), class) };
+        }
     }
 
     /// Seconds of one core it has used since it was started.
