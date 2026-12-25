@@ -146,7 +146,7 @@ impl Home {
 
     /// Makes the promise: `job` is a `new_folder` that holds the copies already. Is this the same call again, it goes.
     /// Dies the call before this, there is no job.
-    pub fn make(&self, call: &Call, job: &Folder) -> Result<Made, String> {
+    pub fn make(&self, call: &mut Call, job: &Folder) -> Result<Made, String> {
         let made = self.put(call, job).map_err(at(&job.dir));
         if !matches!(made, Ok(Made::New(_))) {
             let _ = fs::remove_dir_all(&job.dir);
@@ -154,10 +154,10 @@ impl Home {
         made
     }
 
-    fn put(&self, call: &Call, job: &Folder) -> io::Result<Made> {
+    fn put(&self, call: &mut Call, job: &Folder) -> io::Result<Made> {
         fs::write(job.path("job.luau"), &call.text)?;
-        let own = Call { job: job.n, ..call.clone() };
-        fs::write(job.path("call.json"), serde_json::to_string(&own)?)?;
+        call.job = job.n;
+        fs::write(job.path("call.json"), serde_json::to_string(call)?)?;
         let key = self.dir.join("same").join(call.key());
         let (read, began) = (key.with_extension("read"), Duration::from_millis(call.sent));
         let its = |key: &Path| match fs::read(key) {
@@ -391,13 +391,20 @@ impl Folder {
         self.path(name).exists()
     }
 
-    pub fn call(&self) -> Result<Call, String> {
-        let read = || {
-            let call = serde_json::from_slice(&read_ours(&self.path("call.json"))?)?;
-            let text = String::from_utf8(read_ours(&self.path("job.luau"))?);
-            Ok(Call { text: text.map_err(io::Error::other)?, ..call })
+    /// `call.json` alone, without `job.luau`: for titles, picture folders and `kit list`.
+    pub fn about(&self) -> Result<Call, String> {
+        let read = || -> io::Result<Call> {
+            Ok(serde_json::from_slice(&read_ours(&self.path("call.json"))?)?)
         };
-        read().map_err(at::<io::Error>(&self.dir))
+        read().map_err(at(&self.dir))
+    }
+
+    pub fn call(&self) -> Result<Call, String> {
+        let call = self.about()?;
+        let text = read_ours(&self.path("job.luau"))
+            .and_then(|b| String::from_utf8(b).map_err(io::Error::other))
+            .map_err(at(&self.dir))?;
+        Ok(Call { text, ..call })
     }
 
     /// Before the first part runs: one letter more.
@@ -562,7 +569,7 @@ pub mod tests {
     fn make(h: &Home, c: &Call, place: &str) -> Made {
         let job = h.new_folder().unwrap();
         fs::write(job.path("place.rbxl"), place).unwrap();
-        h.make(c, &job).unwrap()
+        h.make(&mut c.clone(), &job).unwrap()
     }
     fn new(m: Made) -> Folder {
         match m {
@@ -639,7 +646,7 @@ pub mod tests {
         let h = home("no-lock");
         fs::create_dir(h.dir.join("same.lock")).unwrap(); // nobody can open it as a file
         fs::write(h.dir.join("same").join(call(0).key()), "half a line").unwrap();
-        let made = h.make(&call(0), &h.new_folder().unwrap());
+        let made = h.make(&mut call(0), &h.new_folder().unwrap());
         assert!(made.is_err_and(|why| why.contains("send it again")) && h.line().is_empty());
     }
 
@@ -747,5 +754,21 @@ pub mod tests {
         assert!(!is(b"") && !is(b"x"));
         let archive = b"PK\x05\x06\0\0\0\0\x01\0\x01\0\x2e\0\0\0\x10\0\0\0\0\0";
         assert!(!is(archive), "a whole .rbx");
+    }
+
+    #[test]
+    fn about_reads_metadata_without_the_script() {
+        let h = home("about");
+        let mut c = Call { title: "my title".into(), what: "Town.rbxl".into(), ..call(1) };
+        let f = h.new_folder().unwrap();
+        let (key_before, text_ptr) = (c.key(), c.text.as_ptr());
+        let job = new(h.make(&mut c, &f).unwrap());
+        assert_eq!(c.job, job.n, "job number written in place without cloning call");
+        assert_eq!((c.text.as_ptr(), c.key()), (text_ptr, key_before));
+        fs::write(job.path("job.luau"), [0xff, 0xfe]).unwrap();
+        let meta = job.about().unwrap();
+        assert_eq!((meta.job, meta.title, meta.what, meta.cwd), (job.n, c.title, c.what, c.cwd));
+        assert!(meta.text.is_empty());
+        assert!(job.call().is_err(), "full call still rejects a broken script");
     }
 }

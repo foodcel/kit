@@ -126,7 +126,7 @@ mod tests {
     fn job(h: &Home, text: &str, target: &Path, old: Option<&str>) -> (Folder, Vec<Write>) {
         let (was, new) = (old.map(|_| "place.rbxl".into()), Some("saved.rbxl".into()));
         let saves = vec![Write { to: target.into(), old: was, new }];
-        let call = Call {
+        let mut call = Call {
             text: text.into(),
             place: Some(target.into()),
             copy: "place.rbxl".into(),
@@ -135,7 +135,7 @@ mod tests {
         };
         let f = h.new_folder().unwrap();
         fs::write(f.path("place.rbxl"), old.unwrap_or("")).unwrap();
-        h.make(&call, &f).unwrap();
+        h.make(&mut call, &f).unwrap();
         fs::write(f.path("saved.rbxl"), text).unwrap();
         (f, saves)
     }

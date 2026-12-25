@@ -545,7 +545,7 @@ impl<'a> Play<'a> {
         };
         let name = if name.is_empty() { "shot" } else { name };
         let file = match to {
-            Some(to) => self.job.call().unwrap_or_default().cwd.join(to),
+            Some(to) => self.job.about().unwrap_or_default().cwd.join(to),
             None => self.job.path(&format!("{n}-{name}.jpg")),
         };
         file.parent().map_or(Ok(()), fs::create_dir_all).map_err(at(&file))?;
