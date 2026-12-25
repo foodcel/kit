@@ -18,6 +18,8 @@ pub struct Wait {
     pub sent: u64,
     /// Two jobs with the same words here most likely want the same open place.
     pub place: String,
+    /// It measures frame times: nothing may take its memory away meanwhile.
+    pub measures: bool,
 }
 
 /// Of one chat's jobs none is passed by one that was sent so much later (ms), though that one's place lies open. Counted from job to job, not

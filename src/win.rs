@@ -11,7 +11,7 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::ptr::{null, null_mut};
-use std::sync::Mutex;
+use std::sync::{Mutex, atomic::AtomicBool};
 use std::time::{Duration, SystemTime};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Storage::FileSystem::*;
@@ -264,6 +264,8 @@ pub struct Program {
     pub pid: u32,
     /// What it plays now, for the board: `play.rs` says it, the hub reads it once a second.
     pub part: Mutex<String>,
+    /// That part plays in a game, so all of the place is loaded.
+    pub game: AtomicBool,
 }
 
 impl Program {
@@ -284,7 +286,7 @@ impl Program {
                 TerminateProcess(its, 1);
                 return Err(grouped.err().unwrap_or_else(io::Error::last_os_error));
             }
-            Ok(Program { process, group, pid, part: Mutex::default() })
+            Ok(Program { process, group, pid, part: Mutex::default(), game: false.into() })
         }
     }
 
@@ -326,6 +328,15 @@ impl Program {
             if yes { QUOTA_LIMITS_HARDWS_MAX_ENABLE } else { QUOTA_LIMITS_HARDWS_MAX_DISABLE };
         if let Some(h) = process(self.pid, rights) {
             unsafe { SetProcessWorkingSetSizeEx(h.as_raw_handle(), 1 << 20, 600 << 20, how) };
+        }
+    }
+
+    /// All that it and its copies hold leaves their memory, and what they touch comes back at once. The rest Windows packs to a quarter, a GB
+    /// in 3 s, with one processor (F361).
+    pub fn pack(&self) {
+        let rights = PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION;
+        for h in self.pids().into_iter().filter_map(|pid| process(pid, rights)) {
+            unsafe { K32EmptyWorkingSet(h.as_raw_handle()) };
         }
     }
 

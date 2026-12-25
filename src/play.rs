@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use std::fs;
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::path::PathBuf;
+use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant, SystemTime};
 
 pub enum End {
@@ -416,6 +417,7 @@ impl<'a> Play<'a> {
             limit = secs(CHARACTER + 5);
             let began = Instant::now();
             self.shows(*n);
+            self.studio.program.game.store(!edit, Relaxed);
             if let Some(players) = &mut self.players {
                 // We read his line up to a moment later than he took it (F274)
                 players.part = SystemTime::now() - secs(1);

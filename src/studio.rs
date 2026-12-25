@@ -316,6 +316,7 @@ impl Studio {
     /// to end (F301): a new Studio is there sooner.
     fn ends(&mut self, tool: &str, args: Value, line: Line) -> Result<(), String> {
         const NOT_YET: [&str; 2] = ["hasn't finished yet", "is busy"];
+        self.program.game.store(false, Ordering::Relaxed);
         let said = self.again(secs(20 + self.mb() / 4), &NOT_YET, |s| {
             let trip = s.send(tool, args.clone())?;
             s.over(trip, line.clone())

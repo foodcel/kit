@@ -23,6 +23,7 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{Scope, sleep};
 use std::time::{Duration, Instant};
@@ -54,6 +55,8 @@ const DISK: &str = "less than 5 GB are free on the drive with kit's folder, so n
 /// Nobody can sign in then, and each try would leave one more Studio hanging in its sign-in: no start until it answers.
 const AWAY: &str = "Roblox does not answer from this PC";
 const EMPTIED: &str = "the PC went down just after this was sent, and kit's own copy of it is empty. Right: send it again. Your files are as before";
+/// A Studio that holds less (GB) gives too little back for the work of packing it.
+const PACKS: f64 = 0.9;
 /// All jobs together may take so much of the disk, and so much stays free for others.
 const MOST_GB: u64 = 20;
 
@@ -248,6 +251,16 @@ impl State {
         let place = me.is_some() || self.roof(1, 0).is_ok();
         (self.open().next().is_none() && none && all && place && room()).then_some(needs)
     }
+    /// Memory is the wall: less is free than shall stay free, or somebody waits for some.
+    fn short(&self, (free, promise): (f64, f64)) -> bool {
+        let (floor, at_work) = (self.floor(), self.at_work(None));
+        let warm = self.seats.values().filter(|s| s.idle()).map(|s| s.gb).fold(0.0, f64::max);
+        let none = |w: &Wait| {
+            let holds = if self.has_window(w) { 0.0 } else { warm };
+            line::room(free, promise, floor, &at_work, holds, self.needs(w)).is_err()
+        };
+        free < floor || self.open().any(none)
+    }
     /// GB that come back from those of ours that end just now.
     fn back(&self) -> f64 {
         self.seats.values().filter(|s| s.state == "ends").map(|s| s.gb).sum()
@@ -382,6 +395,10 @@ pub struct Seat {
     pub gb: f64,
     /// The most it held in this job.
     pub most: f64,
+    /// A part of its job plays in a game; seconds since it last grew; it has given back what it does not touch: see `packs`.
+    pub game: bool,
+    pub calm: u32,
+    pub packed: bool,
     /// Seconds of a processor since its start, and processors it burns now.
     pub cpu: f64,
     pub burns: f64,
@@ -391,6 +408,13 @@ impl Seat {
     /// All of its own that run, or will run.
     fn studios(&self) -> usize {
         1 + self.copies
+    }
+    /// Memory is short, and its game has loaded: it touches a third of what it holds, a big town a sixth (F361). So much is what it needs from
+    /// then on, and above that it is packed once more.
+    fn packs(&self) -> bool {
+        let game = self.game && self.job.as_ref().is_none_or(|j| !j.measures);
+        let more = self.gb > if self.packed { self.needs.max(PACKS) } else { PACKS };
+        game && self.calm >= 3 && more && !["starts", "ends"].contains(&self.state)
     }
     /// It could take any job now. One with a window can not.
     fn idle(&self) -> bool {
@@ -509,6 +533,7 @@ impl Hub {
         let mut sweep = Instant::now() + Duration::from_secs(if self.full() { 0 } else { 30 });
         let all = std::thread::available_parallelism().map_or(4, |n| n.get()) as f64;
         let (mut idle, mut beside, his) = (win::idle(), false, studio::his_most());
+        let mut packs = Instant::now();
         loop {
             let line = self.home.line();
             let mut new = line.clone();
@@ -552,13 +577,28 @@ impl Hub {
                     .or_else(|| paused().then_some("the owner has paused kit"));
                 for s in st.seats.values_mut() {
                     let Some(p) = &s.studio else { continue };
-                    let cpu = p.cpu();
-                    (s.gb, s.burns, s.cpu) = (p.gb(), (cpu - s.cpu) / second.unwrap_or(1.0), cpu);
+                    let (cpu, gb) = (p.cpu(), p.gb());
+                    s.calm = if gb > s.gb + 0.05 { 0 } else { s.calm + 1 };
+                    s.game = p.game.load(Relaxed);
+                    (s.gb, s.burns, s.cpu) = (gb, (cpu - s.cpu) / second.unwrap_or(1.0), cpu);
                     s.most = s.most.max(s.gb);
                 }
                 let was = std::mem::replace(&mut idle, win::idle());
                 let ours = st.seats.values().map(|s| s.burns).sum();
-                beside = line::beside(beside, all, (idle - was) / second.unwrap_or(1.0), ours);
+                let spare = (idle - was) / second.unwrap_or(1.0);
+                beside = line::beside(beside, all, spare, ours);
+                // Memory is the wall and not the processor: the biggest first, and the next one when Windows is through with it (F361)
+                if spare > 2.0
+                    && Instant::now() >= packs
+                    && st.short(win::memory())
+                    && let big = st.seats.values_mut().filter(|s| s.packs())
+                    && let Some(s) = big.max_by(|a, b| a.gb.total_cmp(&b.gb))
+                {
+                    packs = Instant::now() + Duration::from_secs_f64(3.0 * s.gb);
+                    (s.packed, s.needs, s.calm) = (true, s.gb * 0.4, 0);
+                    let program = s.studio.clone();
+                    threads.spawn(move || program.map(|p| p.pack()));
+                }
                 st.seats.values().filter_map(|s| s.studio.as_ref()).for_each(|p| p.rank(beside));
                 self.tell(&st);
             }
@@ -649,11 +689,12 @@ impl Hub {
         let file = file && (c.after.is_none() || own[0].kind == Kind::Tree);
         let needs_none = job.has("played.json") || file;
         let file = job.path(&c.copy);
-        let key = (!needs_none).then(|| memory_key(&c, &file, &[before, own].concat()));
-        let place = lies(&c, &file);
+        let parts = [before, own].concat();
+        let key = (!needs_none).then(|| memory_key(&c, &file, &parts));
+        let (place, measures) = (lies(&c, &file), parts.iter().any(|p| p.measure));
         // A Studio that holds a game has no window: such a job plays all from the start.
         let after = c.after.filter(|_| key.as_ref().is_none_or(|k| k.1 != "window"));
-        Some((Wait { n, chat: c.chat, after, sent: c.sent, place }, key))
+        Some((Wait { n, chat: c.chat, after, sent: c.sent, place, measures }, key))
     }
 
     /// What the jobs before have played that it goes on with, and its own. Empty when the text can not be read: `play` says why.
@@ -827,13 +868,14 @@ impl Hub {
         let made = a.parts.iter().flat_map(|p| &p.files).next().map(|f| f.display().to_string());
         let picture = made.or(picture.then(String::new));
         let mut st = self.state();
-        let most = seat.and_then(|id| st.seats.get_mut(&id)).map(|s| {
+        let seat = seat.and_then(|id| st.seats.get_mut(&id)).map(|s| {
             s.gb = s.studio.as_ref().map_or(s.gb, |p| p.gb()); // the next choice of a job goes by it
             s.most = s.most.max(s.gb);
-            s.most
+            (s.most, s.packed)
         });
+        let (most, packed) = seat.unzip();
         let line = json!({"job": job.n, "chat": c.chat, "cwd": c.cwd, "title": c.title, "place": place, "size": size, "verdict": verdict, "why": a.why, "sent": c.sent,
-                          "began": began, "ended": now_ms(), "tries": job.tries(), "gb": most, "world": world, "players": players, "picture": picture,
+                          "began": began, "ended": now_ms(), "tries": job.tries(), "gb": most, "packed": packed, "world": world, "players": players, "picture": picture,
                           "saved": c.saves.first().filter(|_| ok).map(|s| &s.to), "published": published.map(|p| p.0),
                           "draft": published.map(|p| p.1), "version": published.and_then(|p| p.2)});
         st.sizes.learn(&line);
@@ -1018,6 +1060,7 @@ impl Chair<'_> {
         st.guess.take_if(|g| g.place == w.place); // this was it
         let s = st.seats.get_mut(&self.id)?;
         (s.job, s.needs, s.most, s.since) = (Some(w), needs, s.gb, now_ms());
+        (s.calm, s.packed) = (0, false);
         Some(job)
     }
 
@@ -1477,6 +1520,31 @@ mod tests {
         assert!(st.pick(Some(5), (5.2 + st.back(), 40.0)).is_some());
         st.seats.retain(|id, _| [1, 2, 10].contains(id));
         assert!(!st.in_the_way(10, true, memory), "nobody would be left to take it");
+    }
+
+    /// Red when a game is packed though it still loads, measures, or nobody lacks memory; and when one that was packed still has a claim on all it
+    /// held before: the job that waits would never begin.
+    #[test]
+    fn a_game_gives_back_what_it_does_not_touch_when_memory_is_short() {
+        let mut st = waiting(&["game"; 2]); // 1.3 GB each
+        let job = Some(st.jobs[&1].0.clone());
+        let game =
+            |gb, needs| Seat { state: "plays", gb, needs, calm: 3, game: true, ..Seat::default() };
+        let plays = || Seat { job: job.clone(), ..game(5.2, 5.8) };
+        assert!(plays().packs() && Seat { state: "held", held: Some(1), ..game(5.2, 5.8) }.packs());
+        assert!(!Seat { calm: 2, ..plays() }.packs(), "it still loads");
+        assert!(!Seat { game: false, ..plays() }.packs(), "a game that starts needs all of Edit");
+        let measures = Some(Wait { measures: true, ..Wait::default() });
+        assert!(!Seat { job: measures, ..plays() }.packs());
+        let packed = |gb| Seat { packed: true, job: job.clone(), ..game(gb, 2.1) };
+        assert!(!packed(1.8).packs() && packed(2.2).packs(), "once more when it has grown");
+
+        st.seats.insert(1, plays());
+        assert!(!st.short((8.0, 40.0)), "0.6 it may still take, 1.3 for the next, 6 stay free");
+        assert!(st.short((7.8, 40.0)), "the next one waits");
+        st.seats.insert(1, packed(0.4));
+        assert!(!st.short((9.1, 40.0)), "it claims 1.7 now, not 5.4");
+        assert!(st.short((5.9, 40.0)) && waiting(&[]).short((5.9, 40.0)), "others took memory");
     }
 
     /// Red when a Studio picks the job once more that it has just played: it closed its place then, though the next job wanted the same.
