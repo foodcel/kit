@@ -668,8 +668,8 @@ fn our_number(
         return Err("Studio has ended".into());
     }
     Err(format!(
-        "{HIS_TURN}: ours is signed in there, but does not show up on Studio's own link. That is a switch of each account, so most likely it \
-         is another account than before. Sign in as before, or switch it on: Assistant > ... > Manage MCP Servers > Enable Studio as MCP server"
+        "{HIS_TURN}: most likely it is signed in as another account than before, and there Studio's own link is switched off. Sign in as before, \
+         or switch it on: Assistant > ... > Manage MCP Servers > Enable Studio as MCP server"
     ))
 }
 

@@ -232,7 +232,9 @@ impl State {
                     "its Studio starts again: the last start failed".into()
                 }
                 _ if since > 20 => {
-                    format!("its Studio starts since {since} s: Roblox is slow to answer it")
+                    format!(
+                        "its Studio starts since {since} s: most likely Roblox is slow to answer it"
+                    )
                 }
                 _ => "its Studio starts".into(),
             }
@@ -669,10 +671,12 @@ impl Hub {
             // One start after the other: they wait for each other's sign-in anyway, and until then the jobs may be done.
             let starts = st.seats.values().any(|s| s.state == "starts");
             // Roblox's own no holds until another Studio has gone, or the owner has signed in: to ask often is only a burden for those that work
-            let long = [studio::TOO_MANY, studio::HIS_TURN];
-            let no = |(why, _): &(String, u64)| long.iter().any(|w| why.starts_with(w));
-            let no = st.trouble.as_ref().is_some_and(no);
-            let rest = if no { 20 } else { 5 };
+            let says = |w| st.trouble.as_ref().is_some_and(|(why, _)| why.starts_with(w));
+            let rest = match () {
+                () if says(studio::HIS_TURN) => 90, // such a start may take 65 s
+                () if says(studio::TOO_MANY) => 20,
+                () => 5,
+            };
             st.full.clear();
             if st.closed.is_none()
                 && !starts
