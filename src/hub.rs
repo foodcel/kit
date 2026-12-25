@@ -571,8 +571,15 @@ impl Hub {
     fn given(&self) -> Option<f64> {
         let file = self.home.dir.join("floor");
         let age = fs::metadata(&file).ok()?.modified().ok()?.elapsed().ok()?;
-        let gb: f64 = fs::read_to_string(file).ok()?.trim().parse().ok()?;
-        (age.as_secs() < 90 * 60 && gb >= 1.0).then_some(gb)
+        if age.as_secs() >= 90 * 60 {
+            return None;
+        }
+        // Somebody writes it anew just now, and it is empty for a moment: half of our Studios would go (`too_many`)
+        let gb: f64 = [0, 20, 40].iter().find_map(|ms| {
+            sleep(Duration::from_millis(*ms));
+            fs::read_to_string(&file).ok()?.trim().parse().ok()
+        })?;
+        (gb >= 1.0).then_some(gb)
     }
 
     /// A new job in the line, and what it asks of the PC; `None` there: it needs no Studio (any more).
