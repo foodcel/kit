@@ -24,7 +24,9 @@ use windows::Win32::System::Com::*;
 use windows::Win32::System::DataExchange::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::*;
-use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::System::Threading::{
+    CreateMutexW, GetStartupInfoW, STARTF_USESHOWWINDOW, STARTUPINFOW,
+};
 use windows::Win32::System::Time::*;
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
@@ -1568,6 +1570,14 @@ fn show(hwnd: HWND) -> Result<()> {
     }
 }
 
+/// Whoever started it wants it minimised or without the focus: a shortcut can say so.
+fn quiet() -> bool {
+    let mut s = STARTUPINFOW::default();
+    unsafe { GetStartupInfoW(&mut s) };
+    let how = [SW_SHOWMINIMIZED, SW_SHOWNOACTIVATE, SW_MINIMIZE, SW_SHOWMINNOACTIVE, SW_SHOWNA];
+    s.dwFlags.contains(STARTF_USESHOWWINDOW) && how.contains(&SHOW_WINDOW_CMD(s.wShowWindow.into()))
+}
+
 /// Brings the window of an earlier start to the front. False when there is none.
 fn front() -> bool {
     unsafe {
@@ -1679,7 +1689,9 @@ pub fn run(home: PathBuf, count: bool) -> Result<()> {
         }
         let _ = DwmFlush();
         set_dwm(hwnd, DWMWA_CLOAK, 0);
-        let _ = SetForegroundWindow(hwnd);
+        if !quiet() {
+            let _ = SetForegroundWindow(hwnd);
+        }
 
         with(App::look);
         // Whoever comes to the front or goes may uncover the window: 3 to 23 are those events, none of them frequent.

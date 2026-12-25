@@ -1782,10 +1782,14 @@ impl Ui {
     ) {
         let open = d.waiting.iter().position(|w| w.on == self.waits);
         let tall = if d.waiting.is_empty() { 0.0 } else { self.waiting(p, d, area.w, None) };
+        let all = if tall > 0.0 { long + 4.0 + tall } else { long };
         if let Some(i) = open.filter(|_| jump) {
+            // It reaches further than in the scene before, when it was still closed.
+            if let Some((roll, _)) = p.mv.rolls.get_mut(&part) {
+                roll.reach = (all - area.h).max(0.0).round();
+            }
             p.mv.roll(part, long + 9.0 + ROW * i as f32, MOVE, p.now);
         }
-        let all = if tall > 0.0 { long + 4.0 + tall } else { long };
         let at = p.scrolled(part, area, all);
         let low = area.y + area.h;
         // Where its line stands: it sticks to the lower edge, however far the jobs are scrolled.
@@ -2170,7 +2174,7 @@ impl Ui {
             }
         }
         // The iPhone's way in, one quiet row.
-        let r = rect(x, y, w, 64.0);
+        let r = rect(x, y, w, 48.0);
         p.fill(r, 8.0, CARD);
         let name = p.wide("iPhone", Type::Bold);
         let says = match (&*self.phone.error, self.phone.on, self.phone.phones.len()) {
@@ -2183,22 +2187,22 @@ impl Ui {
             (e, ..) => e.into(),
         };
         let wide = p.button_wide("Set up", Type::Body);
-        p.text(x + 16.0, y + 22.0, name, "iPhone", Type::Bold, INK);
+        p.text(x + 16.0, y + 14.0, name, "iPhone", Type::Bold, INK);
         let left = x + 28.0 + name;
-        p.text(left, y + 22.0, x + w - 28.0 - wide - left, &says, Type::Body, SOFT);
+        p.text(left, y + 14.0, x + w - 28.0 - wide - left, &says, Type::Body, SOFT);
         // Without the time, which would be told anew each time it changes.
         p.read(
-            rect(x + 16.0, y + 22.0, name, 20.0),
+            rect(x + 16.0, y + 14.0, name, 20.0),
             if self.phone.on { "iPhone, on" } else { "iPhone, off" },
         );
         p.button(
-            rect(x + w - 16.0 - wide, y + 16.0, wide, 32.0),
+            rect(x + w - 16.0 - wide, y + 8.0, wide, 32.0),
             "Set up",
             Kind::Plain,
             Hit::SetUp,
             false,
         );
-        y + 64.0
+        y + 48.0
     }
 
     /// Memory or processor: how it is now, and today. Gives back how high the card is.
@@ -2227,7 +2231,7 @@ impl Ui {
         let graph = y + 112.0 + ky;
         let short = l.bins.len() < 2;
         let none = "The graph begins now and grows while this window is open.";
-        let low = if short { 16.0 + p.m.high(none, Type::Body, w) } else { 184.0 };
+        let low = if short { 16.0 + p.m.high(none, Type::Body, w) } else { 172.0 };
         let h = graph + low + 16.0 - top;
         p.fill(rect(x - 16.0, y, w + 32.0, h), 8.0, CARD);
         let title = if cpu { "Processor today" } else { "Memory today" };
@@ -2257,7 +2261,7 @@ impl Ui {
         } else {
             let (_, alpha) = turned(p, ("graph", u64::from(cpu), 0));
             p.faded((0.0, 0.0, alpha), |p| {
-                lit = self.graph(p, d, rect(x, graph, w, 160.0), all, keep, &unit);
+                lit = self.graph(p, d, rect(x, graph, w, 148.0), all, keep, &unit);
             });
         }
         // The numbers under the mouse stand in the place of the key.
@@ -2654,7 +2658,10 @@ impl Ui {
             let title = p.wide(&n.title, Type::Bold).min(end - 44.0);
             p.text(44.0, y + 18.0, title, &n.title, Type::Bold, INK);
             let left = 44.0 + title + 12.0;
-            p.text(left, y + 18.0, end - left, &n.text, Type::Body, SOFT);
+            // Less than a word is no sentence.
+            if end - left >= 64.0 {
+                p.text(left, y + 18.0, end - left, &n.text, Type::Body, SOFT);
+            }
         });
         p.read(rect(44.0, y + 18.0, end - 44.0, 20.0), format!("{}, {}", n.title, n.text));
         if let Some((x, wide, t)) = turn {
@@ -3422,6 +3429,19 @@ mod tests {
             assert!(find(&late, "no coins").is_some() && find(&first, "no coins").is_some());
             assert_eq!(y(&ui.scene(SIZE, at + 2500, &Wide)), None, "{page}");
         }
+    }
+
+    #[test]
+    fn who_waits_comes_into_sight_when_opened() {
+        let mut ui = Ui::default();
+        ui.take(data(12, false), T);
+        let small = (860.0, 600.0);
+        ui.scene(small, T, &Wide);
+        let on = ui.data.waiting[0].on.clone();
+        ui.press(&Hit::Waits(on), T);
+        ui.scene(small, T, &Wide);
+        let s = ui.scene(small, T + 1000, &Wide);
+        assert!(find(&s, "Waiting").is_some_and(|r| r.y < 300.0));
     }
 
     #[test]

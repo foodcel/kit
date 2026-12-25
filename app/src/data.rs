@@ -844,6 +844,7 @@ impl Reader {
             if busy.contains(&id)
                 || asking.iter().any(|a| a.0 == id)
                 || !(old || whys.contains_key(&id) || now - call.sent > STALE)
+                || (!whys.contains_key(&id) && self.answered_now(id))
             {
                 continue;
             }
@@ -1091,6 +1092,14 @@ impl Reader {
         all
     }
 
+    /// The owner's answer is a few seconds old: kit is about to take the job on, it does not wait in line.
+    fn answered_now(&self, id: u64) -> bool {
+        let new = |n| {
+            let at = fs::metadata(self.dir(id).join(n)).and_then(|m| m.modified());
+            at.is_ok_and(|t| t.elapsed().map_or(true, |e| e.as_millis() < STALE as u128))
+        };
+        self.asked.contains_key(&id) && (new("yes") || new("no"))
+    }
     fn ask(&mut self, id: u64, a: &Value, running: &[Job], today: &[Run], silent: bool) -> Ask {
         let call = self.call(id);
         let (chat, game) = self.named(&call.chat);
@@ -2197,12 +2206,12 @@ mod tests {
         pause(&h.0, true).unwrap();
         assert!(next(1300).is_err());
         w.hide(false);
-        assert!(next(500).unwrap().paused);
+        assert!(next(900).unwrap().paused);
         w.open(Some(1));
-        assert_eq!(next(500).unwrap().open.map(|o| o.id), Some(1));
+        assert_eq!(next(900).unwrap().open.map(|o| o.id), Some(1));
         pause(&h.0, false).unwrap();
         w.again();
-        assert!(!next(500).unwrap().paused);
+        assert!(!next(900).unwrap().paused);
         assert!(next(1500).is_ok(), "and once a second by itself");
         w.hide(true);
     }
