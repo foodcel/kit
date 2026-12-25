@@ -588,7 +588,7 @@ impl Pen<'_> {
         if seen.h == 0.0 {
             seen.y = seen.y.min(view.y + view.h);
         }
-        self.s.spots.push(Spot { r: seen, does, role, name, on, off });
+        self.s.spots.push(Spot { r: seen, shape: vec![], does, role, name, on, off });
     }
     fn read(&mut self, r: Rect, name: impl Into<String>) {
         self.spot(r, Hit::Text, Role::Text, name.into(), false, false);
@@ -1001,9 +1001,7 @@ pub struct Ui {
     lost: Vec<(Job, i64, (f32, f32))>,
     /// The footer that was there last, and since when it goes.
     feet: Option<(Vec<Need>, Option<i64>)>,
-    isles: Vec<town::Game>,
-    card: Option<town::Card>,
-    town: Option<(town::Town, Vec<Op>, Vec<Spot<town::Hit>>)>,
+    town: town::Keep,
 }
 
 impl Ui {
@@ -1076,7 +1074,6 @@ impl Ui {
             }
             self.close(now);
         }
-        (self.isles, self.card) = town_of(&data);
         self.data = Rc::new(data);
         self.known = true;
     }
@@ -2231,7 +2228,6 @@ impl Ui {
         p.lines(rect(r.x, y + high, r.w, 0.0), why, Type::Cap, SOFT, 2.0, false);
     }
 
-    /// The Town is only made again when something of it is new.
     fn town(&mut self, p: &mut Pen, d: &Data, room: Rect) {
         let l = &d.load;
         let (total, cpu) = (l.total.max(1.0), l.cpu.max(0.0));
@@ -2242,67 +2238,39 @@ impl Ui {
             cpu: (cpu / 10.0).round() as f32 / 10.0,
             say: format!("{:.0} of {total:.0} GB · {cpu:.0}% busy", l.used),
         };
-        // The same rule as for every click: the last one lies on top.
-        let over = p.mouse.filter(|m| p.view().has(*m)).and_then(|m| {
-            let (.., spots) = self.town.as_ref()?;
-            spots.iter().rev().find(|s| s.r.has(m)).map(|s| s.does.clone())
-        });
+        let work = self.at_work(p.now, d);
+        for e in work.iter().filter_map(|w| w.1) {
+            p.mv.change(e.at + STAYS);
+        }
+        let (games, cards) = town_of(p, d, &work);
         let new = town::Town {
             room,
-            games: self.isles.clone(),
+            games,
             pc,
             waiting: d.waiting.iter().map(|w| w.jobs.len()).sum(),
-            card: self.card.clone(),
+            cards,
             open: self.open,
-            over,
+            mouse: p.mouse.filter(|m| p.view().has(*m)),
         };
-        if self.town.as_ref().is_none_or(|t| t.0 != new) {
-            let (ops, spots) = town::town(&new, p.m);
-            self.town = Some((new, ops, spots));
-        }
-        let Some((_, ops, spots)) = &self.town else { return };
-        let is = |t: &town::Hit| Hit::Town(t.clone());
-
-        // When it gets another room it glides there: how large it is drawn now, and where it begins.
-        let k = (room.w / 1500.0).min(room.h / 1072.0).max(0.001);
-        let o = (room.x + (room.w - 1500.0 * k) / 2.0, room.y + (room.h - 1072.0 * k) / 2.0);
-        let z = p.mv.to(("town", 0, 0), k, p.now) / k;
-        let at = (p.mv.to(("town", 0, 1), o.0, p.now), p.mv.to(("town", 0, 2), o.1, p.now));
-        let there = (z, at) == (1.0, o);
-        let by = |q: (f32, f32)| (at.0 + (q.0 - o.0) * z, at.1 + (q.1 - o.1) * z);
+        // On a page that has just opened everything stands where it belongs.
+        let (fresh, alpha) = turned(p, ("town", 0, 0));
+        let (mv, now) = (&mut p.mv, p.now);
+        let ms = if fresh { MOVE } else { 0 };
+        let (ops, spots) = town::town(&new, &mut self.town, p.m, &mut |name, from, to| {
+            mv.go(name, from, to, ms, Curve::Out, now)
+        });
         p.clip(room);
-        for (i, op) in ops.iter().enumerate() {
-            // The first one is the sea: it is there already.
-            let op = if there || i == 0 { op.clone() } else { zoomed(op, z, &by) };
-            let Op::Fox(r) = op else {
-                p.s.ops.push(op);
-                continue;
-            };
-            let Op::Fox(own) = ops[i] else { continue };
-            // Whose fox it is: town.rs puts his place for clicks around his face.
-            let (x, y) = (own.x + own.w / 2.0, own.y + own.h / 2.0);
-            let job = spots.iter().find_map(|s| match s.does {
-                town::Hit::Job(id)
-                    if (s.r.x + s.r.w / 2.0 - x).abs() < 1.0
-                        && (s.r.y + s.r.h / 2.0 - y).abs() < own.h / 3.0 =>
-                {
-                    Some(id)
-                }
-                _ => None,
-            });
-            let new = job.is_some_and(|id| !p.mv.had(("fox", id, 0)));
-            let (mut dy, mut alpha) = (0.0, 1.0);
-            if let Some(id) = job {
-                let from = if new { (-8.0 * k, 0.0) } else { (0.0, 1.0) };
-                dy = p.mv.go(("fox", id, 0), from.0, 0.0, MOVE, Curve::Out, p.now);
-                alpha = p.mv.go(("fox", id, 1), from.1, 1.0, MOVE, Curve::Ease, p.now);
-            }
-            p.faded((0.0, dy, alpha), |p| p.s.ops.push(Op::Fox(r)));
-        }
+        // The sea is there at once.
+        let mut ops = ops.into_iter();
+        p.s.ops.extend(ops.next());
+        p.faded((0.0, 0.0, alpha), |p| p.s.ops.extend(ops));
         for s in spots {
-            let does = is(&s.does);
+            let does = Hit::Town(s.does);
             p.ringed(inside(s.r, -2.0), 8.0, &does, false);
-            p.spot(s.r, does, s.role, s.name.clone(), s.on, s.off);
+            p.spot(s.r, does, s.role, s.name, s.on, s.off);
+            if let Some(last) = p.s.spots.last_mut() {
+                last.shape = s.shape;
+            }
         }
         p.unclip();
     }
@@ -3317,61 +3285,66 @@ fn pictures_of<'a>(d: &'a Data, open: &Opened<'a>) -> Vec<&'a Picture> {
     }
 }
 
-/// The games as the Town has them, and the card of the job that keeps failing.
-fn town_of(d: &Data) -> (Vec<town::Game>, Option<town::Card>) {
-    let job = |j: &Job| town::Job { id: j.id, title: j.title.clone(), fails: j.stuck.is_some() };
+/// The games as the Town has them, and whose pictures may hang there: first what keeps failing, then one of each game,
+/// pictures of this run before those of the last.
+fn town_of(p: &Pen, d: &Data, work: &AtWork) -> (Vec<town::Game>, Vec<town::Card>) {
+    let job = |(j, ended): &(&Job, Option<&Ended>)| town::Job {
+        id: j.id,
+        title: j.title.clone(),
+        fails: j.stuck.is_some(),
+        at: j.at,
+        of: j.of,
+        ended: ended.map(|e| e.run.ok),
+    };
     let game = |g: &Game| town::Game {
         name: g.name.clone(),
         done: g.done,
         all: g.all,
-        chats: g.chats,
         jobs: g.runs,
         last: d.finished.iter().filter(|r| r.game == g.name).map(|r| r.at).max().unwrap_or(0),
-        running: d.running.iter().filter(|j| j.game == g.name).map(job).collect(),
+        running: work.iter().filter(|(j, _)| j.game == g.name).map(job).collect(),
         asks: g.asks.and_then(|id| {
             let ask = d.asks.iter().find(|a| a.id == id)?;
             Some(town::Ask { job: id, what: ask.what.clone() })
         }),
         stuck: g.stuck.is_some(),
     };
-    let card = d.games.iter().find_map(|g| {
-        let run = d.finished.iter().find(|r| Some(&r.key) == g.stuck.as_ref())?;
-        let stuck = run.stuck.as_ref()?;
-        // While it tries again its fox is there, and the line goes to that one.
-        let now = d.running.iter().find(|j| j.key == run.key);
-        Some(town::Card {
-            job: now.map_or(run.id, |j| j.id),
-            game: g.name.clone(),
-            title: run.title.clone(),
-            say: format!("Same error {} times", stuck.n),
-            picture: run.picture.as_ref().map(|p| (p.path.clone(), p.at)),
-        })
-    });
-    (d.games.iter().map(game).collect(), card)
-}
-
-/// The Town's drawing `z` times as large, each point where `by` puts it. Words keep their size.
-fn zoomed(op: &Op, z: f32, by: &dyn Fn((f32, f32)) -> (f32, f32)) -> Op {
-    let all = |points: &[(f32, f32)]| points.iter().map(|p| by(*p)).collect::<Vec<_>>();
-    let place = |r: &Rect| {
-        let (x, y) = by((r.x, r.y));
-        rect(x, y, r.w * z, r.h * z)
+    let card = |job, game: &str, title: &str, picture: Option<&Picture>, says, fails| town::Card {
+        job,
+        game: game.into(),
+        title: title.into(),
+        picture: picture.map(|x| (x.path.clone(), x.at)),
+        says,
+        fails,
     };
-    let mut op = op.clone();
-    match &mut op {
-        Op::Fill { r, round, .. } | Op::Ring { r, round, .. } | Op::Picture { r, round, .. } => {
-            (*r, *round) = (place(r), *round * z);
-        }
-        Op::Text { r, .. } => (r.x, r.y) = by((r.x, r.y)),
-        Op::Line { points, wide, dash, .. } => {
-            (*points, *wide, *dash) = (all(points), *wide * z, *dash * z);
-        }
-        Op::Shape { points, .. } => *points = all(points),
-        Op::Circle { at, radius, .. } => (*at, *radius) = (by(*at), *radius * z),
-        Op::Fox(r) | Op::Clip(r) => *r = place(r),
-        Op::Unclip | Op::Fade { .. } | Op::Unfade => {}
+    let mut cards: Vec<town::Card> = d
+        .games
+        .iter()
+        .filter_map(|g| {
+            let run = d.finished.iter().find(|r| Some(&r.key) == g.stuck.as_ref())?;
+            let says = format!("Same error {} times", run.stuck.as_ref()?.n);
+            // While it tries again its fox is there, and the line goes to that one.
+            let now = d.running.iter().find(|j| j.key == run.key);
+            // One of an earlier run would show how it went well.
+            let picture = run.picture.as_ref().filter(|x| !x.before);
+            Some(card(now.map_or(run.id, |j| j.id), &g.name, &run.title, picture, says, true))
+        })
+        .collect();
+    let mut rest: Vec<(usize, bool, town::Card)> = vec![];
+    for (j, ended) in work {
+        let all = pictures(j, *ended);
+        let Some(last) = all.last().filter(|_| cards.iter().all(|c| c.job != j.id)) else {
+            continue;
+        };
+        let nth = rest.iter().filter(|r| r.2.game == j.game).count();
+        let when = if ended.is_some() { "Earlier" } else { "Last" };
+        let says =
+            if last.before { format!("{when} run, {}", p.clock(last.at)) } else { "".into() };
+        rest.push((nth, last.before, card(j.id, &j.game, &j.title, Some(last), says, false)));
     }
-    op
+    rest.sort_by_key(|r| (r.0, r.1));
+    cards.extend(rest.into_iter().map(|r| r.2));
+    (d.games.iter().map(game).collect(), cards)
 }
 
 #[cfg(test)]
