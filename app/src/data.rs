@@ -198,7 +198,7 @@ pub struct Tests {
     /// kit does not answer or cannot be read: what follows is old, and says nothing about now.
     pub silent: bool,
     pub any: bool,
-    /// Titles of all whose last run today failed.
+    /// Titles of all whose last run today failed; the same one of two chats once.
     pub failing: Vec<String>,
     /// Failed since the last publish, and pass now.
     pub good: usize,
@@ -1243,7 +1243,12 @@ impl Reader {
             tests: Tests {
                 silent,
                 any: !mine.is_empty(),
-                failing: mine.iter().filter(|r| !r.ok).map(|r| r.title.clone()).collect(),
+                failing: mine.iter().filter(|r| !r.ok).fold(vec![], |mut all, r| {
+                    if !all.contains(&r.title) {
+                        all.push(r.title.clone());
+                    }
+                    all
+                }),
                 good: mine.iter().filter(|r| r.ok && r.failed_at > since).count(),
                 running: running.iter().filter(|j| same(&j.folder)).count(),
             },
@@ -2157,6 +2162,7 @@ mod tests {
         };
         h.day(&[
             bad("old", json!({ "picture": pic("a.png") })),
+            bad("old", json!({ "chat": "thr_b" })),
             bad("was", json!({})),
             json!({ "title": "was", "published": 7 }),
             bad("new", json!({ "picture": pic("b.png") })),

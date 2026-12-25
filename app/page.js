@@ -128,7 +128,7 @@ const called = (a) => { const plain = (t) => t.toLowerCase().replace(/[^\p{L}\p{
 /** The question in one line: the bar at the bottom and the sheet say the same. */
 const question = (a) => (a.what === "publish" ? `Publish ${called(a)}?` : a.what === "draft" ? `Save ${called(a)} on Roblox?` : `Run ${called(a)} in Roblox's cloud?`);
 /** What kit itself knows of the folder that asks, whatever its agent says: today's jobs, each with its last run. */
-const jobsOf = (a) => [...day.runs.values()].filter((r) => r.folder.toLowerCase() === a.folder.toLowerCase()), stillFail = (n) => `${many(n, "job")} still ${n === 1 ? "fails" : "fail"}`;
+const jobsOf = (a) => [...day.runs.values()].filter((r) => r.folder.toLowerCase() === a.folder.toLowerCase()), badNames = (all) => [...new Set(all.filter((r) => !r.ok).map((r) => r.title))], stillFail = (n) => `${many(n, "job")} still ${n === 1 ? "fails" : "fail"}`;
 /** Its files cannot be read, and not only for a moment. */
 const unread = () => error && Date.now() - l.at > 5000;
 /** What needs him, the most pressing first. */
@@ -138,7 +138,7 @@ function needs(stuck) {
     ...(ui.says && !ui.job && !ui.review ? [{ title: "That did not work", text: ui.says }] : []),
     ...(l.stale !== null ? [{ title: "kit does not answer", text: l.stale ? `since ${clock(l.stale)}, and jobs wait` : "and jobs wait" }] : []),
     ...l.trouble.map((t) => ({ title: t.say, text: `since ${clock(t.since)}` })),
-    ...l.asks.map((a) => { const all = jobsOf(a), n = all.filter((r) => !r.ok).length; return { title: question(a), text: n ? stillFail(n) : all.length && l.stale === null ? "No job is failing" : a.say, go: `review:${a.job}`, button: "Review" }; }),
+    ...l.asks.map((a) => { const all = jobsOf(a), n = badNames(all).length; return { title: question(a), text: n ? stillFail(n) : all.length && l.stale === null ? "No job is failing" : a.say, go: `review:${a.job}`, button: "Review" }; }),
     ...stuck.map((s) => ({ title: s.run.title, text: `Same error ${s.stuck.n} times`, go: `job:${s.run.job}`, button: "Look", job: s.run.job, key: s.run.key, stuck: s.stuck })),
   ];
 }
@@ -317,8 +317,8 @@ function thisPc(ps) {
 
 /** The question itself. What he answers is what he was shown: `ui.review` is a copy, and core.ts compares it with the job's file. */
 function review() {
-  const a = ui.review, live_ = day.published.filter((r) => r.to === a.place).at(-1), mine = jobsOf(a), bad = mine.filter((r) => !r.ok), good = mine.filter((r) => r.ok && r.failed_at > (live_?.at ?? 0)).length, silent = l.stale !== null || unread() || Math.abs(Date.now() - heard) > 10_000, busy = l.running.filter((j) => j.folder.toLowerCase() === a.folder.toLowerCase()).length;
-  const go = a.what === "publish" ? "Publish" : a.what === "draft" ? "Save it" : "Run it", fail = bad.length ? `${stillFail(bad.length)}: ${bad.map((r) => r.title).join(", ")}` : "", state = silent ? "No answer from kit, these results may be old" : fail || (mine.length ? "No job is failing" : "No job has run today"), more = line(silent ? esc(fail) : "", good ? `${good} failed before and ${good === 1 ? "passes" : "pass"} now` : "", busy ? `${busy} still running` : "");
+  const a = ui.review, live_ = day.published.filter((r) => r.to === a.place).at(-1), mine = jobsOf(a), bad = badNames(mine), good = mine.filter((r) => r.ok && r.failed_at > (live_?.at ?? 0)).length, silent = l.stale !== null || unread() || Math.abs(Date.now() - heard) > 10_000, busy = l.running.filter((j) => j.folder.toLowerCase() === a.folder.toLowerCase()).length;
+  const go = a.what === "publish" ? "Publish" : a.what === "draft" ? "Save it" : "Run it", fail = bad.length ? `${stillFail(bad.length)}: ${bad.join(", ")}` : "", state = silent ? "No answer from kit, these results may be old" : fail || (mine.length ? "No job is failing" : "No job has run today"), more = line(silent ? esc(fail) : "", good ? `${good} failed before and ${good === 1 ? "passes" : "pass"} now` : "", busy ? `${busy} still running` : "");
   return `<div class="shade" data-key="ask" data-out="${phone() ? "sheet" : "none"}" data-do="back"><div class="box ${phone() ? "sheet" : ""}" data-do="" role="dialog" aria-modal="true" tabindex="-1"><h2>${esc(question(a))}</h2><button class="bare shut" data-do="back" title="Later">${CLOSE}</button><div class="soft">${a.what === "publish" ? "Players get it at once. You can't take it back from here." : a.what === "draft" ? "Players do not get it." : "It runs on Roblox's own machines, not on this PC."}</div>
    <div class="tests"><div class="row tight">${silent ? "" : bad.length ? CLOSE : mine.length ? TICK : ""}<span class="two-lines" title="${esc(state)}">${esc(state)}</span></div>${more ? `<div class="soft cut">${more}</div>` : ""}</div>
    <div class="well">${fact("Version", a.title)}${fact("Last published", live_ ? `${live_.why || "today"}, ${clock(live_.at)}` : "not today")}${fact("Place", a.place)}${fact("Asked by", `${nameOf(a.chat) || "an unknown chat"}, ${span(Date.now() - a.since)} ago`)}${a.say ? fact("Agent says", a.say, "soft") : ""}</div>
