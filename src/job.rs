@@ -254,6 +254,22 @@ fn misfits(at: usize, before: &[Part], parts: &[Part]) -> Vec<(usize, String)> {
     wrong
 }
 
+/// Surely too big for one Roblox script (F130): refused at hand-in before any copy. `play.rs` still checks the whole script.
+pub fn too_big(parts: &[Part]) -> Option<String> {
+    let (mut server, mut client) = (0, 0);
+    for p in parts {
+        let (Kind::Server { until } | Kind::Client { until }) = &p.kind else { continue };
+        let code = p.code.trim_end_matches('\n');
+        let code = until.as_ref().and_then(|_| code.strip_prefix('\n')).unwrap_or(code);
+        let n = code.len() + until.as_ref().map_or(0, String::len);
+        if matches!(p.kind, Kind::Server { .. }) { server += n } else { client += n }
+    }
+    let side = [("server", server), ("client", client)].into_iter().find(|(_, n)| *n > 190_000)?.0;
+    Some(format!(
+        "the {side} parts are too long together: a script in Roblox takes 200,000 letters"
+    ))
+}
+
 /// The text cut at its `--@`: line, what stands behind it, code under it. Line 0 is above them all.
 fn cut(text: &str) -> Vec<(usize, &str, &str)> {
     let (mut pieces, mut start, mut end) = (vec![(0, "", "")], 0, 0);
@@ -837,5 +853,42 @@ mod tests {
         }
         let many = read(&"--@ wait\n".repeat(13)).unwrap_err();
         assert!(many.lines().count() == 11 && many.ends_with("and 3 more"), "{many}");
+    }
+
+    #[test]
+    fn too_big_only_refuses_what_roblox_cannot_hold() {
+        let big = |text: &str| too_big(&read(text).unwrap()[0].parts);
+        let a = |n| "a".repeat(n);
+        assert_eq!(big(&format!("--@ server\n{}\n\n", a(189_999))), None); // 190,000 with leading \n
+        assert_eq!(big(&format!("--@ server\n{}\n--@ client\n{}", a(189_999), a(189_999))), None);
+        assert_eq!(big(&format!("--@ edit\n{}", a(300_000))), None);
+        assert_eq!(
+            big(&format!("--@ server\n{}", a(190_000))),
+            Some(
+                "the server parts are too long together: a script in Roblox takes 200,000 letters"
+                    .into()
+            )
+        );
+        assert_eq!(
+            big(&format!("--@ client\n{}\n--@ client\n{}", a(100_000), a(90_000))),
+            Some(
+                "the client parts are too long together: a script in Roblox takes 200,000 letters"
+                    .into()
+            )
+        );
+        assert_eq!(big(&format!("--@ server until {}\n{}", a(100_000), a(90_000))), None);
+        assert_eq!(
+            big(&format!("--@ server until {}\n{}", a(100_000), a(90_001))),
+            Some(
+                "the server parts are too long together: a script in Roblox takes 200,000 letters"
+                    .into()
+            )
+        );
+        // Server before client, as `play.rs` checks them.
+        assert!(
+            big(&format!("--@ client\n{}\n--@ server\n{}", a(190_001), a(190_001)))
+                .unwrap()
+                .starts_with("the server parts")
+        );
     }
 }

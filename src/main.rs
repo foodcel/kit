@@ -121,16 +121,17 @@ struct Plan {
     note: Option<String>,
 }
 
-fn ask(args: &[String]) -> Done {
-    let home = Home::open()?;
+/// All jobs of a call before any file is copied or any folder is made.
+fn plans(home: &Home, args: &[String]) -> Result<Vec<Plan>, String> {
     let (whats, text) = split(args)?;
     let (mut plans, mut pictures) = (vec![], vec![]);
     for (nth_place, what) in whats.iter().enumerate() {
         // `kit do j812`: its text is read as the rest of j812's.
         let (after, text) = (number(what), text.clone());
         let call = Call { what: what.clone(), text, nth_place, after, ..caller()? };
-        let before = hub::levels(&home, &call)?.concat();
-        for (nth_job, job) in job::read_on(&before, &call.text)?.iter().enumerate() {
+        let before = hub::levels(home, &call)?.concat();
+        let list = job::read_on(&before, &call.text)?;
+        for (nth_job, job) in list.iter().enumerate() {
             for part in &job.parts {
                 let Kind::Shot { to: Some(to), .. } = &part.kind else { continue };
                 let name = std::path::absolute(to).unwrap_or(to.clone()); // `./a.png` is `a.png`
@@ -143,7 +144,13 @@ fn ask(args: &[String]) -> Done {
                 }
                 pictures.push(name);
             }
-            let mut plan = plan(&home, Call { nth_job, ..call.clone() }, job)?;
+            let mut plan = plan(home, Call { nth_job, ..call.clone() }, job)?;
+            if whats.len() == 1
+                && list.len() == 1
+                && let Some(why) = job::too_big(&job.parts)
+            {
+                return Err(why);
+            }
             if whats.len() > 1 {
                 // Which place does this block of the answer speak of?
                 plan.call.title = format!("{what}: {}", plan.call.title);
@@ -151,6 +158,12 @@ fn ask(args: &[String]) -> Done {
             plans.push(plan);
         }
     }
+    Ok(plans)
+}
+
+fn ask(args: &[String]) -> Done {
+    let home = Home::open()?;
+    let plans = plans(&home, args)?;
     // Nobody ever writes into a copy, so jobs share the one of their place: a project of 346 MB is not copied eight times.
     // First every copy, then every promise: a place that can not be read is BAD, and nothing of the call is in the line.
     let jobs = plans.len();
@@ -679,5 +692,31 @@ mod tests {
         assert_eq!(t.next("j1", EDIT).unwrap().note, None);
         t.write("src/a.luau", "return 2");
         assert!(t.next("j1", EDIT).unwrap().note.is_some());
+    }
+
+    /// Red when a single job too big for Roblox gets copied and queued instead of refused at hand-in.
+    #[test]
+    fn a_single_too_big_job_is_refused_before_any_copy() {
+        let t = Try::new("too-big");
+        t.write("Town.rbxl", "place bytes");
+        t.write("Other.rbxl", "other bytes");
+        let place = t.1.join("Town.rbxl").to_string_lossy().into_owned();
+        let other = t.1.join("Other.rbxl").to_string_lossy().into_owned();
+        let missing = t.1.join("Missing.rbxl").to_string_lossy().into_owned();
+        let huge = format!("--@ client\n{}", "a".repeat(190_001));
+        let err = plans(&t.0, &[place.clone(), huge.clone()]).err().unwrap();
+        assert_eq!(
+            err,
+            "the client parts are too long together: a script in Roblox takes 200,000 letters"
+        );
+        assert!(
+            t.0.waiting().is_empty() && fs::read_dir(t.0.dir.join("jobs")).unwrap().count() == 0
+        );
+        // Missing place still fails on the file, not on the size.
+        assert!(!plans(&t.0, &[missing, huge.clone()]).err().unwrap().contains("too long"));
+        // Among several jobs, a BAD one must not stop the others.
+        let two = format!("--@ job ok\n--@ server\nreturn 1\n--@ job big\n{huge}");
+        assert_eq!(plans(&t.0, &[place.clone(), two]).unwrap().len(), 2);
+        assert_eq!(plans(&t.0, &[place, other, huge]).unwrap().len(), 2);
     }
 }
