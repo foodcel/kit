@@ -599,7 +599,7 @@ impl Hub {
             && job.once().is_none()
             && files.into_iter().chain(old).any(|f| emptied(&job.dir.join(f)))
         {
-            if job.end(&Answer::short(Verdict::Broken, EMPTIED.into())).is_ok() {
+            if job.end(&Answer::short(Verdict::Broken, EMPTIED)).is_ok() {
                 self.log(&job, now_ms(), None);
                 let _ = File::create(job.path("call.json")); // its name in `same/` is a link to this: empty, and the same call makes a new job
             }
@@ -1643,7 +1643,9 @@ mod tests {
         waits_long(&mut st, 1);
         assert_eq!(warm(&mut st), None, "not for ever");
         st.most = 3;
-        assert_eq!(warm(&mut st), Some(2), "it fits not even alone: it stops nobody");
+        assert_eq!(warm(&mut st), None, "five of the eight are too many, and go");
+        st.seats.retain(|id, _| *id <= 3);
+        assert_eq!(warm(&mut st), Some(2), "the game fits not even alone: it stops nobody");
     }
 
     #[test]

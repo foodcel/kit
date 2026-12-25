@@ -631,9 +631,9 @@ mod tests {
         t.write("Town.rbxl", "his work");
         let p = t.next("Town.rbxl", "--@ edit\nreturn 1\n--@ save").unwrap();
         let (job, parts) = (t.0.new_folder().unwrap(), &job::read(&p.call.text).unwrap()[0].parts);
-        p.copies.iter().for_each(|(from, to)| drop(fs::copy(from, job.path(to)).unwrap()));
+        p.copies.iter().for_each(|(from, to)| assert!(fs::copy(from, job.path(to)).unwrap() > 0));
         t.0.make(&p.call, &job).unwrap();
-        let mut save = |bytes: &str| {
+        let save = |bytes: &str| {
             fs::write(job.path(&p.call.saved()), bytes).unwrap();
             let end =
                 finish::finish(&t.0, &job, &p.call, parts, Answer::short(Verdict::Ok, ""), true);
