@@ -97,8 +97,8 @@ function fill() {
     end(job, chat, title, sent, sent + 1500, ended, { ...more, ...(i % 7 === 0 ? { picture: "after.png" } : {}) });
   });
   for (let i = 0; i < 6; i++) { const t = now - 52 * 60_000 + i * 10 * 60_000; call(40_800 + i, CHATS[3], CHATS[3].jobs[0], t - 9000, false); end(40_800 + i, CHATS[3], CHATS[3].jobs[0], t - 9000, t - 8000, t, { verdict: "FAIL", why: ERRORS[0] }); }
-  call(40_806, CHATS[0], "Slime Shop, version 41", now - 240_000, true);
-  json(at("jobs", "40806", "asks"), { what: "publish", place: PLACES["Slime Shop"], say: "212 changes since version 40, all 42 tests passed", file: "a41f09c2" });
+  call(40_806, CHATS[0], "Slime Shop, version 46", now - 240_000, true);
+  json(at("jobs", "40806", "asks"), { what: "publish", place: PLACES["Slime Shop"], say: "212 changes since version 45, all 42 tests passed", file: "a41f09c2" });
   [0, 1, 2, 3].forEach((c, i) => call(40_807 + i, CHATS[c], CHATS[c].jobs[0], now - [12, 8, 19, 15][i] * 1000, true));
   json(at("now.json"), { at: now, pid: 0, exe: "example", studios: [0, 1, 2].map((i) => studio(40_807 + i, now - [12, 8, 19][i] * 1000, i)), waiting: [{ job: 40_810, why: "needs 9 GB of memory, 2.1 to give and 2 stay free; 3 at work" }], trouble: [] });
 }
@@ -124,9 +124,9 @@ function live() {
     });
     if (waiting.length < 3 && rnd() < 0.22) { const c = pick(CHATS); call(next, c, pick(c.jobs), now, true); waiting.push(next++); }
     // His answer to the job that asks, as the hub would take it.
-    if (existsSync(at("line", "40806")) && existsSync(at("jobs", "40806", "yes"))) end(40_806, CHATS[0], "Slime Shop, version 41", now - 9000, now - 3000, now, { published: PLACES["Slime Shop"], version: 41 });
-    else if (existsSync(at("line", "40806")) && existsSync(at("jobs", "40806", "no"))) end(40_806, CHATS[0], "Slime Shop, version 41", now - 9000, now - 3000, now, { verdict: "STOPPED", why: "the owner said no" });
-    json(at("now.json"), { at: now, pid: process.pid, exe: "example", trouble: [], waiting: waiting.map((job, i) => ({ job, why: i ? "after the one before it" : "needs 1.3 GB of memory, 0.4 to give and 2 stay free; 3 at work" })),
+    if (existsSync(at("line", "40806")) && existsSync(at("jobs", "40806", "yes"))) end(40_806, CHATS[0], "Slime Shop, version 46", now - 9000, now - 3000, now, { published: PLACES["Slime Shop"], version: 46 });
+    else if (existsSync(at("line", "40806")) && existsSync(at("jobs", "40806", "no"))) end(40_806, CHATS[0], "Slime Shop, version 46", now - 9000, now - 3000, now, { verdict: "STOPPED", why: "the owner said no" });
+    json(at("now.json"), { at: now, pid: process.pid, exe: "example", trouble: [], waiting: waiting.map((job) => ({ job, why: "needs 1.3 GB of memory, 0.4 to give and 2 stay free; 3 at work" })),
       studios: runs.flatMap((r, i) => (r.job ? [studio(r.job, r.since, i, 1 + Math.min(4, Math.floor(((now - r.since) / r.last) * 0.005)))] : paused ? [] : [{ pid: 9000 + i, state: "empty", since: now, gb: 0.6, cpu: 0.1, window: false }])) });
   }, 1000);
 }

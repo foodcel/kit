@@ -13,7 +13,7 @@ export interface JobRef { job: number; title: string; chat: string; place: strin
 interface Group { why: string; n: number; first: number; last: JobRef; same: string }
 /** One job of the day, however often it ran: its last run, how many runs, how many of them failed. `folder`: the project's. */
 export interface Runs extends JobRef { key: string; ok: boolean; n: number; failed: number; /** When it failed last (0: never). */ failed_at: number; ms: number; folder: string; picture: string; /** Which run the picture is of: when that ended. */ picture_at: number }
-export interface ChatDay { id: string; done: number; failed: number; last: number; stuck: { n: number; since: number; why: string } | null }
+export interface ChatDay { id: string; done: number; failed: number; /** How long its jobs had a Studio. */ ms: number; last: number; stuck: { n: number; since: number; why: string } | null }
 export interface Asks { what: string; place: number; say: string; file: string }
 export type Ask = Asks & { job: number; title: string; chat: string; folder: string; since: number };
 export interface Running { /** The same job of an earlier run has the same one in `Day.runs`. */ key: string; job: number; title: string; chat: string; place: string; folder: string; part: string; since: number; gb: number; cpu: number; held: boolean }
@@ -46,7 +46,6 @@ export class Day {
   fails: number[] = Array(24).fill(0);
   /** By `Running.key`. */
   runs = new Map<string, Runs>();
-  folders = new Map<string, { done: number; failed: number; ms: number; chats: Set<string>; last: number }>();
   done = 0; jobs = 0; again = 0; unread = 0; waited = 0;
   chats = new Map<string, ChatDay & { fails: Map<string, Group> }>();
   errors = new Map<string, Group>();
@@ -96,14 +95,14 @@ export class Day {
     if (l.tries > 1) this.again++;
     if (l.cwd) this.cwds.add(l.cwd);
     let chat = this.chats.get(l.chat);
-    if (!chat) this.chats.set(l.chat, chat = { id: l.chat, done: 0, failed: 0, last: 0, stuck: null, fails: new Map() });
+    if (!chat) this.chats.set(l.chat, chat = { id: l.chat, done: 0, failed: 0, ms: 0, last: 0, stuck: null, fails: new Map() });
     chat.last = Math.max(chat.last, l.ended);
     if (l.verdict === "BROKEN") this.lost.push(ref);
     if (l.verdict !== "OK" && l.verdict !== "FAIL") return;
     this.done++; chat.done++;
-    const folder = folderOf(l.cwd), ok = l.verdict === "OK", ms = l.ended - (l.began || l.ended), run = this.runs.get(same), f = this.folders.get(folder) ?? { done: 0, failed: 0, ms: 0, chats: new Set(), last: 0 };
+    const folder = folderOf(l.cwd), ok = l.verdict === "OK", ms = l.ended - (l.began || l.ended), run = this.runs.get(same);
+    chat.ms += ms;
     this.runs.set(same, { ...ref, key: same, ok, ms, folder, n: (run?.n ?? 0) + 1, failed: (run?.failed ?? 0) + Number(!ok), failed_at: ok ? (run?.failed_at ?? 0) : l.ended, ...(l.picture ? { picture: l.picture, picture_at: l.ended } : { picture: run?.picture ?? "", picture_at: run?.picture_at ?? 0 }) });
-    this.folders.set(folder, { done: f.done + 1, failed: f.failed + Number(!ok), ms: f.ms + ms, chats: f.chats.add(l.chat), last: l.ended });
     if (!ok) this.fails[new Date(l.ended).getHours()]!++;
     this.waited += l.ended - l.sent;
     this.hours[new Date(l.ended).getHours()]!++;

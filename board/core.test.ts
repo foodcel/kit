@@ -144,5 +144,5 @@ test("a job that ran three times is one row, with its last result, its failures 
   const day = await dayOf(t, { cwd: "C:\\Repos\\Town", picture: "a.jpg" }, { verdict: "FAIL", why: "no coins", cwd: "C:/Repos/Town" }, { cwd: "C:/Repos/Town" }, { title: "other", cwd: "C:/Repos/Hat" });
   const [coins, other] = [...day.runs.values()];
   assert.deepEqual([coins!.n, coins!.failed, coins!.ok, coins!.picture, coins!.job, other!.n], [3, 1, true, "a.jpg", 3, 1]);
-  assert.deepEqual([...day.folders].map(([name, f]) => [name, f.done, f.failed]), [["Town", 3, 1], ["Hat", 1, 0]]);
+  assert.deepEqual([coins!.folder, other!.folder, day.chatList(NOW)[0]!.ms], ["Town", "Hat", coins!.ms * 4]);
 });
