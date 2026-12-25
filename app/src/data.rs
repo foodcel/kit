@@ -732,10 +732,13 @@ fn own_file() -> Option<PathBuf> {
     let dir = std::env::var_os("LOCALAPPDATA").filter(|d| !d.is_empty())?;
     Some(Path::new(&dir).join("studio-kit").join("known.json"))
 }
-/// The folder of the tool that runs jobs in the Roblox Player. It writes the same files as kit does (app/player.md), never into kit's own.
-pub fn player_home(kit: &Path) -> Option<PathBuf> {
+/// The folder of the tool that runs jobs in the Roblox Player. It writes the same files as kit does (app/player.md).
+pub fn player_home(kit: &Path) -> PathBuf {
     let set = |name| std::env::var_os(name).filter(|d| !d.is_empty()).map(PathBuf::from);
-    set("KIT_PLAYER_HOME").or_else(|| Some(set("LOCALAPPDATA")?.join("kit-player"))).filter(|home| home != kit)
+    let home = set("KIT_PLAYER_HOME").or_else(|| Some(set("LOCALAPPDATA")?.join("kit-player")));
+    // Kit's own folder is never the player's: its pause would be kit's. Then it is one that is not there.
+    let kits = |home: &PathBuf| home == kit || fs::canonicalize(home).ok() == fs::canonicalize(kit).ok();
+    home.filter(|home| !home.exists() || !kits(home)).unwrap_or_else(|| kit.join("kit-player"))
 }
 fn write_whole(file: &Path, what: &Value) -> std::io::Result<()> {
     if let Some(dir) = file.parent() {

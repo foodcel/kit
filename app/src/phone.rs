@@ -65,7 +65,7 @@ pub fn start(home: PathBuf, port: u16, origin: &str) -> Result<Phone, String> {
         let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
         t.map_or(0, |d| d.as_millis() as i64)
     };
-    let player = data::player_home().ok_or("LOCALAPPDATA is not set")?;
+    let player = data::player_home(&home);
     start_in(store, home, player, port, origin, ARRIVE, Box::new(clock))
 }
 
@@ -759,12 +759,15 @@ fn base64(bytes: &[u8]) -> String {
 
 /// `"in": "player"` means the player's tool. It is paused and stopped like kit, but asks nothing: a yes or no is for kit alone.
 fn change([kit, player]: [&Path; 2], q: &Value) -> Answer {
-    let home = match (&q["in"], q["what"].as_str()) {
-        (Value::Null, _) => kit,
-        (Value::String(tool), Some("pause" | "stop")) if tool == "player" => player,
+    let (home, theirs) = match (&q["in"], q["what"].as_str()) {
+        (Value::Null, _) => (kit, false),
+        (Value::String(tool), Some("pause" | "stop")) if tool == "player" => (player, true),
         _ => return Err("not for the phone".into()),
     };
-    let job = || q["job"].as_u64().filter(|n| *n > 0).ok_or("no job".to_string());
+    let job = || {
+        let n = q["job"].as_i64().map(|n| data::number(n, theirs)).filter(|n| *n > 0);
+        n.ok_or("no job".to_string())
+    };
     let text = |k: &str| q[k].as_str().map(String::from).ok_or(format!("no {k}"));
     match q["what"].as_str().unwrap_or("") {
         "answer" => {
