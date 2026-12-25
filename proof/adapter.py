@@ -561,9 +561,19 @@ class KitCliAdapter:
     def witness_log_paths(self, home: str) -> list[str]:
         if not self.is_real_studio:
             d = os.path.join(home, "logs")
-            return [os.path.join(d, n) for n in os.listdir(d) if n.startswith("Studio_") and n.endswith(".log")] if os.path.isdir(d) else []
+            try:
+                return [os.path.join(d, n) for n in os.listdir(d) if n.startswith("Studio_") and n.endswith(".log")]
+            except OSError:
+                return []
         if not os.path.isdir(_ROBLOX_LOGS): return []
-        return [f for f in glob.glob(os.path.join(_ROBLOX_LOGS, "*Studio*.log")) if os.path.exists(f) and os.path.getctime(f) >= self._run_start_ts - 2]
+        out: list[str] = []
+        for f in glob.glob(os.path.join(_ROBLOX_LOGS, "*Studio*.log")):
+            try:
+                if os.path.getctime(f) >= self._run_start_ts - 2:
+                    out.append(f)
+            except OSError:
+                continue
+        return out
 
     def as_adapter(self) -> ToolAdapter:
         return ToolAdapter(self.name, self.start, self.stop, self.submit, self.wait, self.pids, self.witness_log_paths, self.is_real_studio, self.cmd_prefix[0] if self.is_real_studio else None)
