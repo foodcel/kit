@@ -27,7 +27,7 @@ const LOADING: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 900
 const DARK: u32 = 4;
 /// Said once, by the first of them.
 const FILM: &str =
-    "; out of a film, because the light never stands still: Roblox's own menu is not on it";
+    "; out of a film, Studio's own picture was not ready in time: Roblox's own menu is not on it";
 
 /// How the folder with our twins of meshes is called: only an error over one of them says this word.
 pub const LENT: &str = "kit_lent";

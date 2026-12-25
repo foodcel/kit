@@ -130,23 +130,25 @@ struct View {
 
 /// Waits for a picture, half a second at a time, `most` times. `Err`: it is late, and at the last `steps` looks no new file had been asked for
 /// or come in; with the last look, a number of files and the shape of the screen. While more than `known` are on their way, 5 looks have to
-/// say the same. No step: it looks first.
+/// say the same. No step: it looks first. It is not late before `trips` such looks could have been taken: on a full PC the frames are long.
 fn late<T>(
     mut came: impl FnMut(Duration) -> Option<T>,
     mut look: impl FnMut() -> Option<(u64, f64)>,
-    (steps, most): (u32, u32),
+    (steps, most, trips): (u32, u32, u32),
     known: u64,
 ) -> Result<T, Option<(u64, f64)>> {
-    let (mut before, mut same, mut last) = (known, 0, None);
+    let (began, mut before, mut same, mut last) = (Instant::now(), known, 0, None);
     for n in 0..most {
         let wait = if steps + n == 0 { 0 } else { 500 };
         if let Some(it) = came(Duration::from_millis(wait)) {
             return Ok(it);
         }
+        let asked = Instant::now();
         last = look();
+        let trip = asked.elapsed();
         let Some((now, _)) = last else { break };
         (same, before) = (if now == before { same + 1 } else { 0 }, now);
-        if same >= if now > known { 5 } else { steps } {
+        if same >= (if now > known { 5 } else { steps }) && began.elapsed() >= trip * trips {
             break;
         }
     }
@@ -468,13 +470,15 @@ impl Studio {
             }
             None
         };
-        let steps = if view.seen.replace(true) { old.is_none().into() } else { 5 };
+        // However long a frame is, a calm game's picture takes 20 of them, its first 40, and a look 3 (F359)
+        let (steps, calm) =
+            if view.seen.replace(true) { (old.is_none().into(), 10) } else { (5, 20) };
         // Studio waits 10 s at most by itself. In a game that never stands still nobody waits that long for files either
         let before = view.left.take();
-        let (known, most) = (before.unwrap_or(0), if before.is_some() { 6 } else { 24 });
+        let (known, most, mut trips) = before.map_or((0, 24, calm), |left| (left, 6, 0));
         let mut film: Option<(PathBuf, u64)> = None;
         for _ in 0..2 {
-            let (left, shape) = match late(&mut came, look, (steps, most), known) {
+            let (left, shape) = match late(&mut came, look, (steps, most, trips), known) {
                 Ok(said) => {
                     film.map(|f| fs::remove_file(f.0));
                     return said;
@@ -486,6 +490,11 @@ impl Studio {
                 view.fails.set(true);
                 break;
             };
+            if let Some(Ok(own)) = came(Duration::ZERO) {
+                let _ = fs::remove_file(new); // Studio's own was only slow, and shows its menu, too
+                return Ok(own);
+            }
+            trips = 0;
             let now = look().map_or(left, |l| l.0);
             film = Some((new, now));
             // What the camera has just turned to is asked for while it is filmed: then once more. Not when we have waited for files already
@@ -992,8 +1001,8 @@ mod tests {
         let _ = fs::remove_file(path);
     }
 
-    /// Red when a picture is given up although files still come in, when kit waits 10 s because of a lamp that moves, or when a film shows a
-    /// thing half loaded that a job has just put into the game.
+    /// Red when a picture is given up although files still come in or its game is only slow, when kit waits 10 s because of a lamp that moves,
+    /// or when a film shows a thing half loaded that a job has just put into the game.
     #[test]
     fn a_picture_is_late_when_no_file_comes_in_any_more() {
         let run = |comes: usize, left: &[u64], steps, known| {
@@ -1002,7 +1011,7 @@ mod tests {
                 (asked, waited) = (asked + 1, waited + limit.as_millis());
                 (asked == comes).then_some("picture")
             };
-            let got = late(came, || looks.next().map(|n| (n, 0.5)), (steps, 24), known);
+            let got = late(came, || looks.next().map(|n| (n, 0.5)), (steps, 24, 0), known);
             (got.map_err(|last| last.map(|l| l.0)), waited)
         };
         assert_eq!(run(2, &[0], 5, 0), (Ok("picture"), 1000));
@@ -1015,6 +1024,17 @@ mod tests {
         let falls: Vec<u64> = (0..30).rev().collect();
         assert_eq!(run(20, &falls, 5, 0), (Ok("picture"), 10_000), "a big map loads");
         assert_eq!(run(99, &[], 5, 0), (Err(None), 500), "the game does not answer");
+
+        let mut asked = 0;
+        let came = |_| {
+            asked += 1;
+            (asked == 5).then_some("picture")
+        };
+        let look = || {
+            std::thread::sleep(Duration::from_millis(20));
+            Some((0, 0.5))
+        };
+        assert_eq!(late(came, look, (1, 24, 10), 0), Ok("picture"), "its frames are long");
     }
 
     /// Red when a Studio could be started or ended while another, or it itself, signs in: that signs the whole PC out.
