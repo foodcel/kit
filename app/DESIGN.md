@@ -110,7 +110,7 @@ The parts of Now, out of the other folder (`player.md`). It opens as Wall; each 
 - Tile: as in Now. From 280 inside the chat stands behind the game: "Slime Shop · Shop chat · Walks to the shop".
 - A free player: "Player 3", "Open, nothing to do", since when; no bar, no "Stop this job". On the Wall behind the others at first, in the List under "Free", the last heading. Who has just ended a job is not there twice.
 - "Pause all" stops new jobs in the player only; its name for the screen reader says so.
-- Nobody is open: "No Roblox Player is open", below it one soft sentence, no switch and no "Pause all".
+- Nobody is open: "No Roblox Player is open", below it one soft sentence, no switch and no "Pause all". Now has the same kind of sentence on a day without any job.
 - A player's job that keeps failing joins the footer on every page; "Look" opens it here. That its folder cannot be read is said only here.
 
 ## Open job (text at 24, 24 free at the right)

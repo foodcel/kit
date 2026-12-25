@@ -733,6 +733,12 @@ impl Pen<'_> {
         self.text(x, y, w, t, Type::Bold, INK);
         self.read(rect(x, y, w, 20.0), t);
     }
+    /// What will stand on a page that has nothing yet.
+    fn hint(&mut self, area: Rect, t: &str) {
+        let r = rect(24.0, area.y - 4.0, (area.w - 48.0).min(560.0), 0.0);
+        let h = self.lines(r, t, Type::Body, SOFT, 4.0, false);
+        self.read(Rect { h, ..r }, t);
+    }
     fn label(&mut self, x: f32, y: f32, w: f32, t: &str) -> f32 {
         self.text(x, y + 16.0, w, t, Type::Cap, SOFT);
         self.read(rect(x, y + 16.0, w, 16.0), t);
@@ -1783,8 +1789,15 @@ impl Ui {
             return;
         }
         let area = self.head(p, part, &title, &sub, &self.aside(), SOFT);
+        let new = d.finished.is_empty() && d.waiting.is_empty() && d.error.is_empty();
         match view {
-            _ if self.at_work(p.now, d).is_empty() => self.rest(p, d, area),
+            _ if self.at_work(p.now, d).is_empty() => {
+                if new {
+                    p.hint(area, "When an agent sends a job to Roblox Studio, it shows up here.");
+                } else {
+                    self.rest(p, d, area);
+                }
+            }
             View::Wall => self.wall(p, d, area, beside, needs),
             _ => self.list(p, d, area),
         }
@@ -1812,9 +1825,7 @@ impl Ui {
         if nobody && d.error.is_empty() {
             let t =
                 "When an agent plays a game in Roblox, its picture and what it does show up here.";
-            let r = rect(24.0, area.y - 4.0, (area.w - 48.0).min(560.0), 0.0);
-            let h = p.lines(r, t, Type::Body, SOFT, 4.0, false);
-            p.read(Rect { h, ..r }, t);
+            p.hint(area, t);
         } else if self.view() == View::List {
             self.list(p, d, area);
         } else {

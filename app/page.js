@@ -177,7 +177,8 @@ const atWork = () => [...l.running, ...gone.filter((j) => Date.now() - j.ended <
 
 function working(list, ps) {
   const n = l.running.length, h = new Date().getHours();
-  const sub = line(!l.paused ? "" : n ? `${n} still running` : "New jobs wait until you resume", day.hours[h] ? `${day.hours[h].toLocaleString("en")} finished this hour` : "", day.fails[h] ? `${day.fails[h].toLocaleString("en")} failed` : "", l.kept.length ? `${many(l.kept.length, "game stays", "games stay")} open for the next job` : "");
+  const sub = line(!l.paused ? "" : n ? `${n} still running` : "New jobs wait until you resume", day.hours[h] ? `${day.hours[h].toLocaleString("en")} finished this hour` : "", day.fails[h] ? `${day.fails[h].toLocaleString("en")} failed` : "", l.kept.length ? `${many(l.kept.length, "game stays", "games stay")} open for the next job` : "")
+    || (n || list.length || l.waiting.length ? "" : "When an agent sends a job to Roblox Studio, it shows up here.");
   return head(l.paused ? "Paused" : n ? `${n} running` : "Nothing is running", sub, phone() && atWork().length ? views() : "") + { list: rows, wall, town }[view()](list, ps);
 }
 /** A row: its name, what it does with its bar (narrow: its game when it has none), whose it is, and when. */
