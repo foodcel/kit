@@ -1479,7 +1479,10 @@ impl Ui {
         if let Err(e) = done
             && !late
         {
-            self.says = e;
+            // It can come when another job is open.
+            let mut all = self.data.running.iter().chain(&self.player.running);
+            let other = all.find(|j| act == Act::Stop(j.id) && self.open != Some(j.id));
+            self.says = other.map_or(e.clone(), |j| format!("“{}”: {e}", j.title));
         }
     }
 
@@ -1827,12 +1830,13 @@ impl Ui {
     fn at_work<'a>(&self, now: i64, d: &'a Data) -> AtWork<'a> {
         let ended = d.ended.iter().filter(|e| now - e.at < STAYS);
         // One that has just ended its job is not there twice.
+        // shortcut: by the time, not by its program: a second one that gets free in the same 2.5 s shows up that much later. Better once `Ended` knows its program.
         let twice = |j: &Job| ended.clone().any(|e| (e.at - j.since).abs() < STAYS);
         let free = d.free.iter().filter(|j| !twice(j)).map(|j| (j, None));
         let ended = ended.clone().map(|e| (&e.job, Some(e)));
         let mut all: AtWork =
             d.running.iter().map(|j| (j, None)).chain(ended).chain(free).collect();
-        all.sort_by_key(|(j, _)| (j.game == FREE, j.since, j.id));
+        all.sort_by_key(|(j, _)| (is_free(j.id), j.since, j.id));
         all
     }
     /// How strong somebody who ended still is.
@@ -2179,7 +2183,8 @@ impl Ui {
                 // Under the mouse the plate has the field's own colour.
                 let same = p.over(r) && !on && !p.held(&does, r);
                 p.fill(at, 8.0, if same { UP } else { CARD });
-                let last = self.fails(&self.data, &Opened::Runs(j));
+                let d = self.here();
+                let last = self.fails(&d, &Opened::Runs(j));
                 let why = last.filter(|_| says.icon == Icon::Dot);
                 let text = rect(at.x + 16.0, at.y + 12.0, at.w - 32.0, at.h - 24.0);
                 self.told(p, text, &says, why.map_or("", |r| first(&r.why)));
@@ -2187,7 +2192,7 @@ impl Ui {
                 p.picture(at, 8.0, &all, ended.is_some());
             }
             let mut y = at.y + pic + 4.0;
-            if ended.is_none() && j.game != FREE {
+            if ended.is_none() && !is_free(j.id) {
                 p.bar(rect(x, y, w, 4.0), j.id, (j.at, j.of), on);
             }
             y += 8.0;
@@ -2705,7 +2710,7 @@ impl Ui {
 
     fn pane(&self, p: &mut Pen, d: &Data, open: &Opened, r: Rect) {
         let (id, running) = match open {
-            Opened::Runs(j) => (j.id, j.game != FREE),
+            Opened::Runs(j) => (j.id, !is_free(j.id)),
             Opened::Ended(e) => (e.id, false),
         };
         let (x, w) = (r.x + 24.0, r.w - 48.0);
@@ -2856,7 +2861,7 @@ impl Ui {
         let mut fact = |name, value| facts.push((name, value, Type::Body, INK));
         match open {
             Opened::Runs(j) => {
-                fact(if j.game == FREE { "Free for" } else { "Running for" }, p.age(j.since));
+                fact(if is_free(j.id) { "Free for" } else { "Running for" }, p.age(j.since));
                 fact("Memory", format!("{:.1} GB", j.gb));
             }
             Opened::Ended(r) => {
@@ -3533,7 +3538,7 @@ mod tests {
             _ => false,
         });
         let free = |i| Job {
-            id: of(5000 + i),
+            id: of(5000 + i) + of(1),
             title: format!("Player {i}"),
             game: FREE.into(),
             does: "Open, nothing to do".into(),
@@ -3979,6 +3984,13 @@ mod tests {
             ui.take(d, T);
             assert!(hits(&ui.scene(SIZE, T, &Wide)).contains(&&Hit::Stop(player)));
             assert_eq!(ui.press(&Hit::Stop(player), T), Some(Act::Stop(player)));
+            // It fails while another job is open: there it says whose failure that is.
+            ui.press(&Hit::Look(kit), T);
+            ui.said(Act::Stop(player), Err("No answer.".into()), T);
+            assert!(ui.says.starts_with('“') && ui.says.ends_with("”: No answer."), "{}", ui.says);
+            ui.press(&Hit::Look(player), T);
+            ui.said(Act::Stop(player), Err("No answer.".into()), T);
+            assert_eq!(ui.says, "No answer.");
             ui.said(Act::Stop(player), Ok(()), T);
             assert_eq!(ui.open, None);
             ui.take(data(12, false), T);
