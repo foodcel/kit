@@ -351,8 +351,11 @@ fn arrive(s: &mut TcpStream, until: Instant) -> Result<Ask, u16> {
         {
             return Err(400);
         }
-        // Said twice, two readers could take a different one of them.
-        if named.insert(name.to_ascii_lowercase(), value.trim().to_string()).is_some() {
+        let name = name.to_ascii_lowercase();
+        // Said twice, two readers could take a different one of them. What nobody reads here may be there twice.
+        let ours = ["host", "origin", "cookie", "x-once", "content-length", "transfer-encoding"];
+        let ours = ours.contains(&&*name);
+        if named.insert(name, value.trim().to_string()).is_some() && ours {
             return Err(400);
         }
     }
@@ -678,9 +681,13 @@ fn read(homes: [&Path; 2], store: &Path, q: &Value, day: &str) -> Answer {
 /// The names in kit's folder that the page reads, and nothing else in there; no link either, wherever it leads.
 fn shown(home: &Path, path: &str) -> Result<PathBuf, String> {
     let job = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
+    let kind = |f: &str, all: &[&str]| f.rsplit_once('.').is_some_and(|(_, k)| all.contains(&&*k.to_lowercase()));
     let fine = match path.split('/').collect::<Vec<_>>()[..] {
-        ["now.json" | "pause" | "line" | "days" | "jobs"] | ["days", _] => true,
-        ["jobs", n] | ["jobs", n, _] => job(n),
+        ["now.json" | "pause" | "line" | "days" | "jobs"] => true,
+        ["days", f] => kind(f, &["jsonl"]),
+        ["jobs", n] => job(n),
+        ["jobs", n, "call.json" | "answer.json" | "asks" | "yes" | "no" | "tries" | "job.luau"] => job(n),
+        ["jobs", n, f] => job(n) && kind(f, &["png", "jpg", "jpeg"]),
         _ => false,
     };
     if !fine || path.contains('\\') {
@@ -1090,8 +1097,8 @@ mod tests {
     #[test]
     fn one_request_does_not_fill_the_memory() {
         let k = kit("much");
-        fs::write(k.home.join("jobs/7/big"), [b'x'; 300]).unwrap();
-        let big = json!({ "what": "read", "path": "jobs/7/big", "from": 0, "most": 300 });
+        fs::write(k.home.join("jobs/7/tries"), [b'x'; 300]).unwrap();
+        let big = json!({ "what": "read", "path": "jobs/7/tries", "from": 0, "most": 300 });
         let got = all_of([&k.home, &k.home], &k.top, &vec![big; 5], DAY, 1000);
         let fine = got.as_array().unwrap().iter().map(|a| a["ok"].is_string());
         assert_eq!(fine.collect::<Vec<_>>(), [true, true, true, false, false]);
@@ -1348,6 +1355,9 @@ mod tests {
         for (p, b) in [
             ("token", &b"SECRET"[..]),
             ("jobs/7/token", b"SECRET"),
+            ("jobs/7/key", b"SECRET"),
+            ("days/key", b"SECRET"),
+            ("days/key.txt", b"SECRET"),
             ("jobs/x/asks", b"SECRET"),
             ("player/now.json", b"SECRET"),
             ("example.json", b"SECRET"),
@@ -1412,6 +1422,9 @@ mod tests {
             "jobs/7/../../token",
             "jobs/7/token",
             "jobs/7/TOKEN.",
+            "jobs/7/key",
+            "days/key",
+            "days/key.txt",
             r"jobs\7\token",
             r"..\home\now.json",
             "jobs/8/token",
@@ -1544,7 +1557,8 @@ mod tests {
         is(format!("GET / HTTP/1.1\r\n{good}X: {}", "x".repeat(3 * HEAD)), 431);
         is(post("Content-Length: 4097\r\n", &" ".repeat(4097)), 413);
         is(post("Content-Length: 99999999999999999999999\r\n", "[]"), 413);
-        for twice in ["Host: pc.tail.ts.net\r\n", "Origin: x\r\n", "Content-Length: 2\r\n"] {
+        let cookies = "Cookie: a=b\r\n".repeat(2);
+        for twice in ["Host: pc.tail.ts.net\r\n", "Origin: x\r\n", "Content-Length: 2\r\n", &cookies] {
             is(post(&format!("Content-Length: 2\r\n{twice}"), "[]"), 400);
         }
         for odd in ["Content-Length: +2\r\n", "Content-Length: \r\n"] {

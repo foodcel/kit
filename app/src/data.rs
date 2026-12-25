@@ -737,8 +737,8 @@ pub fn player_home(kit: &Path) -> PathBuf {
     let set = |name| std::env::var_os(name).filter(|d| !d.is_empty()).map(PathBuf::from);
     let home = set("KIT_PLAYER_HOME").or_else(|| Some(set("LOCALAPPDATA")?.join("kit-player")));
     // Kit's own folder is never the player's: its pause would be kit's. Then it is one that is not there.
-    let kits = |home: &PathBuf| home == kit || fs::canonicalize(home).ok() == fs::canonicalize(kit).ok();
-    home.filter(|home| !home.exists() || !kits(home)).unwrap_or_else(|| kit.join("kit-player"))
+    let real = |home: &Path| fs::canonicalize(home).unwrap_or(home.into());
+    home.filter(|home| real(home) != real(kit)).unwrap_or_else(|| kit.join("kit-player"))
 }
 fn write_whole(file: &Path, what: &Value) -> std::io::Result<()> {
     if let Some(dir) = file.parent() {
