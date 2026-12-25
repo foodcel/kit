@@ -69,6 +69,8 @@ struct Hub {
     home: Home,
     state: Mutex<State>,
     bell: Condvar,
+    /// Wakes the first thread, which else sleeps until a name comes or goes in `line/`: a Studio has another state now.
+    lead: win::Bell,
     /// Places we have looked at, and what Studio may see of each: see `quiet`.
     quiets: Mutex<Vec<(PathBuf, Quiet)>>,
 }
@@ -493,7 +495,9 @@ pub fn run(home: Home, source: &Path) -> Result<(), String> {
     studio::clean(&home);
     let open = home.dir.join("open");
     fs::create_dir_all(&open).map_err(at(&open))?;
-    let hub = Hub { home, state: Mutex::default(), bell: Condvar::new(), quiets: Mutex::default() };
+    let lead = win::Bell::new().map_err(|e| format!("Windows gives no event: {e}"))?;
+    let (state, bell, quiets) = (Mutex::default(), Condvar::new(), Mutex::default());
+    let hub = Hub { home, state, bell, lead, quiets };
     let new_kit = std::thread::scope(|threads| hub.lead(threads, source));
     crate::link::forget();
     drop(lock);
@@ -588,6 +592,7 @@ impl Hub {
         let all = std::thread::available_parallelism().map_or(4, |n| n.get()) as f64;
         let (mut idle, mut beside, his) = (win::idle(), false, studio::his_most());
         let mut packs = Instant::now();
+        let mut watch = win::Watch::new(&self.home.dir.join("line"));
         loop {
             let line = self.home.line();
             let mut new = line.clone();
@@ -708,8 +713,15 @@ impl Hub {
                 self.tell(&st);
                 return new_kit;
             }
+            // Memory that comes back rings no bell: with a job or a guess that may want a new Studio it looks 18 times a second. Else once, for all
+            // that is written or looked at each second, and for a ring that got lost.
+            let wants = st.guess.is_some() || st.waiting().any(|w| !st.taken(w));
             drop(st);
             sleep(Duration::from_millis(5));
+            let second = Duration::from_secs(1);
+            let left = second.saturating_sub(told.map_or(second, |t| t.elapsed()));
+            let most = if wants { left.min(Duration::from_millis(50)) } else { left };
+            watch.wait(Some(&self.lead), most);
         }
     }
 
@@ -875,6 +887,7 @@ impl Hub {
                 let needs = st.sizes.need(&name, size, "edit", 1, false);
                 st.guess = Some(Guess { file, place, needs, since: now_ms() });
                 self.bell.notify_all();
+                self.lead.ring();
             }
         }
         Ok(over)
@@ -963,6 +976,7 @@ impl Drop for Chair<'_> {
     fn drop(&mut self) {
         self.hub.state().seats.remove(&self.id);
         self.hub.bell.notify_all();
+        self.hub.lead.ring();
     }
 }
 
@@ -979,6 +993,7 @@ impl Chair<'_> {
                 s.since = now_ms(); // with a job it is the moment that one began
             }
         });
+        self.hub.lead.ring();
     }
 
     /// Begins a job and plays it. `Some`: how it was called, and whether its game is held now. An error: this Studio is of no more use.
@@ -1435,6 +1450,30 @@ mod tests {
         }
     }
 
+    /// Red when the first thread looks at the line all the time though nothing happens: 200 times a second it cost 2 % of a core.
+    #[test]
+    fn the_first_thread_sleeps_until_something_happens() {
+        let dir = std::env::temp_dir().join(format!("kit-test-lead-{}", std::process::id()));
+        let (state, bell, quiets) = (Mutex::default(), Condvar::new(), Mutex::default());
+        let (home, lead) = (Home::at(dir.clone()).unwrap(), win::Bell::new().unwrap());
+        let (hub, source) = (Hub { home, state, bell, lead, quiets }, dir.join("kit.exe"));
+        fs::write(&source, "old").unwrap();
+        let (before, began) = (win::WAITS.get(), Instant::now());
+        std::thread::scope(|threads| {
+            threads.spawn(|| {
+                sleep(Duration::from_millis(1500));
+                fs::write(&source, "a new kit").unwrap(); // so it ends
+            });
+            assert!(std::thread::scope(|threads| hub.lead(threads, &source)));
+        });
+        let looks = win::WAITS.get() - before;
+        assert!(
+            looks > 0 && u64::from(looks) < 10 + 3 * began.elapsed().as_secs(),
+            "{looks} looks"
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     /// Red when BROKEN names only the link helper, and kit itself had ended three times (job 830 of the night of 24 Dec).
     #[test]
     fn a_try_without_a_death_was_lost_with_kit_itself() {
@@ -1458,7 +1497,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("kit-test-crash-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let (state, bell, quiets) = (Mutex::default(), Condvar::new(), Mutex::default());
-        let hub = Hub { home: Home::at(dir).unwrap(), state, bell, quiets };
+        let lead = win::Bell::new().unwrap();
+        let hub = Hub { home: Home::at(dir).unwrap(), state, bell, lead, quiets };
         let make = |text: String, sent: u64| {
             let job = hub.home.new_folder().unwrap();
             fs::write(job.path("place.rbxl"), "<roblox!").unwrap();

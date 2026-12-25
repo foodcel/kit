@@ -442,6 +442,8 @@ fn numbers(args: &[String]) -> Result<(Home, Vec<Folder>), String> {
 fn wait(home: &Home, jobs: Vec<Folder>, mut shown: Vec<Shown>, note: &str) -> Done {
     let (start, mut look, mut trouble) = (Instant::now(), Instant::now(), String::new());
     let mut open = jobs.clone();
+    // The hub takes a job off the line right behind its answer. A question to the owner leaves no mark there: the look of each second finds it.
+    let mut line = win::Watch::new(&home.dir.join("line"));
     loop {
         // What only waits for the owner's yes may take hours.
         open.retain(|j| !j.has("answer.json") && !finish::asks(&j.dir));
@@ -462,6 +464,7 @@ fn wait(home: &Home, jobs: Vec<Folder>, mut shown: Vec<Shown>, note: &str) -> Do
             _ => 25,
         };
         std::thread::sleep(Duration::from_millis(pause));
+        line.wait(None, look.saturating_duration_since(Instant::now()));
     }
     let now = now(home);
     let mut read = vec![];
@@ -572,6 +575,32 @@ mod tests {
     use super::*;
 
     const EDIT: &str = "--@ edit\nreturn 1";
+
+    /// Red when a call looks for its answer all the time while the job runs, or when it does not find a question to the owner.
+    #[test]
+    fn a_call_sleeps_until_its_job_leaves_the_line() {
+        let t = Try::new("sleeps");
+        let hub = win::lock_file(&t.0.dir.join("hub.lock")).unwrap();
+        hub.lock().unwrap(); // so that it starts none
+        let jobs = [1, 2].map(|_| t.0.new_folder().unwrap());
+        let [one, two] = &jobs;
+        let (before, began) = (win::WAITS.get(), Instant::now());
+        let done = std::thread::scope(|threads| {
+            threads.spawn(|| {
+                std::thread::sleep(Duration::from_millis(1500));
+                fs::write(one.path("asks"), "{}").unwrap();
+                two.end(&Answer::short(Verdict::Ok, "")).unwrap();
+                t.0.off_the_line(two.n);
+            });
+            wait(&t.0, jobs.to_vec(), vec![], "").unwrap()
+        });
+        let (looks, text) = (win::WAITS.get() - before, done.1);
+        assert!(text.contains("it waits for the owner's yes"), "{text}");
+        assert!(
+            looks > 0 && u64::from(looks) < 10 + 3 * began.elapsed().as_secs(),
+            "{looks} looks"
+        );
+    }
 
     /// A home and a folder for places; each `did` is a job that has ended OK, each `next` the plan of a new one.
     struct Try(Home, PathBuf);

@@ -65,6 +65,54 @@ pub fn lock_file(path: &Path) -> io::Result<File> {
     how.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE).open(path)
 }
 
+/// Somebody in our own program rings, and whoever waits in `Watch::wait` wakes up, now or at its next wait.
+pub struct Bell(OwnedHandle);
+impl Bell {
+    pub fn new() -> io::Result<Bell> {
+        owned(unsafe { CreateEventW(null(), 0, 0, null()) }).map(Bell)
+    }
+    pub fn ring(&self) {
+        unsafe { SetEvent(self.0.as_raw_handle()) };
+    }
+}
+
+/// Hears of each name that comes or goes in one folder. What happens between two waits ends the next one at once, so nothing is missed.
+pub struct Watch(Option<HANDLE>);
+impl Watch {
+    pub fn new(dir: &Path) -> Watch {
+        let how = FILE_NOTIFY_CHANGE_FILE_NAME;
+        let h = unsafe { FindFirstChangeNotificationW(wide(dir).as_ptr(), 0, how) };
+        Watch(Some(h).filter(|h| *h != INVALID_HANDLE_VALUE))
+    }
+
+    /// Until a name comes or goes, the bell rings or `most` is over. Windows does not watch this folder (any more): back at once. So whoever calls
+    /// this in a loop makes a short pause of his own first: that is all he has then, and in a storm of rings he looks no more often.
+    pub fn wait(&mut self, bell: Option<&Bell>, most: Duration) {
+        #[cfg(test)]
+        WAITS.set(WAITS.get() + 1);
+        let Some(folder) = self.0 else { return };
+        let all = [folder, bell.map_or(null_mut(), |b| b.0.as_raw_handle())];
+        let (n, ms) = (1 + u32::from(bell.is_some()), most.as_millis() as u32 + 1);
+        let on = match unsafe { WaitForMultipleObjects(n, all.as_ptr(), 0, ms) } {
+            WAIT_OBJECT_0 => unsafe { FindNextChangeNotification(folder) != 0 },
+            other => other != WAIT_FAILED,
+        };
+        if !on {
+            *self = Watch(None);
+        }
+    }
+}
+impl Drop for Watch {
+    fn drop(&mut self) {
+        self.0.iter().for_each(|h| unsafe { _ = FindCloseChangeNotification(*h) });
+    }
+}
+#[cfg(test)]
+thread_local! {
+    /// How often this thread has waited: the tests of the two loops count their looks by it.
+    pub static WAITS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
 /// Is this the error of a file that somebody else has in his hand just now?
 pub fn is_held(e: &io::Error) -> bool {
     matches!(e.raw_os_error(), Some(5 | 32 | 33 | 1224 | 6800))
@@ -707,6 +755,27 @@ mod tests {
         std::fs::write(&film, "no film").unwrap();
         assert!(picture(&film, None, 9.0, 0.0, &half).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Red when a ring between two waits is lost, or when a folder that can not be watched stops somebody for longer than his own pause.
+    #[test]
+    fn what_rings_between_two_waits_ends_the_next_one() {
+        let dir = std::env::temp_dir().join(format!("kit-test-watch-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (bell, long) = (Bell::new().unwrap(), Duration::from_secs(30));
+        let began = std::time::Instant::now();
+        let mut watch = Watch::new(&dir);
+        for _ in 0..3 {
+            std::fs::write(dir.join("812"), "").unwrap();
+            watch.wait(Some(&bell), long);
+            bell.ring();
+            watch.wait(Some(&bell), long);
+            std::fs::remove_file(dir.join("812")).unwrap();
+            watch.wait(None, long);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+        Watch::new(&dir).wait(Some(&bell), long);
+        assert!(began.elapsed() < long, "a ring was lost");
     }
 
     /// Breaks: another program taken for the one that listens, so that a link helper goes on which the Studios of others hang.
