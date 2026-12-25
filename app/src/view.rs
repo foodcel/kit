@@ -2820,7 +2820,8 @@ impl Ui {
         let (fails, all) = (self.fails(d, open), pictures_of(d, open));
         let page = w + 48.0;
         // A low window keeps its room for the words, a large one is there for the picture.
-        let high = (page * 9.0 / 16.0).min(p.s.size.1 * (page / 1440.0).min(0.5)).round();
+        let part = if self.covers() { 1.0 / 3.0 } else { (page / 1440.0).min(0.5) };
+        let high = (page * 9.0 / 16.0).min(p.s.size.1 * part).round();
         // With room for it the facts stand beside the steps.
         let half = if w > 700.0 { ((w - 48.0) / 2.0).round() } else { w };
         let mut y = y;

@@ -115,7 +115,7 @@ The parts of Now, out of the other folder (`player.md`). It opens as Wall; each 
 
 ## Open job (text at 24, 24 free at the right)
 
-1. Picture over the whole width, 16:9, cut to `W of the job / 1440` of H, at most half: 360 x 190 at 1180 x 760. No radius, label "Last run, …". Close button 32 x 32, 16 from top and right, on bg 90 % with an edge of 1 in up.
+1. Picture over the whole width, 16:9, at most `W of the job / 1440` of H and never more than half (360 x 190 at 1180 x 760), a third where the job takes the page's place. No radius, label "Last run, …". Close button 32 x 32, 16 from top and right, on bg 90 % with an edge of 1 in up.
 2. 16, title (at most 3 lines, 32 free at the right when no picture is above), "game · chat" (one line).
 3. Label "Step 4 of 5", then steps, 28 each: icon 10, 8, text. Done: tick, soft. Now: arrow, ink, plate up, 12 wider at both sides. To come: no icon, soft. Before the steps are read their rows are there, empty. Over nine steps: only the seven around the one it is at, "21 done" with a tick above them, "20 more" below.
    Failed, and its answer says where: the same list, cross at that step, label "Step 3 of 5". It does not say: no steps.
