@@ -11,6 +11,7 @@ use crate::win::{self, Lock, Program};
 use crate::window::films;
 use serde_json::{Value, json};
 use std::cell::Cell;
+use std::cmp::Reverse;
 use std::collections::VecDeque;
 use std::fs;
 use std::io::Read;
@@ -237,12 +238,16 @@ impl Studio {
             if why != ONLY_WINDOW {
                 return why;
             }
-            let _ = fs::write(mark(&folder), "");
+            let _ = fs::write(only_window(&folder), ONLY_WINDOW); // not empty: that would leave the time of the last try as it was
             match self::folder(home) {
                 Ok(other) if other != folder => format!("{why}: kit takes the one before"),
                 _ => format!("{HIS_TURN}: {why}. Open it, signed in with the usual account: it brings its own version back"),
             }
         })?;
+        if !window {
+            let _ = fs::write(works(&folder), "");
+            let _ = fs::remove_file(only_window(&folder)); // the last try counts
+        }
         Ok(studio)
     }
 
@@ -889,25 +894,30 @@ pub fn away(file: &Path) {
     let _ = fs::remove_file(format!("{}.lock", file.display()));
 }
 
-/// Stands beside our folder of a Studio that came with a window though we had asked for none.
-fn mark(folder: &Path) -> PathBuf {
+/// Two marks beside our folder of a Studio: it came with a window though we had asked for none, and it has come without one.
+fn only_window(folder: &Path) -> PathBuf {
     folder.with_extension("window")
 }
+fn works(folder: &Path) -> PathBuf {
+    folder.with_extension("works")
+}
 
-/// The newest of these Studios, one with a mark only when there is no other: a sign-in with another account brings the version that Roblox
-/// has for that one, and on 25 Dec it was an older one that knows nothing of `--headless` (F364).
+/// The newest of these Studios. Those that came with a window stand behind all others, the one whose last try is longest ago first: a sign-in
+/// with another account brings the version that Roblox has for that one, and on 25 Dec it was one that knows nothing of `--headless` (F364).
 fn newest(versions: impl Iterator<Item = PathBuf>, ours: &Path) -> Option<PathBuf> {
-    let age = |d: &Path| d.join(STUDIO).metadata().and_then(|m| m.modified()).ok();
-    let good = |d: &Path| !mark(&ours.join(d.file_name().unwrap_or_default())).exists();
-    let all = versions.filter_map(|d| Some(((good(&d), age(&d)?), d)));
+    let time = |f: PathBuf| f.metadata().and_then(|m| m.modified()).ok();
+    let failed = |d: &Path| time(only_window(&ours.join(d.file_name().unwrap_or_default())));
+    let all = versions.filter_map(|d| Some(((Reverse(failed(&d)), time(d.join(STUDIO))?), d)));
     all.max_by_key(|(key, _)| *key).map(|(_, d)| d)
 }
 
-/// Our own folder of the newest Studio on this PC: hard links, so it takes no space, and what runs from here is ours.
+/// Our own folder of the newest Studio on this PC: hard links, so it takes no space, and what runs from here is ours. Roblox may have taken
+/// away the last one that runs without a window: then it still lies here.
 pub fn folder(home: &Home) -> Result<PathBuf, String> {
     let ours = home.dir.join("studio");
-    let versions = fs::read_dir(local().join("Roblox").join("Versions")).into_iter().flatten();
-    let from = newest(versions.flatten().map(|d| d.path()), &ours)
+    let all = |d: &Path| fs::read_dir(d).into_iter().flatten().flatten().map(|d| d.path());
+    let kept = all(&ours).filter(|d| works(d).exists());
+    let from = newest(kept.chain(all(&local().join("Roblox").join("Versions"))), &ours)
         .ok_or("Roblox Studio is not installed on this PC")?;
     let to = ours.join(from.file_name().unwrap_or_default());
     let no = |e: std::io::Error| format!("{} can not be made: {e}", to.display());
@@ -951,9 +961,10 @@ fn mirror(from: &Path, to: &Path) -> std::io::Result<()> {
     })
 }
 
-/// Our folders of older Studios: their hard links would keep the 1 to 2 GB of a version that Roblox has long taken away.
+/// Our folders of older Studios: their hard links would keep the 1 to 2 GB of a version that Roblox has long taken away. Not before the
+/// newest has run without a window: until then an older one may be the only one that does.
 pub fn old_versions(home: &Home) {
-    let Ok(newest) = folder(home) else { return };
+    let Some(newest) = folder(home).ok().filter(|f| works(f).exists()) else { return };
     let runs = win::programs();
     for dir in fs::read_dir(home.dir.join("studio")).into_iter().flatten().flatten() {
         let dir = dir.path();
@@ -1073,10 +1084,13 @@ mod tests {
         fs::create_dir_all(&ours).unwrap();
         let takes = || newest(versions.iter().cloned(), &ours).unwrap();
         assert_eq!(takes(), versions[1], "the newest");
-        fs::write(mark(&ours.join("version-2")), "").unwrap();
+        fs::write(only_window(&ours.join("version-2")), ONLY_WINDOW).unwrap();
         assert_eq!(takes(), versions[0]);
-        fs::write(mark(&ours.join("version-1")), "").unwrap();
-        assert_eq!(takes(), versions[1]);
+        for (v, next) in [("version-1", 1), ("version-2", 0), ("version-1", 1)] {
+            std::thread::sleep(Duration::from_millis(30));
+            fs::write(only_window(&ours.join(v)), ONLY_WINDOW).unwrap();
+            assert_eq!(takes(), versions[next], "all came with a window: in turn");
+        }
         let _ = fs::remove_dir_all(dir);
     }
 
