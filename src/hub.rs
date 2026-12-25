@@ -228,6 +228,9 @@ impl State {
                     format!("j{n} has waited longer and needs {gb:.1} GB: it goes first")
                 }
                 _ if !self.full.is_empty() => self.full.clone(),
+                _ if self.trouble.is_some() => {
+                    "its Studio starts again: the last start failed".into()
+                }
                 _ if since > 20 => {
                     format!("its Studio starts since {since} s: Roblox is slow to answer it")
                 }
@@ -331,6 +334,7 @@ impl State {
             others.iter().filter(|s| id.is_none() && s.idle()).map(|s| s.gb).collect();
         let ours: f64 = self.seats.values().map(|s| s.gb).sum();
         let served = |chat: &str| self.served.get(chat).copied().unwrap_or(0);
+        let long = |w: &Wait| now_ms().saturating_sub(w.sent) > PASSED;
         let (mut first, mut found) = (None::<Wait>, None);
         let (floor, shows) = (self.floor(), self.shows());
         while found.is_none()
@@ -356,9 +360,7 @@ impl State {
                     let (free, promise) = (free + gone, promise + gone);
                     let beside_nobody = line::room(free, promise, floor, &[], holds, needs)
                         .and_then(|()| place(usize::MAX));
-                    let last = |w: &Wait| {
-                        beside_nobody.is_ok() && now_ms().saturating_sub(w.sent) > PASSED
-                    };
+                    let last = |w: &Wait| beside_nobody.is_ok() && long(w);
                     if first.is_none() && last(&w) {
                         first = Some(w);
                         if id.is_none() {
@@ -373,6 +375,9 @@ impl State {
                 _ if not_here => {
                     let more = |o: &Wait| self.needs(o) > needs || self.copies(o) > copies;
                     open.retain(|o| !self.has_window(o) || more(o));
+                    if first.is_none() && long(&w) {
+                        first = Some(w); // it has not begun yet: the next small one would take the room again that the last one left
+                    }
                 }
                 _ if id
                     .zip(first.as_ref())
@@ -663,8 +668,10 @@ impl Hub {
             }
             // One start after the other: they wait for each other's sign-in anyway, and until then the jobs may be done.
             let starts = st.seats.values().any(|s| s.state == "starts");
-            // Roblox's own no holds until another Studio has gone: to ask often is only a burden for those that work
-            let no = st.trouble.as_ref().is_some_and(|(why, _)| why.starts_with(studio::TOO_MANY));
+            // Roblox's own no holds until another Studio has gone, or the owner has signed in: to ask often is only a burden for those that work
+            let long = [studio::TOO_MANY, studio::HIS_TURN];
+            let no = |(why, _): &(String, u64)| long.iter().any(|w| why.starts_with(w));
+            let no = st.trouble.as_ref().is_some_and(no);
             let rest = if no { 20 } else { 5 };
             st.full.clear();
             if st.closed.is_none()
@@ -1802,7 +1809,8 @@ mod tests {
         assert_eq!(take(&mut st), 3, "4 GB more for each, and 6 stay free");
     }
 
-    /// Red when a Studio that starts slowly is named as the reason of a job that has no memory anyway.
+    /// Red when a Studio that starts slowly is named as the reason of a job that has no memory anyway, or Roblox as the one who is slow though
+    /// the last start failed for another reason: on 25 Dec nobody was signed in, and kit said that for ever.
     #[test]
     fn a_slow_start_holds_up_only_who_could_begin() {
         let mut st = waiting(&["edit", "window"]);
@@ -1811,6 +1819,8 @@ mod tests {
         let whys = st.whys((8.0, 40.0));
         assert!(whys[0].1.starts_with("its Studio starts since 30 s"), "{whys:?}");
         assert!(whys[1].1.starts_with("needs 4.0 GB of memory, 1.2 to give"), "{whys:?}");
+        st.trouble = Some((studio::HIS_TURN.into(), 0));
+        assert_eq!(st.whys((8.0, 40.0))[0].1, "its Studio starts again: the last start failed");
     }
 
     /// Red when a game with two players begins where its last player would be one Studio too many, when more or fewer idle ones go for it than
@@ -1859,7 +1869,8 @@ mod tests {
     }
 
     /// Red when a game that waits for the end of another one leaves the rest of the PC empty (130 s on 25 Dec), or when the small ones that pass
-    /// it then hold it up: by the memory or the places that it finds at that end, or because the one idle Studio in its way takes one more job.
+    /// it then hold it up: by the memory or the places that it finds at that end, because the one idle Studio in its way takes one more job, or
+    /// because the next small one is quicker to the room that is there.
     #[test]
     fn beside_a_big_game_small_jobs_go_on_but_never_hold_up_the_next_one() {
         let mut st = waiting(&["window", "edit", "edit", "edit", "edit", "edit", "edit", "edit"]);
@@ -1896,6 +1907,13 @@ mod tests {
         assert_eq!(begin(&mut st, four, 1, 6.0 + big - small / 2.0), 0, "this one is in its way");
         let two = vec![plays(big / 2.0, 0), plays(big / 2.0, 0)];
         assert_eq!(begin(&mut st, two, 1, 6.0 + small), 0, "it waits for both of them");
+        // Each small one holds less than was booked for it: when one ends, the game has its room, and the next small one would take that again
+        let half = |job| Seat { needs: small, ..seat(job, small - 0.3, 0) };
+        st.seats = (0..4).map(|n| (n, half((n < 3).then(Wait::default)))).collect();
+        let room = |n: u32| (6.0 + f64::from(n) / 100.0, 90.0);
+        let just = (0..).find(|n| st.pick(None, room(*n)).is_some_and(|w| w.n == 1)).unwrap();
+        assert_eq!(st.pick(Some(3), room(just)), None, "there it is, and has not begun yet");
+        assert!(st.pick(Some(3), room(just + 100)).is_some(), "enough for both");
     }
 
     #[test]

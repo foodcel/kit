@@ -66,6 +66,8 @@ const STUDIO: &str = "RobloxStudioBeta.exe";
 /// Stands before the reason when a Studio is lost to what the job before has left in it: the new one has no part in that.
 pub const BEFORE: &str = "after the job before: ";
 pub const TOO_MANY: &str = "Roblox lets no more than";
+/// Only the owner can help: kit touches no login and none of his settings. So begins every reason of that kind (F363).
+pub const HIS_TURN: &str = "login: the owner has to look at Roblox Studio";
 /// What one Studio may take at most, so that a job that eats memory ends itself and not the PC. And so much more for each 19 MB that its
 /// place is bigger: one of 53.5 MB had promised 7.1 GB after its first minute of play, and still grew (F331).
 pub const MOST_GB: f64 = 8.0;
@@ -216,7 +218,7 @@ impl Studio {
         };
         let line = |h| matches!(h, Heard::Log(Line::SignedIn)).then_some(());
         let signed_in = studio.wait(secs(180), None, line);
-        if signed_in.map_err(|why| too_many(&log).unwrap_or(why))?.is_none() {
+        if signed_in.map_err(|why| last_words(&log).unwrap_or(why))?.is_none() {
             end_after_sign_in();
             return Err("login: the new Studio has not signed in for 3 minutes. Is the owner signed in to Roblox Studio on this PC?".into());
         }
@@ -662,7 +664,13 @@ fn our_number(
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    Err("the new Studio does not show up on Studio's own link".into())
+    if !lives() {
+        return Err("Studio has ended".into());
+    }
+    Err(format!(
+        "{HIS_TURN}: ours is signed in there, but does not show up on Studio's own link. That is a switch of each account, so most likely it \
+         is another account than before. Sign in as before, or switch it on: Assistant > ... > Manage MCP Servers > Enable Studio as MCP server"
+    ))
 }
 
 /// Which of the new numbers has the Studio that writes this log? Nothing says it (F250), and those of strangers must not be harmed: one that
@@ -764,10 +772,16 @@ fn our_log(program: &Program, born: SystemTime) -> Option<PathBuf> {
     }
 }
 
-/// Why it has ended at its start: with this as its last words Roblox does not let one more run (F328). So our switch for that is of no more use.
-fn too_many(log: &Path) -> Option<String> {
+/// Why it has ended at its start, by its own last words: nobody is signed in (F363), or Roblox does not let one more run (F328), and our
+/// switch for that is of no more use.
+fn last_words(log: &Path) -> Option<String> {
     let text = fs::read(log).ok()?;
     let text = String::from_utf8_lossy(&text);
+    if text.contains("no user is signed in") {
+        return Some(format!(
+            "{HIS_TURN}: nobody is signed in there. Open it and sign in: the jobs that wait then go on by themselves"
+        ));
+    }
     let n: usize = text.rsplit_once("Running instance count at launch ")?.1.trim().parse().ok()?;
     Some(format!("{TOO_MANY} {} Studios run on this PC", n.saturating_sub(1)))
 }
@@ -999,6 +1013,22 @@ mod tests {
         let anew = || link.take().map(Arc::new).ok_or("one new helper is enough".to_string());
         let found = our_number(&mut deaf, &mut log, false, &["old".into()], || true, anew);
         assert_eq!(found, Ok("ours".into()));
+        let _ = fs::remove_file(path);
+    }
+
+    /// Red when a Studio that ends at its start leaves the owner without the reason: only he can sign in.
+    #[test]
+    fn a_studio_that_ends_at_its_start_says_why() {
+        let path = std::env::temp_dir().join(format!("kit-test-words-{}", std::process::id()));
+        let says = |text: &str| {
+            fs::write(&path, format!("2026-12-25T16:48:18.721Z,3.1,8a1,6 {text}\n")).unwrap();
+            last_words(&path).unwrap_or_default()
+        };
+        let nobody = "[FLog::LoginController] no user is signed in, so this headless launch can't continue. Sign in first by opening Roblox Studio";
+        assert!(says(nobody).starts_with(HIS_TURN));
+        let many = says("[FLog::SystemCheck] Running instance count at launch 13");
+        assert_eq!(many, format!("{TOO_MANY} 12 Studios run on this PC"));
+        assert_eq!(says("[FLog::StudioKeyEvents] login (automatic) [start]"), "");
         let _ = fs::remove_file(path);
     }
 
