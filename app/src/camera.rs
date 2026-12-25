@@ -242,8 +242,7 @@ impl Camera {
             }
             // From here it follows the mouse at once, from where it is seen just now.
             (g.moved, self.to, self.speed) = (true, self.now, [0.0; 5]);
-            g.last = at;
-            g.ground = self.eye().ground(at);
+            g.ground = self.eye().ground(g.from);
         }
         if g.turns {
             self.to[2] += (at.0 - g.last.0) * 0.0062;
@@ -270,11 +269,15 @@ impl Camera {
             && now - first.0 < 120
             && now > first.0
         {
-            let k = 0.16 / ((now - first.0) as f32 / 1000.0);
-            let v = ((self.to[0] - first.1) * k, (self.to[1] - first.2) * k);
-            (self.to[0], self.to[1]) = (self.to[0] + v.0, self.to[1] + v.1);
-            (self.speed[0], self.speed[1]) = (v.0 / 0.16, v.1 / 0.16);
-            self.touch(0.3);
+            const SLOW: f32 = 0.25;
+            // As fast as it was, to where a spring that begins so fast comes to rest.
+            let k = SLOW / 2.0 / ((now - first.0).max(16) as f32 / 1000.0);
+            (self.to[0], self.to[1]) =
+                (self.to[0] + (self.to[0] - first.1) * k, self.to[1] + (self.to[1] - first.2) * k);
+            self.touch(SLOW);
+            for i in 0..2 {
+                self.speed[i] = (self.to[i] - self.now[i]) * 2.0 / SLOW;
+            }
         }
         g.moved
     }
@@ -390,8 +393,20 @@ mod tests {
             assert!(c.drag((400.0 + 6.0 * i as f32, 400.0 + 2.0 * i as f32), 1010 + 16 * i));
             c.go(ROOM, &world(), false, 1010 + 16 * i);
         }
-        assert!(close(c.eye().ground((574.0, 458.0)), held, 0.8), "but for the first dots");
+        assert!(close(c.eye().ground((574.0, 458.0)), held, 0.1));
         assert!(c.free(1500) && c.own);
+        // However fast he throws it, it stays within the world, and rests soon.
+        let mut c = ready();
+        c.grab((400.0, 400.0), false);
+        c.drag((410.0, 400.0), 1010);
+        c.drag((900.0, 600.0), 1014);
+        c.free(1015);
+        let mut now = 1015;
+        while c.go(ROOM, &world(), false, now) {
+            let reach = 0.61 * c.all[4];
+            assert!((0..2).all(|i| (c.now[i] - c.all[i]).abs() < reach) && now < 2300, "{now}");
+            now += 16;
+        }
         // The wheel: the same.
         let mut c = ready();
         let held = c.eye().ground((900.0, 300.0));

@@ -439,7 +439,10 @@ impl Canvas {
         let how = self.sort(D2D1_ALPHA_MODE_IGNORE, D2D1_BITMAP_OPTIONS_NONE);
         let Some((stage, picture)) = &mut self.town else { return Ok(()) };
         let (map, new) = stage.draw(w, size)?;
-        if new || picture.is_none() {
+        if new {
+            *picture = None; // or the old one stays when the next line fails
+        }
+        if picture.is_none() {
             let map: IDXGISurface = map.cast()?;
             *picture = Some(unsafe { self.page.CreateBitmapFromDxgiSurface(&map, Some(&how))? });
         }
@@ -980,7 +983,8 @@ impl App {
         // Not waiting for the display here: `paint` does.
         unsafe { chain.Present(0, DXGI_PRESENT(0)).ok()? };
         // What stands in is good enough until nothing moves any more.
-        let now = missing.into_iter().filter(|(_, stands_in)| !(self.moving && *stands_in));
+        let moves = self.moving && !self.ui.strolls();
+        let now = missing.into_iter().filter(|(_, stands_in)| !(moves && *stands_in));
         self.wanted = now.map(|m| m.0).collect();
         self.ask();
         Ok(())
@@ -1541,7 +1545,7 @@ fn handle(app: &mut App, message: u32, w: WPARAM, l: LPARAM) -> Option<isize> {
             let _ = unsafe { ReleaseCapture() };
         }
         WM_CAPTURECHANGED => app.mouse_up(None),
-        WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
+        WM_RBUTTONDOWN | WM_RBUTTONDBLCLK | WM_MBUTTONDOWN | WM_MBUTTONDBLCLK => {
             app.ui.grab(point(x, y), true);
             unsafe { SetCapture(app.hwnd) };
         }
@@ -1558,6 +1562,11 @@ fn handle(app: &mut App, message: u32, w: WPARAM, l: LPARAM) -> Option<isize> {
         // Bit 30: it was down already.
         WM_KEYDOWN => app.key(VIRTUAL_KEY(w.0 as u16), l.0 >> 30 & 1 == 1),
         WM_KEYUP => drop(app.ui.steer(w.0 as u16, false)),
+        // Let go while Alt is down. The rest of it is Windows' own.
+        WM_SYSKEYUP => {
+            app.ui.steer(w.0 as u16, false);
+            return None;
+        }
         WM_KILLFOCUS => app.ui.lost_focus(),
         WM_SETCURSOR if l.0 as u16 as u32 == HTCLIENT => {
             let text = app.marking || app.mouse.is_some_and(|m| app.on_text(m));

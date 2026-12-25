@@ -1294,7 +1294,8 @@ impl Ui {
     }
     /// A key that moves the Town goes down or up. False: it is none.
     pub fn steer(&mut self, key: u16, down: bool) -> bool {
-        let town = self.in_town() && self.focus != Some(Hit::Close);
+        let own = matches!(self.focus, Some(Hit::Close | Hit::Menu));
+        let town = self.in_town() && !own;
         self.town.camera.key(key, down && town) && town
     }
     pub fn lost_focus(&mut self) {

@@ -536,11 +536,20 @@ fn lay(lands: &mut HashMap<u64, Land>, isles: &[Isle]) {
     new.sort_by(|a, b| (b.w * b.d).total_cmp(&(a.w * a.d)).then(a.id.cmp(&b.id)));
     for i in new {
         let far = |x: f32, y: f32| ((x - y) / 1.75).powi(2) + (x + y).powi(2);
-        let most = 80 + 12 * taken.len() as i32;
-        let all = (-most..=most).flat_map(|a| (-most..=most).map(move |b| (a as f32, b as f32)));
+        // The nearest free place touches one or two of the others: one it lies beside or in a corner of two.
+        let beside = |k: usize, long: f32| {
+            let off = move |t: &Land| (t[k + 2] + long) / 2.0 + APART + 0.01;
+            taken.iter().flat_map(|t| [t[k] - off(t), t[k] + off(t)]).collect::<Vec<f32>>()
+        };
+        let (xs, ys) = (beside(0, i.w), beside(1, i.d));
+        // Where `far` is least on a line along x or y.
+        let k = (1.0 - 1.75f32.powi(2)) / (1.0 + 1.75f32.powi(2));
+        let all = xs.iter().flat_map(|&x| ys.iter().map(move |&y| (x, y)));
+        let all = all.chain(xs.iter().map(|&x| (x, k * x))).chain(ys.iter().map(|&y| (k * y, y)));
         let free = all.filter(|&(x, y)| taken.iter().all(|t| !clash(&[x, y, i.w, i.d], t)));
         let best = free.min_by(|a, b| far(a.0, a.1).total_cmp(&far(b.0, b.1)));
-        let (x, y) = best.unwrap_or((most as f32 * 2.0, 0.0));
+        // There is always one: beside the outermost.
+        let (x, y) = best.unwrap_or_default();
         lands.insert(i.id, [x, y, i.w, i.d]);
         taken.push([x, y, i.w, i.d]);
     }
@@ -653,15 +662,15 @@ pub fn town(
             .map(|(x, y)| [[x, y, LOW], [x, y, high]])
             .concat()
     };
-    let pc_box = box_(pc[0] - 0.9, pc[1] - 0.9, PC.0 + 1.8, PC.1 + 1.8, 0.9);
+    let pc_box = |high: f32| box_(pc[0] - 0.9, pc[1] - 0.9, PC.0 + 1.8, PC.1 + 1.8, high);
     let raft_box = box_(raft[0], raft[1], 6.4, 1.9, 0.3);
     let mut all: Vec<P3> = isles.iter().flat_map(|i| i.around()).collect();
-    all.extend(pc_box.iter().chain(&raft_box));
+    all.extend(pc_box(0.9).iter().chain(&raft_box));
     let moving = keep.camera.go(room, &all, t.still, t.now);
     let eye = keep.camera.eye();
 
-    let busy = isles.iter().any(|i| !i.foxes.is_empty() || i.game.stuck || i.game.asks.is_some());
-    let busy = (busy || t.waiting > 0) && !t.still;
+    // A question may lie there all night: only work moves the water.
+    let busy = isles.iter().any(|i| !i.foxes.is_empty()) && !t.still;
     if (busy || moving) && !t.still {
         keep.time += ((t.now - keep.when) as f32 / 1000.0).clamp(0.0, 0.1);
         keep.time %= 3600.0;
@@ -729,7 +738,9 @@ pub fn town(
     // What else names and cards keep off.
     let mut things: Vec<Body> = vec![];
     let waits = format!("{} waiting", t.waiting);
-    if let Some(b) = hull(&pc_box) {
+    // As high as its chimneys.
+    let pc_body = hull(&pc_box(PC_K * (0.3 + 4.5 * share(t.pc.cpu)).max(1.2)));
+    if let Some(b) = pc_body.clone() {
         put(&mut spots, vec![b.clone()], Hit::Pc, format!("This PC, {}", t.pc.say));
         things.push(b);
     }
@@ -963,7 +974,7 @@ pub fn town(
         let name = (name.to_string(), say.to_string(), INK);
         at.map(|shape| Name { shape, on: None, first: (false, true, true), name, does })
     };
-    names.extend(own(hull(&pc_box), "This PC", &t.pc.say, Hit::Pc));
+    names.extend(own(pc_body, "This PC", &t.pc.say, Hit::Pc));
     if t.waiting > 0 {
         names.extend(own(hull(&raft_box), &waits, "", Hit::Waiting));
     }
@@ -1469,6 +1480,10 @@ mod tests {
         t.now += 5000;
         let next = scene(&t, &mut keep);
         assert!(!first.2 && !next.2 && first.0 == next.0, "nothing runs, nobody moves it");
+        // Nor when a question, a cloud or a raft is there.
+        t.games[0].asks = Some(Ask::default());
+        (t.games[0].stuck, t.waiting) = (true, 3);
+        assert!(!scene(&t, &mut keep).2);
         t.games[0].running.push(Job { id: 1, ..Job::default() });
         assert!(scene(&t, &mut keep).2);
         t.still = true;
@@ -1499,6 +1514,13 @@ mod tests {
             .collect();
         let mut keep = Keep::default();
         scene(&t, &mut keep);
+        // Forty new games at once find their places.
+        let many = (0..40).map(|g| Game { name: format!("{g}"), all: g, ..Game::default() });
+        let many = Town { games: many.collect(), room: t.room, ..Town::default() };
+        let from = std::time::Instant::now();
+        scene(&many, &mut Keep::default());
+        eprintln!("forty new games: {:?}", from.elapsed());
+        assert!(from.elapsed().as_millis() < 1500, "{:?}", from.elapsed());
         let from = std::time::Instant::now();
         for _ in 0..20 {
             t.now += 16;
