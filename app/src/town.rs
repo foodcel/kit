@@ -1158,7 +1158,7 @@ const LONG: f32 = 0.25;
 struct Way<'a> {
     isle: &'a Isle<'a>,
     goal: Goal,
-    /// The houses, the foxes and the cloud of its island: the fewer it crosses the better.
+    /// The houses, the foxes and the cloud of its island: it crosses only its own.
     houses: Vec<(usize, Body)>,
     /// What it never crosses and the card never covers: other games, words, boats, cards with their lines.
     never: Vec<Body>,
@@ -1167,16 +1167,16 @@ struct Way<'a> {
     slots: &'a [f32],
 }
 impl Way<'_> {
-    /// What the line from a card that hangs here costs. None: it cannot be, or `most` is less.
-    fn costs(&self, r: &Rect, most: f32) -> Option<f32> {
+    /// How long the line from a card that hangs here is. None: it would cross something, or be as long as `most`.
+    fn long(&self, r: &Rect, most: f32) -> Option<f32> {
         let [from, to] = self.goal.line(r);
         let far = (from.0 - to.0).hypot(from.1 - to.1);
-        if far > (self.room.w * LONG).min(most) {
-            return None;
-        }
-        let cut = |h: &&(usize, Body)| h.0 != self.goal.plot && h.1.cut(from, to, 0.0);
-        let cost = far + 200.0 * self.houses.iter().filter(cut).count() as f32;
-        (cost < most && !self.never.iter().any(|b| b.cut(from, to, 6.0))).then_some(cost)
+        let cut = |h: &(usize, Body)| h.0 != self.goal.plot && h.1.cut(from, to, 0.0);
+        let free = far <= self.room.w * LONG
+            && far < most
+            && !self.houses.iter().any(cut)
+            && !self.never.iter().any(|b| b.cut(from, to, 6.0));
+        free.then_some(far)
     }
     /// The free place for a card of this size with the best line, so far from everything else.
     fn place(&self, size: (f32, f32), gap: f32) -> Option<Rect> {
@@ -1206,8 +1206,8 @@ impl Way<'_> {
             if far >= least.min(reach) {
                 break;
             }
-            if let Some(cost) = self.costs(&r, least) {
-                best = Some((cost, r));
+            if let Some(long) = self.long(&r, least) {
+                best = Some((long, r));
             }
         }
         best.map(|b| b.1)
@@ -1331,7 +1331,7 @@ impl Keep {
                     let r = match was {
                         Some(h) => {
                             let r = Rect { h: high, ..h.r };
-                            way.costs(&r, f32::MAX).map(|_| r)
+                            way.long(&r, f32::MAX).map(|_| r)
                         }
                         // With calm water around it if there is any.
                         None => [24.0, APART]
@@ -1973,7 +1973,7 @@ mod tests {
             let id = |s: &Spot<Hit>| if let Hit::Card(id) = s.does { Some(id) } else { None };
             s.1.iter().filter_map(id).collect::<Vec<_>>()
         };
-        // Each line ends at the fox of its card or at the island of that.
+        // Each line ends at the fox of its card, or beside it on its island.
         let ends = |s: &Seen, t: &Town| {
             let end = |op: &Op| match op {
                 Op::Circle { at, radius: 3.0, color: INK } => Some(*at),
@@ -1996,11 +1996,11 @@ mod tests {
         let after = scene(&t, &mut keep);
         assert_eq!(cards(&after), cards(&s));
         ends(&after, &t);
-        // The open job goes first, also when all places are taken.
+        // The open job goes first, also when all places are taken; its fox stands at the crane, with nothing before it.
         t.cards.rotate_right(1);
-        t.open = Some(41);
+        (t.cards[0].job, t.open) = (40, Some(40));
         let s = scene(&t, &mut keep);
-        assert_eq!(cards(&s)[0], 41);
+        assert_eq!(cards(&s)[0], 40);
         ends(&s, &t);
         // No room, no card.
         assert!(cards(&first(&busy(440.0, 540.0))).is_empty());
