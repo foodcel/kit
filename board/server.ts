@@ -8,7 +8,7 @@ import { basename, join } from "node:path";
 import { promisify } from "node:util";
 import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
-import { Day, dayFile, jobView, live, pause, respond, type ChatDay, type JobRef, type JobView, type Live } from "./core.ts";
+import { Day, dayFile, jobView, live, pause, respond, studiosNow, type ChatDay, type JobRef, type JobView, type Live } from "./core.ts";
 
 const run = promisify(execFile);
 const DAY = 86_400_000, WINDOW = 6 * 3_600_000, STEPS = 180;
@@ -66,7 +66,7 @@ export default function plugin(bb: BbPluginApi) {
   const ticks = () => cpus().reduce<[number, number]>((n, c) => { const all = Object.values(c.times).reduce((a, b) => a + b, 0); return [n[0] + all - c.times.idle, n[1] + all]; }, [0, 0]);
   let before = ticks();
   async function measure() {
-    const h = await here(), t = Date.now(), after = ticks(), { studios } = await live(h.dir, t);
+    const h = await here(), t = Date.now(), after = ticks(), studios = await studiosNow(h.dir, t);
     const all = after[1] - before[1], cpu = all ? ((after[0] - before[0]) / all) * 100 : 0;
     before = after;
     const mem = (totalmem() - freemem()) / 2 ** 30;
