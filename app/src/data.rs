@@ -654,6 +654,46 @@ pub fn room_cli(args: &[&str]) -> Result<Value, String> {
     serde_json::from_str(&run("room-cli.cmd", args, None)?).map_err(|e| e.to_string())
 }
 
+// ---- Several Roblox clients at once
+
+/// How the switch of the tool `live` stands: on, whatever he opens in Roblox runs beside its test players.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Guard {
+    /// `None`: it has never said.
+    pub on: Option<bool>,
+    pub says: String,
+    /// The test players that run now.
+    pub players: usize,
+}
+/// Asks `live` how it stands, or turns it. Nothing where that tool is not installed.
+pub fn live(turn: Option<bool>) -> Option<Result<Guard, String>> {
+    let local = std::env::var_os("LOCALAPPDATA").filter(|d| !d.is_empty())?;
+    let live = Path::new(&local).join("live").join("live.exe");
+    let args: &[&str] = match turn {
+        None => &["guard", "--json"],
+        Some(true) => &["guard", "on", "--json"],
+        Some(false) => &["guard", "off", "--json"],
+    };
+    // What did not work is in its answer too, with an exit code.
+    live.is_file().then(|| guard(&run(live.to_str().ok_or("live: no such path")?, args, None)))
+}
+fn guard(said: &Result<String, String>) -> Result<Guard, String> {
+    let (Ok(text) | Err(text)) = said;
+    let v: Value = serde_json::from_str(text).unwrap_or_default();
+    let (Some(on), true) = (v["on"].as_bool(), v["verdict"] == "OK") else {
+        let why = v["why"].as_str().map(String::from);
+        return Err(why.or(said.clone().err()).unwrap_or("live: no answer to read".into()));
+    };
+    let players = v["players"].as_array().map_or(0, Vec::len);
+    let says = match (v["state"].as_str(), players) {
+        (Some("waiting"), _) => "Close Roblox once, then it works".into(),
+        (_, 0) => String::new(),
+        (_, 1) => "1 test player runs".into(),
+        (_, n) => format!("{n} test players run"),
+    };
+    Ok(Guard { on: Some(on), says, players })
+}
+
 // ---- This PC
 
 /// Memory in GB, and the processors' time since the start of Windows: two of them make a share.
@@ -1760,6 +1800,25 @@ pub fn clock(local: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_live_says_of_its_switch() {
+        let ok = |t: &str| {
+            let g = guard(&Ok(t.into())).unwrap();
+            (g.on, g.says, g.players)
+        };
+        let waits = r#"{"verdict":"OK","on":true,"state":"waiting","say":"x","players":[]}"#;
+        assert_eq!(ok(waits), (Some(true), "Close Roblox once, then it works".into(), 0));
+        let ready = r#"{"verdict":"OK","on":true,"state":"ready","players":[]}"#;
+        assert_eq!(ok(ready), (Some(true), String::new(), 0));
+        let ends = r#"{"verdict":"OK","on":false,"state":"ending","players":[1, 2]}"#;
+        assert_eq!(ok(ends), (Some(false), "2 test players run".into(), 2));
+        // Without an OK it is not known how it stands, whatever else is there.
+        let why = |said| guard(&said).unwrap_err();
+        assert_eq!(why(Err(r#"{"verdict":"BAD","why":"no","on":true}"#.into())), "no");
+        assert_eq!(why(Err("no answer in 20 s".into())), "no answer in 20 s");
+        assert_eq!(why(Ok("{\"verdict\":\"OK\"}".into())), "live: no answer to read");
+    }
     use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
     use std::sync::mpsc;
 

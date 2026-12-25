@@ -12,6 +12,7 @@ use std::ffi::c_void;
 use std::io::Read;
 use std::mem::ManuallyDrop;
 use std::path::{Component, Path, PathBuf, Prefix};
+use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::Common::*;
@@ -43,6 +44,8 @@ const NEW_DATA: u32 = WM_APP;
 const NEW_PICTURE: u32 = WM_APP + 1;
 /// `kit` has answered to a stop. (`WM_APP` + 3 is `aloud::DO`.)
 const STOPPED: u32 = WM_APP + 2;
+/// What `live` says of its switch.
+const GUARD: u32 = WM_APP + 4;
 /// The timers: the scene changes by itself, and look again if anything of the window can be seen.
 const AGAIN: usize = 1;
 const LOOK: usize = 2;
@@ -762,6 +765,9 @@ struct App {
     /// One for each folder: a slow one holds up nobody.
     watch: [Watch; 2],
     line: Line,
+    live: Sender<Live>,
+    /// `live` was told that its page can be seen.
+    lives: bool,
     seen: Seen,
     d2d: ID2D1Factory1,
     fonts: Fonts,
@@ -1030,6 +1036,7 @@ impl App {
                 return;
             }
             Act::Phone(on) => return self.phone(|l| l.switch(*on)),
+            Act::Guard(on) => return drop(self.live.send(Live::Turn(*on))),
             Act::Address(text) => {
                 let text = if text.is_empty() { paste(self.hwnd) } else { text.clone() };
                 return self.phone(|l| l.address(&text));
@@ -1285,6 +1292,35 @@ fn paste(hwnd: HWND) -> String {
 }
 
 /// Hands something to the window's thread. When the window is gone, it is dropped here.
+enum Live {
+    /// Its page can be seen, or not any more.
+    Seen(bool),
+    Turn(bool),
+}
+/// Asks `live` on a thread of its own, one thing after the other: when its page opens, every 5 s while it can be seen, and what he turns.
+fn live(hwnd: isize) -> Sender<Live> {
+    let (tell, told) = channel();
+    std::thread::spawn(move || {
+        let mut seen = false;
+        loop {
+            let wait = Duration::from_secs(if seen { 5 } else { u64::from(u32::MAX) });
+            let turn = match told.recv_timeout(wait) {
+                Ok(Live::Seen(is)) => {
+                    seen = is;
+                    None
+                }
+                Ok(Live::Turn(on)) => Some(on),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => return,
+            };
+            if seen || turn.is_some() {
+                post(hwnd, GUARD, (turn, data::live(turn)));
+            }
+        }
+    });
+    tell
+}
+
 fn post<T>(hwnd: isize, message: u32, what: T) {
     let p = Box::into_raw(Box::new(what));
     unsafe {
@@ -1395,7 +1431,16 @@ extern "system" fn window(hwnd: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRE
         tell_aloud(hwnd);
         return aloud::answer(hwnd, w, l);
     }
-    let done = with(|app| handle(app, message, w, l)).flatten();
+    let done = with(|app| {
+        let done = handle(app, message, w, l);
+        let lives = app.seen == Seen::Open && app.ui.on_players();
+        if lives != app.lives {
+            app.lives = lives;
+            let _ = app.live.send(Live::Seen(lives));
+        }
+        done
+    })
+    .flatten();
     tell_aloud(hwnd);
     if let Some(r) = done {
         return LRESULT(r);
@@ -1483,6 +1528,10 @@ fn handle(app: &mut App, message: u32, w: WPARAM, l: LPARAM) -> Option<isize> {
                 app.bad.insert(key);
                 app.ask();
             }
+        }
+        GUARD => {
+            let (turn, got) = *unsafe { Box::from_raw(l.0 as *mut (Option<bool>, _)) };
+            app.ui.guard(turn, got);
         }
         STOPPED => {
             let (act, done) = *unsafe { Box::from_raw(l.0 as *mut (Act, Said)) };
@@ -1784,6 +1833,8 @@ pub fn run(home: PathBuf, count: bool) -> Result<()> {
             ui,
             watch,
             line,
+            live: live(to),
+            lives: false,
             seen: Seen::Open,
             mouse: None,
             down: None,
@@ -1854,6 +1905,9 @@ pub fn shot(home: PathBuf, file: &Path, page: &str, size: (f32, f32), scale: f32
         // An open job has more to read.
         if let Some(Act::Open(job)) = ui.page(page, now) {
             readers.iter_mut().for_each(|r| ui.take(r.read(now, zone(), job), now));
+        }
+        if ui.on_players() {
+            ui.guard(None, data::live(None));
         }
         let scene = scene(&mut ui, size, now, &fonts);
 

@@ -117,6 +117,8 @@ pub enum Hit {
     Answer(bool),
     SetUp,
     Phone(bool),
+    /// Several Roblox clients at once.
+    Guard(bool),
     Paste,
     Code,
     Forget(u64),
@@ -152,6 +154,7 @@ pub enum Act {
     /// `kept()` is to be written down.
     Keep,
     Phone(bool),
+    Guard(bool),
     /// "": what the clipboard holds.
     Address(String),
     Code,
@@ -879,10 +882,11 @@ impl Pen<'_> {
         self.read(rect(x, y, w, 20.0), t);
     }
     /// What will stand on a page that has nothing yet.
-    fn hint(&mut self, area: Rect, t: &str) {
+    fn hint(&mut self, area: Rect, t: &str) -> f32 {
         let r = rect(24.0, area.y - 4.0, (area.w - 48.0).min(560.0), 0.0);
         let h = self.lines(r, t, Type::Body, SOFT, 4.0, false);
         self.read(Rect { h, ..r }, t);
+        r.y + h
     }
     fn label(&mut self, x: f32, y: f32, w: f32, t: &str) -> f32 {
         self.text(x, y + 16.0, w, t, Type::Cap, SOFT);
@@ -1126,6 +1130,10 @@ type AtWork<'a> = Vec<(&'a Job, Option<&'a Ended>)>;
 pub struct Ui {
     pub still: bool,
     pub phone: Phone,
+    /// Nothing: `live` is not installed, or was not asked yet.
+    guard: Option<Guard>,
+    /// Where he has just turned it, until that is answered.
+    turning: Option<bool>,
     data: Rc<Data>,
     known: bool,
     /// What the Roblox Player's folder says.
@@ -1609,6 +1617,13 @@ impl Ui {
             }
             Hit::SetUp => self.show(Sheet::Phone),
             Hit::Phone(on) => return Some(Act::Phone(*on)),
+            Hit::Guard(on) => {
+                let stands = self.turning.or(self.guard.as_ref().and_then(|g| g.on));
+                if stands != Some(*on) {
+                    self.turning = Some(*on);
+                    return Some(Act::Guard(*on));
+                }
+            }
             Hit::Paste => return Some(Act::Address(String::new())),
             Hit::Code => return Some(Act::Code),
             Hit::Forget(id) => return Some(Act::Forget(*id)),
@@ -1719,6 +1734,24 @@ impl Ui {
             let other = all.find(|j| act == Act::Stop(j.id) && self.open != Some(j.id));
             self.says = other.map_or(e.clone(), |j| format!("“{}”: {e}", j.title));
         }
+    }
+
+    /// What `live` says, asked for nothing more or to turn it. What did not work leaves the switch where it was.
+    pub fn guard(&mut self, turn: Option<bool>, got: Option<Result<Guard, String>>) {
+        // From before his click: the answer to that one follows.
+        if self.turning.is_some() && self.turning != turn {
+            return;
+        }
+        self.turning = None;
+        match got {
+            None => self.guard = None,
+            Some(Ok(g)) => self.guard = Some(g),
+            Some(Err(why)) if turn.is_some() => self.says = upper(&why),
+            Some(Err(why)) => self.guard.get_or_insert_default().says = upper(&why),
+        }
+    }
+    pub fn on_players(&self) -> bool {
+        self.page == Page::Player
     }
 
     /// For `--shot`. What is to be read for it comes back as `Act::Open`.
@@ -2049,7 +2082,7 @@ impl Ui {
                     self.rest(p, d, area);
                 }
             }
-            View::Wall => self.wall(p, d, area, needs),
+            View::Wall => self.wall(p, d, area, if needs { FOOT } else { 0.0 }),
             _ => self.list(p, d, area),
         }
     }
@@ -2059,28 +2092,61 @@ impl Ui {
     /// Everybody who plays, with the parts of Now.
     fn players(&mut self, p: &mut Pen, d: &Data, part: Rect, needs: bool) {
         let (busy, paused) = (d.running.len(), self.paused());
+        // Those of `live` are players too, but not of this folder.
+        let tests = self.guard.as_ref().is_some_and(|g| g.players > 0);
         let open = many(busy + d.free.len(), "player") + " open";
         let done = [ran(d), broken(d)];
         let (title, work) = match (paused, busy + d.free.len()) {
             (true, 0) => ("Paused".into(), "New jobs wait until you resume".into()),
             (true, _) => ("Paused".into(), dots(&[&open, &some(busy, "still at work")])),
-            (false, 0) if !d.error.is_empty() => ("Roblox Player".into(), String::new()),
+            (false, 0) if !d.error.is_empty() || tests => ("Roblox Player".into(), String::new()),
             (false, 0) => ("No Roblox Player is open".into(), String::new()),
             (false, _) => (open, format!("{busy} at work")),
         };
         let nobody = self.nobody(p.now, d);
         let aside = if nobody { vec![] } else { self.aside() };
         let sub = if nobody { String::new() } else { dots(&[&work, &done[0], &done[1]]) };
-        let area = self.head(p, part, &title, &sub, &aside, SOFT);
+        let mut area = self.head(p, part, &title, &sub, &aside, SOFT);
+        let row = self.several(p, None, area);
         if nobody && d.error.is_empty() {
-            let t =
-                "When an agent plays a game in Roblox, its picture and what it does show up here.";
-            p.hint(area, t);
-        } else if self.view() == View::List {
+            let mut y = area.y;
+            if !tests {
+                let t = "When an agent plays a game in Roblox, its picture and what it does show up here.";
+                y = p.hint(area, t) + 24.0;
+            }
+            self.several(p, Some(y), area);
+            return;
+        }
+        // Under who plays, at the lower edge.
+        self.several(p, Some(area.y + area.h - 16.0 - row), area);
+        let row = if row > 0.0 { row + 28.0 } else { 0.0 };
+        area.h = (area.h - row).max(0.0);
+        if self.view() == View::List {
             self.list(p, d, area);
         } else {
-            self.wall(p, d, area, needs);
+            self.wall(p, d, area, row + if needs { FOOT } else { 0.0 });
         }
+    }
+    /// The switch of `live`, one quiet row at this y. Gives back how high it is; without a y only that.
+    fn several(&self, p: &mut Pen, y: Option<f32>, area: Rect) -> f32 {
+        let Some(g) = &self.guard else { return 0.0 };
+        let stands = self.turning.or(g.on);
+        let parts = [("Off", false), ("On", true)]
+            .map(|(name, on)| (name, Hit::Guard(on), stands == Some(on)));
+        let (x, w, name) = (24.0, area.w - 48.0, "Several Roblox clients at once");
+        let (wide, right) = (p.wide(name, Type::Bold), x + w - 16.0 - p.switch_wide(&parts));
+        // Beside the name, or below it where there is no room.
+        let below = x + 28.0 + wide + p.wide(&g.says, Type::Body) > right - 12.0;
+        let h = if below && !g.says.is_empty() { 68.0 } else { 48.0 };
+        let Some(y) = y else { return h };
+        p.fill(rect(x, y, w, h), 8.0, CARD);
+        p.text(x + 16.0, y + 14.0, wide, name, Type::Bold, INK);
+        let (left, top) = if below { (x + 16.0, y + 34.0) } else { (x + 28.0 + wide, y + 14.0) };
+        p.text(left, top, right - 12.0 - left, &g.says, Type::Body, SOFT);
+        let how = if stands == Some(true) { "on" } else { "off" };
+        p.read(rect(x + 16.0, y + 14.0, wide, 20.0), dots(&[&format!("{name}, {how}"), &g.says]));
+        p.switch("guard", right, y + (h - 32.0) / 2.0, &parts);
+        h
     }
     /// Nothing to see on the page Roblox Player, and nothing to pause.
     fn nobody(&self, now: i64, d: &Data) -> bool {
@@ -2376,7 +2442,8 @@ impl Ui {
             self.seats.swap_remove(i);
         }
     }
-    fn wall(&mut self, p: &mut Pen, d: &Data, area: Rect, needs: bool) {
+    /// `under`: how much of the window something below it takes.
+    fn wall(&mut self, p: &mut Pen, d: &Data, area: Rect, under: f32) {
         let mut all = self.at_work(p.now, d);
         if self.page == Page::Player {
             // Each player has a place of its own, "Player 10" after "Player 9". Its next job waits there until the one that ended has left.
@@ -2397,7 +2464,7 @@ impl Ui {
         let w = p.page - 24.0;
         let most = ((w / 224.0) as usize).clamp(1, 6);
         let line = if d.waiting.is_empty() { 0.0 } else { QUEUED };
-        let high = p.s.size.1 - 112.0 - line - if needs { FOOT } else { 0.0 };
+        let high = p.s.size.1 - 112.0 - line - under;
         let within = |cols: usize| w / cols as f32 - 24.0;
         let title = |cols| {
             // Less the time beside it.
@@ -4017,6 +4084,11 @@ mod tests {
                                     phones: vec![(1, job(1, long).title, T)],
                                     error: job(1, long).title,
                                 };
+                                ui.guard = (n != 3).then(|| Guard {
+                                    on: Some(long),
+                                    says: if long { job(1, long).title } else { String::new() },
+                                    players: 0,
+                                });
                                 ui.page(page, T);
                                 if menu && (ui.page != Page::Done || n == 0) {
                                     continue;
@@ -4583,6 +4655,38 @@ mod tests {
         ui.take(broken, T);
         let s = ui.scene(SIZE, T, &Wide);
         assert!(find(&s, "No Roblox Player is open").is_none() && find(&s, &need.title).is_some());
+    }
+
+    #[test]
+    fn the_switch_for_several_clients() {
+        let mut ui = still(data(3, false));
+        ui.take(players(0, false), T);
+        ui.page("player", T);
+        let on = |ui: &mut Ui| {
+            let s = ui.scene(SIZE, T, &Wide);
+            let at = s.spots.iter().find(|s| matches!(s.does, Hit::Guard(_)) && s.on);
+            (at.map(|s| s.does.clone()), s)
+        };
+        // Not installed, or not asked yet: no switch.
+        assert!(!on(&mut ui).1.spots.iter().any(|s| matches!(s.does, Hit::Guard(_))));
+        let is = |on, players| Some(Ok(Guard { on: Some(on), says: String::new(), players }));
+        ui.guard(None, is(true, 0));
+        assert_eq!(on(&mut ui).0, Some(Hit::Guard(true)));
+        // It turns at once, and an answer from before the click does not turn it back.
+        assert_eq!(ui.press(&Hit::Guard(true), T), None);
+        assert_eq!(ui.press(&Hit::Guard(false), T), Some(Act::Guard(false)));
+        assert_eq!(ui.press(&Hit::Guard(false), T), None);
+        ui.guard(None, is(true, 0));
+        assert_eq!(on(&mut ui).0, Some(Hit::Guard(false)));
+        // It did not work: why, and the switch stands where it was.
+        ui.guard(Some(false), Some(Err("the disk is full".into())));
+        let (stands, s) = on(&mut ui);
+        assert_eq!(stands, Some(Hit::Guard(true)));
+        assert!(find(&s, "The disk is full").is_some());
+        // Test players run: then nobody says that no player is open.
+        assert!(find(&s, "No Roblox Player is open").is_some());
+        ui.guard(None, is(true, 2));
+        assert!(find(&on(&mut ui).1, "No Roblox Player is open").is_none());
     }
 
     #[test]

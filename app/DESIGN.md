@@ -113,8 +113,9 @@ The parts of Now, out of the other folder (`player.md`). It opens as Wall; each 
 - Each player has a name: what the tool calls it, else "Player 1" by its place in the file. It stands before whose job it is: tile "Player 1 · Slime Shop"; list "Player 1 · Shop chat"; narrow row "Player 1 · Walks to the shop"; open job "Player 1 · Slime Shop · Shop chat".
 - A free player: the empty picture field says "Open, nothing to do", below it only "Player 3" (soft) and since when; no second line, no bar, no "Stop this job". On the Wall always the last, in the List under "Free", the last heading. Who has just ended a job is not there twice.
 - "Pause queue" holds back new jobs in the player only; its name for the screen reader says so. It works whenever the tool's folder is there, also with no player open; without the folder the page has neither views nor pause.
-- Nobody is open: "No Roblox Player is open", below it one soft sentence, nothing else. Now has the same kind of sentence on a day without any job.
+- Nobody is open: "No Roblox Player is open", below it one soft sentence, nothing else but the switch. Now has the same kind of sentence on a day without any job.
 - That its folder cannot be read is said only here. A title too long for one line has two, at every width.
+- "Several Roblox clients at once", the switch of the tool `live`, only where that is installed: one row of 48 like "iPhone" on This PC, "Off | On" at the right. 24 under the soft sentence, or with players at the lower edge, 16 free below, and the Wall has the room above it. Beside the name, soft, only what he has to know: "Close Roblox once, then it works", "2 test players run", or why it does not answer; without room there it stands below the name and the row is 68. It turns at the click; a click that did not work turns it back, and the footer says why. While test players run the title is "Roblox Player", without the sentence. It is asked when the page opens and every 5 s while it can be seen.
 
 ## Open job (text at 24, 24 free at the right)
 
