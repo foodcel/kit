@@ -946,9 +946,11 @@ fn hang(
             let steps = (far / 6.0).ceil();
             let on = |n: i32| {
                 let n = n as f32 / steps;
-                (from.0 + (to.0 - from.0) * n, from.1 + (to.1 - from.1) * n)
+                let at = (from.0 + (to.0 - from.0) * n, from.1 + (to.1 - from.1) * n);
+                Body::of(&rect(at.0, at.1, 0.0, 0.0))
             };
-            let cuts = |all: &[Body]| (0..steps as i32).any(|n| all.iter().any(|b| b.has(on(n))));
+            let near = |all: &[Body], at: Body| all.iter().any(|b| b.off(&at, 4.0).is_some());
+            let cuts = |all: &[Body]| (0..steps as i32).any(|n| near(all, on(n)));
             let far = if cuts(faces) { far + 300.0 } else { far };
             if best.is_none_or(|b| far < b.0) && !cuts(way) {
                 best = Some((far, r));
@@ -963,11 +965,11 @@ fn short(from: (f32, f32), to: (f32, f32), back: f32) -> (f32, f32) {
     let k = back / (from.0 - to.0).hypot(from.1 - to.1).max(back + 1.0);
     (to.0 + (from.0 - to.0) * k, to.1 + (from.1 - to.1) * k)
 }
-/// Where the line to there leaves a card: straight aside, up or down if it can.
+/// Where the line to there leaves a card: straight if it can, and never along its edge.
 fn side(r: &Rect, (x, y): (f32, f32)) -> (f32, f32) {
     let (low, right) = (r.y + r.h, r.x + r.w);
-    if y > r.y + 16.0 && y < low - 16.0 {
-        return (if x < r.x { r.x } else { right }, y);
+    if (r.x - x).max(x - right) > (r.y - y).max(y - low) {
+        return (if x < r.x { r.x } else { right }, y.clamp(r.y + 16.0, low - 16.0));
     }
     (x.clamp(r.x + 16.0, right - 16.0), if y < r.y { r.y } else { low })
 }
