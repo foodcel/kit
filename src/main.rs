@@ -154,8 +154,7 @@ fn ask(args: &[String]) -> Done {
     // Nobody ever writes into a copy, so jobs share the one of their place: a project of 346 MB is not copied eight times.
     // First every copy, then every promise: a place that can not be read is BAD, and nothing of the call is in the line.
     let jobs = plans.len();
-    let (mut ready, mut made, mut notes) = (vec![], vec![], vec![]);
-    let mut laid: Vec<(PathBuf, PathBuf, Option<String>)> = vec![];
+    let (mut ready, mut laid, mut made, mut notes) = (vec![], vec![], vec![], vec![]);
     let lay_all = || {
         for p in plans {
             notes.extend(p.note);
@@ -163,21 +162,9 @@ fn ask(args: &[String]) -> Done {
             ready.push((Call { jobs, ..p.call }, job.clone()));
             for (from, name) in p.copies {
                 let to = job.path(&name);
-                let stamp = if let Some((_, _, s)) =
-                    laid.iter().find(|(f, copy, _)| *f == from && fs::hard_link(copy, &to).is_ok())
-                {
-                    s.clone()
-                } else {
-                    let (more, stamp) = lay(&home, &from, &to)?;
-                    notes.extend(more);
-                    laid.push((from, to, stamp.clone()));
-                    stamp
-                };
-                if let Some((call, _)) = ready.last_mut()
-                    && name == call.copy
-                    && call.after.is_none()
-                {
-                    call.stamp = stamp;
+                if !laid.iter().any(|(f, copy)| *f == from && fs::hard_link(copy, &to).is_ok()) {
+                    notes.extend(lay(&home, &from, &to)?);
+                    laid.push((from, to));
                 }
             }
         }
@@ -212,16 +199,16 @@ fn ask(args: &[String]) -> Done {
     wait(&home, made, lost, &notes.join("\n"))
 }
 
-/// One copy into a job's folder, what is to be said about it, and the source file's stamp if it is a place file.
-fn lay(home: &Home, from: &Path, to: &Path) -> Result<(Vec<String>, Option<String>), String> {
+/// One copy into a job's folder, and what is to be said about it.
+fn lay(home: &Home, from: &Path, to: &Path) -> Result<Vec<String>, String> {
     if from == "blank" {
         let done = fs::write(to, include_bytes!("blank.rbxl"));
-        return done.map(|()| (vec![], None)).map_err(at(to));
+        return done.map(|()| vec![]).map_err(at(to));
     }
     if pull::file_of(from).is_some() {
-        return pull::build(home, from, to).map(|notes| (notes, None));
+        return pull::build(home, from, to);
     }
-    home.copy(from, to).map(|stamp| (vec![], stamp))
+    home.copy(from, to).map(|()| vec![])
 }
 
 fn caller() -> Result<Call, String> {
@@ -338,37 +325,34 @@ fn plan(home: &Home, call: Call, job: &Job) -> Result<Plan, String> {
     if let Some(n) = call.after {
         let old = job_of(home, n)?; // it has ended: `levels` has looked
         let was = old.call()?;
+        let copy = old.path(&was.copy);
+        // The file has to be as that job left it, or the last one before it that saved there.
         let chain = chain(home, &old);
         let first = chain.last().map_or(&was.what, |(_, c)| &c.what);
-        let (copy, from_place) = if old.path(&was.copy).exists() {
-            (old.path(&was.copy), false)
-        } else if first == "blank" {
-            ("blank".into(), false)
-        } else if let Some(place) =
-            was.place.as_ref().filter(|p| folder::has_stamp(p, was.stamp.as_deref()))
-        {
-            (place.clone(), true)
-        } else {
-            return Err(format!("j{n}'s place is gone after an hour: name the place again"));
-        };
-        // The file has to be as that job left it, or the last one before it that saved there.
+        if !copy.exists() {
+            let right = if first.is_empty() {
+                "name the place again".into()
+            } else {
+                format!("kit do {first} ...")
+            };
+            return Err(format!("j{n}'s place is gone (kept for an hour). Right: {right}"));
+        }
         own = was.place.clone().map(|place| {
             let saved = |(job, c): &(Folder, Call)| {
                 let new = c.saves.iter().find(|w| w.to == place)?.new.as_ref()?;
                 let ok = job.answer().is_some_and(|a| a.verdict == Verdict::Ok);
                 Some(job.path(new.to_str()?)).filter(|f| ok && f.exists())
             };
-            let base = if from_place { PathBuf::from(&was.copy) } else { copy.clone() };
-            let left = chain.iter().find_map(saved).unwrap_or(base);
+            let left = chain.iter().find_map(saved).unwrap_or(copy.clone());
             (place, left)
         });
-        if !from_place && has_changed(&chain, &copy, own.as_ref()) {
+        if has_changed(&chain, &copy, own.as_ref()) {
             note = Some(format!(
                 "{first} has changed since j{n}: this went on with j{n}'s copy. For the new one send a new job"
             ));
         }
         copies.push((copy, was.copy.clone()));
-        (call.copy, call.place, call.stamp) = (was.copy, was.place, was.stamp);
+        (call.copy, call.place) = (was.copy, was.place);
     } else {
         let blank = call.what == "blank";
         let place = if blank { "blank".into() } else { call.cwd.join(&call.what) };
@@ -705,29 +689,31 @@ mod tests {
         assert!(t.next("j1", EDIT).unwrap().note.is_some());
     }
 
-    /// Red when `kit do j1` breaks after j1's copy was swept, or silently reads a modified file.
+    /// Red when a read non-saving job keeps its place past an hour or `kit do j<n>` fails within the hour.
     #[test]
-    fn going_on_after_the_place_copy_is_gone() {
-        let t = Try::new("after-gone");
+    fn going_on_works_within_the_hour_and_says_why_after() {
+        let t = Try::new("after-hour");
         t.write("Town.rbxl", "old");
-        let town = t.1.join("Town.rbxl");
-        let mut p = t.next("Town.rbxl", EDIT).unwrap();
-        p.call.stamp = folder::raw_stamp(&File::open(&town).unwrap());
-        let job = t.0.new_folder().unwrap();
-        fs::write(job.path("place.rbxl"), "old").unwrap();
-        t.0.make(&p.call, &job).unwrap();
-        t.0.read(&job);
-        job.end(&Answer::short(Verdict::Ok, "")).unwrap();
-        fs::remove_file(job.path("place.rbxl")).unwrap();
-        let next = t.next("j1", "--@ edit\nreturn 2\n--@ save").unwrap();
-        assert_eq!(next.copies, vec![(town.clone(), "place.rbxl".into())]);
+        let finish = |text: &str, hours: f64| {
+            let p = t.next("Town.rbxl", text).unwrap();
+            let job = t.0.new_folder().unwrap();
+            fs::write(job.path("place.rbxl"), "old").unwrap();
+            t.0.make(&p.call, &job).unwrap();
+            job.end(&Answer::short(Verdict::Ok, "")).unwrap();
+            t.0.off_the_line(job.n);
+            let f = File::options().write(true).open(job.path("answer.json")).unwrap();
+            f.set_modified(SystemTime::now() - Duration::from_secs_f64(hours * 3600.0)).unwrap();
+            t.0.read(&job);
+            job.n
+        };
+        let young = finish("--@ edit\nreturn 1", 0.5);
+        let old = finish("--@ edit\nreturn 2", 2.0);
+        t.0.sweep(&[], u64::MAX, || false);
+        assert!(t.next(&format!("j{young}"), EDIT).is_ok(), "within the hour goes on");
+        let err = t.next(&format!("j{old}"), EDIT).err().unwrap();
         assert_eq!(
-            next.call.saves[0].old,
-            Some("place.rbxl".into()),
-            "undo must point at the new copy"
+            err,
+            format!("j{old}'s place is gone (kept for an hour). Right: kit do Town.rbxl ...")
         );
-        t.write("Town.rbxl", "changed");
-        let err = t.next("j1", EDIT).err().unwrap();
-        assert_eq!(err, "j1's place is gone after an hour: name the place again");
     }
 }

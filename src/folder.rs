@@ -56,9 +56,6 @@ pub struct Call {
     pub title: String,
     /// `kit do j812`: this job goes on where that one ended.
     pub after: Option<u32>,
-    /// The stamp of `place` when it was copied (`raw_stamp`), so `kit do j812` can use `place` again once `copy` is gone.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stamp: Option<String>,
     /// When, in milliseconds.
     pub sent: u64,
 }
@@ -359,12 +356,10 @@ impl Home {
 
     /// Copies a file somebody else may be saving right now: nobody can write into it while we read, so the copy is whole. Is it held by a
     /// writer, it is asked again for five seconds. Nobody ever writes into a copy, so two of the same bytes are one file with two names.
-    /// Answers the source file's stamp (F156) if it was not just written.
-    pub fn copy(&self, from: &Path, to: &Path) -> Result<Option<String>, String> {
+    pub fn copy(&self, from: &Path, to: &Path) -> Result<(), String> {
         let there = |e: &io::Error| e.kind() != ErrorKind::NotFound;
         let mut f = patient(5, there, || win::open_unwritten(from))
             .map_err(|e| format!("{} can not be read: {e}", from.display()))?;
-        let tag = stamp_after(&f, Duration::from_millis(60));
         // The name of a copy says which state of which file it holds. Its time says that nobody has written into it since.
         let last = stamp(&f).map(|stamp| self.dir.join("copies").join(stamp));
         let written = f.metadata().and_then(|m| m.modified());
@@ -374,7 +369,7 @@ impl Home {
             && !emptied(last)
             && fs::hard_link(last, to).is_ok()
         {
-            return Ok(tag);
+            return Ok(());
         }
         let made = File::create_new(to).and_then(|mut out| {
             io::copy(&mut f, &mut out)?;
@@ -385,29 +380,18 @@ impl Home {
             let _ = fs::remove_file(&last);
             let _ = fs::hard_link(to, last);
         }
-        Ok(tag)
+        Ok(())
     }
 }
 
 /// The same stamp: the same file with the same bytes (F156). `None`: changed less than a second ago, or its drive can not say.
 /// Only for a file that nobody can write into right now.
 fn stamp(file: &File) -> Option<String> {
-    stamp_after(file, Duration::from_secs(1))
-}
-fn stamp_after(file: &File, age: Duration) -> Option<String> {
     let at = win::changed_at(file).ok().filter(|at| *at > UNIX_EPOCH)?;
-    at.elapsed().is_ok_and(|e| e > age).then(|| raw_stamp(file)).flatten()
-}
-pub fn raw_stamp(file: &File) -> Option<String> {
-    let at = win::changed_at(file).ok().filter(|at| *at > UNIX_EPOCH)?;
+    let old = at.elapsed().is_ok_and(|age| age > Duration::from_secs(1));
     let ((drive, n), size) = (win::number(file)?, file.metadata().ok()?.len());
     let at = at.duration_since(UNIX_EPOCH).ok()?.as_nanos();
-    Some(format!("{drive:x}-{n:x}-{size:x}-{at:x}"))
-}
-/// Does `file` still lie there with exactly this `stamp` (F156)?
-pub fn has_stamp(file: &Path, expected: Option<&str>) -> bool {
-    let Some(expected) = expected else { return false };
-    win::open_unwritten(file).ok().and_then(|f| raw_stamp(&f)).as_deref() == Some(expected)
+    old.then(|| format!("{drive:x}-{n:x}-{size:x}-{at:x}"))
 }
 
 /// Was this copy of ours made from exactly what lies in `from` now? `false`: it may be, look at the bytes.

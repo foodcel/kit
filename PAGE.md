@@ -29,7 +29,7 @@ Jobs come from stdin, a file, or the call: kit do Town.rbxl '--@ tree'. In Power
 --@ shot [name] [of=Workspace.A,Workspace.B] [to=file.png]  a picture of what the player sees, or of the place if no game runs. of= aims at these things (Character: the player) without menus, or cuts out a gui (of=PlayerGui.Shop). With to= in full size
 --@ noerrors  fails if the game logs an error
 --@ save [out.rbxl]  keeps what edit changed, in the place file or another
---@ keep  a game of one player stays 2 minutes for a call that must look first: kit do j812 '--@ click "Next"'. Later, j812 is played again first (its own place copy stays an hour; after that, the file if unchanged)
+--@ keep  a game of one player stays 2 minutes for a call that must look first: kit do j812 '--@ click "Next"'. Later, within the hour, j812 is played again first
 --@ diff other.rbxl  what differs
 --@ pull edited.rbxl [dry]  takes Studio edits back into the project; dry only names them
 --@ publish 123456 [draft]  sends the place live to that place id (draft: only saves it there). --@ cloud 123456  code on a Roblox server, with real saved data. Both wait for the owner's yes
