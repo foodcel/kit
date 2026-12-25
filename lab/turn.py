@@ -54,6 +54,10 @@ def used(pid, kids):
             if PS.GetProcessMemoryInfo(w.HANDLE(h), ctypes.byref(m), m.cb): gb += m.priv / 2**30
             K.CloseHandle(w.HANDLE(h))
     return gb
+def his():
+    "a job of the owner's chats waits for memory: whatever else we want has time (seen 25 Dec: a test run of ours got its 3 GB while two of his waited)"
+    try: n = json.load(open(os.environ['LOCALAPPDATA'] + '/kit-jobs/now.json', encoding='utf8')); return time.time() * 1000 - n['at'] < 5000 and any('of memory' in w['why'] for w in n['waiting'])
+    except (OSError, ValueError, KeyError): return False
 def desk(change):
     "change(rows) under the lock; rows of dead programs are gone first"
     if K.WaitForSingleObject(w.HANDLE(MUTEX), 30000) not in (0, 0x80): raise TimeoutError('the booking desk is held for 30 s')
@@ -82,6 +86,7 @@ def turn(gb, minutes, who, alone=False, wait_minutes=60, quiet=False, core=False
         ahead = [r for r in ahead if r['gb'] <= min(ram, commit - 4) - r.get('floor', floor_now()) + sum(held.values())]      # with the floor that HE must leave
         # first come, first served; a small one may pass as long as the first has waited under 3 minutes (a core run stands in the line as if it had come 2 hours before)
         inside = [r for r in rows if r['in']]; clash = alone and inside or any(r['alone'] for r in inside)
+        clash = clash or not core and time.time() - t0 < 600 and his()     # 10 minutes at most: beside a line that is never empty nothing would ever be built
         if not clash and gb <= room and (not ahead or gb <= 2.6 and not alone and time.time() - min(r['since'] + 7200 * (time.time() - r['since'] > 7000) for r in ahead) < 180):
             mine.update(**{'in': True, 'until': time.time() + minutes * 60}); return True, room, ahead
         return False, room, ahead
