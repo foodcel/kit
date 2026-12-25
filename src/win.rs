@@ -179,6 +179,11 @@ pub fn installed() -> f64 {
     kb as f64 * 1024.0 / GB
 }
 
+/// Milliseconds since this PC was started.
+pub fn uptime() -> u64 {
+    unsafe { GetTickCount64() }
+}
+
 /// Seconds that the processors have had nothing to do, all of them together, since the PC was started.
 pub fn idle() -> f64 {
     let mut t = FILETIME::default();

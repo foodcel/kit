@@ -574,7 +574,9 @@ impl Hub {
     fn look(&self, n: u32) -> Option<(Wait, Option<MemoryKey>)> {
         let job = self.home.waits(n)?;
         let c = job.call().unwrap_or_default();
-        if job.once().is_none()
+        // Sent before the PC was started: later, a file of zeros is his own
+        if c.sent < now_ms().saturating_sub(win::uptime())
+            && job.once().is_none()
             && ["call.json", "job.luau", &c.copy].iter().any(|f| emptied(&job.path(f)))
         {
             let _ = job.end(&Answer::short(Verdict::Broken, EMPTIED.into()));
@@ -1267,19 +1269,20 @@ mod tests {
         }
         let (state, bell, quiets) = (Mutex::default(), Condvar::new(), Mutex::default());
         let hub = Hub { home: Home { dir }, state, bell, quiets };
-        let send = |lost: &str| {
+        let send = |lost: &str, sent: u64| {
             let job = hub.home.new_folder().unwrap();
             fs::write(job.path("place.rbxl"), "<roblox!").unwrap();
             let (copy, text) = ("place.rbxl".into(), format!("--@ edit\nreturn {}", job.n));
-            hub.home.make(&Call { copy, text, ..Call::default() }, &job).unwrap();
+            hub.home.make(&Call { copy, text, sent, ..Call::default() }, &job).unwrap();
             if let Ok(bytes) = fs::read(job.path(lost)) {
                 fs::write(job.path(lost), vec![0; bytes.len()]).unwrap();
             }
             (hub.look(job.n).is_some(), job.answer().map(|a| a.verdict))
         };
-        assert_eq!(send("nothing"), (true, None));
+        assert_eq!(send("nothing", 0), (true, None));
+        assert_eq!(send("place.rbxl", now_ms()), (true, None), "it was no crash: his own is empty");
         for lost in ["place.rbxl", "job.luau", "call.json"] {
-            assert_eq!(send(lost), (false, Some(Verdict::Broken)), "{lost}");
+            assert_eq!(send(lost, 0), (false, Some(Verdict::Broken)), "{lost}");
         }
     }
 
@@ -1363,7 +1366,7 @@ mod tests {
     #[test]
     fn idle_studios_go_when_they_hold_the_room_of_a_job() {
         let mut st = waiting(&["game"; 12]);
-        st.given = Some(3.5);
+        (st.given, st.most) = (Some(3.5), 16);
         st.jobs.values_mut().for_each(|(_, key)| key.as_mut().unwrap().3 = true); // a picture: 1.8 GB
         for id in 1..=10 {
             let job = (id < 3).then(|| st.jobs[&(id as u32)].0.clone());
