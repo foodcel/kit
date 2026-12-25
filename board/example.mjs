@@ -34,12 +34,15 @@ const CHATS = [
 const STEPS = ["game", "client", 'click "Buy"', "key W 5s", "shot after"];
 const ERRORS = ["Hat is not a valid member of Backpack \"Player1.Backpack\"", "expected 120 coins, got 100", "attempt to index nil with 'Position'", "no button \"Buy\" on the screen"];
 
-/** A small picture: sky, ground and a lit house, so that a job has something to show. */
+/** A small picture for a job: a few houses by day, at dusk, at night or in the rain, each job its own. */
 function picture(file) {
-  const w = 480, h = 270, rows = Buffer.alloc(h * (w * 3 + 1));
+  const k = +(/(\d+)[\\/][^\\/]*$/.exec(file)?.[1] ?? 7), of = (list, n) => list[n % list.length], w = 480, h = 270, rows = Buffer.alloc(h * (w * 3 + 1));
+  const [top, low, lit] = of([[[84, 134, 196], [172, 204, 216]], [[62, 52, 96], [236, 154, 112], 1], [[12, 18, 38], [44, 60, 98], 1], [[140, 148, 156], [200, 203, 206]]], k), ground = of([[74, 122, 82], [198, 174, 122], [82, 86, 94], [122, 104, 82], [60, 98, 104]], k >> 2);
+  const houses = Array.from({ length: 4 + (k % 4) }, (_, i) => [(k * (i + 1) * 97) % 440, 60 + ((k * (i + 5) * 23) % 110), 44 + ((k * (i + 3) * 17) % 60), of([[214, 170, 110], [196, 92, 74], [226, 220, 206], [104, 128, 150], [122, 96, 140], [90, 140, 120]], k + i * 2)]).sort((a, b) => a[1] - b[1]);
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    const house = x > 180 && x < 300 && y > 110 && y < 200, door = house && x > 228 && x < 252 && y > 150;
-    rows.set(door ? [90, 60, 40] : house ? [214, 170, 110] : y > 190 ? [70, 120, 80] : [90 + y / 3, 140 + y / 4, 200], y * (w * 3 + 1) + 1 + x * 3);
+    const a = houses.find((o) => x >= o[0] && x < o[0] + o[2] && y >= o[1] && y < 206), pane = a && (x - a[0]) % 16 > 5 && (x - a[0]) % 16 < 12 && (y - a[1]) % 20 > 7 && (y - a[1]) % 20 < 15 && y < 198, dim = lit ? 0.45 : 1;
+    const c = pane ? (lit && (x * 7 + a[1]) % 5 ? [255, 214, 120] : [58, 72, 84]) : a ? a[3].map((v) => v * dim * (x > a[0] + a[2] * 0.7 ? 0.8 : 1)) : y > 196 ? ground.map((v) => v * (lit ? 0.5 : 1) * (1.08 - (y - 196) / 400)) : top.map((v, i) => v + ((low[i] - v) * y) / 196);
+    rows.set(c.map((v) => Math.min(255, v)), y * (w * 3 + 1) + 1 + x * 3);
   }
   const part = (type, data) => { const b = Buffer.concat([Buffer.from(type), data]), n = Buffer.alloc(4), c = Buffer.alloc(4); n.writeUInt32BE(data.length); c.writeUInt32BE(crc32(b)); return Buffer.concat([n, b, c]); };
   const head = Buffer.alloc(13); head.writeUInt32BE(w, 0); head.writeUInt32BE(h, 4); head.set([8, 2], 8);

@@ -110,6 +110,8 @@ function games(stuck) {
   for (const s of stuck) get(gameOf(s.id)).stuck = s;
   return [...all.values()].map((g) => { const todos = [...g.ids].flatMap((id) => chats.get(id)?.todos ?? []); return { ...g, chats: g.ids.size, all: todos.length, done: todos.filter((t) => t.status === "completed").length }; }).sort((a, b) => inOrder(a.name, b.name));
 }
+/** What a publish is called: by its folder, which is the exact one, in the game's spelling when both say the same. */
+const called = (a) => { const plain = (t) => t.toLowerCase().replace(/[^\p{L}\p{N}]/gu, ""), game = gameOf(a.chat); return plain(game) === plain(a.folder) ? game : a.folder; };
 /** What needs him, the most pressing first. */
 function needs(stuck) {
   const wants = { publish: "wants to publish", draft: "wants to save a version on Roblox, not live", cloud: "wants to run in Roblox's cloud" };
@@ -118,7 +120,7 @@ function needs(stuck) {
     ...(ui.says && !ui.job && !ui.review ? [{ title: "That did not work", text: ui.says }] : []),
     ...(l.stale !== null ? [{ title: "kit does not answer", text: l.stale ? `since ${clock(l.stale)}, and jobs wait` : "and jobs wait" }] : []),
     ...l.trouble.map((t) => ({ title: t.say, text: `since ${clock(t.since)}` })),
-    ...l.asks.map((a) => ({ title: `${a.folder} ${wants[a.what] ?? `asks: ${a.what}`}`, text: a.say, go: `review:${a.job}`, button: "Review" })),
+    ...l.asks.map((a) => ({ title: `${called(a)} ${wants[a.what] ?? `asks: ${a.what}`}`, text: a.say, go: `review:${a.job}`, button: "Review" })),
     ...stuck.map((s) => ({ title: `“${s.run.title}” keeps failing`, text: `Same error ${s.stuck.n} times in ${span(s.run.at - s.stuck.since)}`, go: `job:${s.run.job}`, button: "Look", job: s.run.job, key: s.run.key })),
   ];
 }
@@ -209,7 +211,7 @@ function thisPc(ps) {
   const free = l.waiting.map((q) => /([\d.]+) stay free/.exec(q.why)?.[1]).find(Boolean); if (free) kept("free", +free);
   const lim = all - (kept("free") ?? 0), every = HOUR * Math.max(1, Math.ceil((to - begin) / HOUR / Math.min(8, W / 80))), marks = []; for (let t = Math.ceil(begin / HOUR) * HOUR; t < to; t += every) marks.push(t);
   const graph = bins.length < 2 ? '<div class="none">The graph begins now and grows while this window is open.</div>' : `<svg viewBox="0 0 ${W} ${h + 24}" class="graph">${[0, all / 2, all].map((v, i) => `<path d="M${X} ${y(v)}H${W}" stroke="var(--rule)"/>${tx(cpu ? `${v}%` : i === 2 ? `${Math.round(v)} GB` : Math.round(v), 0, y(v) + 4)}`).join("")}
-    ${bins.map(([t, u, s]) => block(t, 0, u - s, "var(--rest)") + block(t, u - s, u, "var(--kit)")).join("")}${cpu || !kept("free") ? "" : `<path d="M${X} ${y(lim)}H${W}" stroke="var(--ink)" stroke-dasharray="3 4"/>${tx(`${kept("free")} GB stay free`, W, y(lim) - 5, 'text-anchor="end" class="ink"')}`}
+    ${bins.map(([t, u, s]) => block(t, 0, u - s, "var(--rest)") + block(t, u - s, u, "var(--kit)")).join("")}${cpu || !kept("free") ? "" : `<path d="M${X} ${y(lim)}H${W}" stroke="var(--ink)" stroke-dasharray="3 4"/>`}
     ${bins.map(([t, u, s]) => block(t, 0, all, "transparent", `<title>${clock(t)}: Studios ${unit(s)}, other programs ${unit(u - s)}</title>`)).join("")}${marks.filter((t) => x(t) < W - 40).map((t) => tx(hour(new Date(t).getHours()), x(t), h + 20)).join("")}</svg>`;
 
   const T = ps.filter((p) => p.ms && p.name !== OTHER).sort((a, b) => b.ms - a.ms).slice(0, 5), B = T.length && W > 700 ? Math.round((W - 48) / 2) : W, last = new Date(now).getHours(), first = Math.max(0, Math.min(last, day.hours.findIndex((n) => n))), J = day.hours.slice(first, last + 1), most = Math.max(1, ...J), bw = Math.min(48, (B - X) / Math.max(6, J.length)), px = (n) => (n / most) * 96;
@@ -217,7 +219,7 @@ function thisPc(ps) {
   const time = T.map((p) => `<div class="row time"><span class="cut">${esc(p.name)}</span><div class="grow"><i style="width:${(p.ms / T[0].ms) * 100}%"></i></div><span class="soft num">${span(p.ms)}</span></div>`).join("");
   const key = (c, t) => `<span class="row tight"><i style="background:${c}"></i>${t}</span>`;
   return `${head(cpu ? `${Math.round(pc.cpu)}% busy` : `${(pc.total - pc.used).toFixed(1)} GB free`, lineUp().map((w) => esc(w.say)).join(" · ") || "No job waits.", seg([["cpu:", "Memory", !cpu], ["cpu:1", "Processor", cpu]]))}<div class="page pc" data-key="pc">${strip}
-    <b>Today</b>${graph}
+    <div class="row"><b class="grow">Today</b>${bins.length > 1 && !cpu && kept("free") ? `<span class="cap">Above the dashed line: ${kept("free")} GB that stay free</span>` : ""}</div>${graph}
     <div class="${B < W ? "two" : ""}"><div><div class="row keys"><b class="grow">Jobs an hour</b>${day.done ? key("var(--kit)", `${day.done.toLocaleString("en")} finished`) + key("var(--ink)", `${sum(day.fails, (n) => n).toLocaleString("en")} failed`) : ""}</div>${bars}</div>${time ? `<div><b>Studio time by game</b>${time}</div>` : ""}</div></div>`;
 }
 
@@ -225,7 +227,7 @@ function thisPc(ps) {
 function review() {
   const a = ui.review, live_ = day.published.filter((r) => r.to === a.place).at(-1), mine = [...day.runs.values()].filter((r) => r.folder === a.folder), since = mine.filter((r) => r.failed_at > (live_?.at ?? 0)), bad = since.filter((r) => !r.ok), good = since.length - bad.length, busy = l.running.filter((j) => j.folder === a.folder);
   const shots = mine.filter((r) => r.picture).sort((x, y) => y.picture_at - x.picture_at).slice(0, 3).map((r) => [r, thumb(r.picture, r.picture_at)]).filter((x) => x[1]), go = a.what === "publish" ? "Publish" : a.what === "draft" ? "Save it" : "Run it";
-  return `<div class="shade" data-key="ask" data-out="none" data-do="back"><div class="box" data-do="" role="dialog" aria-modal="true" tabindex="-1"><div class="row"><h2 class="grow">${a.what === "publish" ? `Publish ${esc(a.folder)}?` : a.what === "draft" ? `Save ${esc(a.folder)} on Roblox?` : `Run ${esc(a.folder)} in Roblox's cloud?`}</h2><button class="bare" data-do="back" title="Later">${CLOSE}</button></div><div class="soft">${a.what === "publish" ? "Players get it at once. You can't take it back from here." : a.what === "draft" ? "Players do not get it." : "It runs on Roblox's own machines, not on this PC."}</div>
+  return `<div class="shade" data-key="ask" data-out="none" data-do="back"><div class="box" data-do="" role="dialog" aria-modal="true" tabindex="-1"><div class="row"><h2 class="grow">${a.what === "publish" ? `Publish ${esc(called(a))}?` : a.what === "draft" ? `Save ${esc(called(a))} on Roblox?` : `Run ${esc(called(a))} in Roblox's cloud?`}</h2><button class="bare" data-do="back" title="Later">${CLOSE}</button></div><div class="soft">${a.what === "publish" ? "Players get it at once. You can't take it back from here." : a.what === "draft" ? "Players do not get it." : "It runs on Roblox's own machines, not on this PC."}</div>
    <div class="facts">${fact("Asks for", a.title)}${a.say ? fact("It says", a.say) : ""}${fact("Last published", live_ ? `${live_.why || "today"}, ${clock(live_.at)}` : "not today")}${fact("Place", a.place)}${fact("Asked by", `${from(a) || "an unknown chat"}, ${span(Date.now() - a.since)} ago`)}</div>
    ${bad.length ? `${label(`${many(bad.length, "job")} still ${bad.length === 1 ? "fails" : "fail"}`)}${bad.slice(0, 4).map((r) => `<div class="row tight">${CLOSE}<span class="cut">${esc(r.title)}</span></div>`).join("")}${bad.length > 4 ? `<div class="soft">and ${bad.length - 4} more</div>` : ""}` : ""}
    ${line(good ? `${good} failed before and ${good === 1 ? "passes" : "pass"} now` : "", busy.length ? `${busy.length} still running` : "") ? `<div class="soft">${line(good ? `${good} failed before and ${good === 1 ? "passes" : "pass"} now` : "", busy.length ? `${busy.length} still running` : "")}</div>` : ""}
@@ -254,11 +256,14 @@ function leave(x) {
 }
 /** Makes `a` what `b` is and keeps every node that can stay: a click, the focus and the scrolled place outlive the second. */
 function morph(a, b) {
+  // Who is gone goes first, so that nobody who stays has to change places: a node put elsewhere counts as new and slides in again.
+  const stay = new Set([...b.childNodes].map((y) => y.dataset?.key));
+  for (const x of [...a.childNodes]) if (x.dataset?.key && !stay.has(x.dataset.key)) leave(x);
   for (let i = 0; i < b.childNodes.length; i++) {
     let x = a.childNodes[i]; const y = b.childNodes[i], key = y.dataset?.key;
-    if (key && x?.dataset?.key !== key) { const found = [...a.children].find((c) => c.dataset.key === key); if (found) { a.insertBefore(found, x); x = found; } }
+    if (key && x?.dataset?.key !== key) { const found = [...a.children].find((c) => c.dataset.key === key); if (found) { a.moveBefore(found, x); x = found; } }
     if (!x) { a.append(y.cloneNode(true)); continue; }
-    if (x.nodeName !== y.nodeName || x.dataset?.key !== key) { a.insertBefore(y.cloneNode(true), x); if (!x.dataset?.key || x.nodeName !== y.nodeName) leave(x); continue; }
+    if (x.nodeName !== y.nodeName || x.dataset?.key !== key) { a.insertBefore(y.cloneNode(true), x); if (!x.dataset?.key || x.dataset.key === key) leave(x); continue; }
     if (x.nodeType !== 1) { if (x.data !== y.data) x.data = y.data; continue; }
     if (x.isEqualNode(y)) continue;
     for (const { name, value } of [...y.attributes]) if (x.getAttribute(name) !== value) x.setAttribute(name, value);
@@ -287,7 +292,7 @@ function draw() {
 // ---- What he does
 const DO = {
   view: (v) => { ui.view = v; kept("view", v); ui.job = null; }, page: (p) => { ui.page = p; ui.job = null; }, job: (n) => { if (ui.page === "pc") ui.page = "now"; ui.job = ui.job === +n ? null : +n; ui.sure = 0; }, close: () => { ui.job = null; }, back: () => { ui.review = null; },
-  turn: (id) => { ui.need = id; }, waits: (on) => { ui.open = ui.open === on ? "" : on; }, failing: (v) => { ui.failing = !!v; ui.job = null; }, only: (name) => { ui.page = "done"; ui.only = name; ui.failing = false; ui.job = null; }, cpu: (v) => { ui.cpu = !!v; }, review: (n) => { ui.review = l.asks.find((a) => a.job === +n) ?? null; }, pause: () => pause("", !l.paused),
+  turn: (id) => { ui.need = id; }, waits: (on) => { ui.open = ui.open === on ? "" : on; draw(); document.querySelector("[aria-expanded=true]")?.scrollIntoView({ block: "start" }); }, failing: (v) => { ui.failing = !!v; ui.job = null; }, only: (name) => { ui.page = "done"; ui.only = name; ui.failing = false; ui.job = null; }, cpu: (v) => { ui.cpu = !!v; }, review: (n) => { ui.review = l.asks.find((a) => a.job === +n) ?? null; }, pause: () => pause("", !l.paused),
   sure: (n) => { ui.sure = +n; }, stop: async (n) => { ui.sure = 0; ui.says = "Stopping"; draw(); await ask("stop", { job: +n }); ui.says = ""; ui.job = null; },
   yes: () => answer("yes"), no: () => answer("no"),
 };
