@@ -3,6 +3,8 @@
 mod data;
 #[allow(dead_code)] // until every part uses it
 mod op;
+#[allow(dead_code)] // until the window has its switch
+mod phone;
 mod view;
 #[cfg(windows)]
 mod win;
