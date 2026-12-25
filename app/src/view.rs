@@ -2143,7 +2143,7 @@ impl Ui {
         p.text(x + 16.0, y + 14.0, wide, name, Type::Bold, INK);
         let (left, top) = if below { (x + 16.0, y + 34.0) } else { (x + 28.0 + wide, y + 14.0) };
         p.text(left, top, right - 12.0 - left, &g.says, Type::Body, SOFT);
-        let how = if stands == Some(true) { "on" } else { "off" };
+        let how = stands.map_or("not known", |on| if on { "on" } else { "off" });
         p.read(rect(x + 16.0, y + 14.0, wide, 20.0), dots(&[&format!("{name}, {how}"), &g.says]));
         p.switch("guard", right, y + (h - 32.0) / 2.0, &parts);
         h
