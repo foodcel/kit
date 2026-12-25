@@ -24,8 +24,8 @@ use std::time::{Duration, Instant, SystemTime};
 /// A simulated phone does not play a slow phone: for that, Studio writes picture level 1 into the settings of the owner's own Studio (F342).
 /// And files of the map take 12 of the 16 lines of Studio's web client, never all: a picture of a big map's Edit orders 24,000 at once, and
 /// until the last one is there no player would get his character, and the next job not even an answer (F345).
-/// And Roblox takes 2 GB for each Studio that runs, and ends the one that is too many for this PC as it starts: the 13th here (F328). Ours
-/// without a window need less than half, and say so: how many run is decided in line.rs, by the memory and the processors that are there.
+/// And Roblox lets 12 Studios run on a PC, or fewer when 2 GB for each are more than it has: one too many ends itself as it starts (F349).
+/// Ours without a window need less than half. How many run is decided in line.rs, by the memory and the processors that are there.
 fn switches() -> String {
     // Studio keeps what Roblox sends it in this file, so a new version brings its own rules (F286)
     let file = local().join("Roblox").join("ClientSettings").join("StudioAppSettings.json");
@@ -34,7 +34,7 @@ fn switches() -> String {
     // The picture's level: this Windows user's Studios stand on 1, where glow and smooth edges are missing, with a window too
     let mut all = json!({"DFIntDebugFRMQualityLevelOverride": "21", "DFIntTaskSchedulerTargetFps": "240", "FFlagGameBasicSettingsFramerateCap5": "False", "DFLogWebSocketTrace": "7",
         "FFlagDeviceSimulatorPerformanceV1": "False", "FFlagTexturePackShadowUploadPropertySets": "False", "FIntTexturePackShadowUploadPropertySetsHundredthPercent": "0",
-        "DFIntHttpParallelLimit_RequestContentProvider": "12", "FIntStudioPerInstanceMemoryMB": "500"});
+        "DFIntHttpParallelLimit_RequestContentProvider": "12", "FIntStudioMaxInstanceCount": "256", "FIntStudioPerInstanceMemoryMB": "500"});
     for name in ["DFStringHttpRetryOverridesDsv2", "FStringHttpRetryOverridesDsv2Static"] {
         let theirs = theirs["applicationSettings"][name].as_str().or(theirs[name].as_str());
         let rules = theirs.filter(|t| !t.is_empty()).into_iter().chain([NO_REST]);
@@ -572,10 +572,10 @@ fn too_many(log: &Path) -> Option<String> {
     Some(format!("{TOO_MANY} {} Studios run on this PC", n.saturating_sub(1)))
 }
 
-/// So many Studios Roblox lets run on this PC, whoever started them: 2 GB for each, of three quarters of its memory (F349).
-/// shortcut: 12 on 32 GB is measured, the rest is the same sum; look at the owner's own log when his Studio ends at its start.
+/// So many Studios Roblox lets run on this PC, whoever started them, before the next one ends itself: 12, and 2,000 MB for each (F349).
+/// shortcut: both numbers are Roblox's of today; look at the owner's own log when his Studio ends at its start.
 pub fn his_most() -> usize {
-    (win::installed() * 0.75 / 2.0) as usize
+    ((win::installed() * 1024.0 / 2000.0) as usize).min(12)
 }
 
 fn age(born: SystemTime) -> Duration {

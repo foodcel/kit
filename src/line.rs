@@ -335,8 +335,8 @@ mod tests {
     #[test]
     fn as_many_studios_as_the_pc_carries_and_by_day_four_places_for_the_owner() {
         assert_eq!([most(true, 12, 16), most(false, 12, 16)], [8, 16], "32 GB, 16 processors");
-        assert_eq!([most(true, 24, 48), most(false, 24, 48)], [16, 48], "64 GB, 24 cores");
-        assert_eq!([most(true, 24, 8), most(false, 24, 8)], [8, 8], "64 GB, 8 processors");
+        assert_eq!([most(true, 12, 48), most(false, 12, 48)], [8, 48], "64 GB, 24 cores");
+        assert_eq!([most(true, 12, 6), most(false, 12, 6)], [6, 6], "64 GB, 6 processors");
         assert_eq!([most(true, 3, 4), most(false, 3, 4)], [4, 4], "one test with two players");
         assert!(roof(7, 1, 8).is_ok() && roof(4, 4, 8).is_ok());
         assert_eq!(
