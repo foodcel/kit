@@ -278,6 +278,10 @@ fn in_files(id: u64) -> u64 {
 pub fn is_player(id: u64) -> bool {
     id > PLAYER
 }
+/// A player without a job: its number is its program's.
+pub fn is_free(id: u64) -> bool {
+    id > 2 * PLAYER
+}
 fn or(a: String, b: &str) -> String {
     if a.is_empty() { b.into() } else { a }
 }
@@ -397,7 +401,14 @@ impl Day {
             *self = Day { player: self.player, file, zone, ..Default::default() };
         }
         let mut f = match File::open(&self.file) {
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                // It was there and is gone: so is what it said.
+                if self.read > 0 {
+                    let file = std::mem::take(&mut self.file);
+                    *self = Day { player: self.player, file, zone, ..Default::default() };
+                }
+                return Ok(());
+            }
             f => f?,
         };
         let size = f.metadata()?.len();
@@ -721,10 +732,10 @@ fn own_file() -> Option<PathBuf> {
     let dir = std::env::var_os("LOCALAPPDATA").filter(|d| !d.is_empty())?;
     Some(Path::new(&dir).join("studio-kit").join("known.json"))
 }
-/// The folder of the tool that runs jobs in the Roblox Player. It writes the same files as kit does (app/player.md).
-pub fn player_home() -> Option<PathBuf> {
+/// The folder of the tool that runs jobs in the Roblox Player. It writes the same files as kit does (app/player.md), never into kit's own.
+pub fn player_home(kit: &Path) -> Option<PathBuf> {
     let set = |name| std::env::var_os(name).filter(|d| !d.is_empty()).map(PathBuf::from);
-    set("KIT_PLAYER_HOME").or_else(|| Some(set("LOCALAPPDATA")?.join("kit-player")))
+    set("KIT_PLAYER_HOME").or_else(|| Some(set("LOCALAPPDATA")?.join("kit-player"))).filter(|home| home != kit)
 }
 fn write_whole(file: &Path, what: &Value) -> std::io::Result<()> {
     if let Some(dir) = file.parent() {
@@ -2438,6 +2449,18 @@ mod tests {
         // No number of a file reaches into the other's.
         let far = number(p as i64, false);
         assert_eq!((far, number(-1, true), number(0, true), number(i64::MAX, true)), (0, 0, 0, 0));
+    }
+
+    #[test]
+    fn a_folder_that_is_gone_says_nothing_any_more() {
+        let h = Home::new();
+        let fail = |id: u64, at| json!({ "job": id, "at": at, "ok": false, "why": "same" });
+        h.day(&[fail(1, NOW - 9000), fail(2, NOW - 6000), fail(3, NOW - 3000)]);
+        let mut r = h.reader().player(h.0.clone());
+        assert!(!r.read(NOW, 0, None).finished.is_empty());
+        fs::remove_file(h.0.join(format!("days/{}.jsonl", date(NOW)))).unwrap();
+        let d = r.read(NOW + 1000, 0, None);
+        assert!(d.finished.is_empty() && d.needs.is_empty());
     }
 
     #[test]

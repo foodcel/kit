@@ -929,18 +929,21 @@ impl App {
 
     fn act(&mut self, act: Option<Act>) {
         let Some(act) = act else { return };
-        let player = self.player.as_ref().unwrap_or(&self.home);
+        let gone = || Err("There is no folder of the Roblox Player's tool.".to_string());
         let done = match &act {
             // No number is in both folders.
             Act::Open(job) => return self.watch.iter().for_each(|w| w.open(*job)),
             Act::Keep => return write_own("view", self.ui.kept().as_bytes()),
             Act::Respond { ask, yes } => data::respond(&self.home, ask.id, *yes, ask),
-            Act::Pause { on, player: true } => data::pause(player, *on),
+            Act::Pause { on, player: true } => {
+                self.player.as_ref().map_or_else(gone, |home| data::pause(home, *on))
+            }
             Act::Pause { on, .. } => data::pause(&self.home, *on),
             Act::Stop(job) => {
                 // This one waits for the program that runs the job.
-                let home = if data::is_player(*job) { player } else { &self.home };
-                let (job, home, hwnd) = (*job, home.clone(), self.hwnd.0 as isize);
+                let home = if data::is_player(*job) { self.player.as_ref() } else { Some(&self.home) };
+                let Some(home) = home.cloned() else { return };
+                let (job, hwnd) = (*job, self.hwnd.0 as isize);
                 std::thread::spawn(move || {
                     let done: Said = data::stop(&home, job);
                     post(hwnd, STOPPED, (act, done));
@@ -1066,6 +1069,8 @@ impl App {
     fn press(&mut self, i: usize) {
         let spot = self.scene.spots.get(i).filter(|s| s.role != Role::Text && !s.off);
         if let Some(does) = spot.map(|s| s.does.clone()) {
+            // It may turn the page under a mouse button that is held: that click is off.
+            self.down = None;
             let act = self.ui.press(&does, now());
             self.act(act);
         }
@@ -1655,7 +1660,7 @@ pub fn run(home: PathBuf, count: bool) -> Result<()> {
             ui.keep(&text);
         }
         ui.take(reader.read(now(), zone(), None), now());
-        let (to, player) = (hwnd.0 as isize, data::player_home());
+        let (to, player) = (hwnd.0 as isize, data::player_home(&home));
         let mut watch = vec![];
         if let Some(home) = &player {
             // Never read here: the window does not wait for it.
@@ -1733,8 +1738,9 @@ pub fn shot(home: PathBuf, file: &Path, page: &str, size: (f32, f32), scale: f32
         fonts.fit(scale)?;
         let mut ui = Ui::default();
         ui.still = true;
+        let player = data::player_home(&home);
         let kit = Reader::new(home);
-        let player = data::player_home().map(|home| kit.player(home));
+        let player = player.map(|home| kit.player(home));
         let mut readers: Vec<Reader> = std::iter::once(kit).chain(player).collect();
         readers.iter_mut().for_each(|r| ui.take(r.read(now, zone(), None), now));
         // An open job has more to read.
