@@ -6,7 +6,7 @@
 - Multi-night state: tracks exe SHA-256 (auto-resets count to 0 on a new exe), `--until HH:MM` / `--minutes`, sign-in wait, sign-out halt, and www/auth/apis:443 outage pauses counted apart.
 """
 from __future__ import annotations
-import argparse, ctypes, dataclasses, datetime, glob, hashlib, http.client, json, os, random, re, secrets, shutil, signal, socket, subprocess, sys, tempfile, threading, time
+import argparse, ctypes, dataclasses, datetime, glob, hashlib, http.client, json, os, random, re, secrets, shutil, signal, socket, subprocess, sys, tempfile, threading, time, traceback
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path: sys.path.insert(0, _HERE)
@@ -295,19 +295,26 @@ class _SharedLogTailer:
         self.texture_packs: int = 0
         self.upload_line: str | None = None
         self.signout_log: str | None = None
+        self.dead_error: str | None = None
         self._scan_lock = threading.Lock()
         self._cond = threading.Condition()
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._loop, daemon=True)
         self._thread.start()
 
+    def is_alive(self) -> bool:
+        return self._thread.is_alive()
+
     def _scan_once(self, force_glob: bool = False) -> bool:
         added = False
         with self._scan_lock:
             now = time.monotonic()
             if force_glob or not self._paths or (now - self._last_glob) >= 1.0:
-                self._paths = self._get_paths()
-                self._last_glob = now
+                try:
+                    self._paths = self._get_paths()
+                    self._last_glob = now
+                except OSError:
+                    pass
             for p in self._paths:
                 try:
                     sz = os.path.getsize(p)
@@ -342,21 +349,32 @@ class _SharedLogTailer:
         return added
 
     def _loop(self) -> None:
-        while not self._stop.is_set():
-            self._scan_once()
-            self._stop.wait(0.05)
+        try:
+            while not self._stop.is_set():
+                try:
+                    self._scan_once()
+                except OSError as e:
+                    print(f"TAILER_OSERROR {time.strftime('%H:%M:%S')} {type(e).__name__}: {e}", flush=True)
+                self._stop.wait(0.05)
+        except BaseException as e:
+            self.dead_error = f"{type(e).__name__}: {e}"
+            print(f"TAILER_DIED {time.strftime('%H:%M:%S')} {self.dead_error}", flush=True)
+            raise
 
     def has_seal(self, seal: str, wait_s: float = 30.0) -> bool:
         end = time.monotonic() + wait_s
         with self._cond:
             if seal in self._seals: return True
         self._scan_once(force_glob=True)
-        with self._cond:
-            while seal not in self._seals:
+        while True:
+            with self._cond:
+                if seal in self._seals: return True
                 rem = end - time.monotonic()
                 if rem <= 0: return False
                 self._cond.wait(timeout=min(0.05, rem))
-            return True
+                if seal in self._seals: return True
+            if not self._thread.is_alive():
+                self._scan_once(force_glob=True)
 
     def stop(self) -> None:
         self._stop.set()
@@ -710,7 +728,7 @@ def run_row_proof(
     online_ev = threading.Event(); online_ev.set()
     ram_ok_ev = threading.Event(); ram_ok_ev.set()
     lock = threading.Lock()
-    run_outage_s = 0.0; run_paused_s = 0.0; offline_stop = False; low_ram_stop = False; low_disk_stop = False; halt_msg: str | None = None
+    run_outage_s = 0.0; run_paused_s = 0.0; offline_stop = False; low_ram_stop = False; low_disk_stop = False; reader_dead_stop = False; reader_dead_msg = ""; caller_err_stop = False; caller_err_msg = ""; halt_msg: str | None = None
     ran_this_session = 0; in_flight = 0; seq_counter = int(state.get("seq", state["done"]))
     judge_time_s = 0.0; judged_jobs = 0; active_callers = 0
     seen_roblox_lines: set[str] = set(state.get("roblox_error_lines", []))
@@ -719,6 +737,12 @@ def run_row_proof(
 
     def _notify_lead(text: str, msg_dir: str | None = None) -> None:
         nonlocal notify_seq
+        test_nf = os.environ.get("ROW_TEST_NOTIFY_FILE")
+        if test_nf and notify_thread:
+            with lock:
+                with open(test_nf, "a", encoding="utf-8") as f:
+                    f.write(text.strip()[:900] + "\n")
+            return
         if not notify_thread or offline_ok: return
         cli = os.environ.get("ROOM_CLI_CMD") or "room-cli"
         with lock:
@@ -756,7 +780,10 @@ def run_row_proof(
     def _log_paths() -> list[str]:
         if offline_ok:
             d = os.path.join(home, "logs")
-            return [os.path.join(d, n) for n in os.listdir(d) if n.startswith("Studio_") and n.endswith(".log")] if os.path.isdir(d) else []
+            try:
+                return [os.path.join(d, n) for n in os.listdir(d) if n.startswith("Studio_") and n.endswith(".log")]
+            except OSError:
+                return []
         return kit_cli.witness_log_paths(home)
 
     lune_pool = _LunePool(root)
@@ -960,119 +987,137 @@ def run_row_proof(
             return seqs
 
     def _caller_loop(cid: int) -> None:
-        nonlocal judge_time_s
+        nonlocal judge_time_s, in_flight, caller_err_stop, caller_err_msg
         rng = random.Random(int(state["seed"]) * 10007 + cid)
         cdir = os.path.join(work, f"c{cid}"); os.makedirs(cdir, exist_ok=True)
         call_n = 0
-        while not stop_claim_ev.is_set() and not hard_stop_ev.is_set() and time.monotonic() < soft_deadline:
-            if not online_ev.wait(timeout=0.5): continue
-            if not ram_ok_ev.wait(timeout=0.5): continue
-            if stop_claim_ev.is_set() or hard_stop_ev.is_set() or time.monotonic() >= soft_deadline: break
-            roll = rng.random(); call_n += 1
-            mode = "dup" if roll < 0.08 else ("kill_resend" if roll < 0.16 else "batch")
-            want_k = 1 if mode != "batch" else rng.randint(1, 6)
-            seqs = _claim(want_k)
-            if not seqs:
-                if not ram_ok_ev.is_set() and not stop_claim_ev.is_set() and not hard_stop_ev.is_set() and time.monotonic() < soft_deadline:
+        active_jobs = 0
+        try:
+            while not stop_claim_ev.is_set() and not hard_stop_ev.is_set() and time.monotonic() < soft_deadline:
+                if not online_ev.wait(timeout=0.5): continue
+                if not ram_ok_ev.wait(timeout=0.5): continue
+                if stop_claim_ev.is_set() or hard_stop_ev.is_set() or time.monotonic() >= soft_deadline: break
+                roll = rng.random(); call_n += 1
+                mode = "dup" if roll < 0.08 else ("kill_resend" if roll < 0.16 else "batch")
+                want_k = 1 if mode != "batch" else rng.randint(1, 6)
+                seqs = _claim(want_k)
+                if not seqs:
+                    if not ram_ok_ev.is_set() and not stop_claim_ev.is_set() and not hard_stop_ev.is_set() and time.monotonic() < soft_deadline:
+                        continue
+                    break
+                active_jobs = len(seqs)
+
+                t_prep = time.perf_counter()
+                p_path = os.path.join(cdir, f"p_{call_n % 4}.rbxl")
+                secret = secrets.token_hex(12)
+                lune_pool.make(p_path, secret)
+                base_bytes = _rbytes(p_path) or b""
+                jfile = os.path.join(cdir, f"call_{call_n % 8}.luau")
+
+                if mode in ("dup", "kill_resend"):
+                    seq = seqs[0]
+                    save_path = os.path.join(cdir, f"t_{seq % 12}.rbxl")
+                    orig_sec = secrets.token_hex(8)
+                    lune_pool.make(save_path, orig_sec)
+                    edit_tag = f"save_{seq}"
+                    spec = fresh_seal_spec("server", f"row_{seq}", secret)
+                    seal = compute_seal(spec)
+                    sp = save_path.replace("\\", "/")
+                    lines = [
+                        f"--@ job row_{seq}",
+                        "--@ edit", f'local f=Instance.new("Folder",workspace) f.Name="KitEdit_{edit_tag}" return "ed"',
+                        "--@ wait 400ms",
+                        "--@ server", seal_luau(spec),
+                        f"--@ save {sp}",
+                    ]
+                    with open(jfile, "w", encoding="utf-8") as f: f.write("\n".join(lines) + "\n")
+                    ej = _ExpectedJob(seq, f"row_{seq}", mode, secret, seal, save_path, edit_tag, orig_sec)
+                    with lock: judge_time_s += time.perf_counter() - t_prep
+
+                    if mode == "dup":
+                        bar = threading.Barrier(2)
+                        outs: list[tuple[int, str, str]] = [(-1, "", ""), (-1, "", "")]
+                        def _one(idx_t: int) -> None:
+                            try:
+                                bar.wait(timeout=30.0)
+                                outs[idx_t] = _kit_exec(cid, cdir, ["do", p_path, jfile], timeout_s=180.0)
+                            except Exception as e:
+                                outs[idx_t] = (4, "", str(e))
+                        t1 = threading.Thread(target=_one, args=(0,)); t2 = threading.Thread(target=_one, args=(1,))
+                        t1.start(); t2.start(); t1.join(); t2.join()
+                        with lock: state["repeated"] += 1
+                        b0, fo0, fe0 = _wait_all_blocks(cid, cdir, outs[0][1], outs[0][2], outs[0][0])
+                        b1, fo1, fe1 = _wait_all_blocks(cid, cdir, outs[1][1], outs[1][2], outs[1][0])
+                        if hard_stop_ev.is_set() or time.monotonic() >= deadline - 5.0:
+                            _finish_stopped(1); active_jobs -= 1; continue
+                        oc0, inf0 = _inspect_job(ej, b0, fo0, fe0, jfile, p_path, base_bytes)
+                        use_fo, use_fe = fo0, fe0
+                        if oc0 == "right" and ej.title in b1:
+                            jid0 = b0[ej.title][0]; jid1, v1, blk1 = b1[ej.title]
+                            if jid0 == jid1 and (v1 != "OK" or (ej.seal not in blk1 and ej.seal not in fo1)):
+                                oc0, inf0 = "fault", ("dup_diverged", f"dup_same_call same job {jid0} diverged: {blk1!r}", jid1, False)
+                                use_fo, use_fe = fo1, fe1
+                        elif oc0 == "fault" and inf0 and inf0[0] == "wrong_fail" and ej.title in b1 and b1[ej.title][1] == "OK":
+                            oc0, inf0 = _inspect_job(ej, b1, fo1, fe1, jfile, p_path, base_bytes)
+                            use_fo, use_fe = fo1, fe1
+                        _commit(oc0, inf0, ej, use_fo, use_fe, jfile, p_path); active_jobs -= 1
+                    else:  # kill_resend
+                        env = {**os.environ, "KIT_HOME": home, "ROOM_THREAD_ID": f"row_c{cid}"}
+                        p = subprocess.Popen([*kit_cli._cmd(), "do", p_path, jfile], cwd=cdir, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", env=env, creationflags=_CF)
+                        time.sleep(rng.uniform(0.15, 0.35))
+                        if p.poll() is None:
+                            try: p.kill()
+                            except OSError: pass
+                        try: p.communicate(timeout=10.0)
+                        except Exception: pass
+                        with lock: state["repeated"] += 1
+                        try:
+                            rc2, out2, err2 = _kit_exec(cid, cdir, ["do", p_path, jfile], timeout_s=180.0)
+                        except subprocess.TimeoutExpired:
+                            rc2, out2, err2 = 4, "", "timeout on resend"
+                        blks, fo, fe = _wait_all_blocks(cid, cdir, out2, err2, rc2)
+                        if hard_stop_ev.is_set() or time.monotonic() >= deadline - 5.0:
+                            _finish_stopped(1); active_jobs -= 1; continue
+                        oc, inf = _inspect_job(ej, blks, fo, fe, jfile, p_path, base_bytes)
+                        _commit(oc, inf, ej, fo, fe, jfile, p_path); active_jobs -= 1
                     continue
-                break
 
-            t_prep = time.perf_counter()
-            p_path = os.path.join(cdir, f"p_{call_n % 4}.rbxl")
-            secret = secrets.token_hex(12)
-            lune_pool.make(p_path, secret)
-            base_bytes = _rbytes(p_path) or b""
-            jfile = os.path.join(cdir, f"call_{call_n % 8}.luau")
-
-            if mode in ("dup", "kill_resend"):
-                seq = seqs[0]
-                save_path = os.path.join(cdir, f"t_{seq % 12}.rbxl")
-                orig_sec = secrets.token_hex(8)
-                lune_pool.make(save_path, orig_sec)
-                edit_tag = f"save_{seq}"
-                spec = fresh_seal_spec("server", f"row_{seq}", secret)
-                seal = compute_seal(spec)
-                sp = save_path.replace("\\", "/")
-                lines = [
-                    f"--@ job row_{seq}",
-                    "--@ edit", f'local f=Instance.new("Folder",workspace) f.Name="KitEdit_{edit_tag}" return "ed"',
-                    "--@ wait 400ms",
-                    "--@ server", seal_luau(spec),
-                    f"--@ save {sp}",
-                ]
-                with open(jfile, "w", encoding="utf-8") as f: f.write("\n".join(lines) + "\n")
-                ej = _ExpectedJob(seq, f"row_{seq}", mode, secret, seal, save_path, edit_tag, orig_sec)
+                # Batch of 1..6 mixed jobs in one `kit do` call
+                all_lines: list[str] = []
+                expected: list[_ExpectedJob] = []
+                for seq in seqs:
+                    kind = rng.choice(_MIXED_KINDS)
+                    snip, ej = _build_job_snippet(seq, kind, secret, len(all_lines), cdir, lune_pool)
+                    all_lines.extend(snip)
+                    expected.append(ej)
+                with open(jfile, "w", encoding="utf-8") as f: f.write("\n".join(all_lines) + "\n")
                 with lock: judge_time_s += time.perf_counter() - t_prep
 
-                if mode == "dup":
-                    bar = threading.Barrier(2)
-                    outs: list[tuple[int, str, str]] = [(-1, "", ""), (-1, "", "")]
-                    def _one(idx_t: int) -> None:
-                        try:
-                            bar.wait(timeout=30.0)
-                            outs[idx_t] = _kit_exec(cid, cdir, ["do", p_path, jfile], timeout_s=180.0)
-                        except Exception as e:
-                            outs[idx_t] = (4, "", str(e))
-                    t1 = threading.Thread(target=_one, args=(0,)); t2 = threading.Thread(target=_one, args=(1,))
-                    t1.start(); t2.start(); t1.join(); t2.join()
-                    with lock: state["repeated"] += 1
-                    b0, fo0, fe0 = _wait_all_blocks(cid, cdir, outs[0][1], outs[0][2], outs[0][0])
-                    b1, fo1, fe1 = _wait_all_blocks(cid, cdir, outs[1][1], outs[1][2], outs[1][0])
-                    if hard_stop_ev.is_set() or time.monotonic() >= deadline - 5.0:
-                        _finish_stopped(1); continue
-                    oc0, inf0 = _inspect_job(ej, b0, fo0, fe0, jfile, p_path, base_bytes)
-                    use_fo, use_fe = fo0, fe0
-                    if oc0 == "right" and ej.title in b1:
-                        jid0 = b0[ej.title][0]; jid1, v1, blk1 = b1[ej.title]
-                        if jid0 == jid1 and (v1 != "OK" or (ej.seal not in blk1 and ej.seal not in fo1)):
-                            oc0, inf0 = "fault", ("dup_diverged", f"dup_same_call same job {jid0} diverged: {blk1!r}", jid1, False)
-                            use_fo, use_fe = fo1, fe1
-                    elif oc0 == "fault" and inf0 and inf0[0] == "wrong_fail" and ej.title in b1 and b1[ej.title][1] == "OK":
-                        oc0, inf0 = _inspect_job(ej, b1, fo1, fe1, jfile, p_path, base_bytes)
-                        use_fo, use_fe = fo1, fe1
-                    _commit(oc0, inf0, ej, use_fo, use_fe, jfile, p_path)
-                else:  # kill_resend
-                    env = {**os.environ, "KIT_HOME": home, "ROOM_THREAD_ID": f"row_c{cid}"}
-                    p = subprocess.Popen([*kit_cli._cmd(), "do", p_path, jfile], cwd=cdir, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", env=env, creationflags=_CF)
-                    time.sleep(rng.uniform(0.15, 0.35))
-                    if p.poll() is None:
-                        try: p.kill()
-                        except OSError: pass
-                    try: p.communicate(timeout=10.0)
-                    except Exception: pass
-                    with lock: state["repeated"] += 1
-                    try:
-                        rc2, out2, err2 = _kit_exec(cid, cdir, ["do", p_path, jfile], timeout_s=180.0)
-                    except subprocess.TimeoutExpired:
-                        rc2, out2, err2 = 4, "", "timeout on resend"
-                    blks, fo, fe = _wait_all_blocks(cid, cdir, out2, err2, rc2)
-                    if hard_stop_ev.is_set() or time.monotonic() >= deadline - 5.0:
-                        _finish_stopped(1); continue
-                    oc, inf = _inspect_job(ej, blks, fo, fe, jfile, p_path, base_bytes)
-                    _commit(oc, inf, ej, fo, fe, jfile, p_path)
-                continue
-
-            # Batch of 1..6 mixed jobs in one `kit do` call
-            all_lines: list[str] = []
-            expected: list[_ExpectedJob] = []
-            for seq in seqs:
-                kind = rng.choice(_MIXED_KINDS)
-                snip, ej = _build_job_snippet(seq, kind, secret, len(all_lines), cdir, lune_pool)
-                all_lines.extend(snip)
-                expected.append(ej)
-            with open(jfile, "w", encoding="utf-8") as f: f.write("\n".join(all_lines) + "\n")
-            with lock: judge_time_s += time.perf_counter() - t_prep
-
-            try:
-                rc, out, err = _kit_exec(cid, cdir, ["do", p_path, jfile], timeout_s=180.0)
-            except subprocess.TimeoutExpired:
-                rc, out, err = 4, "", "kit do timeout"
-            blocks, full_out, full_err = _wait_all_blocks(cid, cdir, out, err, rc)
-            for ej in expected:
-                if hard_stop_ev.is_set():
-                    _finish_stopped(1); continue
-                oc, inf = _inspect_job(ej, blocks, full_out, full_err, jfile, p_path, base_bytes)
-                _commit(oc, inf, ej, full_out, full_err, jfile, p_path)
+                try:
+                    rc, out, err = _kit_exec(cid, cdir, ["do", p_path, jfile], timeout_s=180.0)
+                except subprocess.TimeoutExpired:
+                    rc, out, err = 4, "", "kit do timeout"
+                blocks, full_out, full_err = _wait_all_blocks(cid, cdir, out, err, rc)
+                for ej in expected:
+                    if hard_stop_ev.is_set():
+                        _finish_stopped(1); active_jobs -= 1; continue
+                    oc, inf = _inspect_job(ej, blocks, full_out, full_err, jfile, p_path, base_bytes)
+                    _commit(oc, inf, ej, full_out, full_err, jfile, p_path); active_jobs -= 1
+        except BaseException as e:
+            tb = traceback.format_exc(limit=4).strip().splitlines()
+            where = tb[-2].strip() if len(tb) >= 2 else ""
+            err = f"caller c{cid} crashed ({type(e).__name__}: {e}; {where}) with {active_jobs} job(s) in flight"
+            with lock:
+                if active_jobs > 0:
+                    in_flight = max(0, in_flight - active_jobs)
+                if not caller_err_stop:
+                    caller_err_stop = True
+                    caller_err_msg = err
+                d_c, r_c, seq_c = state["done"], state["right"], state["seq"]
+            cmsg = f"CALLER_CRASH {time.strftime('%H:%M:%S')} {err} -> no new claims, draining (done={d_c} right={r_c} seq={seq_c})"
+            print(cmsg, flush=True)
+            _notify_lead(cmsg)
+            stop_claim_ev.set()
 
     caller_threads: list[threading.Thread] = []
     def _spawn_callers(n_add: int) -> None:
@@ -1100,7 +1145,7 @@ def run_row_proof(
     start_disk_gb = shutil.disk_usage(home).free / (1024.0 ** 3)
 
     def _monitor_loop() -> None:
-        nonlocal run_outage_s, run_paused_s, offline_stop, low_ram_stop, low_disk_stop, zero_saved, floor_gb, halt_msg, min_free_ram
+        nonlocal run_outage_s, run_paused_s, offline_stop, low_ram_stop, low_disk_stop, reader_dead_stop, reader_dead_msg, zero_saved, floor_gb, halt_msg, min_free_ram
         last_net = time.monotonic(); last_scale = time.monotonic(); last_floor_touch = time.monotonic(); last_prog = time.monotonic()
         low_ram_since: float | None = None
         high_ram_since: float | None = None
@@ -1115,6 +1160,16 @@ def run_row_proof(
                     try: os.remove(state_path + ".stop")
                     except OSError: pass
                     print(f"STOP_SIGNAL {time.strftime('%H:%M:%S')} stop file detected -> draining in-flight jobs", flush=True)
+                    stop_claim_ev.set(); return
+                if not tailer.is_alive() and not tailer._stop.is_set():
+                    err = tailer.dead_error or "reader thread exited"
+                    with lock:
+                        d_t, r_t, row_t, seq_t = state["done"], state["right"], state["row"], state["seq"]
+                    reader_dead_msg = f"log reader died ({err})"
+                    reader_dead_stop = True
+                    tmsg = f"READER_DEAD {time.strftime('%H:%M:%S')} {reader_dead_msg} -> no new claims, draining (done={d_t} right={r_t} row={row_t} seq={seq_t})"
+                    print(tmsg, flush=True)
+                    _notify_lead(tmsg)
                     stop_claim_ev.set(); return
                 # 1. Incremental sign-out & upload guards (zero full-file re-reads!)
                 so = tailer.signout_log
@@ -1329,6 +1384,10 @@ def run_row_proof(
     )
     if halt_msg:
         ok, head = False, f"FAIL adapter={adapter.name} {stats} | {halt_msg}"
+    elif reader_dead_stop:
+        ok, head = False, f"STOPPED_READER_DEAD adapter={adapter.name} {stats} | {reader_dead_msg}"
+    elif caller_err_stop:
+        ok, head = False, f"STOPPED_CALLER_ERR adapter={adapter.name} {stats} | {caller_err_msg}"
     elif low_ram_stop:
         ok, head = False, f"STOPPED_LOW_RAM adapter={adapter.name} {stats} | free RAM < {alarm_gb:g} GB for {ALARM_HOLD_S:g}s"
     elif low_disk_stop:
