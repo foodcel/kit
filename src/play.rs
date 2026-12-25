@@ -9,7 +9,7 @@
 
 use crate::answer::{Answer, Ended, Verdict};
 use crate::finish::takes_time;
-use crate::folder::{Folder, at};
+use crate::folder::{Call, Folder, at};
 use crate::job::{Kind, Part, Target, starts};
 use crate::link::{self, SILENT, Trip};
 use crate::log::Line;
@@ -17,6 +17,8 @@ use crate::studio::{Heard, Studio, secs};
 use crate::win;
 use crate::window::{self, Players};
 use serde_json::{Value, json};
+use std::borrow::Cow;
+use std::collections::VecDeque;
 use std::fs;
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::path::PathBuf;
@@ -47,7 +49,8 @@ struct Play<'a> {
     /// Part `n` of the answer is `parts[n - 1]`.
     parts: &'a [Part],
     /// The agent's text, for the words of a part.
-    text: Vec<String>,
+    text: Vec<&'a str>,
+    call: &'a Call,
     ear: Ear,
     /// `players=0`: the server alone. The trip into Edit that starts it goes on while the game already speaks.
     alone: bool,
@@ -87,7 +90,7 @@ struct Ear {
     /// Where it stands: `line 4`, or the game's own script and its line. Since the last part began.
     runs_on: Option<String>,
     /// The last 5 s: how much processor Studio had used at each moment, and how much of it nobody on this PC.
-    burnt: Vec<(Instant, f64, f64)>,
+    burnt: VecDeque<(Instant, f64, f64)>,
     /// On a full PC the game could not keep up: Studio has stood still for seconds and did not compute in them (F346), or was late (F351).
     starved: bool,
 }
@@ -104,20 +107,34 @@ fn ours() -> String {
     quoted(&format!("return function(SIDE, N, PARTS, KEEP, START, COUNT, script) {INSIDE}\nend"))
 }
 
+fn new_lines(text: &str, from: &mut usize) -> usize {
+    text[std::mem::replace(from, text.len())..].matches('\n').count()
+}
+
+fn source<'a>(job: &Folder, call: &'a Call) -> Cow<'a, str> {
+    let Ok(file) = fs::File::open(job.path("job.luau")) else { return Cow::Owned(String::new()) };
+    // Kit never edits a queued script. Keep the old read on a short file.
+    if file.metadata().is_ok_and(|m| m.len() == call.text.len() as u64) {
+        return Cow::Borrowed(&call.text);
+    }
+    Cow::Owned(std::io::read_to_string(file).unwrap_or_default())
+}
+
 impl Studio {
     /// The place is open, or the game of the job before is still held. Writes into the job's folder only. `again`: it may be played once more.
-    pub fn play(&mut self, job: &Folder, parts: &[Part], again: bool) -> End {
+    pub fn play(&mut self, job: &Folder, call: &Call, parts: &[Part], again: bool) -> End {
         let began = Instant::now();
         self.begin();
         let name = format!("KIT{:x}", RandomState::new().build_hasher().finish());
-        let text = fs::read_to_string(job.path("job.luau")).unwrap_or_default();
-        let text: Vec<String> = text.lines().map(String::from).collect();
+        let words = source(job, call);
+        let text: Vec<_> = words.lines().collect();
         let ear = Ear { name, lines: text.len(), ..Ear::default() };
         let alone = self.is_alone()
             || parts.iter().any(|p| matches!(p.kind, Kind::Game { players: 0, .. }));
         let (asked, ended, saved, players) = (None, vec![], None, None);
         let studio = self;
-        let mut play = Play { studio, job, parts, text, ear, alone, asked, ended, saved, players };
+        let mut play =
+            Play { studio, job, call, parts, text, ear, alone, asked, ended, saved, players };
         let end = play.run();
         play.studio.program.part.lock().unwrap_or_else(|e| e.into_inner()).clear();
         let _ = fs::write(job.path("prints.txt"), play.ear.nameless(&play.ear.said));
@@ -333,7 +350,7 @@ impl<'a> Play<'a> {
                     before += &format!("KIT.F[{n}] = function() {code} end ");
                 }
             }
-            let (mut after, mut line) = (String::new(), 0);
+            let (mut after, mut line, mut from) = (String::new(), 0, 0);
             for n in in_game {
                 let p = self.part(*n);
                 let here = match side {
@@ -343,6 +360,7 @@ impl<'a> Play<'a> {
                 if !here {
                     continue;
                 }
+                line += new_lines(&after, &mut from);
                 after += &"\n".repeat(p.line.saturating_sub(1).saturating_sub(line));
                 after += &format!("do local print = KIT.printer({n}) ");
                 let mut code = p.code.trim_end_matches('\n');
@@ -353,7 +371,6 @@ impl<'a> Play<'a> {
                 // Only behind a comment a line of its own: the next part may stand on the very next one
                 let end = if code.contains("--") { "\nend end " } else { " end end " };
                 after += &format!("KIT.F[{n}] = function(...) {code}{end}");
-                line = after.matches('\n').count();
             }
             after += "\nKIT.go()";
             if before.len() + after.len() > 190_000 {
@@ -545,6 +562,13 @@ impl<'a> Play<'a> {
         };
         let name = if name.is_empty() { "shot" } else { name };
         let file = match to {
+            Some(to)
+                if matches!(source(self.job, self.call), Cow::Borrowed(_))
+                    && let Ok(header) = fs::read(self.job.path("call.json"))
+                    && let Ok(call) = serde_json::from_slice::<Call>(&header) =>
+            {
+                call.cwd.join(to)
+            }
             Some(to) => self.job.call().unwrap_or_default().cwd.join(to),
             None => self.job.path(&format!("{n}-{name}.jpg")),
         };
@@ -624,7 +648,7 @@ impl<'a> Play<'a> {
     }
 
     fn what(&self, n: usize) -> String {
-        let line = self.text.get(self.part(n).line.wrapping_sub(1)).map_or("", |l| l);
+        let line = self.text.get(self.part(n).line.wrapping_sub(1)).copied().unwrap_or_default();
         line.trim_start_matches(['-', '@', ' ']).trim().into()
     }
 
@@ -660,8 +684,8 @@ impl<'a> Play<'a> {
                 return Err(Stop::Over(Verdict::Fail, "stopped by `kit stop`".into()));
             }
             let ear = &mut self.ear;
-            ear.burnt.push((Instant::now(), self.studio.program.cpu(), win::idle()));
-            ear.burnt.retain(|(at, ..)| at.elapsed() < secs(5));
+            ear.burnt.push_back((Instant::now(), self.studio.program.cpu(), win::idle()));
+            ear.expire(Instant::elapsed);
             let hear = |h: Heard| match h {
                 Heard::Log(line) => ear.hear(line).map(|(n, word, text)| Got::Word(n, word, text)),
                 Heard::Link(v) => Some(Got::Answer(v)),
@@ -678,14 +702,14 @@ impl<'a> Play<'a> {
     /// Code that runs without a wait burns a whole processor. Has Studio had less than that in the last 5 s?
     fn idle(&self) -> bool {
         let burnt = |cpu| self.studio.program.cpu() - cpu;
-        let since = self.ear.burnt.first().map(|(at, cpu, _)| (at.elapsed().as_secs_f64(), *cpu));
+        let since = self.ear.burnt.front().map(|(at, cpu, _)| (at.elapsed().as_secs_f64(), *cpu));
         since.is_some_and(|(s, cpu)| s > 3.0 && burnt(cpu) < 0.8 * s)
     }
 
     /// Had the PC less than a fifth of its processors left in the last 5 s? Only then a slow game is not the game's own doing.
     fn full(&self) -> bool {
         let all = std::thread::available_parallelism().map_or(4, |n| n.get()) as f64;
-        self.ear.burnt.first().is_some_and(|(at, _, idle)| {
+        self.ear.burnt.front().is_some_and(|(at, _, idle)| {
             win::idle() - idle < 0.2 * all * at.elapsed().as_secs_f64()
         })
     }
@@ -745,6 +769,10 @@ struct Edit {
 }
 
 impl Ear {
+    fn expire(&mut self, mut age: impl FnMut(&Instant) -> Duration) {
+        while self.burnt.pop_front_if(|(at, ..)| age(at) >= secs(5)).is_some() {}
+    }
+
     /// Keeps what the game says; gives back a whole word of our scripts.
     fn hear(&mut self, line: Line) -> Option<(usize, String, String)> {
         let open_error = std::mem::take(&mut self.open_error);
@@ -972,6 +1000,50 @@ pub fn quoted(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_script_counts_each_newline_once() {
+        let (mut text, mut from) = (String::new(), 0);
+        for _ in 0..32 {
+            text += "\n\nreturn '\u{e9}' -- note\nend end ";
+            assert_eq!(new_lines(&text, &mut from), 3);
+        }
+    }
+
+    #[test]
+    fn only_old_samples_and_the_first_live_one_are_checked() {
+        let mut ear = ear();
+        let start = Instant::now();
+        ear.burnt.extend((0..=50).map(|i| (start + Duration::from_millis(i * 100), i as f64, 0.0)));
+        let mut checks = 0;
+        ear.expire(|at| {
+            checks += 1;
+            start + secs(5) - *at
+        });
+        assert_eq!((checks, ear.burnt.len(), ear.burnt[0].1), (2, 50, 1.0));
+        ear.expire(|_| secs(6));
+        assert!(ear.burnt.is_empty());
+    }
+
+    #[test]
+    fn a_whole_job_lends_its_text() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let home = crate::folder::tests::home("play-lines");
+        let job = home.new_folder().unwrap();
+        let path = job.path("job.luau");
+        let call = Call { text: "one\r\n\ntwo".into(), ..Call::default() };
+        fs::write(&path, &call.text).unwrap();
+        let borrowed = matches!(source(&job, &call), Cow::Borrowed(_));
+        let held = fs::File::options().read(true).share_mode(0).open(&path).unwrap();
+        assert_eq!(source(&job, &call), "");
+        drop(held);
+        fs::write(&path, "one").unwrap();
+        assert_eq!(source(&job, &call), "one");
+        fs::remove_file(path).unwrap();
+        assert_eq!(source(&job, &call), "");
+        fs::remove_dir_all(home.dir).unwrap();
+        assert!(borrowed);
+    }
 
     fn ear() -> Ear {
         Ear { name: "KITab".into(), lines: 9, ..Ear::default() }

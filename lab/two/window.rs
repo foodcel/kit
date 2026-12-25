@@ -39,7 +39,8 @@ fn play(name: &str, job: &str) -> (Answer, Folder) {
     }
     println!("{name}: ready after {:.1} s", began.elapsed().as_secs_f64());
     folder.begin().unwrap();
-    let answer = match studio.play(&folder, &parts, false) {
+    let call = crate::folder::Call { text: words, ..Default::default() };
+    let answer = match studio.play(&folder, &call, &parts, false) {
         End::Done { answer, .. } => answer,
         End::Dead(why) => panic!("DEAD {why}"),
     };
