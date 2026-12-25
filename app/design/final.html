@@ -1,0 +1,56 @@
+<!doctype html><meta charset="utf-8"><title>studio kit</title><script src="five.js"></script><script src="iso.js"></script><script src="town.js"></script>
+<style>
+/* The mix he asked for: the sidebar of 4, the list of 1, the town as a second view. Orange only ever means: this needs you. */
+:root { --bg:#1b1b1c; --side:#161617; --ink:#ededed; --soft:#929396; --rule:#2a2a2c; --btn:#2b2b2d; --track:#353538; --need:#ff8a2a; --sea:#16303c; }
+* { box-sizing:border-box; margin:0; }
+body { width:1340px; height:880px; background:#0c0c0d; color:var(--ink); font:14px/20px "Segoe UI Variable Text","Segoe UI",sans-serif; display:grid; place-items:center; }
+.win { width:1260px; height:800px; background:var(--bg); border-radius:8px; outline:1px solid #38383a; display:flex; overflow:hidden; }
+.side { width:228px; flex:none; background:var(--side); padding:14px 10px; } .side .row { height:36px; padding:0 12px; border-radius:6px; } .side .on { background:var(--btn); font-weight:600; } .side .gap { height:20px; }
+.main { flex:1; min-width:0; display:flex; flex-direction:column; position:relative; }
+.wc { position:absolute; right:0; top:0; display:flex; z-index:3; } .wc svg { width:46px; height:40px; padding:15px 18px; stroke:var(--soft); fill:none; }
+.head { display:flex; align-items:center; gap:12px; padding:46px 48px 0; position:relative; z-index:2; } h1 { font:600 26px/34px "Segoe UI Variable Display","Segoe UI",sans-serif; letter-spacing:-.2px; }
+.row { display:flex; align-items:center; gap:14px; } .grow { flex:1; min-width:0; } .cut { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; } .soft { color:var(--soft); } b { font-weight:600; } .num { font-variant-numeric:tabular-nums; }
+button { font:inherit; color:var(--ink); background:var(--btn); border:0; border-radius:6px; height:34px; padding:0 16px; } button.yes { background:var(--need); color:#1d0f02; font-weight:600; }
+.seg { display:flex; background:var(--btn); border-radius:6px; padding:3px; } .seg span { height:28px; line-height:28px; padding:0 14px; border-radius:4px; color:var(--soft); } .seg .on { background:#48484b; color:var(--ink); }
+.dot { width:8px; height:8px; border-radius:50%; background:var(--need); flex:none; } .ask { height:70px; flex:none; padding:0 48px; border-top:1px solid var(--rule); background:var(--bg); position:relative; z-index:2; }
+.line { height:4px; border-radius:2px; background:var(--track); } .line div { height:4px; border-radius:2px; background:var(--ink); }
+.small { color:var(--soft); margin:22px 0 2px; } .item { height:42px; border-bottom:1px solid var(--rule); }
+</style>
+<body><script>
+const view = location.search.slice(1) || "list";
+const ring = (s) => { const c = 2 * Math.PI * 6.5; return `<svg width="18" height="18" viewBox="0 0 18 18" style="flex:none;transform:rotate(-90deg)"><circle cx="9" cy="9" r="6.5" fill="none" stroke="var(--track)" stroke-width="2.5"/><circle cx="9" cy="9" r="6.5" fill="none" stroke="var(--ink)" stroke-width="2.5" stroke-dasharray="${(c * s.at) / s.of} ${c}"/></svg>`; };
+const nav = (t, r = "", on) => `<div class="row ${on ? "on" : ""}"><span class="grow cut">${t}</span>${r}</div>`, gap = '<div class="gap"></div>';
+const side = `<div class="side"><div class="row" style="margin-bottom:14px;gap:10px"><img src="pics/fox.png" width="20" height="20"><b>studio kit</b></div>
+  ${nav("Working now", '<span class="soft num" style="font-weight:400">11</span>', view === "list" || view === "town")}${gap}${GAMES.map((g) => nav(g.name, g.id === "shop" ? '<span class="dot"></span>' : "", view === "game" && g.id === "city")).join("")}${gap}${OTHER.map((o) => nav(o.name)).join("")}${gap}${nav("This PC", "", view === "pc")}</div>`;
+const seg = (on) => `<div class="seg">${["List", "Town"].map((t) => `<span class="${t === on ? "on" : ""}">${t}</span>`).join("")}</div>`;
+const ask = '<div class="row ask"><span class="dot"></span><span class="grow"><b>Publish Slime Shop?</b><span class="soft" style="margin-left:10px">All 42 tests passed</span></span><button>No</button><button class="yes">Publish</button></div>';
+const head = (on) => `<div class="head"><h1 class="grow">11 working</h1>${seg(on)}<button>Pause</button></div>`;
+
+const list = () => `${head("List")}<div class="grow" style="padding:18px 48px 0">${S.map((s) => `<div class="row" style="height:48px">${ring(s)}<span class="grow cut">${s.title}</span><span class="soft">${s.chat}</span><span class="soft num" style="width:44px;text-align:right">${s.s} s</span></div>`).join("")}</div>${ask}`;
+
+function town() {
+  const W = 1500, H = 1062, at = { shop: [330, 232], lab: [1010, 176], city: [330, 560], hat: [872, 640] }, isl = Object.fromEntries(Object.entries(at).map(([k, p]) => [k, island(k, ...p, ...LOOK[k])]));
+  const name = (t, sub, x, y) => `<text x="${x}" y="${y}" font-size="21" font-weight="600" fill="#ededed">${t}</text><text x="${x}" y="${y + 27}" font-size="20" fill="#a9bdc6">${sub}</text>`, g = (id, x, y, sub) => name(of(id).name, sub ?? `${of(id).done} of ${of(id).all}`, x, y);
+  const waves = Array.from({ length: 60 }, () => `<path d="M${Math.round(rnd() * W)} ${Math.round(rnd() * H)}h${Math.round(16 + rnd() * 28)}" stroke="#20404d" stroke-width="2.4" stroke-linecap="round"/>`).join("");
+  const [tx, ty] = isl.city.spots[17], bx = 40, by = 836;
+  return `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid slice" style="position:absolute;left:0;top:0;width:100%;height:calc(100% - 70px);background:var(--sea);font-family:Segoe UI">${waves}${isl.shop.svg}${boat(590, 350)}${isl.lab.svg}${isl.city.svg}${isl.hat.svg}${cloud(isl.hat.l.p(3, 2.4, 6.4))}${workshop(1226, 700)}${power(800, 858)}
+    ${g("shop", 446, 428)}${g("lab", 1226, 488)}${g("city", 590, 824)}${g("hat", 742, 790, "stuck")}${name("Other work", "16 of 25", 1330, 872)}${name("This PC", "27 of 32 GB", 1062, 1000)}
+    <path d="M${bx + 130} ${by}L${tx} ${ty}" stroke="#fff" stroke-width="2"/><circle cx="${tx}" cy="${ty}" r="5" fill="#fff"/><clipPath id="r"><rect x="${bx + 6}" y="${by + 6}" width="248" height="128" rx="5"/></clipPath><rect x="${bx}" y="${by}" width="260" height="176" rx="9" fill="#fff"/><image href="pics/town2.jpg" x="${bx + 6}" y="${by + 6}" width="248" height="128" preserveAspectRatio="xMidYMid slice" clip-path="url(#r)"/><text x="${bx + 14}" y="${by + 160}" font-size="19" font-weight="600" fill="#16181a">Drive away, 21 s</text></svg>
+   ${head("Town")}<div class="grow"></div>${ask}`;
+}
+
+function game() {
+  const c = island("city", 0, 0, ...LOOK.city), it = (t, r = "") => `<div class="row item"><span class="grow">${t}</span><span class="soft num">${r}</span></div>`;
+  return `<div class="head"><div class="grow"><h1>Palm City</h1><div class="soft">17 of 28 steps done</div></div></div>
+   <div class="grow" style="padding:0 48px;display:flex;flex-direction:column"><svg viewBox="-330 -112 780 446" style="height:360px;margin-top:-8px;width:100%">${c.svg}</svg>${`<div class="line" style="margin-top:10px"><div style="width:${(17 / 28) * 100}%"></div></div>`}
+   <div style="display:grid;grid-template-columns:1fr 1fr;gap:48px"><div><div class="small">Working on now</div>${it("Drive away from the gas station", "21 s")}${it("The first message can be closed", "9 s")}</div><div><div class="small">Next</div>${it("Harbour lights")}${it("Boat turns in 4 seconds")}${it("Rain on the roads")}</div></div></div>`;
+}
+
+function pc() {
+  const w = 936, graph = (t, v, u, a, b) => `<div class="row" style="align-items:baseline;margin:30px 0 14px"><span class="grow">${t}</span><span class="num"><b style="font-size:20px">${v}</b> <span class="soft">${u}</span></span></div>${area(w, 150, a, b, "#3c3c3f", "#c9cacc")}`;
+  return `<div class="head"><h1 class="grow">This PC</h1></div><div class="grow" style="padding:0 48px">${graph("Memory", "27", "of 32 GB", "mo", "ms")}${graph("Processor", "44", "%", "co", "cs")}
+   <div class="row soft num" style="justify-content:space-between;margin-top:10px"><span>2 p.m.</span><span>4 p.m.</span><span>6 p.m.</span><span>now</span></div>
+   <div class="row soft" style="gap:8px;margin-top:26px"><i style="width:10px;height:10px;border-radius:2px;background:#c9cacc"></i>Studios<i style="width:10px;height:10px;border-radius:2px;background:#57575b;margin-left:14px"></i>Everything else</div></div>`;
+}
+document.body.innerHTML = `<div class="win">${side}<div class="main"><div class="wc">${I("M0 5H10")}${I("M.5 .5H9.5V9.5H.5Z")}${I("M0 0L10 10M10 0L0 10")}</div>${{ list, town, game, pc }[view]()}</div></div>`;
+</script>
