@@ -331,10 +331,12 @@ impl Ui {
         let w = w - pane;
         let n = d.running.len();
         let count = |n: usize, what: &str| (n > 0).then(|| format!("{n} {what}"));
-        let sub: Vec<_> = [count(d.finished, "finished this hour"), count(d.failed, "failed")]
-            .into_iter()
-            .flatten()
-            .collect();
+        let hour = (now + d.zone).div_euclid(3_600_000).rem_euclid(24) as usize;
+        let sub: Vec<_> =
+            [count(d.runs[hour], "finished this hour"), count(d.fails[hour], "failed")]
+                .into_iter()
+                .flatten()
+                .collect();
         let sub = if n == 0 && sub.is_empty() && d.waiting.is_empty() {
             "Jobs your agents send show up here.".into()
         } else {
@@ -379,10 +381,10 @@ impl Ui {
             p.fill(rect(12.0, y, w - 24.0, 1.0), 0.0, RULE);
             y += 5.0;
         }
-        for (on, n) in &d.waiting {
+        for Waits { on, jobs } in &d.waiting {
             p.text(
                 rect(24.0, y + 7.0, w - 48.0, 20.0),
-                format!("{n} waiting {on}").trim(),
+                &format!("{} waiting {on}", jobs.len()),
                 Type::Body,
                 SOFT,
             );
@@ -433,10 +435,10 @@ impl Ui {
             right -= 12.0;
         }
         let mut say = j.does.clone();
-        if j.again > 0 {
+        if let Some(stuck) = &j.stuck {
             p.fill(rect(left, r.y + 13.0, 8.0, 8.0), 4.0, NEED);
             left += 16.0;
-            say = format!("Same error {} times", j.again);
+            say = format!("Same error {} times", stuck.n);
         }
         p.text(rect(left, y, right - left, 20.0), &say, Type::Body, INK);
         let until = if row.ended > 0 { row.ended } else { now };
@@ -522,13 +524,10 @@ impl Ui {
             );
             y += 26.0;
         }
-        if let Some((path, at)) = &j.picture {
+        if let Some(Picture { path, at, before }) = j.pictures.last() {
+            let at = before.then_some(*at);
             y += 16.0;
-            p.s.ops.push(Op::Picture {
-                r: rect(x, y, w, w * 9.0 / 16.0),
-                path: path.clone(),
-                at: *at,
-            });
+            p.s.ops.push(Op::Picture { r: rect(x, y, w, w * 9.0 / 16.0), path: path.clone(), at });
             y += w * 9.0 / 16.0 + 6.0;
             let when = at
                 .map_or("This run".into(), |t| format!("Last run, {}", clock(t + self.data.zone)));
@@ -554,7 +553,7 @@ impl Ui {
             .data
             .waiting
             .iter()
-            .map(|(on, n)| format!("{n} waiting {on}").trim().to_string())
+            .map(|w| format!("{} waiting {}", w.jobs.len(), w.on))
             .collect();
         p.head(
             &format!("{:.1} GB free", l.total - l.used),
@@ -588,8 +587,8 @@ impl Ui {
 
         p.text(rect(24.0, 202.0, 200.0, 20.0), "Today", Type::Bold, INK);
         let (Some(first), Some(last)) = (l.bins.first(), l.bins.last()) else { return };
-        const BIN: i64 = 300_000;
-        let (from, to) = (first.0, (last.0 + BIN).max(first.0 + 12 * BIN));
+        const BIN: i64 = STEP;
+        let (from, to) = (first.at, (last.at + BIN).max(first.at + 12 * BIN));
         let (left, right, top, high) = (72.0, 24.0 + w, 234.0, 160.0);
         let at = |t: i64| left + (t - from) as f32 / (to - from) as f32 * (right - left);
         let up = |v: f64| top + high - (v / l.total).clamp(0.0, 1.0) as f32 * high;
@@ -603,7 +602,7 @@ impl Ui {
         }
         let mut say = format!("Above the dashed line: {} GB that stay free", l.stay_free);
         let mut lit = None;
-        for &(t, used, studios) in &l.bins {
+        for &Bin { at: t, used, studios, .. } in &l.bins {
             let (x, wide) = (at(t), at(t + BIN) - at(t));
             p.fill(rect(x, up(used), wide, up(studios) - up(used)), 0.0, REST);
             p.fill(rect(x, up(studios), wide, top + high - up(studios)), 0.0, KIT);
@@ -753,7 +752,14 @@ mod tests {
         };
         let mut running: Vec<Job> = (1..=n).map(job).collect();
         running.sort_by_key(|j| (j.game.clone(), j.id));
-        Data { running, waiting: vec![("for a free Studio".into(), 40)], ..Default::default() }
+        Data {
+            running,
+            waiting: vec![Waits {
+                on: "for a free Studio".into(),
+                jobs: vec![Waiting::default(); 40],
+            }],
+            ..Default::default()
+        }
     }
     fn ui(n: u64) -> Ui {
         let mut ui = Ui::default();
@@ -860,9 +866,12 @@ mod tests {
         let load = Load {
             total: 32.0,
             stay_free: 2.0,
-            bins: (0..12).map(|i| (i * 300_000, 20.0, 5.0)).collect(),
+            bins: (0..12)
+                .map(|i| Bin { at: i * STEP, used: 20.0, studios: 5.0, ..Default::default() })
+                .collect(),
             used: 20.0,
             studios: 5.0,
+            ..Default::default()
         };
         let mut u = Ui { page: Page::Pc, ..Default::default() };
         u.take(Data { load, ..Default::default() }, 0);

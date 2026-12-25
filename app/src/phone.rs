@@ -1,5 +1,6 @@
 //! The iPhone's way in: this program serves its own page as a web app, behind a login, to this PC only.
 //! Tailscale's `serve` stands before it and brings https (app/phone.md). Off until the owner switches it on.
+use crate::data;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fs::{self, File};
@@ -575,7 +576,7 @@ fn day(now: i64) -> String {
         format!("{}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay)
     }
     #[cfg(not(windows))]
-    crate::data::date(now)
+    data::date(now)
 }
 
 // ---- What a phone may read (from host.rs, without its writing)
@@ -689,19 +690,18 @@ fn picture(home: &Path, name: &str, day: &str) -> Answer {
 }
 
 fn room(args: &[&str]) -> Answer {
-    // Four that hang are enough: the names stay away then, everything else goes on.
-    serde_json::from_str(&run("room-cli.cmd", args, 4)?).map_err(say)
+    serde_json::from_str(&run("room-cli.cmd", args)?).map_err(say)
 }
 
-/// A program without a window of its own: what it printed, or what it complained about. After 20 s it is left alone;
-/// `most`: no further one while so many still run.
-fn run(program: &str, args: &[&str], most: usize) -> Result<String, String> {
+/// A program without a window of its own: what it printed, or what it complained about. After 20 s it is left alone,
+/// and four that hang are enough: the names stay away then, everything else goes on.
+fn run(program: &str, args: &[&str]) -> Result<String, String> {
     static RUN: AtomicUsize = AtomicUsize::new(0);
     let mut c = Command::new(program);
     c.args(args).stdin(Stdio::null());
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000); // CREATE_NO_WINDOW
-    if RUN.fetch_add(1, SeqCst) >= most {
+    if RUN.fetch_add(1, SeqCst) >= 4 {
         RUN.fetch_sub(1, SeqCst);
         return Err("too much at once".into());
     }
@@ -773,64 +773,22 @@ fn change(home: &Path, q: &Value) -> Answer {
     let text = |k: &str| q[k].as_str().map(String::from).ok_or(format!("no {k}"));
     match q["what"].as_str().unwrap_or("") {
         "answer" => {
-            let place = q["place"].as_i64().ok_or("no place")?;
-            let shown = Shown { what: text("asks")?, place, file: text("file")? };
-            respond(home, job()?, q["yes"].as_bool().ok_or("yes or no")?, &shown)?;
+            // kit writes the place as a number; `respond` compares it as text.
+            let place = match q.get("place").ok_or("no place")? {
+                Value::Null => String::new(),
+                Value::String(s) => s.clone(),
+                other => other.to_string(),
+            };
+            let shown =
+                data::Ask { what: text("asks")?, place, file: text("file")?, ..Default::default() };
+            data::respond(home, job()?, q["yes"].as_bool().ok_or("yes or no")?, &shown)?;
         }
-        "pause" => {
-            let file = home.join("pause");
-            if q["on"].as_bool().ok_or("on or off")? {
-                fs::write(file, "").map_err(say)?;
-            } else if let Err(e) = fs::remove_file(file)
-                && e.kind() != ErrorKind::NotFound
-            {
-                return Err(say(e));
-            }
-        }
-        "stop" => {
-            // By the very program that runs the jobs: another kit on this PC may keep another folder.
-            let now = fs::read(home.join("now.json")).map_err(say)?;
-            let now: Value = serde_json::from_slice(&now).map_err(say)?;
-            let kit = now["exe"].as_str().filter(|p| Path::new(p).is_absolute());
-            run(kit.ok_or("kit does not run")?, &["stop", &format!("j{}", job()?)], 8)?;
-        }
+        "pause" => data::pause(home, q["on"].as_bool().ok_or("on or off")?)?,
+        "stop" => data::stop(home, job()?)?,
         _ => return Err("not for the phone".into()),
     }
     Ok(Value::Null)
 }
-
-// >>>> STAND-IN: `Shown` and `respond` come from data.rs. Then this block goes, and `use crate::data::{Shown, respond}` comes.
-struct Shown {
-    what: String,
-    place: i64,
-    file: String,
-}
-fn respond(home: &Path, job: u64, yes: bool, shown: &Shown) -> Result<(), String> {
-    let dir = home.join("jobs").join(job.to_string());
-    let answered = || dir.join("yes").exists() || dir.join("no").exists();
-    let asks: Value = serde_json::from_slice(&fs::read(dir.join("asks")).unwrap_or_default())
-        .map_err(|_| "the job no longer asks")?;
-    if answered() {
-        return Err("this was answered already".into());
-    }
-    let (what, place, file) =
-        (asks["what"].as_str(), asks["place"].as_i64(), asks["file"].as_str());
-    if shown.file.is_empty()
-        || (what, place, file) != (Some(&shown.what), Some(shown.place), Some(&shown.file))
-    {
-        return Err("the job asks for something else now, look again".into());
-    }
-    let part = dir.join("answer.part");
-    let mut f = File::options().write(true).create_new(true).open(&part).map_err(say)?;
-    let done = f.write_all(shown.file.as_bytes()).map_err(say).and_then(|()| {
-        if answered() {
-            return Err("this was answered already".into());
-        }
-        fs::hard_link(&part, dir.join(if yes { "yes" } else { "no" })).map_err(say)
-    });
-    fs::remove_file(part).map_err(say).and(done)
-}
-// <<<< STAND-IN
 
 #[cfg(test)]
 mod tests {

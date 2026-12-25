@@ -1,10 +1,13 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 #![cfg_attr(not(windows), allow(dead_code))]
+#[allow(dead_code)] // until every part uses it
 mod data;
 #[allow(dead_code)] // until every part uses it
 mod op;
 #[allow(dead_code)] // until the window has its switch
 mod phone;
+#[allow(dead_code)] // until the window shows it
+mod town;
 mod view;
 #[cfg(windows)]
 mod win;

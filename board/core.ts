@@ -13,7 +13,7 @@ export interface JobRef { job: number; title: string; chat: string; place: strin
 interface Group { why: string; n: number; first: number; last: JobRef; same: string }
 /** One job of the day, however often it ran: its last run, how many runs, how many of them failed. `folder`: the project's. */
 export interface Runs extends JobRef { key: string; ok: boolean; n: number; failed: number; /** When it failed last (0: never). */ failed_at: number; ms: number; folder: string; picture: string; /** Which run the picture is of: when that ended. */ picture_at: number }
-export interface ChatDay { id: string; done: number; failed: number; /** How long its jobs had a Studio. */ ms: number; last: number; stuck: { n: number; since: number; why: string } | null }
+export interface ChatDay { id: string; done: number; failed: number; /** How long its jobs had a Studio. */ ms: number; last: number; stuck: { n: number; since: number; why: string; /** The job: `Running.key`. */ key: string } | null }
 export interface Asks { what: string; place: number; say: string; file: string }
 export type Ask = Asks & { job: number; title: string; chat: string; folder: string; since: number };
 export interface Running { /** The same job of an earlier run has the same one in `Day.runs`. */ key: string; job: number; title: string; chat: string; place: string; folder: string; part: string; since: number; gb: number; cpu: number; held: boolean }
@@ -133,7 +133,7 @@ export class Day {
   chatList(now: number): ChatDay[] {
     return [...this.chats.values()].sort((a, b) => b.last - a.last).map(({ fails, ...c }) => {
       const g = [...fails.values()].filter((f) => f.n >= 3 && f.last.at - f.first >= 20 * MIN && now - f.last.at < 60 * MIN && !this.fixed(f)).sort((a, b) => b.n - a.n)[0];
-      return { ...c, stuck: g ? { n: g.n, since: g.first, why: g.why } : null };
+      return { ...c, stuck: g ? { n: g.n, since: g.first, why: g.why, key: g.same } : null };
     }).sort((a, b) => Number(!!b.stuck) - Number(!!a.stuck));
   }
 }
