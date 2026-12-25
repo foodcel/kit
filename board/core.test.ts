@@ -52,17 +52,17 @@ test("a job the hub does not name shows as waiting", async (t) => {
   assert.deepEqual((await live(h.dir, NOW)).waiting.map((w) => w.job), [2]);
 });
 
-test("a yes counts once, for exactly the job, the place and the file he was shown", (t) => {
+test("a yes counts once, for exactly the job, the place and the file he was shown", async (t) => {
   const h = home(t), shown = { what: "publish", place: 5, file: "f1" };
   h.job(1, NOW, { ...shown, say: "" }); h.job(2, NOW, { ...shown, say: "", place: 6 }); h.job(3, NOW);
-  assert.throws(() => respond(h.dir, 2, "yes", shown), /something else/);
-  assert.throws(() => respond(h.dir, 1, "yes", { ...shown, file: "f0" }), /something else/);
-  assert.throws(() => respond(h.dir, 1, "yes", { ...shown, what: "cloud" }), /something else/);
-  assert.throws(() => respond(h.dir, 3, "yes", shown), /no longer asks/);
+  await assert.rejects(respond(h.dir, 2, "yes", shown), /something else/);
+  await assert.rejects(respond(h.dir, 1, "yes", { ...shown, file: "f0" }), /something else/);
+  await assert.rejects(respond(h.dir, 1, "yes", { ...shown, what: "cloud" }), /something else/);
+  await assert.rejects(respond(h.dir, 3, "yes", shown), /no longer asks/);
   assert.ok(![1, 2, 3].some((n) => h.has(n, "yes")), "nothing was written");
-  respond(h.dir, 1, "yes", shown);
+  await respond(h.dir, 1, "yes", shown);
   assert.equal(readFileSync(join(h.dir, "jobs/1/yes"), "utf8"), "f1");
-  assert.throws(() => respond(h.dir, 1, "no", shown), /already/);
+  await assert.rejects(respond(h.dir, 1, "no", shown), /already/);
   assert.ok(!h.has(1, "no") && !h.has(2, "yes"));
 });
 
@@ -129,4 +129,16 @@ test("a line too long to read is counted once and the day goes on behind it", { 
   appendFileSync(file, `yy\n${good}`);
   await day.read();
   assert.deepEqual([day.done, day.unread], [2, 1]);
+});
+
+test("a job that ran three times is one row, with its last result, its failures and its last picture", async (t) => {
+  const day = await dayOf(t, { cwd: "C:\\Repos\\Town", picture: "a.jpg" }, { verdict: "FAIL", why: "no coins", cwd: "C:/Repos/Town" }, { cwd: "C:/Repos/Town" }, { title: "other", cwd: "C:/Repos/Hat" });
+  const [coins, other] = [...day.runs.values()];
+  assert.deepEqual([coins!.n, coins!.failed, coins!.ok, coins!.picture, coins!.job, other!.n], [3, 1, true, "a.jpg", 3, 1]);
+  assert.deepEqual([...day.folders].map(([name, f]) => [name, f.done, f.failed]), [["Town", 3, 1], ["Hat", 1, 0]]);
+});
+
+test("what the Studios held is counted for the time a job ran", async (t) => {
+  const noon = new Date(NOW).setHours(12, 0, 0, 0), day = await dayOf(t, { sent: noon - 120_000, began: noon, ended: noon + 450_000, gb: 2 });
+  assert.deepEqual([day.gb[143], day.gb[144], day.gb[145], day.gb[146], day.long_waits], [0, 2, 1, 0, [[noon, 120_000]]]);
 });

@@ -1,0 +1,31 @@
+// The page without its window, to work on it: node app/look.mjs [kit's folder] [port], then http://127.0.0.1:4180
+// It plays the part of src/main.rs, with the same words. Without a folder: the example of board/example.mjs. It never writes into another.
+import { existsSync } from "node:fs";
+import { link, open, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { cpus, freemem, totalmem } from "node:os";
+import { join } from "node:path";
+import { build } from "./build.mjs";
+
+const HOME = process.argv[2] ?? "C:/tmp/kit-new/board-home", at = (p) => join(HOME, p), example = existsSync(at("example.json"));
+const mine = (go) => { if (!example) throw new Error("only looking: this folder is not the example"); return go().then(() => null); };
+const DO = {
+  list: ({ path }) => readdir(at(path)),
+  stat: async ({ path }) => { const s = await stat(at(path)); return { size: s.size }; },
+  read: async ({ path, from, most }) => { const f = await open(at(path)); try { const { buffer, bytesRead } = await f.read(Buffer.alloc(Math.min(most, (await f.stat()).size - from)), 0, null, from); return buffer.toString("base64", 0, bytesRead); } finally { await f.close(); } },
+  write: ({ path, text }) => mine(() => writeFile(at(path), text)),
+  link: ({ path, to }) => mine(() => link(at(path), at(to))),
+  rm: ({ path }) => mine(() => rm(at(path), { force: true })),
+  picture: async ({ path }) => (await readFile(/^([a-z]:|[\\/])/i.test(path) ? path : at(path))).toString("base64"),
+  pc: async () => { const t = cpus().reduce(([b, a], { times }) => { const all = Object.values(times).reduce((x, y) => x + y, 0); return [b + all - times.idle, a + all]; }, [0, 0]); return { total: totalmem() / 2 ** 30, free: freemem() / 2 ** 30, busy: t[0], all: t[1], cores: cpus().length }; },
+  chat: async ({ id }) => { const c = example && JSON.parse(await readFile(at("example.json"), "utf8")).chats[id]; if (!c) throw new Error("no such chat"); const s = (n, status, text) => Array.from({ length: n }, (_, i) => ({ status, text: text ?? `Step ${i + 1}` })); return { title: c.title, todos: [...s(c.done, "completed"), ...s(1, "in_progress", c.now), ...s(Math.max(0, c.all - c.done - 1), "pending")] }; },
+  stop: async () => { throw new Error("nothing is stopped from here"); },
+  home: async () => null,
+};
+createServer(async (req, res) => {
+  if (req.method !== "POST") return res.setHeader("content-type", "text/html; charset=utf-8").end(build());
+  let body = "";
+  for await (const part of req) body += part;
+  const { what, ...more } = JSON.parse(body);
+  res.end(JSON.stringify(await Promise.resolve().then(() => DO[what](more)).then((ok) => ({ ok: ok ?? null }), (e) => ({ error: e.message }))));
+}).listen(Number(process.argv[3] ?? 4180), "127.0.0.1", () => console.log(`process ${process.pid}`));

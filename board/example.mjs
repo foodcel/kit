@@ -30,6 +30,8 @@ const CHATS = [
   ["Save data", "Slime Shop", "Move old saves over", 2, 8, ["Old save loads"]], ["City sounds", "City", "Quieter wind", 5, 5, ["Sounds near the park"]],
   ["Frame times", "City", "Find the slow script", 3, 5, ["Frame time downtown"]], ["Anti-cheat", "Rounds", "Speed check on the server", 4, 9, ["Too fast gets sent back"]],
 ].map(([title, place, now, done, all, jobs], i) => ({ id: `thr_example${pad(i + 1)}`, title, place, now, done, all, jobs, cwd: at("projects", place.replace(" ", "-")) }));
+/** The steps of every job here, in kit's own words. */
+const STEPS = ["game", "client", 'click "Buy"', "key W 5s", "shot after"];
 const ERRORS = ["Hat is not a valid member of Backpack \"Player1.Backpack\"", "expected 120 coins, got 100", "attempt to index nil with 'Position'", "no button \"Buy\" on the screen"];
 
 /** A small picture: sky, ground and a lit house, so that a job has something to show. */
@@ -48,7 +50,7 @@ function picture(file) {
 function call(job, chat, title, sent, open) {
   mkdirSync(at("jobs", String(job)), { recursive: true });
   json(at("jobs", String(job), "call.json"), { job, chat: chat.id, cwd: chat.cwd, title, what: `${chat.place}.rbxl`, nth_place: 0, nth_job: 0, place: `${chat.cwd}/${chat.place}.rbxl`, copy: "place.rbxl", saves: [], sent });
-  writeFileSync(at("jobs", String(job), "job.luau"), `--@ job ${title}\n--@ game\n--@ client\nlocal shop = game.Players.LocalPlayer.PlayerGui:WaitForChild("Shop")\nreturn shop.Enabled\n--@ click "Buy"\n--@ shot after\n`);
+  writeFileSync(at("jobs", String(job), "job.luau"), `--@ job ${title}\n--@ ${STEPS[0]}\n--@ ${STEPS[1]}\nlocal shop = game.Players.LocalPlayer.PlayerGui:WaitForChild("Shop")\nreturn shop.Enabled\n${STEPS.slice(2).map((s) => `--@ ${s}\n`).join("")}`);
   if (open) writeFileSync(at("line", String(job)), "");
 }
 /** The end: the answer in the folder, one line in the day's file, the promise gone. */
@@ -56,9 +58,9 @@ function end(job, chat, title, sent, began, ended, more = {}) {
   const l = { job, chat: chat.id, cwd: chat.cwd, title, place: `${chat.place}.rbxl`, verdict: "OK", why: "", sent, began, ended, tries: 1, gb: 1.2, cpu_s: 4.1, world: "game", ...more };
   const bad = l.verdict === "FAIL";
   const parts = [{ n: 1, line: 3, what: "client", ms: 900, value: "true", error: null, files: [] }, { n: 2, line: 6, what: 'click "Buy"', ms: 400, value: null, error: bad ? l.why : null, files: [] }];
-  if (l.picture) { picture(at("jobs", String(job), l.picture)); parts.push({ n: 3, line: 7, what: "shot after", ms: 600, value: null, error: null, files: [l.picture] }); }
+  if (l.picture) { picture(at("jobs", String(job), l.picture)); parts.push({ n: 5, line: 8, what: "shot after", ms: 600, value: null, error: null, files: [l.picture] }); }
   json(at("jobs", String(job), "answer.json"), { verdict: l.verdict, why: l.why, ms: ended - began, parts, errors: bad ? [l.why] : [], warnings: 0, noise: 3 });
-  appendFileSync(day(ended), `${JSON.stringify(l)}\n`);
+  appendFileSync(day(ended), `${JSON.stringify({ ...l, picture: l.picture && at("jobs", String(job), l.picture) })}\n`);
   rmSync(at("line", String(job)), { force: true });
 }
 
@@ -98,10 +100,9 @@ function fill() {
   call(40_806, CHATS[0], "Slime Shop, version 41", now - 240_000, true);
   json(at("jobs", "40806", "asks"), { what: "publish", place: PLACES["Slime Shop"], say: "212 changes since version 40, all 42 tests passed", file: "a41f09c2" });
   [0, 1, 2, 3].forEach((c, i) => call(40_807 + i, CHATS[c], CHATS[c].jobs[0], now - [12, 8, 19, 15][i] * 1000, true));
-  json(at("now.json"), { at: now, pid: 0, exe: "example", studios: [0, 1, 2].map((i) => studio(40_807 + i, now - [12, 8, 19][i] * 1000, i)), waiting: [{ job: 40_810, why: "needs 9 GB, 2.1 to give" }], trouble: [] });
+  json(at("now.json"), { at: now, pid: 0, exe: "example", studios: [0, 1, 2].map((i) => studio(40_807 + i, now - [12, 8, 19][i] * 1000, i)), waiting: [{ job: 40_810, why: "needs 9 GB of memory, 2.1 to give and 2 stay free; 3 at work" }], trouble: [] });
 }
 
-const STEPS = ["the game starts", 'click "Buy"', "looks at the coins", "takes a picture", "31 tests passed so far"];
 const studio = (job, since, i, step = 3) => ({ pid: 9000 + i, state: "plays", job, part: `${step} of 5: ${STEPS[step - 1]}`, since, gb: [1.4, 1, 0.7][i], cpu: [0.9, 0.5, 0.3][i], window: false });
 
 function live() {
@@ -125,7 +126,7 @@ function live() {
     // His answer to the job that asks, as the hub would take it.
     if (existsSync(at("line", "40806")) && existsSync(at("jobs", "40806", "yes"))) end(40_806, CHATS[0], "Slime Shop, version 41", now - 9000, now - 3000, now, { published: PLACES["Slime Shop"], version: 41 });
     else if (existsSync(at("line", "40806")) && existsSync(at("jobs", "40806", "no"))) end(40_806, CHATS[0], "Slime Shop, version 41", now - 9000, now - 3000, now, { verdict: "STOPPED", why: "the owner said no" });
-    json(at("now.json"), { at: now, pid: process.pid, exe: "example", trouble: [], waiting: waiting.map((job, i) => ({ job, why: i ? "after the one before it" : "needs 1.3 GB, 0.4 to give" })),
+    json(at("now.json"), { at: now, pid: process.pid, exe: "example", trouble: [], waiting: waiting.map((job, i) => ({ job, why: i ? "after the one before it" : "needs 1.3 GB of memory, 0.4 to give and 2 stay free; 3 at work" })),
       studios: runs.flatMap((r, i) => (r.job ? [studio(r.job, r.since, i, 1 + Math.min(4, Math.floor(((now - r.since) / r.last) * 0.005)))] : paused ? [] : [{ pid: 9000 + i, state: "empty", since: now, gb: 0.6, cpu: 0.1, window: false }])) });
   }, 1000);
 }
