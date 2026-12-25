@@ -61,17 +61,27 @@ pub fn answer(op: &str, paths: &[&Path]) -> Result<Value, String> {
 }
 
 pub fn read(path: &Path) -> Result<WeakDom, String> {
-    let bytes = bytes_of(path)?;
+    let err = |e: std::io::Error| format!("{} cannot be read: {e}", path.display());
+    read_from(path, std::fs::File::open(path).map_err(err)?)
+}
+
+fn read_from(path: &Path, mut input: impl Read) -> Result<WeakDom, String> {
+    let err = |e: std::io::Error| format!("{} cannot be read: {e}", path.display());
     let bad = |why: &str| Err(format!("{} {why}", path.display()));
-    // XML may begin with a mark and spaces (F128).
-    let text = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
-    let text = text.trim_ascii_start();
-    let binary = bytes.starts_with(b"<roblox!");
+    let mut bytes = Vec::with_capacity(8);
+    input.by_ref().take(8).read_to_end(&mut bytes).map_err(err)?;
+    let binary = bytes == b"<roblox!";
     if bytes.is_empty() {
         return bad("is empty");
     } else if bytes.starts_with(b"PK") {
         return bad("is a new .rbx archive, which kit cannot read yet: save it as .rbxl");
-    } else if !binary && !text.starts_with(b"<roblox") && !text.starts_with(b"<?xml") {
+    }
+    if !binary {
+        input.read_to_end(&mut bytes).map_err(err)?;
+    }
+    // XML may begin with a mark and spaces (F128).
+    let text = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes).trim_ascii_start();
+    if !binary && !text.starts_with(b"<roblox") && !text.starts_with(b"<?xml") {
         return bad("is no Roblox file: it does not begin like one");
     }
     let (what, wanted) = if binary { ("is binary", "rbxl") } else { ("holds XML", "rbxlx") };
@@ -79,7 +89,8 @@ pub fn read(path: &Path) -> Result<WeakDom, String> {
         return bad(&format!("{what}: its name must end in .{wanted}"));
     }
     let dom = if binary {
-        rbx_binary::from_reader(bytes.as_slice()).map_err(|e| e.to_string())
+        let reader = std::io::BufReader::with_capacity(64 * 1024, bytes.as_slice().chain(input));
+        rbx_binary::from_reader(reader).map_err(|e| e.to_string())
     } else {
         let unknown = rbx_xml::DecodePropertyBehavior::ReadUnknown;
         let options = rbx_xml::DecodeOptions::new().property_behavior(unknown);
@@ -667,4 +678,93 @@ fn script(old: &str, new: &str) -> Option<String> {
     let text: String = y.get(first).unwrap_or(&"").chars().take(80).collect();
     let first = first + 1;
     (old != new).then(|| format!("Source {lines} lines changed, first line {first}: {text}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    struct Meter<'a> {
+        inner: Cursor<&'a [u8]>,
+        max_buf: usize,
+        bytes: usize,
+    }
+    impl<'a> Meter<'a> {
+        fn new(data: &'a [u8]) -> Self {
+            Self { inner: Cursor::new(data), max_buf: 0, bytes: 0 }
+        }
+    }
+    impl Read for Meter<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.max_buf = self.max_buf.max(buf.len());
+            let n = self.inner.read(buf)?;
+            self.bytes += n;
+            Ok(n)
+        }
+    }
+
+    /// Red when `read` buffers a whole binary place in memory again, or changes any bad-file error sentence.
+    #[test]
+    fn binary_place_is_streamed_and_every_bad_file_keeps_its_sentence() {
+        let mut dom = WeakDom::new(rbx_dom_weak::InstanceBuilder::new("DataModel"));
+        let root = dom.root_ref();
+        let mut seed = 1u64;
+        for (class, prop) in [
+            ("Script", "Source"),
+            ("LocalScript", "Source"),
+            ("ModuleScript", "Source"),
+            ("StringValue", "Value"),
+        ] {
+            for i in 0..40 {
+                let mut body = String::with_capacity(1400);
+                for _ in 0..1400 {
+                    seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                    body.push((b'a' + ((seed >> 56) as u8 % 26)) as char);
+                }
+                let s = rbx_dom_weak::InstanceBuilder::new(class)
+                    .with_name(format!("{class}{i}"))
+                    .with_property(prop, body);
+                dom.insert(root, s);
+            }
+        }
+        let big = binary_of(&dom, Path::new("big.rbxl")).unwrap();
+        assert!(big.len() > 150_000, "test place must exceed 64 KiB buffer: {}", big.len());
+
+        // Binary place streams through one <= 64 KiB buffer, never reading the whole file into a single Vec.
+        let mut m = Meter::new(&big);
+        let got = read_from(Path::new("big.rbxl"), &mut m).unwrap();
+        assert_eq!(got.root().children().len(), 160);
+        assert!(m.max_buf <= 64 * 1024, "staged buffer too large: {} B", m.max_buf);
+
+        // Wrong extension and `.rbx` archive fail after peeking only 8 bytes.
+        let mut m = Meter::new(&big);
+        let err = read_from(Path::new("big.rbxlx"), &mut m).unwrap_err();
+        assert_eq!(err, "big.rbxlx is binary: its name must end in .rbxl");
+        assert!(m.bytes <= 8, "read {} bytes before rejecting extension", m.bytes);
+
+        let mut zip = b"PK\x03\x04".to_vec();
+        zip.resize(150_000, 0);
+        let mut m = Meter::new(&zip);
+        let err = read_from(Path::new("a.rbxl"), &mut m).unwrap_err();
+        assert_eq!(
+            err,
+            "a.rbxl is a new .rbx archive, which kit cannot read yet: save it as .rbxl"
+        );
+        assert!(m.bytes <= 8, "read {} bytes before rejecting archive", m.bytes);
+
+        // Every other bad-file sentence and XML with BOM + leading spaces stay identical.
+        let xml = b"\xEF\xBB\xBF   \n<?xml version=\"1.0\"?><roblox version=\"4\"></roblox>";
+        assert!(read_from(Path::new("ok.rbxlx"), Cursor::new(xml.as_slice())).is_ok());
+        for (name, bytes, wanted) in [
+            ("e.rbxl", &b""[..], "e.rbxl is empty"),
+            ("n.rbxl", b"<html>", "n.rbxl is no Roblox file: it does not begin like one"),
+            ("x.rbxl", xml.as_slice(), "x.rbxl holds XML: its name must end in .rbxlx"),
+            ("cut.rbxl", &big[..big.len() / 2], "cut.rbxl is damaged: "),
+            ("bad.rbxl", b"<roblox!not_a_real_header", "bad.rbxl is damaged: "),
+        ] {
+            let err = read_from(Path::new(name), Cursor::new(bytes)).unwrap_err();
+            assert!(err.starts_with(wanted), "{name}: {err}");
+        }
+    }
 }

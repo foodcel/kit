@@ -74,13 +74,10 @@ pub fn tree(file: &Path, dir: &Path, room: usize) -> Result<String, String> {
         code.push((file, source));
     }
     code.sort();
-    let write = |(name, source): &(String, &str)| {
-        let file = dir.join(name);
-        let folder = file.parent().expect("it lies in `code`");
-        std::fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-        write_file(&file, source.as_bytes())
-    };
-    in_eight(&code, write)?;
+    make_dirs(dir, &code, |folder| {
+        std::fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))
+    })?;
+    in_eight(&code, |(name, source)| write_file(&dir.join(name), source.as_bytes()))?;
 
     let end = format!(
         "\nevery thing with its whole path and value, parts with position and size to 0.01: {0}/tree.txt ({1} lines)\n{2} scripts, {3} lines: {0}/code",
@@ -100,6 +97,16 @@ pub fn tree(file: &Path, dir: &Path, room: usize) -> Result<String, String> {
         out += if own.chars().count() < room { &own } else { "" };
     }
     Ok(out)
+}
+
+/// Makes each parent folder of `code` once, before the eight writer threads start.
+fn make_dirs(
+    dir: &Path,
+    code: &[(String, &str)],
+    mut make: impl FnMut(&Path) -> Result<(), String>,
+) -> Result<(), String> {
+    let dirs: HashSet<&Path> = code.iter().filter_map(|(n, _)| Path::new(n).parent()).collect();
+    dirs.into_iter().try_for_each(|d| make(&dir.join(d)))
 }
 
 /// What the file says, or what it leaves out because it is at its default.
@@ -295,4 +302,43 @@ fn names(all: &[&Instance], silent: bool) -> String {
         out.splice(9.., [format!("and {} more names", out.len() - 9)]);
     }
     out.join(", ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    /// Red when `tree` calls `create_dir_all` once per script instead of once per unique parent folder.
+    #[test]
+    fn each_script_folder_is_made_once() {
+        let mut code = Vec::new();
+        for dir in ["code/A", "code/B/C", "code/D"] {
+            for i in 0..40 {
+                code.push((format!("{dir}/s{i}.luau"), ""));
+            }
+        }
+        let mut made = Vec::new();
+        make_dirs(Path::new("root"), &code, |p| {
+            made.push(p.to_path_buf());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(made.len(), 3, "expected 3 unique folders, got {}", made.len());
+        made.sort();
+        let wanted = ["root/code/A", "root/code/B/C", "root/code/D"].map(PathBuf::from);
+        assert_eq!(made, wanted);
+        // Empty script list creates no folder; a creation error is propagated.
+        let mut empty = 0;
+        make_dirs(Path::new("root"), &[], |_| {
+            empty += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(empty, 0);
+        assert_eq!(
+            make_dirs(Path::new("root"), &code[..1], |_| Err("denied".into())).unwrap_err(),
+            "denied"
+        );
+    }
 }
