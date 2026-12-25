@@ -68,7 +68,7 @@ One exception: the choice of game is 16 on the phone, or an iPhone zooms in. Num
 
 Colours change at once, never softly.
 
-Keyboard: Tab reaches all that can be clicked, Enter and Space press it. Esc first takes back "Stop now", then closes. Where the open job covers the page (under 800 wide) the focus goes into it and back to its row; beside the list it stays in the list.
+Keyboard: Tab reaches all that can be clicked, Enter and Space press it. Esc first takes back "Stop now", then closes. Where the open job takes the page's place (under 800 wide) the focus goes into it and back to its row; beside the list it stays in the list.
 
 ## Window (from 561 wide)
 
@@ -77,7 +77,7 @@ Keyboard: Tab reaches all that can be clicked, Enter and Space press it. Esc fir
 | Header | 0, 0, W, 48 | tabs from x 12, padding 12, 8 apart; line under the chosen one 2 high, at y 42, as wide as its text. Tabs: Now, Roblox Player, Finished, This PC. Right edge W - 24: Pause all, 12, switch List / Wall / Town (in "Now"; "Roblox Player" has List / Wall). No room for the Town: it goes. No room for the switch (under about 590 wide): it stands at the right of the title, and the soft line gets a line of its own, 20 high, below the title |
 | Head | 24, 64, W - 48, 32 | title, 12, then one soft line on the same baseline, cut with an ellipsis; switches at the right |
 | Page | 0, 112, W, to the footer | scrolls; the head stays |
-| Open job | W - 360, 48, 360, to the footer | page gets W - 360. Under 800 wide it lies over the page, line of 1 at its left |
+| Open job | at the right, 48 to the footer | 360 wide; in a larger window what a list leaves (W - 1180), beside Wall and Town 28 % of W. The page gets the rest. Under 800 wide it takes the page's place |
 | Footer | 0, H - 56, W, 56 | only when something needs the owner. Dot at 24, 12, title 600, 12, soft text (one line, cut), arrows with "1 of 2", 12, orange button, right edge W - 24 |
 
 Heads: "12 running" + "36 finished this hour · 5 failed"; "24 jobs today" + "409 runs today · 1 still failing"; "9.6 GB free" + "22.4 of 32 GB used · 40 waiting for a free Studio". Finished counts the runs of what the filter shows. Under Processor only jobs that wait for the processor are named.
@@ -113,14 +113,14 @@ The parts of Now, out of the other folder (`player.md`). It opens as Wall; each 
 - Nobody is open: "No Roblox Player is open", below it one soft sentence, no switch and no "Pause all".
 - A player's job that keeps failing joins the footer on every page; "Look" opens it here. That its folder cannot be read is said only here.
 
-## Open job (360 wide, text at 24, 312 wide)
+## Open job (text at 24, 24 free at the right)
 
-1. Picture 360 x 202.5, at most a quarter of H, no radius, label "Last run, …". Close button 32 x 32, 16 from top and right, on bg 90 % with an edge of 1 in up.
+1. Picture over the whole width, 16:9, at most `W of the job / 1440` of H and never more than half (360 x 190 at 1180 x 760), a third where the job takes the page's place. No radius, label "Last run, …". Close button 32 x 32, 16 from top and right, on bg 90 % with an edge of 1 in up.
 2. 16, title (at most 3 lines, 32 free at the right when no picture is above), "game · chat" (one line).
-3. Label "Step 4 of 5", then steps, 28 each: icon 10, 8, text. Done: tick, soft. Now: arrow, ink, plate up, x 12 to 348. To come: no icon, soft. Before the steps are read their rows are there, empty. Over nine steps: only the seven around the one it is at, "21 done" with a tick above them, "20 more" below.
+3. Label "Step 4 of 5", then steps, 28 each: icon 10, 8, text. Done: tick, soft. Now: arrow, ink, plate up, 12 wider at both sides. To come: no icon, soft. Before the steps are read their rows are there, empty. Over nine steps: only the seven around the one it is at, "21 done" with a tick above them, "20 more" below.
    Failed, and its answer says where: the same list, cross at that step, label "Step 3 of 5". It does not say: no steps.
-4. 16, well with facts ("Runs today 7 · 2 failed"; only 7 when "Failed 7 times" stands above). Ended: label "Printed" and mono well.
-5. Foot: 12, button over the full width, 16. "Stop this job" becomes, from above: "Its work so far is lost." (soft), "Stop now", "Keep running" where "Stop this job" was, both in up; 8 between.
+4. 16 (from 750 wide on beside the steps, in the right half), well with facts ("Runs today 7 · 2 failed"; only 7 when "Failed 7 times" stands above). Ended: label "Printed" and mono well.
+5. Foot: 12, button over the full width (200 wide where the job is wider than 480), 16. "Stop this job" becomes, from above: "Its work so far is lost." (soft), "Stop now", "Keep running" where "Stop this job" was, both in up; 8 between.
 
 It failed, or keeps failing: title, label "Failed 7 times since 2:00 pm", mono well with the error, 16, picture, then 3 to 5.
 
@@ -128,7 +128,7 @@ It failed, or keeps failing: title, label "Failed 7 times since 2:00 pm", mono w
 
 - Cards: x 24, w - 48, padding 16, 12 between. Title row 20 high, 16 below it. The heights below are the least; where the page is higher, the cards grow down to 24 above its end: 60 % for card 1, 40 % for those below it. Before the first run of the day only card 1 grows.
 - Page from 1600 wide: card 1 at the left over the full height, all others in a column at its right, 32 % of the width.
-- Card 1 (300 high), "Memory today" / "Processor today": bar of 12: Studios (kit), other programs (rest), free (well), without gaps. 12 below it the key: swatch, 8, name, 8, value; 24 between. 16 below that the graph, 148 high, 24 for the hours below. Scale at the left, 48 wide; lines at 0, half, all, from 320 high at each quarter. They lie over the areas. Areas from the ground line: all programs in rest, the Studios in front in kit. One point for each five minutes, in its middle, joined by straight lines. At both ends the last line goes on, just as steep, for the half step to the edge. The five minutes that still run are left out, so the edge has no notch. More than ten minutes unmeasured: a gap. Not ten minutes measured yet: the lines stand, with one sentence. Memory that stays free: dashed line 4 / 4, ink, with its key at the right of the title.
+- Card 1 (300 high), "Memory today" / "Processor today": bar of 12: Studios (kit), other programs (rest), free (well), without gaps. 12 below it the key: swatch, 8, name, 8, value; 24 between. 16 below that the graph, 148 high, 24 for the hours below. Scale at the left, 48 wide; lines at 0, half, all, from 320 high at each quarter. They lie over the areas. Areas from the ground line: all programs in rest, the Studios in front in kit, each a line of 2 over a quiet area of 35 % on card. One point for each five minutes, in its middle, joined by straight lines. At both ends the last line goes on, just as steep, for the half step to the edge. The five minutes that still run are left out, so the edge has no notch. More than ten minutes unmeasured: a gap. Not ten minutes measured yet: the lines stand, with one sentence. Memory that stays free: dashed line 4 / 4, ink, with its key at the right of the title.
 - Cards 2 and 3 side by side from 652 inside, else below each other. Runs an hour: the hours from the first run to now share the whole width, columns 3/4 of their share, at most 96 wide; 96 high on a line at 104; lines at round numbers, two above 0, from 160 high up to five; passed in rest, failed on top in ink, at least 3 high. Studio time: rows of 32 to 64, name 112, 12, bar 4 high, 12, time 88; from 56 on the bar has a line of its own, 8 below the name. At the right of its title "1 h 28 min in all", or "top 5" when not every game is shown (more than five only beside card 1).
 - Last, only in the Windows app: one row of 48, "iPhone", how it stands, and "Set up", which opens its dialog. At 1180 x 760 all of it fits without scrolling.
 - Pointing at a graph: its column turns lighter and the numbers stand beside it, at once: bg, edge of 1 in on, radius 8, padding 8 / 12; the time 600, then rows of 20 with swatch, name (soft), number (ink, right). 8 from the column, at its left where the right has no room, as high as the mouse and never outside the graph. On the phone the numbers stand above the graph in the place of the key: a tap, until the next tap elsewhere.
