@@ -122,6 +122,8 @@ pub struct Camera {
     pub known: bool,
     /// It is on its way.
     pub moves: bool,
+    /// It is there but for the last bit.
+    pub calm: bool,
     grip: Option<Grip>,
     held: Vec<u16>,
     seen: bool,
@@ -203,11 +205,13 @@ impl Camera {
             self.speed[i] = (self.speed[i] - w * push) * e;
             self.now[i] = self.to[i] + (off + push) * e;
         }
-        let near = |i: usize| {
-            (self.now[i] - self.to[i]).abs()
-                < if i == 2 || i == 3 { 2e-4 } else { self.now[4] * 1e-4 }
+        // In shares of what it sees: 3e-4 is less than a dot.
+        let near = |by: f32| {
+            let off = |i: usize| (self.now[i] - self.to[i]).abs();
+            (0..5).all(|i| off(i) < if i == 2 || i == 3 { by } else { self.now[4] * by })
         };
-        if (0..5).all(near) && k == [0.0; 4] {
+        self.calm = near(0.02) && k == [0.0; 4] && !self.drags();
+        if near(3e-4) && k == [0.0; 4] {
             (self.now, self.speed) = (self.to, [0.0; 5]);
         }
         self.moves = self.now != self.to || k != [0.0; 4];

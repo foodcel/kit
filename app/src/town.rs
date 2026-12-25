@@ -1064,7 +1064,8 @@ pub fn town(
     let mut shown = 0;
     let stood: Vec<bool> =
         keep.hung.iter_mut().map(|h| std::mem::replace(&mut h.here, false)).collect();
-    let calm = !keep.camera.drags() && !moving;
+    let calm = keep.camera.calm;
+    let words = taken.len();
     for c in &t.cards {
         let seen = anchor(c).and_then(|p| eye.see(p)).map(|s| s.0).filter(|p| room.has(*p));
         let (Some((x, y)), true) = (seen, shown < most) else { continue };
@@ -1099,9 +1100,12 @@ pub fn town(
             })
         });
         let best = || ring.filter_map(|o| Some((cost(o)?, o))).min_by(|a, b| a.0.total_cmp(&b.0));
-        // While the camera moves it stays at its fox's side and none comes; at rest it goes only to a much better place.
+        // While the camera moves it stays at its fox's side, none comes, and one that gets under another goes; at rest it goes only to a much better place.
         let place = match stays {
-            _ if !calm => old.filter(|&n| stood[n]).and(was).map(|off| (0.0, off)),
+            _ if !calm => old.filter(|&n| stood[n]).and(was).map(|off| (0.0, off)).filter(|s| {
+                let r = rect(x + s.1.0, y + s.1.1, w, h);
+                taken[words..].iter().all(|t| !over(&r, t, 0.0))
+            }),
             Some(s) => best().filter(|b| b.0 + 30.0 < s.0).or(Some(s)),
             None => best(),
         };

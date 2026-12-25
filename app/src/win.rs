@@ -1513,6 +1513,10 @@ fn handle(app: &mut App, message: u32, w: WPARAM, l: LPARAM) -> Option<isize> {
                 let _ = unsafe { TrackMouseEvent(&mut t) };
             }
             app.mouse = Some(at);
+            // Neither left (1), right (2) nor middle (16) is down: let go where this window did not hear of it.
+            if w.0 & 0x13 == 0 {
+                app.ui.let_go(now());
+            }
             if app.ui.mouse(app.mouse, now()) && app.down.take().is_some() {
                 app.ui.down(None, now());
             }
