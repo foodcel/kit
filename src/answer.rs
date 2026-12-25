@@ -145,7 +145,8 @@ fn block(j: &Shown, room: usize) -> String {
         let files = p.files.iter().map(|f| f.display().to_string());
         let said: Vec<String> = error.into_iter().chain(p.value.clone()).chain(files).collect();
         if !said.is_empty() {
-            lines.push(format!("R[{}] {}: {}", p.n, p.what, said.join("  ")));
+            // The agent has written that line itself: one of 500 letters hid what came back
+            lines.push(format!("R[{}] {}: {}", p.n, cut(&p.what, 80), said.join("  ")));
         }
     }
     lines.extend(a.errors.iter().map(|e| format!("game error: {e}")));
@@ -244,6 +245,16 @@ mod tests {
             t.contains("error: nothing to click  2 of 3 surfaces show ") && t.contains("a.jpg"),
             "{t}"
         );
+    }
+
+    /// Red when a long line of the job hides what it returned: 4 of 292 answers of 25 Dec did.
+    #[test]
+    fn a_long_line_of_the_job_hides_no_value() {
+        let mut a = answer(Verdict::Ok, "");
+        a.parts[0].what = "client until ".repeat(40);
+        let t = text(&[shown(7, a)], "");
+        assert!(t.contains("R[1] client until ") && t.contains("…: [1,2]  a.jpg\n"), "{t}");
+        assert!(!t.contains("whole:"), "nothing is missing that the agent does not know: {t}");
     }
 
     /// The error of a `try` part on the way is not the reason at the end, and is shown.
