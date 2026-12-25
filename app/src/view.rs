@@ -30,7 +30,7 @@ const BESIDE: f32 = 800.0;
 /// The line of who waits is opened like a job, under a number that no job has.
 const QUEUE: u64 = 0;
 /// How high that line is, with the space around it.
-const QUEUED: f32 = 49.0;
+const QUEUED: f32 = 45.0;
 const HEADER: f32 = 48.0;
 const FOOT: f32 = 56.0;
 /// A page as narrow as this puts what a job does under its name.
@@ -44,7 +44,7 @@ const FRAME: i64 = 16;
 const HOUR: i64 = 3_600_000;
 const ROW: f32 = 36.0;
 /// The name of a game over its rows, and the space to the plate of the first.
-const NAME: f32 = 24.0;
+const NAME: f32 = 22.0;
 /// A row on a narrow page, with two lines.
 const TWO: f32 = 52.0;
 /// A list gets no wider: further apart its columns are no row any more.
@@ -2088,7 +2088,7 @@ impl Ui {
         for group in jobs.chunk_by(|a, b| a.0.game == b.0.game) {
             let game = &group[0].0.game;
             if named {
-                y += if y > 0.0 { 10.0 } else { 0.0 };
+                y += if y > 0.0 { 8.0 } else { 0.0 };
                 // It goes with the last one of its jobs.
                 let last = group.iter().map(|j| j.1).max_by_key(|e| e.map_or(i64::MAX, |e| e.at));
                 names.push((game, y, last.flatten()));
@@ -2177,8 +2177,8 @@ impl Ui {
         p.unclip();
         if line > 0.0 {
             p.clip(rect(area.x, end, area.w, area.y + area.h - end));
-            let r = rect(12.0, end + 9.0, area.w.min(WIDE) - 24.0, ROW);
-            p.fill(rect(12.0, end + 4.0, wide, 1.0), 0.0, UP);
+            let r = rect(12.0, end + 6.0, area.w.min(WIDE) - 24.0, ROW);
+            p.fill(rect(12.0, end + 2.0, wide, 1.0), 0.0, UP);
             p.plate(r, &Hit::Waits, self.open == Some(QUEUE));
             let all: Vec<String> = line_up(d).map(|w| w.1).collect();
             let say = match &*all {
@@ -3880,13 +3880,15 @@ mod tests {
     fn the_design_s_own_numbers() {
         let mut ui = still(data(12, false));
         let s = ui.scene(SIZE, T, &Wide);
-        // DESIGN.md: 12 jobs in 4 games are 558 high; the plate at 12, text at 24, columns 5 : 7 : 4.
+        // DESIGN.md: 12 jobs in 4 games are 544 high; the plate at 12, text at 24, columns 5 : 7 : 4.
         let place = |t| find(&s, t).map(|r| (r.x, r.y));
         assert_eq!(place("City"), Some((24.0, 112.0)));
         let rows: Vec<Rect> =
             s.spots.iter().filter(|s| matches!(s.does, Hit::Job(_))).map(|s| s.r).collect();
-        assert_eq!((rows[0], rows.len()), (rect(12.0, 136.0, 1156.0, 36.0), 12));
-        assert_eq!(rows[11].y + 36.0 - 112.0, 558.0);
+        assert_eq!((rows[0], rows.len()), (rect(12.0, 134.0, 1156.0, 36.0), 12));
+        assert_eq!(rows[11].y + 36.0 - 112.0, 544.0);
+        // All of it and the waiting line fit into a window of this size.
+        assert!(544.0 + QUEUED <= SIZE.1 - 112.0 - FOOT);
         assert_eq!(find(&s, "Holds W for 5 s").map(|r| r.x), Some(488.0));
         assert_eq!(place("2 of 2").or(place("1 of 2")).map(|p| p.1), Some(722.0));
         // A larger window gives a row no more width.
@@ -3901,7 +3903,7 @@ mod tests {
         let s = ui.scene(SIZE, T, &Wide);
         let tiles: Vec<Rect> =
             s.spots.iter().filter(|s| matches!(s.does, Hit::Job(_))).map(|s| s.r).collect();
-        assert_eq!((tiles[0].y, tiles[3].y, tiles[4].y, tiles.len()), (112.0, 112.0, 293.0, 12));
+        assert_eq!((tiles[0].y, tiles[3].y, tiles[4].y, tiles.len()), (112.0, 112.0, 294.0, 12));
         // The question: 496 x 504 in the middle, with two lines for each name.
         ui.page("review", T);
         ui.scene(SIZE, T, &Wide);
