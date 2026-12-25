@@ -973,7 +973,14 @@ impl Reader {
             let title = format!("{} {wants}", a.called);
             // What kit has seen itself goes before what the agent says.
             let text = match a.tests.failing.len() {
-                0 if a.tests.any && !a.tests.silent => "None of its jobs fail".into(),
+                0 if a.tests.any && !a.tests.silent => {
+                    let far = if a.tests.running > 0 {
+                        "None fail so far"
+                    } else {
+                        "None of its jobs fail"
+                    };
+                    far.into()
+                }
                 0 => a.say.clone(),
                 1 => "1 of its jobs still fails".into(),
                 n => format!("{n} of its jobs still fail"),

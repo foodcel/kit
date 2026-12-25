@@ -49,6 +49,10 @@ test("every screen is whole", async () => {
   assert.match(whole("list"), /3 running/);
   await act(`job:${job.job}`); await act(`sure:${job.job}`); assert.match(whole("open job"), /Its work so far is lost.*Stop now.*Keep running/s); assert.doesNotMatch(whole("open job"), />(Close|Cancel)</); await act("close");
   ended([{ ...job, job: 1, ended: Date.now(), run: { ...bad, job: 1, key: job.key } }]); assert.match(whole("its own result"), new RegExp(`data-key="1".*?${bad.why.split(/["']/)[0]}`, "s")); whole("a job that has just ended"); ended([]);
+  // On the wall the next job waits for the place of who has just ended: it never has one tile more for that moment.
+  const all = l().running, tiles = () => [...whole("the wall").matchAll(/class="tile" data-key="(\d+)"/g)].map((m) => +m[1]); await act("view:wall"); const was = tiles(); assert.equal(was.length, 3);
+  l().running = [...all.filter((j) => j.job !== was[1]), { ...job, job: 777, since: Date.now() }]; ended([{ ...all.find((j) => j.job === was[1]), ended: Date.now(), run: { ...bad, job: was[1] } }]); assert.deepEqual(tiles(), was);
+  ended([]); assert.deepEqual(tiles(), was.with(1, 777)); l().running = all; tiles(); await act("view:list");
   l().waiting = [1, 2, 3].map((n) => ({ ...job, job: 900 + n, why: "needs 1 more Studio, 0 to give: Studio lets this PC open 12 at most, 12 are open" }));
   // Who waits is one line, however many reasons there are, and opens like a job.
   const said = () => /data-do="waits"[^>]*><span class="cut">(.*?)<\/span>/.exec(whole("the line"))[1]; assert.equal(said(), "3 waiting for a free Studio");
@@ -62,12 +66,14 @@ test("every screen is whole", async () => {
   // What the tests say when he is asked: never more than kit knows.
   const { folder, place } = ui.review, mine = () => [...day().runs.values()].filter((r) => r.folder === folder), says = (name) => /class="tests">(.*?)<\/div><\/div>.*?(<button[^>]*data-do="yes".*?<\/button>)/s.exec(whole(name)).slice(1);
   for (const r of mine()) r.ok = true;
+  // What still runs can still fail: no tick before all have ended.
+  const runs = l().running; assert.match(says("some still run")[0], /\d still running, none fail so far/); assert.doesNotMatch(says("some still run")[0], /<svg|None of its/); l().running = [];
   assert.match(says("all pass")[0], /<svg.*None of its jobs fail/); assert.match(says("all pass")[1], /class="yes".*>Publish</);
   const old = mine()[0]; Object.assign(old, { ok: false, failed_at: 1 }); day().published.push({ to: place, at: Date.now(), why: "version 45" });
   assert.match(says("failed before the last publish, and still")[0], /1 of its jobs still fails/); assert.match(says("still fails")[1], /class="edge" .*>Publish anyway</);
   // The bar and the sheet tell our own result, before what the agent says.
   assert.match(html, /<footer.*?<b>Publish Slime Shop\?<\/b><span class="soft">1 of its jobs still fails</s); assert.ok(html.indexOf('class="tests"') < html.indexOf("Agent said"));
-  old.ok = true; l().stale = Date.now();
+  old.ok = true; l().running = runs; l().stale = Date.now();
   assert.match(says("kit is silent")[0], /No answer from kit, these results may be old/); assert.doesNotMatch(says("kit is silent")[0], /<svg|None of its jobs fail/); assert.match(says("kit is silent")[1], / disabled>/);
   // The same when nothing else waits: then core.ts has no word for it.
   l().stale = null; hush(); assert.match(says("kit is silent, nothing waits")[1], / disabled>/);
@@ -87,7 +93,7 @@ test("the players: their own jobs, however alike the numbers", async () => {
   const [busy, ...free] = player().open, wall = whole("the players");
   assert.match(wall, /3 players open/); assert.match(wall, /1 at work/);
   // Its name, or its place among all; the free ones last, in the same tile.
-  assert.match(wall, /cut">Player 2 · Slime Shop<.*num">0:05<.*Buy a slime<.*Walks to the shop.*Open, nothing to do.*cut">Left door<.*1 min.*Open, nothing to do.*cut">Player 3</s); assert.ok(free.every((p) => p.job.free)); assert.equal(wall.match(/class="pic"/g).length, 3); assert.equal(wall.match(/class="tile"[^>]*data-do/g).length, 1);
+  assert.match(wall, /Buy a slime<.*num">0:05<.*whose">Player 2 · Slime Shop ·<.*Walks to the shop.*Open, nothing to do.*cut">Left door<.*1 min.*Open, nothing to do.*cut">Player 3</s); assert.ok(free.every((p) => p.job.free)); assert.equal(wall.match(/class="pic"/g).length, 3); assert.equal(wall.match(/class="tile"[^>]*data-do/g).length, 1);
   assert.match(wall, /aria-label="Pause all in the Roblox Player"/);
   player().paused = true; assert.match(whole("the players, paused"), />Paused<.*>3 players open · 1 still at work</s); player().paused = false;
   await act("view:list"); assert.match(whole("the players as a list"), /Buy a slime.*who">Player 2 ·<.*Open, nothing to do.*who">Left door</s); assert.equal(ui.view, "list");

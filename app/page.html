@@ -84,19 +84,20 @@ footer { height:56px; flex:none; padding:0 24px; background:var(--card); }
 .waits:active { transform:none; }
 
 /* A picture: the newest lies on the one before it and fades in over it. Without one the field is dark. */
-.pic { transition:opacity .22s; aspect-ratio:16/9; width:100%; flex:none; position:relative; overflow:hidden; border-radius:8px; background:var(--up); display:grid; place-items:center; }
+.pic { aspect-ratio:16/9; width:100%; flex:none; position:relative; overflow:hidden; border-radius:8px; background:var(--up); display:grid; place-items:center; }
 .pic > i { position:absolute; inset:0; background:center/cover; }
 .pic > .new { transition:opacity .22s; }
-.old { opacity:.7; } /* of an earlier run */
-@media (hover:hover) { .tile:hover > .old { opacity:1; } }
 .why { align-self:end; justify-self:start; margin:0 16px 12px; overflow-wrap:anywhere; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; overflow:hidden; }
-.flag { position:absolute; left:var(--at, 8px); bottom:var(--at, 8px); max-width:calc(100% - 16px); padding:4px 8px; border-radius:4px; background:#1a1a1ae6; font-size:12px; line-height:16px; }
+.flag { position:absolute; left:var(--at, 6px); bottom:var(--at, 6px); max-width:calc(100% - 12px); padding:2px 6px; border-radius:4px; background:#1a1a1ae6; font-size:12px; line-height:16px; }
 .wall { display:grid; grid-template-columns:repeat(var(--cols),minmax(0,1fr)); }
 .tile { padding:8px 12px; min-width:0; display:flex; flex-direction:column; }
 .tile > .bar { margin:4px 0; }
 .words { display:grid; grid-template-columns:minmax(0,1fr) auto; column-gap:12px; }
-.words > b { grid-column:1 / -1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-.words > .what { grid-column:1 / -1; }
+.words > b { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.words > .num { padding-top:2px; }
+.words > .what { grid-column:1 / -1; gap:4px; }
+.what > .whose { flex:none; max-width:60%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.what > .says { min-width:0; }
 .tile .loud { color:var(--ink); }
 .wall .pic { background:var(--card); }
 [data-free] { color:var(--soft); }
@@ -276,7 +277,14 @@ svg text { font-family:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
   .words { font-size:14px; line-height:20px; }
   .words > .cap { font-size:13px; line-height:20px; }
   .words > b { white-space:normal; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow-wrap:anywhere; }
-  .words > .what { font-size:14px; }
+  .words > .num { padding-top:0; }
+  /* One sentence that flows on: half as wide as in the window there is no room for it on one line, and nothing of it is cut. */
+  .words > .what { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; overflow:hidden; overflow-wrap:anywhere; }
+  .what > .whose, .says, .says span { display:inline; white-space:normal; }
+  .says .dot { display:inline-block; margin:0 6px 0 2px; }
+  .says .tight:has(.dot) { display:inline-block; }
+  .says .tight:has(.dot), .says .tight:has(.dot) .cut { white-space:nowrap; }
+  .says svg { display:inline-block; margin:0 4px 0 2px; }
   .shots .flag { padding:2px 6px; font-size:11px; line-height:14px; }
 
   /* The key of the bar: three names, each with its number below. */

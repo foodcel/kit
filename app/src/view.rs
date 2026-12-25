@@ -10,8 +10,6 @@ use std::rc::Rc;
 const WELL: u32 = 0xff141414;
 const BG: u32 = 0xff1a1a1a;
 const VEIL: u32 = 0xe61a1a1a;
-/// How much of a picture is left that is not of this run.
-const DIM: f32 = 0.7;
 const CARD: u32 = 0xff222222;
 const UP: u32 = 0xff303030;
 const ON: u32 = 0xff404040;
@@ -847,10 +845,10 @@ impl Pen<'_> {
         }
     }
     fn flag(&mut self, r: Rect, t: &str) {
-        let w = (self.wide(t, Type::Cap) + 16.0).min(r.w - 16.0);
-        let flag = rect(r.x + 8.0, r.y + r.h - 32.0, w, 24.0);
+        let w = (self.wide(t, Type::Cap) + 12.0).min(r.w - 12.0);
+        let flag = rect(r.x + 6.0, r.y + r.h - 26.0, w, 20.0);
         self.fill(flag, 4.0, VEIL);
-        self.text(flag.x + 8.0, flag.y + 4.0, w - 16.0, t, Type::Cap, INK);
+        self.text(flag.x + 6.0, flag.y + 2.0, w - 12.0, t, Type::Cap, INK);
     }
 
     /// Over the rows of a list; 20 high.
@@ -1775,13 +1773,16 @@ impl Ui {
         self.tight = !room(&self.views());
         let parts = self.views();
         self.narrow = !room(&parts);
+        // Without the tool there is nothing to see and nothing to pause.
+        if self.page == Page::Player && !d.there {
+            return;
+        }
         if matches!(self.page, Page::Now | Page::Player) && !self.narrow {
             p.switch("view", end - 12.0 - p.switch_wide(&parts), 8.0, &parts);
         }
         let name = if self.paused() { "Resume" } else { "Pause all" };
-        // It keeps new jobs waiting, also before the first one comes. Without the tool there is nothing to tell that.
-        let off = self.page == Page::Player && !d.there;
-        p.button(rect(end, 8.0, 96.0, 32.0), name, Kind::Plain, Hit::Pause, off);
+        // It keeps new jobs waiting, also before the first one comes.
+        p.button(rect(end, 8.0, 96.0, 32.0), name, Kind::Plain, Hit::Pause, false);
         if self.page == Page::Player
             && let Some(s) = p.s.spots.last_mut()
         {
@@ -2264,6 +2265,7 @@ impl Ui {
     }
 
     /// Who runs keeps his place. A place that gets free is filled by a new job, else by the last one.
+    /// A new job waits until who has just ended has left: else the wall is one larger for that moment, and all move.
     fn seated(&mut self, all: &AtWork) {
         // The players that are free always come last.
         let ids = || all.iter().map(|j| j.0.id).filter(|id| !is_free(*id));
@@ -2275,6 +2277,9 @@ impl Ui {
                 *seat = come.pop_front().unwrap_or(0);
             }
         }
+        let ended = all.iter().filter(|j| j.1.is_some()).count();
+        let most = ended.max(ids().count() - ended);
+        come.truncate(most.saturating_sub(self.seats.len()));
         self.seats.extend(come);
         while let Some(i) = self.seats.iter().position(|s| *s == 0) {
             self.seats.swap_remove(i);
@@ -2284,7 +2289,7 @@ impl Ui {
         let all = self.at_work(p.now, d);
         self.seated(&all);
         // One job less does not change the size.
-        let n = all.len();
+        let n = self.seats.len() + all.iter().filter(|j| is_free(j.0.id)).count();
         if n > self.room || n + 1 < self.room {
             self.room = n;
         }
@@ -2295,10 +2300,11 @@ impl Ui {
         let high = p.s.size.1 - 112.0 - line - if needs { FOOT } else { 0.0 };
         let within = |cols: usize| w / cols as f32 - 24.0;
         let title = |cols| {
-            let two = |j: &(&Job, _)| p.wide(&j.0.title, Type::Bold) > within(cols);
+            // Less the time beside it.
+            let two = |j: &(&Job, _)| p.wide(&j.0.title, Type::Bold) > within(cols) - 44.0;
             within(cols) < SMALL && all.iter().any(two)
         };
-        let below = |cols| 80.0 + if title(cols) { 20.0 } else { 0.0 };
+        let below = |cols| 64.0 + if title(cols) { 20.0 } else { 0.0 };
         let tile = |cols, flat: f32| within(cols) / flat + below(cols);
         let rows = |cols| self.room.div_ceil(cols) as f32;
         let mut cols = most.min(3);
@@ -2364,7 +2370,7 @@ impl Ui {
             });
         });
     }
-    /// On every page the same: the picture, whose it is and how long it runs, its title, what it does. `two`: with room for two lines of title.
+    /// On every page the same: the picture, its title and how long it runs, whose it is and what it does. `two`: with room for two lines of title.
     fn tile(&self, p: &mut Pen, r: Rect, j: &Job, ended: Option<&Ended>, two: bool) {
         let says = self.stand(j, ended);
         let (does, on, free) = (Hit::Job(j.id), self.open == Some(j.id), is_free(j.id));
@@ -2372,7 +2378,7 @@ impl Ui {
         if p.sees(r) {
             let plate = p.plate(r, &does, on);
             let (x, w) = (r.x + 12.0, r.w - 24.0);
-            let at = rect(x, r.y + 8.0, w, r.h - 80.0 - if two { 20.0 } else { 0.0 });
+            let at = rect(x, r.y + 8.0, w, r.h - 64.0 - if two { 20.0 } else { 0.0 });
             let all = pictures(j, ended);
             if all.is_empty() {
                 // Under the mouse the plate has the field's own colour.
@@ -2387,13 +2393,9 @@ impl Ui {
                 let y = at.y + at.h - 12.0 - low;
                 p.lines(rect(x + 16.0, y, w - 32.0, 0.0), why, Type::Cap, SOFT, 3.0, false);
             } else {
-                // One of an earlier run is dimmed until this run takes its own: twelve times "Last run" would be louder
-                // than the pictures. Who points at it reads when it was.
-                let over = p.over(r);
-                let old = all.last().is_some_and(|x| x.before) && !over;
-                p.faded((0.0, 0.0, if old { DIM } else { 1.0 }), |p| {
-                    p.picture(at, 8.0, &all, over.then_some("Last run, "));
-                });
+                // One of an earlier run says when it was, and pointed at also what that means: twelve times "Last run"
+                // would be louder than the pictures.
+                p.picture(at, 8.0, &all, Some(if p.over(r) { "Last run, " } else { "" }));
             }
             let mut y = at.y + at.h + 4.0;
             if ended.is_none() && !free {
@@ -2402,14 +2404,23 @@ impl Ui {
             y += 8.0;
             let time = self.age(p, j, ended);
             let wide = p.wide(&time, Type::Cap);
-            let whose = dots(&[&j.player, if free { "" } else { &j.game }]);
-            p.text(x, y, w - wide - 12.0, &whose, Type::Cap, SOFT);
-            p.right(x + w - wide, y, wide, &time, Type::Cap, SOFT);
-            y += 16.0;
-            if !free {
+            let long = w - wide - 12.0;
+            p.right(x + w - wide, y + 2.0, wide, &time, Type::Cap, SOFT);
+            if free {
+                p.text(x, y, long, &j.player, Type::Body, SOFT);
+            } else {
                 let lines = if two { 2.0 } else { 1.0 };
-                y += p.lines(rect(x, y, w, 0.0), &j.title, Type::Bold, INK, lines, false);
-                p.say(x, y, w, &says, Type::Cap);
+                y += p.lines(rect(x, y, long, 0.0), &j.title, Type::Bold, INK, lines, false);
+                let icon = says.icon.wide();
+                let mut whose = dots(&[&j.player, &j.game]) + " ·";
+                // Where it does not fit, the player says enough.
+                let long = |p: &Pen, t: &str| p.wide(t, Type::Cap);
+                if !j.player.is_empty() && long(p, &whose) + 4.0 + icon + long(p, &says.text) > w {
+                    whose = format!("{} ·", j.player);
+                }
+                let wide = p.wide(&whose, Type::Cap).min((w * 0.6).floor());
+                p.text(x, y, wide, &whose, Type::Cap, SOFT);
+                p.say(x + wide + 4.0, y, w - wide - 4.0, &says, Type::Cap);
             }
         }
         p.spot(r, does, Role::Row, name, on, false);
@@ -2789,7 +2800,7 @@ impl Ui {
             t += every;
         }
         p.right(left + wide - 40.0, low + 7.0, 40.0, "now", Type::Cap, SOFT);
-        // Each area says what it is, in the words of the key, where there is room in it.
+        // Each area says what it is, in the words of the key, if there is room in both.
         if let Some(end) = bins.last().map(|b| x(b.at + STEP)).filter(|x| *x > left + 240.0) {
             let near = || bins.iter().filter(|b| x(b.at + STEP) > end - 124.0).map(values);
             let lowest =
@@ -2797,8 +2808,8 @@ impl Ui {
             let ground = near().map(|b| y(b.1)).fold(low, f32::min);
             let areas =
                 [("Other programs", lowest(&|b| b.0), ground), ("Studios", lowest(&|b| b.1), low)];
-            for (name, top, ground) in areas {
-                if top + 24.0 <= ground {
+            if areas.iter().all(|(_, top, ground)| top + 24.0 <= *ground) {
+                for (name, top, _) in areas {
                     p.right(end - 128.0, top + 5.0, 120.0, name, Type::Cap, INK);
                 }
             }
@@ -2870,14 +2881,17 @@ impl Ui {
         let tall = |n: usize| n as f32 / most as f32 * (deep - 8.0);
         for (i, n) in all.iter().enumerate() {
             let (hour_, bad, at) = (begin + i, d.fails[begin + i], left + i as f32 * each);
-            let up = if bad > 0 { tall(bad).max(3.0) } else { 0.0 };
+            let up = if bad > 0 { tall(bad).max(1.0) } else { 0.0 };
             let high = tall(*n).max(up);
             let bar = (at + (each - thick) / 2.0).round();
             p.fill(rect(bar, low - high, thick, high), 0.0, REST);
             p.fill(rect(bar, low - high, thick, up), 0.0, INK);
-            if i % names == 0 {
+            // The hour that still runs is "now", as in the graph above; another name does not come near it.
+            let more = all.len() - 1 - i;
+            if more == 0 || i % names == 0 && more as f32 * each >= 44.0 {
                 let r = rect(at + each / 2.0 - 30.0, low + 7.0, 60.0, 16.0);
-                p.middle(r, &name(hour_), Type::Cap, SOFT);
+                let name = if more == 0 { "now".into() } else { name(hour_) };
+                p.middle(r, &name, Type::Cap, SOFT);
             }
         }
         for n in (0..=most).step_by(step) {
@@ -3375,9 +3389,13 @@ impl Ui {
         } else {
             String::new()
         };
+        let runs = some(t.running, "still running");
+        // What still runs can still fail, and a publish cannot be taken back: no tick before all have ended.
+        let so_far = format!("{runs}, none fail so far");
         let (icon, says) = match (t.silent, n > 0, t.any) {
             (true, ..) => (Icon::None, "No answer from kit, these results may be old"),
             (_, true, _) => (Icon::Cross, &*fail),
+            _ if t.running > 0 => (Icon::None, &*so_far),
             (.., true) => (Icon::Tick, "None of its jobs fail"),
             _ => (Icon::None, "No job has run today"),
         };
@@ -3389,9 +3407,11 @@ impl Ui {
             1 => "1 failed before and passes now".into(),
             n => format!("{n} failed before and pass now"),
         };
-        // What still runs goes first: it can still fail, and a publish cannot be taken back.
-        let more =
-            dots(&[if t.silent { &*fail } else { "" }, &some(t.running, "still running"), &good]);
+        let more = dots(&[
+            if t.silent { &*fail } else { "" },
+            if t.silent || n > 0 { &*runs } else { "" },
+            &good,
+        ]);
         p.text(r.x, y + high, r.w, &more, Type::Body, SOFT);
         p.read(rect(x, y, w, 60.0), dots(&[says, &more]));
 
@@ -3434,7 +3454,7 @@ impl Ui {
     fn phone(&self, p: &mut Pen, x: f32, y: f32, w: f32) -> f32 {
         let f = &self.phone;
         let none = f.address.is_empty();
-        let address = if none { "Not here yet" } else { &f.address };
+        let address = if none { "like https://pc.name.ts.net" } else { &f.address };
         let color = if none { SOFT } else { INK };
         let mut y = p.facts(x, y, w, &[("Address", address.into(), Type::Body, color)]);
         if !f.on {
@@ -3583,9 +3603,7 @@ fn town_of(p: &Pen, d: &Data, work: &AtWork) -> (Vec<town::Game>, Vec<town::Card
     let nth: Vec<usize> = (0..rest.len()).map(nth).collect();
     let mut rest: Vec<_> = nth.into_iter().zip(rest).collect();
     rest.sort_by_key(|r| r.0);
-    // Pictures come before a second one that keeps failing: its cloud says so already.
-    let more = cards.split_off(cards.len().min(1));
-    cards.extend(rest.into_iter().map(|r| r.1.1).chain(more));
+    cards.extend(rest.into_iter().map(|r| r.1.1));
     (d.games.iter().map(game).collect(), cards)
 }
 
@@ -3766,7 +3784,7 @@ mod tests {
     /// The same jobs under the same numbers, but in the Roblox Player; one player in four is free.
     fn players(n: u64, long: bool) -> Data {
         let of = |id: u64| number(id as i64, true);
-        let mut d = Data { player: true, asks: vec![], ..data(n, long) };
+        let mut d = Data { player: true, there: true, asks: vec![], ..data(n, long) };
         d.running.iter_mut().for_each(|j| {
             (j.player, j.id) = (format!("Player {}", j.id), of(j.id));
         });
@@ -4025,6 +4043,19 @@ mod tests {
     }
 
     #[test]
+    fn no_tick_while_a_job_of_the_folder_still_runs() {
+        for (running, says) in
+            [(2, "2 still running, none fail so far"), (0, "None of its jobs fail")]
+        {
+            let mut d = data(3, false);
+            d.asks[0].tests.running = running;
+            let mut ui = still(d);
+            ui.press(&Hit::Review(900), T);
+            assert!(find(&ui.scene(SIZE, T, &Wide), says).is_some(), "{says}");
+        }
+    }
+
+    #[test]
     fn the_question_closes_when_another_one_stands_there() {
         let mut ui = still(data(3, false));
         ui.press(&Hit::Review(900), T);
@@ -4070,6 +4101,34 @@ mod tests {
             assert!(find(&late, "no coins").is_some() && find(&first, "no coins").is_some());
             assert_eq!(y(&ui.scene(SIZE, at + 2500, &Wide)), None, "{page}");
         }
+    }
+
+    #[test]
+    fn the_next_job_waits_for_the_place_of_who_ends() {
+        let tiles = |s: &Scene| -> Vec<(Hit, Rect)> {
+            let all = s.spots.iter().filter(|s| matches!(s.does, Hit::Job(_)));
+            all.map(|s| (s.does.clone(), s.r)).collect()
+        };
+        let mut ui = still(data(12, false));
+        ui.page("wall", T);
+        let before = tiles(&ui.scene(SIZE, T, &Wide));
+        let mut d = data(12, false);
+        let gone = d.running.remove(4);
+        let next = Job { id: 777, since: T, ..gone.clone() };
+        let was = Hit::Job(gone.id);
+        let run = run(&gone, true);
+        d.running.push(next);
+        d.ended = vec![Ended { job: gone, at: T, run }];
+        // Also for who opens the wall in that moment.
+        let mut late = still(d.clone());
+        late.page("wall", T);
+        assert_eq!(tiles(&late.scene(SIZE, T, &Wide)).len(), 12);
+        ui.take(d, T);
+        assert_eq!(tiles(&ui.scene(SIZE, T, &Wide)), before);
+        let after = tiles(&ui.scene(SIZE, T + STAYS, &Wide));
+        let mut want = before;
+        want.iter_mut().find(|t| t.0 == was).unwrap().0 = Hit::Job(777);
+        assert!(after.len() == 12 && want.iter().all(|t| after.contains(t)), "{after:?}");
     }
 
     #[test]
@@ -4355,7 +4414,7 @@ mod tests {
         ui.take(none, T);
         let s = ui.scene(SIZE, T, &Wide);
         assert!(find(&s, "No Roblox Player is open").is_some() && find(&s, &need.title).is_none());
-        assert!(s.spots.iter().any(|s| s.does == Hit::Pause && s.off));
+        assert!(!s.spots.iter().any(|s| matches!(s.does, Hit::Pause | Hit::View(_))));
         ui.take(broken, T);
         let s = ui.scene(SIZE, T, &Wide);
         assert!(find(&s, "No Roblox Player is open").is_none() && find(&s, &need.title).is_some());

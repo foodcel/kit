@@ -9,10 +9,12 @@ input { font-size:28px; letter-spacing:8px; text-align:center; background:#14141
 <img src="/icon.png" width="64" height="64" alt="studio kit">
 <h1>Enter the code</h1>
 <form><input name="code" aria-label="Code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" required><button>Sign in</button></form>
-<p role="status">studio kit on your PC shows it, six digits.</p>
+<p role="status">Six digits, shown on your PC: studio kit, This PC, iPhone.</p>
 <script>
 try { localStorage.clear(); } catch {} // a phone that was thrown out keeps nothing of the last page
 const f = document.querySelector("form"), says = document.querySelector("p"), b = document.querySelector("button");
+// The keypad has no key to send it and may cover the button.
+f.code.addEventListener("input", () => { if (/^[0-9]{6}$/.test(f.code.value) && !b.disabled) f.requestSubmit(); });
 f.addEventListener("submit", async (e) => {
   e.preventDefault(); b.disabled = true;
   try {

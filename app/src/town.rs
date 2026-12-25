@@ -949,17 +949,19 @@ fn plan(
     // Then water for cards, the first ones beside the islands that want them: of a few ways the one where the most of
     // them find a place, and of these the one with the largest islands.
     let sizes = ((s * ROOMY).max(least).min(s * 0.97), s * 0.97);
-    let beside: Places = wants
+    let beside: Vec<((f32, f32), bool)> = wants
         .iter()
         .filter_map(|w| Some((lie[groups.iter().position(|g| g.id == w.0)?], w.1)))
-        // Over the cloud, or in front of the houses: from behind them no line gets to a fox.
-        .map(|((x, y), cloud)| (x, y + room.h * if cloud { -0.2 } else { 0.2 }))
         .take(slots.len())
         .collect();
-    let ways = (0..=slots.len()).flat_map(|n| [(n, -0.12), (n, 0.12)]).skip(1);
-    let found = ways.filter_map(|(n, side)| {
+    let ways = (0..=slots.len()).flat_map(|n| SIDES.map(|side| (n, side))).skip(SIDES.len() - 1);
+    let found = ways.filter_map(|(n, (x, y))| {
         let mut at = lie.clone();
-        at.extend(beside.iter().take(n).map(|p| (p.0 + side * room.w, p.1)));
+        // What keeps failing hangs over its cloud.
+        let place = |(p, cloud): &((f32, f32), bool)| {
+            (p.0 + x * room.w, p.1 + if *cloud { -0.2 } else { y } * room.h)
+        };
+        at.extend(beside.iter().take(n).map(place));
         let at = more(at, n.saturating_sub(beside.len()));
         let (s, at) = if n == 0 { (s, at) } else { sea(n).grow(sizes, (APART, APART), at)? };
         // A little smaller, and the water between them gets as even as it can.
@@ -970,6 +972,8 @@ fn plan(
     });
     found.max_by(|(a, p), (b, q)| a.cmp(b).then(p.s.total_cmp(&q.s))).map(|best| best.1)
 }
+/// Where water for a card is tried, from the middle of its island, in shares of the room: in front of the houses, or beside them.
+const SIDES: [(f32, f32); 4] = [(-0.12, 0.2), (0.12, 0.2), (-0.2, 0.0), (0.2, 0.0)];
 /// So much smaller the islands may get for a card.
 const ROOMY: f32 = 0.84;
 
