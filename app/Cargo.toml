@@ -5,22 +5,35 @@ edition = "2024"
 description = "studio kit's window: what the agents do in Studio, live"
 
 [dependencies]
-serde_json = { version = "1", features = ["preserve_order"] }
-webview2-com = "0.39" # Windows' own web view, so the page needs no browser of its own; the loader is linked in
-windows = { version = "0.62", features = [
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.101", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_DirectWrite",
     "Win32_Graphics_Dwm",
+    "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
-    "Win32_System_Com",
+    "Win32_Graphics_Imaging",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_DataExchange",
     "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
+    "Win32_System_Time",
+    "Win32_System_Variant",
+    "Win32_UI_Controls",
     "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ] }
+windows-numerics = "0.101" # Vector2 and Matrix3x2; `windows` brings it anyway, but does not hand it on
 
 [profile.release]
 opt-level = "s"
 lto = true
 codegen-units = 1
+panic = "abort"
 strip = true
