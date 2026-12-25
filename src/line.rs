@@ -171,39 +171,31 @@ pub fn beside(now: bool, all: f64, spare: f64, ours: f64) -> bool {
     spare < 0.05 * all && all - spare - ours > most * all
 }
 
-/// Studio itself lets no more run on one PC, whoever started them: the 13th ends by itself after a second (F328).
-pub const ROOF: usize = 12;
-/// By day so many of them may be ours: the owner's own Studio, and a test of his with two players, always find a place.
-pub const OURS: usize = 8;
-
-fn limit(day: bool) -> (&'static str, usize) {
-    if day { ("by day kit opens", OURS) } else { ("Studio lets this PC open", ROOF) }
+/// So many Studios of ours may be open at once. When the PC is ours, one for each processor: one at work burns one. Memory and `pays` mostly say
+/// stop before that. By day four fewer than Roblox lets this PC run (`his`: 12 here, F328): ours do not ask (`switches` in studio.rs), but the
+/// owner's own does, and it and a test of his with two players always find a place.
+pub fn most(day: bool, his: usize, processors: usize) -> usize {
+    if day { his.saturating_sub(4) } else { processors }.max(4)
 }
 
 /// Why a job that takes so many Studios would wait for ever by the rule of this hour. Only a game with many players does.
-pub fn never(studios: usize, day: bool) -> Option<String> {
-    let (who, most) = limit(day);
-    let (players, fit) = (studios.saturating_sub(2), most - 2);
+pub fn never(studios: usize, most: usize) -> Option<String> {
+    let (players, fit) = (studios.saturating_sub(2), most.saturating_sub(2));
     let why = format!(
-        "{players} players need {studios} Studios, {who} {most} at most. Right: players={fit} or fewer"
+        "{players} players need {studios} Studios, at this hour kit opens {most} at most. Right: players={fit} or fewer"
     );
     (studios > most).then_some(why)
 }
 
-/// Do so many `more` Studios find a place, beside the `others` on this PC and `ours`? The answer for the waiting agent when not.
-pub fn roof(others: usize, ours: usize, more: usize, day: bool) -> Result<(), String> {
-    let left = |day, open| {
-        let (who, most) = limit(day);
-        (most.saturating_sub(open), who, most, open)
-    };
-    let all = left(false, others + ours);
-    let (left, who, most, open) = if day { all.min(left(true, ours)) } else { all };
+/// Do so many `more` Studios find a place beside `ours`? The answer for the waiting agent when not.
+pub fn roof(ours: usize, more: usize, most: usize) -> Result<(), String> {
+    let left = most.saturating_sub(ours);
     if more <= left {
         return Ok(());
     }
     let s = if more == 1 { "" } else { "s" };
     Err(format!(
-        "needs {more} more Studio{s}, {left} to give: {who} {most} at most, {open} are open"
+        "needs {more} more Studio{s}, {left} to give: at this hour kit opens {most} at most, {ours} are open"
     ))
 }
 
@@ -339,38 +331,29 @@ mod tests {
         assert_eq!([big("window", 1, false), big("window", 2, false)], [8.4, 14.8]);
     }
 
-    /// Red when a 13th Studio could start, or by day a ninth of ours.
+    /// Red when a number of one PC holds on every PC, or when by day the owner's own Studio finds no place.
     #[test]
-    fn twelve_studios_and_by_day_eight_of_ours() {
-        let fits = |others, ours, more| {
-            [true, false].map(|day| roof(others, ours, more, day).is_ok()) // by day, at night
-        };
-        assert_eq!([fits(0, 7, 1), fits(4, 7, 1)], [[true, true]; 2]);
-        assert_eq!([fits(0, 8, 1), fits(0, 11, 1), fits(0, 8, 4)], [[false, true]; 3]);
-        assert_eq!([fits(5, 7, 1), fits(0, 12, 1), fits(0, 9, 4)], [[false, false]; 3]);
-        assert_eq!(fits(0, 4, 4), [true, true], "a game with two players");
-        let why = |others, ours, more, day| roof(others, ours, more, day).unwrap_err();
+    fn as_many_studios_as_the_pc_carries_and_by_day_four_places_for_the_owner() {
+        assert_eq!([most(true, 12, 16), most(false, 12, 16)], [8, 16], "32 GB, 16 processors");
+        assert_eq!([most(true, 24, 48), most(false, 24, 48)], [20, 48], "64 GB, 24 cores");
+        assert_eq!([most(true, 3, 4), most(false, 3, 4)], [4, 4], "one test with two players");
+        assert!(roof(7, 1, 8).is_ok() && roof(4, 4, 8).is_ok());
         assert_eq!(
-            why(3, 6, 4, true),
-            "needs 4 more Studios, 2 to give: by day kit opens 8 at most, 6 are open"
+            roof(6, 4, 8).unwrap_err(),
+            "needs 4 more Studios, 2 to give: at this hour kit opens 8 at most, 6 are open"
         );
         assert_eq!(
-            why(3, 9, 1, false),
-            "needs 1 more Studio, 0 to give: Studio lets this PC open 12 at most, 12 are open"
-        );
-        assert_eq!(
-            why(8, 3, 6, true),
-            "needs 6 more Studios, 1 to give: Studio lets this PC open 12 at most, 11 are open"
+            roof(9, 1, 8).unwrap_err(), // the night is over, and they end one by one
+            "needs 1 more Studio, 0 to give: at this hour kit opens 8 at most, 9 are open"
         );
     }
 
     #[test]
     fn a_game_that_never_finds_its_places_hears_so() {
-        let why =
-            "8 players need 10 Studios, by day kit opens 8 at most. Right: players=6 or fewer";
-        assert_eq!(super::never(10, true).as_deref(), Some(why));
+        let why = "8 players need 10 Studios, at this hour kit opens 8 at most. Right: players=6 or fewer";
+        assert_eq!(super::never(10, 8).as_deref(), Some(why));
         assert_eq!(
-            [super::never(8, true), super::never(10, false), super::never(1, true)],
+            [super::never(8, 8), super::never(10, 16), super::never(1, 4)],
             [None, None, None]
         );
     }

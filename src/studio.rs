@@ -24,6 +24,8 @@ use std::time::{Duration, Instant, SystemTime};
 /// A simulated phone does not play a slow phone: for that, Studio writes picture level 1 into the settings of the owner's own Studio (F342).
 /// And files of the map take 12 of the 16 lines of Studio's web client, never all: a picture of a big map's Edit orders 24,000 at once, and
 /// until the last one is there no player would get his character, and the next job not even an answer (F345).
+/// And Roblox takes 2 GB for each Studio that runs, and ends the one that is too many for this PC as it starts: the 13th here (F328). Ours
+/// without a window need less than half, and say so: how many run is decided in line.rs, by the memory and the processors that are there.
 fn switches() -> String {
     // Studio keeps what Roblox sends it in this file, so a new version brings its own rules (F286)
     let file = local().join("Roblox").join("ClientSettings").join("StudioAppSettings.json");
@@ -32,7 +34,7 @@ fn switches() -> String {
     // The picture's level: this Windows user's Studios stand on 1, where glow and smooth edges are missing, with a window too
     let mut all = json!({"DFIntDebugFRMQualityLevelOverride": "21", "DFIntTaskSchedulerTargetFps": "240", "FFlagGameBasicSettingsFramerateCap5": "False", "DFLogWebSocketTrace": "7",
         "FFlagDeviceSimulatorPerformanceV1": "False", "FFlagTexturePackShadowUploadPropertySets": "False", "FIntTexturePackShadowUploadPropertySetsHundredthPercent": "0",
-        "DFIntHttpParallelLimit_RequestContentProvider": "12"});
+        "DFIntHttpParallelLimit_RequestContentProvider": "12", "FIntStudioPerInstanceMemoryMB": "500"});
     for name in ["DFStringHttpRetryOverridesDsv2", "FStringHttpRetryOverridesDsv2Static"] {
         let theirs = theirs["applicationSettings"][name].as_str().or(theirs[name].as_str());
         let rules = theirs.filter(|t| !t.is_empty()).into_iter().chain([NO_REST]);
@@ -158,7 +160,8 @@ impl Studio {
             hangs: false,
         };
         let line = |h| matches!(h, Heard::Log(Line::SignedIn)).then_some(());
-        if studio.wait(secs(180), None, line)?.is_none() {
+        let signed_in = studio.wait(secs(180), None, line);
+        if signed_in.map_err(|why| too_many(&log).unwrap_or(why))?.is_none() {
             end_after_sign_in();
             return Err("login: the new Studio has not signed in for 3 minutes. Is the owner signed in to Roblox Studio on this PC?".into());
         }
@@ -557,6 +560,20 @@ fn our_log(program: &Program, born: SystemTime) -> Option<PathBuf> {
         std::thread::sleep(Duration::from_millis(50));
     }
     None
+}
+
+/// Why it has ended at its start: with this as its last words Roblox does not let one more run (F328). So our switch for that is of no more use.
+fn too_many(log: &Path) -> Option<String> {
+    let text = fs::read(log).ok()?;
+    let text = String::from_utf8_lossy(&text);
+    let n: usize = text.rsplit_once("Running instance count at launch ")?.1.trim().parse().ok()?;
+    Some(format!("Roblox lets no more than {} Studios run on this PC", n.saturating_sub(1)))
+}
+
+/// So many Studios Roblox lets run on this PC, whoever started them: 2 GB for each, of three quarters of its memory (F349).
+/// shortcut: 12 on 32 GB is measured, the rest is the same sum; look at the owner's own log when his Studio ends at its start.
+pub fn his_most() -> usize {
+    (win::installed() * 0.75 / 2.0) as usize
 }
 
 fn age(born: SystemTime) -> Duration {

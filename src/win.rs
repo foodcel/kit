@@ -172,6 +172,13 @@ pub fn memory() -> (f64, f64) {
     (m.ullAvailPhys as f64 / GB, m.ullAvailPageFile as f64 / GB)
 }
 
+/// GB of memory built into this PC, also what Windows keeps for itself; 0 when it does not say.
+pub fn installed() -> f64 {
+    let mut kb = 0;
+    unsafe { GetPhysicallyInstalledSystemMemory(&mut kb) };
+    kb as f64 * 1024.0 / GB
+}
+
 /// Seconds that the processors have had nothing to do, all of them together, since the PC was started.
 pub fn idle() -> f64 {
     let mut t = FILETIME::default();
