@@ -20,7 +20,7 @@ Text widths decide some widths (buttons, switches): measure the text, add the pa
 | sea | #16303c | behind the Town |
 | shade | #000000 60 % | over the window while the question is open |
 
-Pointing at a graph: a column of white, 12 %. The Town's drawings keep their own colours (`town.js`), except the Studios' blocks: kit.
+Pointing at a graph: a column of white, 12 %. The Town's drawings keep their own colours (`town.rs`), except the Studios' blocks: kit.
 
 ## Type
 
@@ -60,10 +60,10 @@ One exception: the choice of game is 16 on the phone, or an iPhone zooms in. Num
 
 | State | Look |
 |---|---|
-| pointed at (mouse only) | row, tile, waiting line: card. Button: on. Tab, switch part, icon: ink. Island: name underlined. Fox: 1.25 times as large |
+| pointed at (mouse only) | row, tile, waiting line, card in Town: card. Button: on. Tab, switch part, icon: ink. Island: name underlined. Fox: 1.25 times as large |
 | pressed | row, tile, waiting line: up. Button: 0.97 times as large. Tabs do not shrink |
-| selected (its job is open) | row, tile: up; empty part of its bar: on. Fox: white ring 34 x 16, line 2.5 (Town units) |
-| focus by keyboard | ring 2, ink, 2 inside the box; Publish, Review and Stop now: 2 outside; in Town around the drawing, 2 at every `k` |
+| selected (its job is open) | row, tile: up; empty part of its bar: on. Fox: white ring 34 x 16, line 2.5 (times `s`) |
+| focus by keyboard | ring 2, ink, 2 inside the box; Publish, Review and Stop now: 2 outside; in Town around the drawing, 2 at every size |
 | disabled | 40 % opacity, no clicks ("Stopping", first and last arrow in the footer, Publish while kit is silent) |
 
 Colours change at once, never softly.
@@ -121,11 +121,15 @@ It failed, or keeps failing: title, label "Failed 7 times since 2:00 pm", mono w
 
 ## Town
 
-- Drawn in 1500 x 1072 units, as large as fits the page (`k` px for a unit), in the middle; the head lies over it. The open job never does from 800 wide: `k` follows the width that is left.
-- Words are 12 / 16 px at every `k`. Under k 0.45: only names, no second line, no card.
-- Island: name, below it "23 of 37 to-dos · 3 running"; no dot, the boat or the cloud says it. A click: Now, List, at that game; nothing runs there: Finished, that game. Boat: "Publish?" in need. Raft: "40 waiting", opens the list. PC: blocks for 1/32 of the memory, the Studios' in kit; "22 of 32 GB · 42% busy".
-- Card of a job that keeps failing: 192 px wide, bg, radius 8, two lines, joined by a line to the fox of that job, without one to its island.
-- Foxes stand before all houses. Each takes clicks in a circle of 24 px at every `k`; where two are closer, the front one has the shared part.
+- The islands lie in the sea as large as they fit, 12 from its edges and at least 10 apart, and the water between them is as even as it can be. One size of house and plot for all islands of a picture: a larger island has more to-dos. A unit is `s` px, the same everywhere: at 1180 x 760 with 4 games 0.8, at most 1.45 there and more in a larger window.
+- They stay where they are while jobs come and go and to-dos are done. Only a new game, more to-dos, a question, a cloud or another room lays them out again, from where they were.
+- At most 8 islands, none with `s` below 0.42; those that need the owner first, then those at work. The rest: "and 4 more" in the lower right corner.
+- A plot is one to-do; above 40 of them on one island a plot stands for several, on every island for as many. A game without to-dos: 4 plots.
+- Always in the lower left corner: the PC and, before it, the raft of those who wait for it. The head lies over the sea, 480 x 52 stay free for it.
+- Words are 12 / 16 px at every size, 36 right of and 14 above the lowest corner of their island; nothing ever lies under them. Under 675 x 482: only names, no second line, no card.
+- Island: name, below it "23 of 37 to-dos · 3 running"; no dot, the boat or the cloud says it. A click: Now, List, at that game; nothing runs there: Finished, that game. It is hit where it is drawn, not in the box around it. Boat: "Publish?" in need, under it. Raft: "40 waiting", opens the list. PC: blocks for 1/32 of the memory, the Studios' in kit; "22 of 32 GB · 42% busy".
+- Fox: at least 20 px. The first of an island builds the next house, the others are in the last ones; each stays there while its job runs. The house it builds is as high as the job is far. Ended: a tick or a cross at its head for as long as the row stays in the list. Foxes stand before all houses. Each takes clicks in a square of at least 24 px.
+- Cards: up to 2 at 1180 x 760, 3 in a large window, 1 in a small one or beside the open job, and only where one covers nothing; water is kept free for them. What keeps failing first (dot and "Same error 6 times"), then jobs with a picture, one of each game before a second. 168 wide (248 at most), bg, radius 8, frame of 4, picture 16 : 9 with radius 5, below it the job's name. A line of 1.2 to the fox of that job, or to the cloud while that one is not there; it crosses no other island and no words.
 
 ## Question
 
@@ -166,12 +170,16 @@ Curve "out": cubic-bezier(.2, .8, .2, 1). Only position, size (as a transform) a
 | tick or cross of who ended | 0.3 times as large | 1 | 220 | out |
 | open job comes: its field stands at once, opaque; what is in it | 24 to the right | in place | 220 | out |
 | open job goes | | gone at once | 0 | |
-| Town makes room | old place and size | new | 220 | out |
+| Town is laid out again: islands, boats, PC, cards | old place and size | new | 220 | out |
+| fox, its scaffold and crane, cloud, boat, card, island come | fox 8 higher, scaffold on the ground, boat to the left, card 8 lower; opacity 0 | in place | 220 | out |
+| fox goes, and what it was building; card goes | in place | the same way back | 220 | out |
+| job takes its next step | | its fox hops once (0.5 units), house and hook go on | 220 | out |
+| to-do is done: its house | 40 % high | whole | 220 | out |
+| chimneys of the PC | old height | new | 220 | out |
 | picture that was not read before arrives | opacity 0, over the last one | 1 | 220 | ease |
 | question comes / goes | opacity 0 / 1 | 1 / 0 | 140 / 110 | ease / ease-in |
 | footer comes | 12 lower, opacity 0 | in place | 220 | out |
 | button pressed | 1 | 0.97 | 100 | ease |
 | arrow of the waiting line | 0° | 90° | 220 | out |
-| fox comes | 8 higher, opacity 0 | in place | 220 | out |
 | phone: open job, question come | one screen lower | in place | 220 | out |
 | phone: they go | in place | one screen lower | 220 | ease-in |
