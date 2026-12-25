@@ -1,6 +1,5 @@
 //! The iPhone's way in: this program serves its own page as a web app, behind a login, to this PC only.
 //! Tailscale's `serve` stands before it and brings https (app/phone.md). Off until the owner switches it on.
-use crate::data;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fs::{self, File};
@@ -308,7 +307,7 @@ fn arrive(s: &mut TcpStream, until: Instant) -> Result<Ask, u16> {
         s.set_read_timeout(Some(left)).map_err(|_| 408u16)?; // none left is an error too
         match s.read(&mut some) {
             Ok(n) if n > 0 => got.extend_from_slice(&some[..n]),
-            _ => return Err(408),
+            _ => return Err(408u16),
         }
         Ok(())
     };
@@ -439,10 +438,14 @@ impl All {
             }
             return self.html(CODE.into(), &self.rules.1);
         };
-        let day = day((self.clock)());
+        let now = (self.clock)();
+        let day = day(now);
         let mut r = match (a.post, &*a.path) {
             (false, "/") => {
-                let mut r = self.html(self.page.replacen("0000-00-00", &day, 1), &self.rules.0);
+                let mut r = self.html(
+                    self.page.replacen("0 0000-00-00", &format!("{now} {day}"), 1),
+                    &self.rules.0,
+                );
                 r.more += &self.cookie(&secret); // 180 more days
                 r
             }
@@ -469,7 +472,7 @@ impl All {
             },
             _ => no(404),
         };
-        r.more += &format!("X-Day: {day}\r\n");
+        r.more += &format!("X-Now: {now} {day}\r\n");
         r
     }
 
@@ -506,9 +509,13 @@ impl All {
         let agent = a.is("user-agent");
         let what = ["iPhone", "iPad", "Android"].into_iter().find(|n| agent.contains(n));
         let place = if q["app"] == true { "Home Screen" } else { "browser" };
-        let id = who.phones.iter().map(|p| p.seen.id + 1).fold(now.max(1) as u64, u64::max);
+        let id = who
+            .phones
+            .iter()
+            .map(|p| p.seen.id.saturating_add(1))
+            .fold(now.max(1) as u64, u64::max);
         let name = format!("{}, {place}", what.unwrap_or("Computer"));
-        who.phones.retain(|p| now - p.seen.last <= KEEP);
+        who.phones.retain(|p| now.saturating_sub(p.seen.last) <= KEEP);
         who.phones.push(Known { seen: Seen { id, name, last: now }, hash });
         if save(&self.store, &who.phones).is_err() {
             who.phones.pop();
@@ -526,7 +533,7 @@ impl All {
         let (now, mut who) = ((self.clock)(), lock(&self.who));
         let p = who.phones.iter_mut().find(|p| same(&p.hash, &hash))?;
         let before = p.seen.last;
-        if now - before > KEEP {
+        if now.saturating_sub(before) > KEEP {
             return None;
         }
         p.seen.last = now;
@@ -560,7 +567,7 @@ fn told(a: Answer) -> Value {
     a.map_or_else(|e| json!({ "error": e }), |ok| json!({ "ok": ok }))
 }
 
-/// Which day it is here: the phone may be in another time zone.
+/// Which day it is here: the phone may be in another time zone. kit names its files by this one.
 fn day(now: i64) -> String {
     #[cfg(windows)]
     {
@@ -569,7 +576,7 @@ fn day(now: i64) -> String {
         format!("{}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay)
     }
     #[cfg(not(windows))]
-    data::date(now)
+    crate::data::date(now)
 }
 
 // ---- What a phone may read (from host.rs, without its writing)
@@ -825,3 +832,623 @@ fn respond(home: &Path, job: u64, yes: bool, shown: &Shown) -> Result<(), String
     fs::remove_file(part).map_err(say).and(done)
 }
 // <<<< STAND-IN
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicI64;
+
+    const PC: &str = "https://pc.tail.ts.net";
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0";
+    const DAY: &str = "2026-12-25";
+
+    struct Kit {
+        top: PathBuf,
+        home: PathBuf,
+        clock: Arc<AtomicI64>,
+        phone: Option<Phone>,
+        port: u16,
+    }
+    struct Got {
+        status: u16,
+        head: String,
+        text: String,
+    }
+    impl Got {
+        fn json(&self) -> Value {
+            serde_json::from_str(&self.text).unwrap()
+        }
+        fn nothing(&self, status: u16) {
+            assert_eq!((self.status, &*self.text), (status, ""));
+            assert!(!self.head.contains("Set-Cookie"));
+        }
+    }
+    fn begin(top: &Path, clock: &Arc<AtomicI64>, origin: &str) -> Phone {
+        let (c, wait) = (clock.clone(), Duration::from_millis(400));
+        let clock = Box::new(move || c.load(SeqCst));
+        start_in(top.join("store"), top.join("home"), 0, origin, wait, clock).unwrap()
+    }
+    fn kit(name: &str) -> Kit {
+        kit_at(name, PC)
+    }
+    fn kit_at(name: &str, origin: &str) -> Kit {
+        let top = std::env::temp_dir().join(format!("kit-phone-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&top);
+        let home = top.join("home");
+        for d in ["line", "days", "jobs/7", "jobs/8"] {
+            fs::create_dir_all(home.join(d)).unwrap();
+        }
+        let put = |p: &str, b: &[u8]| fs::write(home.join(p), b).unwrap();
+        put("token", b"SECRET");
+        put("jobs/7/token", b"SECRET");
+        fs::write(top.join("token"), "SECRET").unwrap();
+        put("line/7", b"");
+        put("jobs/7/after.png", PNG);
+        for n in [7, 8] {
+            put(&format!("jobs/{n}/asks"), br#"{"what":"publish","place":5,"file":"abc"}"#);
+        }
+        let clock = Arc::new(AtomicI64::new(1_798_200_000_000));
+        let phone = begin(&top, &clock, origin);
+        Kit { top, home, clock, port: phone.port, phone: Some(phone) }
+    }
+    impl Drop for Kit {
+        fn drop(&mut self) {
+            self.phone = None;
+            let _ = fs::remove_dir_all(&self.top);
+        }
+    }
+    /// The very bytes; an empty answer is a closed door.
+    fn raw(port: u16, bytes: &[u8]) -> Option<Got> {
+        let mut s = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).ok()?;
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let _ = s.write_all(bytes);
+        let mut out = vec![];
+        let _ = s.read_to_end(&mut out);
+        let out = String::from_utf8_lossy(&out).into_owned();
+        let (head, text) = out.split_once("\r\n\r\n")?;
+        let status = head.split(' ').nth(1)?.parse().ok()?;
+        Some(Got { status, head: head.into(), text: text.into() })
+    }
+    impl Kit {
+        fn phone(&self) -> &Phone {
+            self.phone.as_ref().unwrap()
+        }
+        fn later(&self, ms: i64) {
+            self.clock.fetch_add(ms, SeqCst);
+        }
+        fn send(&self, how: &str, path: &str, more: &str, body: &str) -> Got {
+            let long = if how == "POST" {
+                format!("Content-Length: {}\r\n", body.len())
+            } else {
+                String::new()
+            };
+            raw(self.port, format!("{how} {path} HTTP/1.1\r\n{long}{more}\r\n{body}").as_bytes())
+                .unwrap()
+        }
+        fn get(&self, path: &str, cookie: &str) -> Got {
+            self.send("GET", path, &format!("Host: pc.tail.ts.net\r\nCookie: {cookie}\r\n"), "")
+        }
+        fn post(&self, path: &str, cookie: &str, more: &str, body: Value) -> Got {
+            let head =
+                format!("Host: pc.tail.ts.net\r\nOrigin: {PC}\r\nCookie: {cookie}\r\n{more}");
+            self.send("POST", path, &head, &body.to_string())
+        }
+        fn pair(&self, code: &str) -> Got {
+            self.post(
+                "/pair",
+                "",
+                "User-Agent: Mozilla (iPhone; x)\r\n",
+                json!({ "code": code, "app": true }),
+            )
+        }
+        fn sign_in(&self) -> String {
+            let got = self.pair(&self.phone().code().unwrap().0);
+            let set = got.head.split("Set-Cookie: ").nth(1).unwrap();
+            set.split(';').next().unwrap().to_string()
+        }
+        fn fresh(&self, cookie: &str) -> String {
+            let v = self.post("/once", cookie, "", json!({})).json();
+            format!("X-Once: {}\r\n", v.as_str().unwrap())
+        }
+        fn act(&self, cookie: &str, q: Value) -> Value {
+            let got = self.post("/do", cookie, &self.fresh(cookie), q);
+            assert_eq!(got.status, 200);
+            got.json()
+        }
+        fn read(&self, cookie: &str, q: Value) -> Value {
+            let got = self.post("/ask", cookie, "", json!([q]));
+            assert!(!got.text.contains(&*self.top.to_string_lossy()), "{}", got.text);
+            got.json()[0].clone()
+        }
+        fn said(&self, job: u64, name: &str) -> bool {
+            self.home.join(format!("jobs/{job}/{name}")).exists()
+        }
+    }
+    fn yes(job: u64) -> Value {
+        json!({ "what": "answer", "job": job, "yes": true, "asks": "publish", "place": 5, "file": "abc" })
+    }
+    fn wrong(code: &str) -> String {
+        format!("{:06}", (code.parse::<u32>().unwrap() + 1) % 1_000_000)
+    }
+
+    #[test]
+    fn without_a_login_there_is_only_the_code_page() {
+        let k = kit("stranger");
+        for cookie in ["", "kit=", &format!("kit={}", "a".repeat(64))] {
+            for p in [
+                "/sw.js",
+                "/icon.png",
+                "/manifest.webmanifest",
+                "/now.json",
+                "/token",
+                "/ask",
+                "/once",
+                "/do",
+                "/pair",
+                "/../token",
+                "/x",
+            ] {
+                k.get(p, cookie).nothing(401);
+            }
+            for (p, q) in [
+                ("/ask", json!([{ "what": "pc" }])),
+                ("/once", json!({})),
+                ("/do", yes(7)),
+                ("/", json!({})),
+            ] {
+                k.post(p, cookie, "", q).nothing(401);
+            }
+            let got = k.get("/", cookie);
+            assert!(got.text.contains("Enter the code") && !got.head.contains("Set-Cookie"));
+            let all = (got.head + &got.text).to_lowercase();
+            for word in ["studio", "roblox", "kit-", "manifest\"", "data:image", "x-now"] {
+                assert!(!all.contains(word), "{word}");
+            }
+        }
+        assert!(!k.said(7, "yes"));
+    }
+
+    #[test]
+    fn a_code_is_good_once_for_three_minutes_and_five_tries() {
+        let k = kit("code");
+        for none in ["000000", ""] {
+            assert_eq!(k.pair(none).status, 403);
+        }
+        assert_eq!(k.phone().state().code, None);
+        let (code, until) = k.phone().code().unwrap();
+        assert_eq!(k.phone().state().code, Some((code.clone(), until)));
+        assert!(code.len() == 6 && k.pair(&wrong(&code)).status == 403);
+        assert_eq!((k.pair(&code).status, k.pair(&code).status), (200, 403));
+        let (code, _) = k.phone().code().unwrap();
+        k.later(3 * MINUTE + 1);
+        assert_eq!((k.pair(&code).status, k.phone().state().code), (403, None));
+        // Five wrong ones all at once: the sixth try, the right one, comes too late.
+        let (code, _) = k.phone().code().unwrap();
+        thread::scope(|s| (0..5).for_each(|_| drop(s.spawn(|| k.pair(&wrong(&code))))));
+        assert_eq!((k.pair(&code).status, k.phone().state().code), (403, None));
+        assert_eq!(k.pair(&k.phone().code().unwrap().0).status, 200);
+        assert_eq!(k.phone().phones().len(), 2);
+    }
+
+    #[test]
+    fn the_cookie_is_closed_and_the_disk_has_only_its_hash() {
+        let k = kit("cookie");
+        let got = k.pair(&k.phone().code().unwrap().0);
+        for part in
+            ["; HttpOnly", "; Secure", "; SameSite=Strict", "; Max-Age=15552000", "; Path=/"]
+        {
+            assert!(got.head.contains(part), "{part}");
+        }
+        let secret = got.head.split("kit=").nth(1).unwrap()[..64].to_string();
+        let kept = fs::read_to_string(k.top.join("store/phones.json")).unwrap();
+        assert!(!kept.contains(&secret) && kept.contains(&hex(&sha256(&secret).unwrap())));
+        assert_eq!(k.phone().phones()[0].name, "iPhone, Home Screen");
+        assert_ne!(k.sign_in(), format!("kit={secret}"));
+    }
+
+    #[test]
+    fn a_login_ends_180_days_after_its_last_use() {
+        let k = kit("old");
+        let cookie = k.sign_in();
+        for _ in 0..2 {
+            k.later(KEEP);
+            assert_eq!(k.read(&cookie, json!({ "what": "pc" }))["ok"]["cores"].is_u64(), true);
+        }
+        assert_eq!(k.phone().phones()[0].last, k.clock.load(SeqCst));
+        assert!(k.get("/", &cookie).head.contains(&format!("Set-Cookie: {cookie}; Path=/")));
+        k.later(KEEP + 1);
+        k.post("/ask", &cookie, "", json!([])).nothing(401);
+    }
+
+    #[test]
+    fn a_thrown_out_phone_is_out_at_once_and_stays_out() {
+        let mut k = kit("out");
+        let (a, b) = (k.sign_in(), k.sign_in());
+        let (once, first) = (k.fresh(&a), k.phone().phones()[0].id);
+        k.phone().forget(first).unwrap();
+        k.post("/ask", &a, "", json!([])).nothing(401);
+        k.post("/do", &a, &once, yes(7)).nothing(401);
+        assert!(k.get("/", &a).text.contains("Enter the code"));
+        // After a new start the other one is still in, this one is not.
+        k.phone = None;
+        k.phone = Some(begin(&k.top, &k.clock, PC));
+        k.port = k.phone().port;
+        k.post("/ask", &a, "", json!([])).nothing(401);
+        assert_eq!(k.post("/ask", &b, "", json!([])).text, "[]");
+        // A damaged list lets nobody in, and does not stop the start.
+        k.phone = None;
+        fs::write(k.top.join("store/phones.json"), r#"[{"id":1,"na"#).unwrap();
+        k.phone = Some(begin(&k.top, &k.clock, PC));
+        k.port = k.phone().port;
+        k.post("/ask", &b, "", json!([])).nothing(401);
+    }
+
+    #[test]
+    fn a_foreign_name_and_a_foreign_page_get_nothing() {
+        let k = kit("foreign");
+        let c = k.sign_in();
+        for host in
+            ["Host: evil.example\r\n", "Host: pc.tail.ts.net:81\r\n", "Host: 127.0.0.1\r\n", ""]
+        {
+            k.send("GET", "/", &format!("{host}Cookie: {c}\r\n"), "").nothing(421);
+            k.send("GET", "/", host, "").nothing(421);
+        }
+        // Tailscale's own mark for a guest from the whole internet.
+        let funnel = "Host: pc.tail.ts.net\r\nTailscale-Funnel-Request: ?1\r\n";
+        k.send("GET", "/", funnel, "").nothing(421);
+        let code = k.phone().code().unwrap().0;
+        for origin in [
+            "Origin: https://evil.example\r\n",
+            "Origin: null\r\n",
+            "Origin: http://pc.tail.ts.net\r\n",
+            "",
+        ] {
+            let head = format!("Host: pc.tail.ts.net\r\nCookie: {c}\r\n{origin}");
+            let with = format!("{head}{}", k.fresh(&c));
+            k.send("POST", "/do", &with, &yes(7).to_string()).nothing(403);
+            k.send("POST", "/once", &head, "{}").nothing(403);
+            k.send("POST", "/ask", &head, "[]").nothing(403);
+            k.send("POST", "/pair", &head, &json!({ "code": code }).to_string()).nothing(403);
+        }
+        assert!(!k.said(7, "yes"));
+    }
+
+    #[test]
+    fn a_change_needs_its_own_fresh_value() {
+        let k = kit("once");
+        let (a, b) = (k.sign_in(), k.sign_in());
+        let old = k.fresh(&a);
+        k.later(MINUTE / 2 + 1);
+        for once in ["", "X-Once: x\r\n", "X-Once: \r\n", &old, &k.fresh(&b)] {
+            k.post("/do", &a, once, yes(7)).nothing(403);
+        }
+        assert!(!k.said(7, "yes"));
+        k.get("/do", &a).nothing(404); // POST only
+        let v = k.fresh(&a);
+        assert_eq!(k.post("/do", &a, &v, yes(7)).text, r#"{"ok":null}"#);
+        assert_eq!(fs::read_to_string(k.home.join("jobs/7/yes")).unwrap(), "abc");
+        k.post("/do", &a, &v, yes(8)).nothing(403);
+        assert!(!k.said(8, "yes"));
+    }
+
+    #[test]
+    fn without_https_the_phone_only_looks() {
+        let k = kit_at("http", "http://pc.tail.ts.net");
+        let head = "Host: pc.tail.ts.net\r\nOrigin: http://pc.tail.ts.net\r\n";
+        let code = json!({ "code": k.phone().code().unwrap().0 }).to_string();
+        let got = k.send("POST", "/pair", head, &code);
+        let cookie = got.head.split("Set-Cookie: ").nth(1).unwrap().split(';').next().unwrap();
+        let head = format!("{head}Cookie: {cookie}\r\n");
+        assert_eq!(k.send("POST", "/ask", &head, "[]").status, 200);
+        k.send("POST", "/once", &head, "{}").nothing(403);
+        let phone = k.phone().phones()[0].id;
+        let until = i64::MAX;
+        lock(&k.phone().all.who).once.push(Once { value: "v".into(), phone, until });
+        k.send("POST", "/do", &format!("{head}X-Once: v\r\n"), &yes(7).to_string()).nothing(403);
+        assert!(!k.said(7, "yes") && !k.phone().state().https);
+    }
+
+    #[test]
+    fn it_changes_three_things_and_no_others() {
+        let k = kit("three");
+        let c = k.sign_in();
+        for (key, v) in [
+            ("file", json!("other")),
+            ("place", json!(6)),
+            ("asks", json!("draft")),
+            ("yes", json!("yes")),
+            ("yes", Value::Null),
+            ("job", json!("../7")),
+            ("job", json!(-7)),
+            ("job", json!(9)),
+        ] {
+            let mut q = yes(7);
+            q[key] = v;
+            assert!(k.act(&c, q)["error"].is_string(), "{key}");
+        }
+        assert!(!k.said(7, "yes") && !k.said(7, "no") && !k.said(7, "answer.part"));
+        assert_eq!(k.act(&c, yes(7)), json!({ "ok": null }));
+        let mut q = yes(7);
+        q["yes"] = false.into();
+        assert!(k.act(&c, q)["error"].is_string() && !k.said(7, "no"));
+        for on in [true, true, false, false] {
+            assert_eq!(k.act(&c, json!({ "what": "pause", "on": on })), json!({ "ok": null }));
+            assert_eq!(k.home.join("pause").exists(), on);
+        }
+        assert!(k.act(&c, json!({ "what": "pause" }))["error"].is_string());
+        for what in ["write", "link", "rm", "read", "", "chat"] {
+            let q =
+                json!({ "what": what, "path": "jobs/8/yes", "to": "jobs/8/yes", "text": "abc" });
+            assert!(k.act(&c, q.clone())["error"].is_string(), "{what}");
+            if what != "read" {
+                assert!(k.read(&c, q)["error"].is_string(), "{what}");
+            }
+        }
+        assert!(!k.said(8, "yes"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stop_calls_kits_own_program_with_a_number() {
+        use std::os::unix::fs::PermissionsExt;
+        let k = kit("stop");
+        let (c, exe, out) = (k.sign_in(), k.top.join("fake"), k.top.join("stopped"));
+        fs::write(&exe, format!("#!/bin/sh\necho \"$@\" > '{}'\n", out.display())).unwrap();
+        fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+        let stop = |exe: &str, job: Value| {
+            fs::write(k.home.join("now.json"), json!({ "exe": exe }).to_string()).unwrap();
+            k.act(&c, json!({ "what": "stop", "job": job }))
+        };
+        assert!(stop(&exe.to_string_lossy(), json!("7; rm"))["error"].is_string());
+        assert!(stop("sh", json!(7))["error"].is_string() && !out.exists());
+        assert_eq!(stop(&exe.to_string_lossy(), json!(7)), json!({ "ok": null }));
+        assert_eq!(fs::read_to_string(out).unwrap(), "stop j7\n");
+    }
+
+    #[test]
+    fn no_path_leads_to_the_token_or_out() {
+        let k = kit("paths");
+        let c = k.sign_in();
+        for p in [
+            "/../token",
+            "/token",
+            "/%2e%2e/token",
+            "/jobs/../token",
+            "//token",
+            "/phones.json",
+            "/ask",
+        ] {
+            k.get(p, &c).nothing(404);
+        }
+        let (home, top) = (k.home.to_string_lossy(), k.top.to_string_lossy());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&k.top, k.home.join("jobs/9")).unwrap();
+            std::os::unix::fs::symlink(k.top.join("token"), k.home.join("jobs/7/link")).unwrap();
+        }
+        fs::write(k.home.join("example.json"), "SECRET").unwrap();
+        for path in [
+            "token",
+            "token.",
+            "token ",
+            "TOKEN",
+            "token::$DATA",
+            "../token",
+            "%2e%2e/token",
+            "%2e/token",
+            "./token",
+            "jobs/../token",
+            "jobs/7/../../token",
+            r"jobs\..\token",
+            r"jobs\7\token",
+            "jobs/7/token",
+            "jobs/7/token.",
+            "jobs/7/TOKEN ",
+            "jobs/7/token::$DATA",
+            "jobs/9/token",
+            "jobs/7/link",
+            "jobs/x/asks",
+            "example.json",
+            "",
+            ".",
+            "/",
+            "//pc/x",
+            r"\\pc\x",
+            "C:/x",
+            "C:x",
+            &format!("{home}/token"),
+            &format!("{top}/token"),
+        ] {
+            for what in ["read", "stat", "list", "picture"] {
+                let got = k.read(&c, json!({ "what": what, "path": path, "from": 0, "most": 99 }));
+                assert!(got["error"].is_string(), "{what} {path}: {got}");
+            }
+        }
+        let got =
+            k.read(&c, json!({ "what": "read", "path": "jobs/7/asks", "from": 1, "most": 6 }));
+        assert_eq!(got["ok"], base64(br#""what""#));
+        assert_eq!(k.read(&c, json!({ "what": "list", "path": "line" }))["ok"], json!(["7"]));
+        // The page tells a file that is not there by these words.
+        let none = k.read(&c, json!({ "what": "stat", "path": "now.json" }));
+        assert!(none["error"].as_str().unwrap().contains("os error 2"));
+    }
+
+    #[test]
+    fn a_picture_is_a_picture_and_kit_has_named_it() {
+        let k = kit("pictures");
+        let (c, out, other) = (k.sign_in(), k.top.join("out.png"), k.top.join("other.png"));
+        fs::write(&out, PNG).unwrap();
+        fs::write(&other, PNG).unwrap();
+        fs::write(k.top.join("list.txt"), PNG).unwrap();
+        fs::write(k.top.join("text.png"), "SECRET").unwrap();
+        fs::write(k.home.join("jobs/7/text.png"), "SECRET").unwrap();
+        let line = |p: &Path| json!({ "picture": p }).to_string() + "\n";
+        let day = ["list.txt", "text.png", "out.png"].map(|n| line(&k.top.join(n))).concat();
+        fs::write(k.home.join(format!("days/{DAY}.jsonl")), day + "{\"pic").unwrap();
+        let ask = |p: &str| k.read(&c, json!({ "what": "picture", "path": p }));
+        assert_eq!(ask("jobs/7/after.png")["ok"], base64(PNG));
+        if cfg!(unix) {
+            assert_eq!(ask(&out.to_string_lossy())["ok"], base64(PNG));
+        }
+        for bad in [other, k.top.join("list.txt"), k.top.join("text.png")] {
+            assert!(ask(&bad.to_string_lossy())["error"].is_string(), "{bad:?}");
+        }
+        for bad in [
+            "jobs/7/asks",
+            "jobs/7/text.png",
+            "//pc/share/a.png",
+            r"\\pc\share\a.png",
+            "../out.png",
+        ] {
+            assert!(ask(bad)["error"].is_string(), "{bad}");
+        }
+        for id in ["thr_", "thr_a&calc", "x", "thr_a b", "--help"] {
+            let got = k.read(&c, json!({ "what": "chat", "chat": id }));
+            assert_eq!(got["error"], "no chat's number", "{id}");
+        }
+    }
+
+    #[test]
+    fn what_is_not_a_plain_request_is_refused() {
+        let k = kit("http1");
+        let c = k.sign_in();
+        let is = |bytes: String, status: u16| {
+            let got = raw(k.port, bytes.as_bytes());
+            // A door closed on somebody who still talks can swallow the status.
+            assert!(
+                got.is_none_or(|g| {
+                    g.nothing(status);
+                    true
+                }),
+                "{status}: {}",
+                &bytes[..bytes.len().min(90)]
+            );
+        };
+        let good = format!("Host: pc.tail.ts.net\r\nOrigin: {PC}\r\nCookie: {c}\r\n");
+        let post = |more: &str, body: &str| format!("POST /ask HTTP/1.1\r\n{good}{more}\r\n{body}");
+        assert_eq!(raw(k.port, post("Content-Length: 2\r\n", "[]").as_bytes()).unwrap().text, "[]");
+        let began = Instant::now();
+        is(format!("GET / HTTP/1.1\r\n{good}"), 408); // no end
+        is(post("Content-Length: 9\r\n", "[]"), 408); // it says more than comes
+        assert!(began.elapsed() < Duration::from_secs(4));
+        is(post("Content-Length: 1\r\n", "[]"), 400); // more comes than it says
+        is(post("", "[]"), 400);
+        is(post("Content-Length: 2\r\n", &format!("[]GET / HTTP/1.1\r\n{good}\r\n")), 400); // two in one
+        is(format!("GET / HTTP/1.1\r\n{good}\r\nGET / HTTP/1.1\r\n{good}\r\n"), 400);
+        is(format!("GET / HTTP/1.1\r\n{good}X: {}\r\n\r\n", "x".repeat(HEAD)), 431);
+        is(format!("GET / HTTP/1.1\r\n{good}X: {}", "x".repeat(3 * HEAD)), 431);
+        is(post("Content-Length: 4097\r\n", &" ".repeat(4097)), 413);
+        is(post("Content-Length: 99999999999999999999999\r\n", "[]"), 413);
+        for twice in ["Host: pc.tail.ts.net\r\n", "Origin: x\r\n", "Content-Length: 2\r\n"] {
+            is(post(&format!("Content-Length: 2\r\n{twice}"), "[]"), 400);
+        }
+        for odd in [
+            "Transfer-Encoding: chunked\r\n",
+            "Content-Length: +2\r\n",
+            "Content-Length : 2\r\n",
+            " folded\r\n",
+            "no colon\r\n",
+            "X: a\nb\r\n",
+            "X: a\0\r\n",
+        ] {
+            is(post(odd, "[]"), 400);
+        }
+        for first in [
+            "GET / HTTP/1.0",
+            "GET / HTTP/2",
+            "GET  / HTTP/1.1",
+            "GET /",
+            "PUT / HTTP/1.1",
+            "get / HTTP/1.1",
+            "",
+        ] {
+            is(format!("{first}\r\n{good}\r\n"), 400);
+        }
+        assert_eq!(k.get("/", &c).status, 200);
+    }
+
+    #[test]
+    fn a_slow_talker_does_not_hold_the_door() {
+        let k = kit("slow");
+        // A byte now and then: the time counts for the whole request, not for each byte.
+        let mut s = TcpStream::connect((Ipv4Addr::LOCALHOST, k.port)).unwrap();
+        let began = Instant::now();
+        while s.write_all(b"G").is_ok() && began.elapsed() < Duration::from_secs(3) {
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert!(began.elapsed() < Duration::from_secs(2));
+        // Sixteen that say nothing: the next one waits, never more than sixteen are heard, and all of them get out.
+        let quiet = [(); MOST + 4].map(|()| TcpStream::connect((Ipv4Addr::LOCALHOST, k.port)));
+        thread::sleep(Duration::from_millis(150));
+        assert_eq!(*lock(&k.phone().all.busy), MOST);
+        assert_eq!(k.get("/", "").status, 200);
+        drop(quiet);
+    }
+
+    #[test]
+    fn a_stopped_server_is_gone() {
+        let mut k = kit("stopped");
+        let c = k.sign_in();
+        let once = k.fresh(&c);
+        assert!(k.phone().all.host == "pc.tail.ts.net");
+        // One that is half through when it stops.
+        let body = yes(7).to_string();
+        let mut s = TcpStream::connect((Ipv4Addr::LOCALHOST, k.port)).unwrap();
+        let head = format!(
+            "POST /do HTTP/1.1\r\nHost: pc.tail.ts.net\r\nOrigin: {PC}\r\nCookie: {c}\r\n{once}Content-Length: {}\r\n\r\n",
+            body.len()
+        );
+        s.write_all(head.as_bytes()).unwrap();
+        thread::sleep(Duration::from_millis(100));
+        k.phone = None;
+        let _ = s.write_all(body.as_bytes());
+        let mut out = vec![];
+        let _ = s.read_to_end(&mut out);
+        assert!(out.is_empty() && !k.said(7, "yes"));
+        assert!(raw(k.port, b"GET / HTTP/1.1\r\n\r\n").is_none());
+    }
+
+    #[test]
+    fn it_listens_on_this_pc_only_and_knows_its_day() {
+        let k = kit("here");
+        let all = File::open("/proc/net/tcp").map(|mut f| {
+            let mut t = String::new();
+            f.read_to_string(&mut t).map(|_| t).unwrap_or_default()
+        });
+        if let Ok(all) = all {
+            let port = format!(":{:04X} 00000000:0000 0A", k.port);
+            let at: Vec<_> = all.lines().filter(|l| l.contains(&port)).collect();
+            assert!(at.len() == 1 && at[0].contains(" 0100007F:"), "{at:?}");
+        }
+        let c = k.sign_in();
+        let page = k.get("/", &c);
+        let now = k.clock.load(SeqCst);
+        assert!(page.text.contains(&format!("name=\"kit-phone\" content=\"{now} {DAY}\"")));
+        assert!(page.head.contains(&format!("X-Now: {now} {DAY}")));
+        // Only the header's rules count on the phone: the page's own ones forbid the web app's files.
+        assert!(
+            !page.text.contains("http-equiv") && page.head.contains("script-src 'self' 'sha256-")
+        );
+        for origin in
+            ["pc.ts.net", "https://", "https://a/b", "https://a b", "ftp://a", "https://a\r\nX: y"]
+        {
+            let clock = Box::new(|| 0);
+            assert!(
+                start_in(k.top.clone(), k.home.clone(), 0, origin, ARRIVE, clock).is_err(),
+                "{origin}"
+            );
+        }
+    }
+
+    #[test]
+    fn hashes_and_numbers() {
+        assert_ne!(random().unwrap(), random().unwrap());
+        #[cfg(windows)] // FIPS 180-2, "abc"
+        assert_eq!(
+            hex(&sha256("abc").unwrap()),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert!(same("ab", "ab") && !same("ab", "abc") && !same("", "a") && !same("ab", "aa"));
+        assert_eq!((base64(b"fo"), base64(&[0xfb, 0xff, 0xfe])), ("Zm8=".into(), "+//+".into()));
+    }
+}
