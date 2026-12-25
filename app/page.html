@@ -5,7 +5,7 @@
 /* Every number here stands in swarm/design.md too. Greys without a tint; blue only for the Studios' share and progress; orange only where the owner is needed.
    Three sizes of type (24/32, 14/20, 12/16), steps of 4 px. Text begins 24 px from the edge; the plate of a row reaches 12 px further out. */
 :root { --well:#141414; --bg:#1a1a1a; --card:#222222; --up:#303030; --on:#404040; --rest:#5c5c5c; --soft:#a3a3a3; --ink:#ededed; --kit:#86b0c2; --need:#ff8a2a; --sea:#16303c; --edge:24px; --above:env(safe-area-inset-top,0px); --below:env(safe-area-inset-bottom,0px); --out:cubic-bezier(.2,.8,.2,1);
-  color-scheme:dark; background:var(--bg); color:var(--ink); font:14px/20px "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif; user-select:none; -webkit-user-select:none; -webkit-text-size-adjust:100%; -webkit-tap-highlight-color:transparent; cursor:default; }
+  color-scheme:dark; background:var(--bg); color:var(--ink); font:14px/20px "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif; user-select:none; -webkit-user-select:none; -webkit-text-size-adjust:100%; -webkit-tap-highlight-color:transparent; -webkit-touch-callout:none; touch-action:manipulation; overscroll-behavior:none; cursor:default; }
 * { box-sizing:border-box; margin:0; }
 body { height:100dvh; display:flex; flex-direction:column; overflow:hidden; }
 h1, h2 { font:600 24px/32px "Segoe UI Variable Display","Segoe UI",system-ui,sans-serif; }
@@ -28,10 +28,9 @@ select { appearance:none; padding:0 32px 0 12px; background:var(--up) url("data:
 button:active { transform:scale(.97); }
 button:disabled { opacity:.4; pointer-events:none; }
 .yes { background:var(--need); color:#1d0f02; font-weight:600; }
-.strong { background:var(--ink); color:var(--bg); font-weight:600; }
 .bare { background:none; width:32px; padding:0; color:var(--soft); display:grid; place-items:center; }
 :focus-visible { outline:2px solid var(--ink); outline-offset:-2px; }
-.yes:focus-visible, .strong:focus-visible { outline-offset:2px; }
+.yes:focus-visible { outline-offset:2px; }
 .box:focus, .pane:focus { outline:none; }
 .town :focus:not(:focus-visible) { outline:none; } /* the browser rings a drawing after a mouse click too */
 .town :focus-visible { outline-width:calc(2 * var(--px)); outline-offset:0; } /* 2 px at any size of the town */
@@ -53,25 +52,28 @@ main { flex:1; min-height:0; display:flex; position:relative; }
 .head { display:flex; align-items:center; gap:12px; min-height:32px; flex:none; margin:16px var(--edge); position:relative; z-index:2; }
 .sum { display:flex; align-items:baseline; gap:0 12px; flex:1; min-width:0; }
 .sum h1 { flex:none; max-width:100%; }
-.page { flex:1; min-height:0; padding:0 calc(var(--edge) - 12px) 24px; overflow:hidden auto; scroll-behavior:smooth; scrollbar-width:thin; scrollbar-color:var(--on) transparent; }
+.page { flex:1; min-height:0; padding:0 calc(var(--edge) - 12px) 24px; overflow:hidden auto; scroll-behavior:smooth; overscroll-behavior:contain; scrollbar-width:thin; scrollbar-color:var(--on) transparent; }
 .live { padding-bottom:0; }
 footer { height:56px; flex:none; padding:0 24px; background:var(--card); }
 
 /* One plate for all that can be opened: a row, a tile, a line of waiting jobs, a step. */
 .job, .tile, .waits > button, .step { border-radius:8px; }
-.sel, .step.now { background:var(--up); }
+[aria-current=true], .step.now { background:var(--up); }
 .job { display:grid; grid-template-columns:minmax(0,5fr) minmax(0,7fr) minmax(0,4fr) 72px; column-gap:16px; align-items:center; height:36px; padding:0 12px; }
 .job > :last-child { text-align:right; }
-.group > .cap { padding:8px 12px 4px; font-weight:600; }
-.group:first-child > .cap { padding-top:0; }
+.group > h2 { font:600 14px/20px "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif; padding:8px 12px 0; }
+.group:first-child > h2 { padding-top:0; }
 /* One piece for each step. The mask cuts the gaps, so that the filling can glide under them. */
 .bar { height:4px; background:var(--up); overflow:hidden; flex:none; --m:linear-gradient(90deg, #000 calc(100% - 2px), #0000 0) 0 0 / calc((100% + 2px) / var(--n, 1)) 100%; -webkit-mask:var(--m); mask:var(--m); position:relative; }
 .bar i { position:absolute; inset:0; background:var(--kit); transform-origin:left; transition:transform .22s var(--out); }
-.sel .bar { background:var(--on); }
-.does { min-width:0; }
+[aria-current=true] .bar { background:var(--on); }
+/* The name first, then what it does. Only what fails is as loud. */
+.does { min-width:0; color:var(--soft); }
+.loud { color:var(--ink); }
+.job .game { display:none; color:var(--soft); }
 .does > :first-child { flex:1; min-width:0; }
 .does .bar { width:min(35%, 140px); }
-.tile.gone .bar { visibility:hidden; }
+.tile[data-gone] .bar { visibility:hidden; }
 .end > svg { transition:transform .22s var(--out); }
 /* What waits stays in sight below the jobs, however many run. Opened, it is a part of the page. */
 .waits { margin-top:4px; padding:4px 0; border-top:1px solid var(--up); background:var(--bg); position:sticky; bottom:0; z-index:1; }
@@ -82,16 +84,25 @@ footer { height:56px; flex:none; padding:0 24px; background:var(--card); }
 .turn.on { transform:rotate(90deg); }
 
 /* A picture: the newest lies on the one before it and fades in over it. Without one the field is dark and says what the job does. */
-.pic { aspect-ratio:16/9; width:100%; flex:none; position:relative; overflow:hidden; border-radius:8px; background:var(--well); display:grid; place-items:center; }
+.pic { aspect-ratio:16/9; width:100%; flex:none; position:relative; overflow:hidden; border-radius:8px; background:var(--up); display:grid; place-items:center; }
 .pic > i { position:absolute; inset:0; background:center/cover; }
 .pic > .new { transition:opacity .22s; }
 .pic > .cut { max-width:calc(100% - 24px); }
 .flag { position:absolute; left:8px; bottom:8px; max-width:calc(100% - 16px); padding:4px 8px; border-radius:4px; background:#1a1a1ae6; font-size:12px; line-height:16px; }
 .wall { display:grid; grid-template-columns:repeat(var(--cols),minmax(0,1fr)); }
-.tile { padding:8px 12px; min-width:0; }
-.tile .bar { margin:4px 0; }
-.tile > .cap { gap:4px; }
-.tile > .loud > :nth-child(2) { color:var(--ink); }
+.tile { padding:8px 12px; min-width:0; display:flex; flex-direction:column; }
+.tile > .bar { margin:4px 0; }
+.words { display:grid; grid-template-columns:minmax(0,1fr) auto; column-gap:12px; }
+.words > .cap { grid-column:1 / -1; }
+.tile .cap { gap:4px; }
+.tile .game { flex:none; white-space:nowrap; }
+.tile .loud { color:var(--ink); }
+.wall .pic { background:var(--card); }
+/* No picture yet: a calm card says it in words, as tall as its neighbours. */
+.calm { flex:1; padding:12px; border-radius:8px; background:var(--card); display:flex; flex-direction:column; gap:4px; }
+.calm > .row:last-child { margin-top:auto; gap:12px; }
+.calm .bar { flex:1; }
+[data-free] { color:var(--soft); }
 
 /* The open job. Its picture goes from edge to edge; the button to close lies on it. */
 .pane { width:360px; flex:none; background:var(--card); display:flex; flex-direction:column; position:relative; z-index:3; }
@@ -110,7 +121,7 @@ footer { height:56px; flex:none; padding:0 24px; background:var(--card); }
 .label + .well { margin-top:0; }
 .fact { display:grid; grid-template-columns:112px minmax(0,1fr); padding:2px 0; overflow-wrap:anywhere; }
 .out { font:12px/16px "Cascadia Mono",Consolas,ui-monospace,monospace; white-space:pre-wrap; overflow-wrap:anywhere; max-height:176px; overflow:auto; scrollbar-width:thin; }
-/* "Stop now" stands above, and "Cancel" where "Stop this job" was: a double click stops nothing. */
+/* "Stop now" stands above, and "Keep running" where "Stop this job" was: a double click stops nothing. */
 .foot { padding:12px 24px 16px; display:grid; gap:8px; }
 
 /* The question. Its height is known when it opens: the tests have room for three lines, the pictures their frames, a refusal the place beside the buttons. */
@@ -125,7 +136,7 @@ footer { height:56px; flex:none; padding:0 24px; background:var(--card); }
 .two-lines { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; }
 .shots { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; margin-top:12px; }
 .shots .pic { aspect-ratio:9/5; margin-bottom:4px; } /* 144 x 80 */
-.shots .cap { gap:4px; }
+.shots .two-lines { font-size:12px; line-height:16px; }
 .act { position:sticky; bottom:0; background:var(--card); justify-content:flex-end; gap:8px; margin-top:auto; padding:24px 0; }
 .act > [data-do=yes] { min-width:136px; } /* "Publish anyway" moves nothing */
 
@@ -133,7 +144,7 @@ footer { height:56px; flex:none; padding:0 24px; background:var(--card); }
 .pc { padding:0 var(--edge) 24px; display:flex; flex-direction:column; gap:12px; }
 .card { flex:none; min-width:0; background:var(--card); border-radius:8px; padding:16px; }
 .card > .row:not(.time) { margin-bottom:16px; }
-.strip { height:12px; }
+.strip { height:12px; background:var(--well); box-shadow:inset 0 0 0 1px var(--on); }
 .keys { gap:8px 24px; flex-wrap:wrap; }
 .strip + .keys { margin-top:12px; }
 .keys i { width:8px; height:8px; flex:none; }
@@ -161,10 +172,9 @@ svg text { font-family:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
 @media (hover:hover) {
   button:hover, select:hover { background-color:var(--on); }
   .yes:hover { background:#ff9c4a; }
-  .strong:hover { background:#fff; }
   .bare:hover, .seg button:hover, .tab:hover { color:var(--ink); }
   .seg button:hover, .tab:hover, .waits > button:hover { background:none; }
-  :is(.job[data-do], .tile, .waits > button):not(.sel):hover { background:var(--card); }
+  :is(.job[data-do], .tile, .waits > button):not([aria-current=true]):hover { background:var(--card); }
   .isle:hover text:first-of-type { text-decoration:underline; }
   .fox:hover { transform:scale(1.25); }
   .at:hover text { opacity:1; }
@@ -172,7 +182,7 @@ svg text { font-family:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
   .row:has(+ .graph .at:hover) > :not(b) { opacity:0; }
 }
 @media (hover:none) { [data-do], .at, .page { cursor:pointer; } } /* an iPhone sends no click for what does not look clickable */
-:is(.job[data-do], .tile, .waits > button):not(.sel):active { background:var(--up); }
+:is(.job[data-do], .tile, .waits > button):not([aria-current=true]):active { background:var(--up); }
 
 /* Movement, only transform and opacity: what comes fades in at its place, what goes fades out, what gets another place glides there (glide() in page.js). Times and the question's own words never move. */
 .page, .graph, .need { transition:opacity .14s; }
@@ -187,63 +197,100 @@ svg text { font-family:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
   .end > svg { transform:scale(.3); }
   footer { opacity:0; transform:translateY(12px); }
 }
-.group.gone, .group:not(.gone) > .job.gone, .tile.gone { animation:fade .2s 2.3s ease-in forwards; }
+.group[data-gone], .group:not([data-gone]) > .job[data-gone], .tile[data-gone] { animation:fade .2s 2.3s ease-in forwards; }
 @keyframes fade { to { opacity:0; } }
 .moved, .moved * { transition:none !important; } /* put elsewhere, not new: move() */
 .left, .left * { transition:none !important; animation:none !important; } /* a picture of what goes: leave() moves it as a whole */
 
-/* Narrow: a row puts what it does under its name, the open job lies over the page. */
+/* Narrow: every row has two lines, what it is called and when, and below what it does and its bar, or how it ended and its game. The open job lies over the page. */
 @container (max-width:640px) {
   .head { flex-wrap:wrap; }
   .sum { flex:1 1 280px; }
-  .job { grid-template-columns:fit-content(70%) minmax(0,1fr) auto; column-gap:4px; height:52px; align-content:center; }
-  .job > :nth-child(2) { grid-area:2 / 1 / 3 / 4; }
-  .job > .chat { grid-area:1 / 2; }
-  .job > .chat:not(:empty)::before { content:"· "; }
-  .job > :last-child { grid-area:1 / 3; padding-left:8px; }
-  .long { height:72px; }
-  .long > :first-child { grid-area:1 / 1 / 2 / 3; }
-  .long > .chat { grid-area:3 / 1 / 4 / 4; }
-  .long > .chat:not(:empty)::before, .waits .job > .chat:not(:empty)::before { content:none; }
-  .waits .job > .chat { grid-area:2 / 1 / 3 / 4; }
+  .job { grid-template-columns:minmax(0,1fr) auto; column-gap:12px; height:52px; align-content:center; }
+  .job > .does { grid-area:2 / 1 / 3 / 3; }
+  .job > .whose { display:none; }
+  .job > :last-child { grid-area:1 / 2; }
+  .job .game { display:block; }
+  .job .game:not(:first-child) { max-width:40%; }
   .does .bar { width:64px; }
 }
 @media (max-width:799px) { .pane { position:absolute; right:0; top:0; bottom:0; border-left:1px solid var(--up); } }
 
-/* The phone, and any window as narrow: tabs below, 44 px for a finger, the open job and the question fill the screen from below. */
+/* The phone, and any window as narrow: tabs below, 44 px for a finger, the open job and the question are sheets from below. */
 @media (max-width:560px) {
-  :root { --edge:16px; }
-  body { padding:var(--above) 0 calc(48px + var(--below)); }
-  button, select, .waits > button { height:44px; }
-  .bare { width:44px; }
-  header { height:52px; padding:8px 16px 0; }
-  .pause { margin-left:auto; }
-  nav { position:fixed; left:0; right:0; bottom:0; z-index:2; gap:0; padding-bottom:var(--below); background:var(--bg); border-top:1px solid var(--up); }
-  .tab { flex:1; height:47px; }
-  .tab.on::after { left:calc(50% - 24px); right:calc(50% - 24px); }
-  .seg { padding:0; }
-  .seg button { height:44px; padding:0 20px; }
-  .seg .on::after { inset:2px; }
-  select { font-size:16px; } /* smaller, and an iPhone zooms in when it opens */
-  [data-do="view:town"], footer .more { display:none; }
+  :root { --edge:16px; font-size:16px; line-height:22px; }
+  body { padding:var(--above) 0 calc(50px + var(--below)); }
+  .cap { font-size:13px; line-height:18px; }
+  button, select { height:36px; border-radius:8px; }
+  button { position:relative; }
+  button::before { content:""; position:absolute; inset:-4px 0; } /* the finger's 44 */
+  .bare { width:44px; height:44px; }
+  header { position:absolute; top:var(--above); right:0; padding:8px 16px; height:52px; z-index:3; }
+  nav { position:fixed; left:0; right:0; bottom:0; gap:0; padding-bottom:var(--below); background:var(--bg); border-top:1px solid var(--up); }
+  .tab { flex:1; height:49px; padding:5px 0 0; display:grid; justify-items:center; align-content:start; gap:1px; font-size:11px; line-height:14px; border-radius:0; }
+  .tab.on::after { content:none; }
+  .head { margin:8px 16px 12px; gap:12px; }
   .sum { flex:1 0 100%; flex-wrap:wrap; }
-  .sum > .soft { max-width:100%; }
-  .head > select { flex:1; }
+  .sum > h1 { line-height:36px; }
+  body:has(.pause) .sum > h1 { max-width:calc(100% - 108px); }
+  .sum > .soft { flex:1 0 100%; font-size:14px; line-height:20px; }
+  .head > select, .head > .seg { flex:1; }
+  .seg { border-radius:8px; }
+  .seg button { height:32px; padding:0 12px; flex:1; font-size:14px; white-space:nowrap; }
+  .seg .on::after { border-radius:6px; }
   footer { height:64px; padding:0 16px; gap:8px; }
-  footer .tight { gap:0; }
-  .need { white-space:normal; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; }
-  .pane { position:fixed; inset:0; width:100%; border:0; z-index:4; transition:transform .22s var(--out); }
-  .shut { top:calc(8px + var(--above)); right:8px; }
+  footer .more { display:none; }
+  footer .tight { gap:0; font-size:14px; }
+  footer .bare { width:32px; }
+  .need { font-size:14px; line-height:20px; white-space:normal; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; }
+
+  .page { padding-left:4px; padding-right:4px; }
+  .pc { padding-left:16px; padding-right:16px; }
+  .job { height:56px; }
+  .job > :last-child, .does { font-size:14px; line-height:20px; }
+  .group > h2 { font-size:16px; line-height:22px; padding-top:16px; }
+  .waits > button { height:44px; font-size:14px; }
+
+  .page:has(.wall) { padding-left:10px; padding-right:10px; }
+  .wall + .waits { margin-left:-6px; margin-right:-6px; }
+  .tile { padding:8px 6px; }
+  .words, .calm { font-size:14px; line-height:20px; }
+  .words > b { grid-column:1 / -1; }
+  .words > .num { grid-area:2 / 2; font-size:13px; line-height:18px; }
+  .words > .row { grid-column:1; }
+  .tile .game { display:none; }
+  .tile .flag { left:6px; bottom:6px; padding:2px 6px; font-size:11px; line-height:14px; }
+  .calm { padding:10px 12px 12px; }
+
+  /* The key of the bar: three names, each with its number below. */
+  .keys > .tight { font-size:14px; line-height:20px; }
+  .strip + .keys { justify-content:space-between; }
+  .strip + .keys > .tight { display:grid; grid-template-columns:8px auto; gap:0 8px; }
+  .strip + .keys .num { grid-column:2; }
+
+  /* A sheet is as tall as what it says, stands on the lower edge and follows the finger down (page.js). */
+  .shade { place-items:end stretch; transition:background-color .22s; }
+  .sheet { position:relative; width:auto; max-width:none; max-height:calc(100dvh - var(--above) - 8px); border:0; border-radius:12px 12px 0 0; box-shadow:0 300px 0 var(--card); overscroll-behavior:contain; transition:transform .22s var(--out); }
+  .sheet::before { content:""; position:absolute; top:6px; left:calc(50% - 18px); width:36px; height:5px; border-radius:3px; background:#ffffff59; z-index:1; }
+  .pane .in { flex:0 1 auto; border-radius:12px 12px 0 0; overscroll-behavior:contain; }
+  .shut, .shut:has(+ .in > .pic:first-child) { top:16px; right:16px; width:32px; height:32px; border:0; border-radius:50%; background:var(--up); color:var(--ink); }
+  .shut::before { inset:-8px; }
   .about { padding:0 16px; }
-  .about:first-child { padding-top:var(--above); }
-  .about:first-child > h2, .box > h2 { padding-right:40px; }
-  .foot { padding:12px 16px calc(16px + var(--below)); grid-template-columns:1fr 1fr; }
-  .foot > :is(div, .strong, :only-child) { grid-column:1 / -1; }
-  .box { width:100%; height:100%; max-width:none; max-height:none; border-radius:0; padding:var(--above) 16px 0; transition:transform .22s var(--out); }
-  .act { padding:24px 0 calc(16px + var(--below)); flex-wrap:wrap; }
+  .about > h2, .box > h2 { font-size:22px; line-height:28px; margin-top:20px; }
+  .pic + .about > h2 { margin-top:16px; }
+  .about:first-child > h2, .box > h2 { padding-right:44px; }
+  .about > .soft, .box > .soft, .well, .tests { font-size:14px; line-height:20px; }
+  .out { font-size:12px; line-height:17px; }
+  .step { height:32px; }
+  .out { max-height:200px; }
+  .foot { padding:12px 16px calc(12px + var(--below)); }
+  .foot button, .act button { height:48px; border-radius:10px; }
+  .foot .cap { text-align:center; }
+  .box { padding:0 16px; }
+  .act { padding:20px 0 calc(12px + var(--below)); flex-wrap:wrap; }
   .act > .cap { flex:1 0 100%; }
   .act > button { flex:1; }
-  @starting-style { .in { transform:none; } .pane { transform:translateY(100%); } .box { transform:translateY(100%); } }
+  @starting-style { .in { transform:none; } .shade { opacity:1; background-color:#0000; } .sheet { transform:translateY(100%); } }
 }
 @media (prefers-reduced-motion:reduce) {
   *, *::before, *::after { transition:none !important; animation:none !important; scroll-behavior:auto !important; }
