@@ -903,21 +903,33 @@ fn works(folder: &Path) -> PathBuf {
     folder.with_extension("works")
 }
 
-/// The newest of these Studios. Those that came with a window stand behind all others, the one whose last try is longest ago first: a sign-in
-/// with another account brings the version that Roblox has for that one, and on 25 Dec it was one that knows nothing of `--headless` (F364).
+/// When a program or a mark was written.
+fn time(file: &Path) -> Option<SystemTime> {
+    file.metadata().and_then(|m| m.modified()).ok()
+}
+
+/// The newest of these Studios. Behind all others stands one that Roblox is still unpacking: `AppSettings.xml` came last, 3 to 5 s after the
+/// program. Before it stand those that came with a window, the one whose last try is longest ago first: a sign-in with another account brings
+/// the version that Roblox has for that one, and on 25 Dec it was one that knows nothing of `--headless` (F364).
 fn newest(versions: impl Iterator<Item = PathBuf>, ours: &Path) -> Option<PathBuf> {
-    let time = |f: PathBuf| f.metadata().and_then(|m| m.modified()).ok();
-    let failed = |d: &Path| time(only_window(&ours.join(d.file_name().unwrap_or_default())));
-    let all = versions.filter_map(|d| Some(((Reverse(failed(&d)), time(d.join(STUDIO))?), d)));
+    let whole = |d: &Path| d.join("AppSettings.xml").exists();
+    let failed = |d: &Path| time(&only_window(&ours.join(d.file_name().unwrap_or_default())));
+    let key = |d: &Path| Some((whole(d), Reverse(failed(d)), time(&d.join(STUDIO))?));
+    let all = versions.filter_map(|d| Some((key(&d)?, d)));
     all.max_by_key(|(key, _)| *key).map(|(_, d)| d)
 }
+
+/// A start and the sweep never work on our folders at the same time: each failed on the links that the other had just made (25 Dec).
+static FOLDERS: Mutex<()> = Mutex::new(());
 
 /// Our own folder of the newest Studio on this PC: hard links, so it takes no space, and what runs from here is ours. Roblox may have taken
 /// away the last one that runs without a window: then it still lies here.
 pub fn folder(home: &Home) -> Result<PathBuf, String> {
-    // A start and the sweep may both want it: two at once failed on each other's links (25 Dec)
-    static ONE: Mutex<()> = Mutex::new(());
-    let _one = ONE.lock();
+    let _one = FOLDERS.lock();
+    ready(home)
+}
+
+fn ready(home: &Home) -> Result<PathBuf, String> {
     let ours = home.dir.join("studio");
     let all = |d: &Path| fs::read_dir(d).into_iter().flatten().flatten().map(|d| d.path());
     let kept = all(&ours).filter(|d| works(d).exists());
@@ -934,10 +946,16 @@ pub fn folder(home: &Home) -> Result<PathBuf, String> {
             .and_then(|()| fs::write(&file, &switches))
             .map_err(no)?;
     }
-    // Ours never updates: while another account was signed in, one of ours put the public version on this PC and in the place of the owner's
-    let _ = fs::remove_file(to.join("RobloxStudioInstaller.exe"));
-    Ok(to)
+    // Folders of an older kit have it. One that is at work can not go: then nothing starts beside it
+    match fs::remove_file(to.join(UPDATER)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(no(e)),
+        _ => Ok(to),
+    }
 }
+
+/// Not in our folders: while another account was signed in, a Studio of ours ran it, put the public version on this PC and in the place of
+/// the owner's (25 Dec, F364). Without it Studio updates nothing, by its own word.
+const UPDATER: &str = "RobloxStudioInstaller.exe";
 
 /// 23,000 links: eight at a time took 4 to 6 s where one after the other took 8 to 20, and the first job of a new Studio waits for them.
 fn mirror(from: &Path, to: &Path) -> std::io::Result<()> {
@@ -948,7 +966,9 @@ fn mirror(from: &Path, to: &Path) -> std::io::Result<()> {
             let f = f?;
             let goal = to.join(f.file_name());
             if !f.file_type()?.is_dir() {
-                links.push((f.path(), goal));
+                if f.file_name() != UPDATER {
+                    links.push((f.path(), goal));
+                }
             } else if f.file_name() != "ClientSettings" {
                 // Not the owner's own switches: a link to that file would change it for his Studio, too.
                 folders.push((f.path(), goal));
@@ -970,14 +990,20 @@ fn mirror(from: &Path, to: &Path) -> std::io::Result<()> {
 /// Our folders of older Studios: their hard links would keep the 1 to 2 GB of a version that Roblox has long taken away. Not before the
 /// newest has run without a window: until then an older one may be the only one that does.
 pub fn old_versions(home: &Home) {
-    let Some(newest) = folder(home).ok().filter(|f| works(f).exists()) else { return };
+    let _one = FOLDERS.lock();
+    let Some(newest) = ready(home).ok().filter(|f| works(f).exists()) else { return };
     let runs = win::programs();
     for dir in fs::read_dir(home.dir.join("studio")).into_iter().flatten().flatten() {
         let dir = dir.path();
-        if dir.is_dir() && dir != newest && !runs.iter().any(|(_, p)| p.starts_with(&dir)) {
+        if dir.is_dir() && older(&dir, &newest) && !runs.iter().any(|(_, p)| p.starts_with(&dir)) {
             let _ = fs::remove_dir_all(dir);
         }
     }
+}
+
+/// Never a newer one: it came with a window today, and is the right one again when the owner is signed in as always.
+fn older(dir: &Path, newest: &Path) -> bool {
+    time(&dir.join(STUDIO)) < time(&newest.join(STUDIO))
 }
 
 /// When a hub starts, before it has a Studio or a link: what one before us has left behind. Only what runs from our own folder is ours.
@@ -1090,6 +1116,11 @@ mod tests {
         fs::create_dir_all(&ours).unwrap();
         let takes = || newest(versions.iter().cloned(), &ours).unwrap();
         assert_eq!(takes(), versions[1], "the newest");
+        assert!(older(&versions[0], &versions[1]) && !older(&versions[1], &versions[0]));
+        for (v, next) in [(0, 0), (1, 1)] {
+            fs::write(versions[v].join("AppSettings.xml"), "").unwrap();
+            assert_eq!(takes(), versions[next], "not the one that Roblox is still unpacking");
+        }
         fs::write(only_window(&ours.join("version-2")), ONLY_WINDOW).unwrap();
         assert_eq!(takes(), versions[0]);
         for (v, next) in [("version-1", 1), ("version-2", 0), ("version-1", 1)] {
