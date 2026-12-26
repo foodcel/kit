@@ -662,11 +662,23 @@ pub fn room_cli(args: &[&str]) -> Result<Value, String> {
 
 // ---- Several Roblox clients at once
 
-/// How the switch of the tool `live` stands: on, whatever he opens in Roblox runs beside its test players.
+/// The switches of the tool `live`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Switch {
+    /// On: whatever he opens in Roblox runs beside its test players.
+    Several,
+    /// On: test players that start from then on open in a window, not hidden.
+    Window,
+}
+/// One of them, turned on or off.
+pub type Turn = (Switch, bool);
+/// How `live` stands.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Guard {
     /// `None`: it has never said.
     pub on: Option<bool>,
+    /// `None`: this `live` has no such switch, and sends no account by a link either.
+    pub window: Option<bool>,
     pub says: String,
     /// The test players that run now.
     pub players: usize,
@@ -682,6 +694,9 @@ pub struct Account {
     /// What it does now, in words.
     pub does: String,
     pub out: bool,
+    pub free: bool,
+    /// He sent it into its game by a link, and no agent works in it.
+    pub joined: bool,
     /// Its sign-in window is open.
     pub signing: bool,
     /// Since when its game is open. 0: none is.
@@ -697,20 +712,40 @@ fn live_exe() -> Option<String> {
 /// Opens the window in which he signs in a new account, or this one again. Back only when that is closed, minutes
 /// later: it needs a thread of its own, and `run` with its 20 s and its eight at once is not for it.
 pub fn login(who: Option<u64>) -> Result<(), String> {
+    long(who, &["login"])
+}
+/// Sends this account into the game of `link`. Back when it is there or was refused: 10 to 100 s.
+pub fn join(id: u64, link: &str) -> Result<(), String> {
+    long(Some(id), &["join", link])
+}
+/// Takes it out of its game again: up to 45 s.
+pub fn leave(id: u64) -> Result<(), String> {
+    long(Some(id), &["stop"])
+}
+fn long(who: Option<u64>, what: &[&str]) -> Result<(), String> {
     let live = live_exe().ok_or("live is not installed")?;
     let id = who.map(|id| id.to_string());
     let of: &[&str] = if let Some(id) = &id { &["--as", id] } else { &[] };
-    let args = [of, &["login", "--json"]].concat();
+    let args = [of, what, &["--json"]].concat();
     let said = printed(&live, command(&live, &args).output());
     answer(&said).map(drop).map_err(|why| upper(&why))
 }
-/// Asks `live` how it stands, or turns it. Nothing where that tool is not installed.
-pub fn live(turn: Option<bool>) -> Option<Result<Guard, String>> {
+/// What he copied, if it can lead into a game: a link, or the number of a place. All else stays unread, for it may be a password.
+pub fn link(copied: &str) -> Option<&str> {
+    let t = copied.trim();
+    let leads = ["http://", "https://", "roblox://"].iter().any(|s| t.starts_with(s));
+    let number = !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
+    let short = t.chars().count() <= 500 && !t.contains(char::is_control);
+    ((leads || number) && short).then_some(t)
+}
+/// Asks `live` how it stands, or turns one of its switches. Nothing where that tool is not installed.
+pub fn live(turn: Option<Turn>) -> Option<Result<Guard, String>> {
     let live = live_exe()?;
+    let on = |on| if on { "on" } else { "off" };
     let args: &[&str] = match turn {
         None => &["guard", "--json"],
-        Some(true) => &["guard", "on", "--json"],
-        Some(false) => &["guard", "off", "--json"],
+        Some((Switch::Several, to)) => &["guard", on(to), "--json"],
+        Some((Switch::Window, to)) => &["window", on(to), "--json"],
     };
     // What did not work is in its answer too, with an exit code.
     Some(guard(&run(&live, args, None)))
@@ -735,7 +770,8 @@ fn guard(said: &Result<String, String>) -> Result<Guard, String> {
         (_, n) => format!("{n} test players run"),
     };
     let accounts = v["accounts"].as_array().map(|all| all.iter().filter_map(account).collect());
-    Ok(Guard { on: Some(on), says, players, signing: v["signing_in"] == true, accounts })
+    let (window, signing) = (v["window"].as_bool(), v["signing_in"] == true);
+    Ok(Guard { on: Some(on), window, says, players, signing, accounts })
 }
 /// Without a number there is nothing to sign in.
 fn account(v: &Value) -> Option<Account> {
@@ -743,7 +779,11 @@ fn account(v: &Value) -> Option<Account> {
     // Names come from Roblox: one line, whatever is in them.
     let line = |v: &Value| text(v).split_whitespace().collect::<Vec<_>>().join(" ");
     let (state, game) = (line(&v["state"]), line(&v["game"]));
-    let does = match (&*state, v["works"] == true, &*game) {
+    let works = v["works"] == true;
+    let joined = state == "playing" && !works && v["joined"] == true;
+    let does = match (&*state, works, &*game) {
+        _ if joined && game.is_empty() => "In its game".into(),
+        _ if joined => format!("In {game}"),
         ("playing", true, "") => "Playing".into(),
         ("playing", true, game) => format!("Playing {game}"),
         ("playing", false, "") => "Open, nothing to do".into(),
@@ -760,6 +800,8 @@ fn account(v: &Value) -> Option<Account> {
         name: Some(line(&v["name"])).filter(|n| !n.is_empty()).unwrap_or(format!("Account {id}")),
         does,
         out: state == "out",
+        free: state == "free",
+        joined,
         signing: state == "signing in",
         since: if open { time(&v["since"]).min(now()) } else { 0 },
         folder: folder.unwrap_or_default().into(),
@@ -1885,11 +1927,47 @@ mod tests {
         assert_eq!(ok(ready), (Some(true), String::new(), 0));
         let ends = r#"{"verdict":"OK","on":false,"state":"ending","players":[1, 2]}"#;
         assert_eq!(ok(ends), (Some(false), "2 test players run".into(), 2));
+        // An older one has no switch for windows.
+        let window = |more: &str| {
+            let t = format!(r#"{{"verdict":"OK","on":true,"players":[]{more}}}"#);
+            guard(&Ok(t)).unwrap().window
+        };
+        assert_eq!(window(""), None);
+        assert_eq!(window(r#","window":true"#), Some(true));
+        assert_eq!(window(r#","window":false"#), Some(false));
         // Without an OK it is not known how it stands, whatever else is there.
         let why = |said| guard(&said).unwrap_err();
         assert_eq!(why(Err(r#"{"verdict":"BAD","why":"no","on":true}"#.into())), "no");
         assert_eq!(why(Err("no answer in 20 s".into())), "no answer in 20 s");
         assert_eq!(why(Ok("{\"verdict\":\"OK\"}".into())), "live: no answer to read");
+    }
+    #[test]
+    fn only_a_link_or_a_number_is_taken_from_the_clipboard() {
+        let private = "https://www.roblox.com/games/1/x?privateServerLinkCode=2&a=b c";
+        for good in [private, "http://a", "roblox://placeId=1", "920587237"] {
+            assert_eq!(link(&format!(" \r\n{good}\t\n")), Some(good));
+        }
+        let long = |n: usize| format!("https://{}", "ä".repeat(n - 8));
+        assert!(link(&long(500)).is_some());
+        for bad in [
+            "",
+            " \n",
+            "hunter2",
+            "correct horse https://a",
+            "-1",
+            "--as",
+            "12 34",
+            "12a",
+            "file://a",
+            "javascript:a",
+            "https://a\nhunter2",
+            "https://a\0b",
+            &long(501),
+            &long(600),
+            &"1".repeat(501),
+        ] {
+            assert_eq!(link(bad), None, "{bad:?}");
+        }
     }
     #[test]
     fn what_live_says_of_its_accounts() {
@@ -1920,6 +1998,25 @@ mod tests {
         assert_eq!(said, want);
         let is: Vec<_> = all.iter().map(|a| (a.out, a.signing)).collect();
         assert_eq!(is[3..], [(false, false), (true, false), (false, true)]);
+        let free: Vec<_> = all.iter().filter(|a| a.free).map(|a| a.id).collect();
+        assert!(free == [4] && !all.iter().any(|a| a.joined));
+        // Sent by a link. One that an agent works in is not his to take out, whatever is said.
+        let sent = r#","accounts":[
+            {"id":1,"state":"playing","game":"Slime Shop","works":false,"joined":true},
+            {"id":2,"state":"playing","game":null,"works":false,"joined":true},
+            {"id":3,"state":"playing","game":"Slime Shop","works":true,"joined":true},
+            {"id":4,"state":"starting","game":null,"works":false,"joined":true},
+            {"id":5,"state":"playing","game":"Slime Shop","works":false,"joined":false}]"#;
+        let sent = of(sent).accounts.unwrap();
+        let sent: Vec<_> = sent.iter().map(|a| (&*a.does, a.joined)).collect();
+        let want = [
+            ("In Slime Shop", true),
+            ("In its game", true),
+            ("Playing Slime Shop", false),
+            ("Starts", false),
+            ("Open in Slime Shop, nothing to do", false),
+        ];
+        assert_eq!(sent, want);
         // Odd ones: without a number there is no row, and nothing else breaks.
         let odd = r#","signing_in":"yes","accounts":[7,null,{"name":"x"},{"id":-1},{"id":"8"},
             {"id":9,"name":["x"],"state":"broken","game":4,"since":"now","folder":7,"works":"no"},
