@@ -102,17 +102,18 @@ impl Sizes {
     /// GB to have ready for a job: the most of the last five of its sort. Never seen: what a 19 MB map needs (F62). A game with several
     /// players needs one Studio for each and one for the server. Only a test started from Edit holds the first Studio too (F377).
     /// Of a bigger file (`size` in bytes) the part that the place itself takes grows with it, the window and the picture do not. A guess.
-    pub fn need(&self, place: &str, size: u64, world: &str, players: u64, picture: bool, direct: bool) -> f64 {
-        if let Some(last) = self.0.get(&sort(place, size, world, players, picture)) {
+    pub fn need(&self, place: &str, size: u64, world: &str, n: u64, view: (bool, bool)) -> f64 {
+        let (picture, direct) = view;
+        if let Some(last) = self.0.get(&sort(place, size, world, n, picture)) {
             return last.iter().copied().fold(0.0, f64::max);
         }
-        let studios = (players + 1) as f64;
+        let studios = (n + 1) as f64;
         let (all, places) = match () {
-            () if players > 1 => (1.9 * studios + if direct { 0.0 } else { 0.8 }, 0.8 * studios),
+            () if n > 1 => (1.9 * studios + if direct { 0.3 } else { 0.8 }, 0.8 * studios),
             () if world == "window" => (4.0, 2.2), // F262; one of 53.5 MB on a phone's screen took 7.7 (F331)
             // The 19 MB map with the better light (F307); one of 53.5 MB took 5.9, and 5.1 without a picture (F331)
             () if picture => (1.8, 2.3),
-            () if world == "game" && players > 0 => (1.3, 2.1),
+            () if world == "game" && n > 0 => (1.3, 2.1),
             () => (0.8, 0.8),
         };
         all + places * bigger(size)
@@ -313,7 +314,7 @@ mod tests {
         let mut sizes = Sizes::default();
         const MB: u64 = 1_000_000;
         let need = |s: &Sizes, world, players, picture| {
-            s.need("C:/a/Town.rbxl", 5 * MB, world, players, picture, false)
+            s.need("C:/a/Town.rbxl", 5 * MB, world, players, (picture, false))
         };
         assert_eq!(need(&sizes, "game", 1, false), 1.3);
         for gb in [9.0, 1.0, 1.2, 1.1, 1.0, 0.9] {
@@ -327,13 +328,13 @@ mod tests {
         assert_eq!(need(&sizes, "game", 1, false), 1.2, "9 GB is long ago");
         assert_eq!(need(&sizes, "game", 1, true), 1.8, "a picture is another sort");
         assert_eq!(need(&sizes, "window", 1, false), 3.6);
-        let direct = sizes.need("Town.rbxl", 5 * MB, "window", 2, true, true);
-        assert_eq!((direct * 10.0).round(), 57.0);
+        let direct = sizes.need("Town.rbxl", 5 * MB, "window", 2, (true, true));
+        assert_eq!((direct * 10.0).round(), 60.0);
         let two = need(&sizes, "window", 2, true);
         assert_eq!((two * 10.0).round(), 65.0, "one player says nothing about two");
         // The same name, but ten times the file: what the small one took says nothing
         let big = |world, players, picture| {
-            let gb = sizes.need("Town.rbxl", 57 * MB, world, players, picture, false);
+            let gb = sizes.need("Town.rbxl", 57 * MB, world, players, (picture, false));
             (gb * 10.0).round() / 10.0
         };
         let all = [big("edit", 1, false), big("game", 1, false), big("game", 1, true)];

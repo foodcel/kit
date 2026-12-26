@@ -211,7 +211,8 @@ impl Studio {
         fs::create_dir_all(&dir).map_err(no)?;
         let link = link::shared(&folder)?;
         all_signed_in(secs(90))?;
-        let others = server.is_empty().then(|| numbers(&link, window)).transpose().inspect_err(|_| link::forget())?;
+        let list = || numbers(&link, window).inspect_err(|_| link::forget());
+        let others = server.is_empty().then(list).transpose()?;
         let args: &[&str] = if window { server } else { &["--headless"] };
         let program: Arc<Program> =
             Program::start(&folder.join(STUDIO), args, &dir, gb).map_err(no)?.into();

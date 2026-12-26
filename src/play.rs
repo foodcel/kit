@@ -19,7 +19,7 @@ use crate::window::{self, Players};
 use serde_json::{Value, json};
 use std::fs;
 use std::hash::{BuildHasher, Hasher, RandomState};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -104,14 +104,17 @@ pub fn ours() -> String {
     format!("return function(SIDE, N, PARTS, KEEP, START, COUNT, script) {INSIDE}\nend")
 }
 
-fn steps(parts: &[Part], on: bool) -> (Vec<usize>, Vec<usize>, Option<usize>, bool) {
+pub fn steps(parts: &[Part], on: bool) -> (Vec<usize>, Vec<usize>, Option<usize>, bool) {
     let first = if on { Some(0) } else { parts.iter().position(|p| starts(&p.kind)) };
     let silent = parts.iter().position(|p| p.kind == Kind::NoErrors).map(|i| i + 1);
-    let played = (1..=parts.len()).filter(|n| !of_the_hub(&parts[n - 1].kind) && parts[n - 1].kind != Kind::NoErrors);
-    let (before, mut game): (Vec<_>, Vec<_>) = played.partition(|n| *n <= first.unwrap_or(parts.len()));
+    let played = (1..=parts.len())
+        .filter(|n| !of_the_hub(&parts[n - 1].kind) && parts[n - 1].kind != Kind::NoErrors);
+    let (before, mut game): (Vec<_>, Vec<_>) =
+        played.partition(|n| *n <= first.unwrap_or(parts.len()));
     if game.is_empty() {
         // Alone, noerrors waits three seconds and game waits for the player.
-        game.extend(silent.or_else(|| parts.iter().position(|p| matches!(p.kind, Kind::Game { .. })).map(|i| i + 1)));
+        let marker = parts.iter().position(|p| matches!(p.kind, Kind::Game { .. }));
+        game.extend(silent.or(marker.map(|i| i + 1)));
     }
     (before, game, silent, first.is_some() || silent.is_some())
 }
@@ -120,11 +123,13 @@ fn word() -> String {
     format!("KIT{:x}", RandomState::new().build_hasher().finish())
 }
 
-pub fn plant(parts: &[Part], from: &std::path::Path, out: &std::path::Path) -> Result<String, String> {
+pub fn plant(parts: &[Part], from: &Path, out: &Path) -> Result<String, String> {
     let name = word();
     let start = 15 + (from.metadata().map_err(at(from))?.len() >> 20);
-    let scripts = Play::scripts(parts, &steps(parts, false).1, &name, window::game(parts).0, start)?;
-    let scripts: Vec<_> = scripts.into_iter().map(|[side, a, b]| [name.clone() + &side, a + &b]).collect();
+    let scripts =
+        Play::scripts(parts, &steps(parts, false).1, &name, window::game(parts).0, start)?;
+    let scripts: Vec<_> =
+        scripts.into_iter().map(|[side, a, b]| [name.clone() + &side, a + &b]).collect();
     fs::write(out, json!(scripts).to_string()).map_err(at(out))?;
     crate::place::ask("plant", &[from, out])?;
     Ok(name)
@@ -134,10 +139,11 @@ impl Studio {
     /// The place is open, or the game of the job before is still held. Writes into the job's folder only. `again`: it may be played once more.
     pub fn play(&mut self, job: &Folder, parts: &[Part], again: bool) -> End {
         let began = Instant::now();
-        let (name, players) = match self.server.take() {
-            Some((name, players)) => (name, Some(players)),
-            None => { self.begin(); (word(), None) }
-        };
+        let (name, players) = self.server.take().unzip();
+        if players.is_none() {
+            self.begin()
+        }
+        let name = name.unwrap_or_else(word);
         let text = fs::read_to_string(job.path("job.luau")).unwrap_or_default();
         let text: Vec<String> = text.lines().map(String::from).collect();
         let ear = Ear { name, lines: text.len(), ..Ear::default() };
@@ -211,10 +217,15 @@ impl<'a> Play<'a> {
         let count = if self.alone { 0 } else { window::game(parts).0 };
         if self.players.is_none() {
             let mut scripts = if plays {
-                Self::scripts(parts, &in_game, &self.ear.name, count, self.start()).map_err(|e| Stop::Over(Verdict::Bad, e))?
-            } else { vec![] };
+                Self::scripts(parts, &in_game, &self.ear.name, count, self.start())
+                    .map_err(|e| Stop::Over(Verdict::Bad, e))?
+            } else {
+                vec![]
+            };
             let edits = before.iter().any(|n| parts[n - 1].kind == Kind::Edit);
-            let saves = |p: &Part| matches!(p.kind, Kind::Save { .. } | Kind::Publish { .. } | Kind::Diff { .. });
+            let saves = |p: &Part| {
+                matches!(p.kind, Kind::Save { .. } | Kind::Publish { .. } | Kind::Diff { .. })
+            };
             // The place, in as few trips as its pictures allow. The first one looks at the spelling of everything
             let mut trip = Edit { check: spelling(parts), ..Edit::default() };
             for n in before {
@@ -313,7 +324,13 @@ impl<'a> Play<'a> {
     }
 
     /// The two scripts: our half, then each part on the line it has in the agent's text, then the start.
-    fn scripts(parts: &[Part], in_game: &[usize], name: &str, count: u8, start: u64) -> Result<Vec<[String; 3]>, String> {
+    fn scripts(
+        parts: &[Part],
+        in_game: &[usize],
+        name: &str,
+        count: u8,
+        start: u64,
+    ) -> Result<Vec<[String; 3]>, String> {
         let start = start + if count > 1 { 60 } else { 0 }; // the copies come up to 15 s apart
         let list = in_game.iter().map(|n| {
             let p = &parts[*n - 1];

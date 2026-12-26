@@ -190,7 +190,7 @@ impl State {
     fn needs(&self, w: &Wait) -> f64 {
         let key = |w: &Wait| self.jobs.get(&w.n).and_then(|(_, key)| key.as_ref());
         let Some(its @ (place, world, players, picture, size)) = key(w) else { return 0.0 };
-        let need = self.sizes.need(place, *size, world, *players, *picture, w.direct);
+        let need = self.sizes.need(place, *size, world, *players, (*picture, w.direct));
         // While it is a guess, it is no less than what those of the kind hold that play already
         let alike = |j: &Wait| {
             key(j).is_some_and(|k| self.unseen(w) && (k.1, k.2, k.3) == (its.1, its.2, its.3))
@@ -770,7 +770,8 @@ impl Hub {
         let (place, measures) = (lies(&c, &file), parts.iter().any(|p| p.measure));
         // A Studio that holds a game has no window: such a job plays all from the start.
         let after = c.after.filter(|_| key.as_ref().is_none_or(|k| k.1 != "window"));
-        let direct = window::needed(&parts) && window::direct(&parts, job.tries(), c.after) && !job.has("direct");
+        let first = window::needed(&parts) && window::direct(&parts, job.tries(), c.after);
+        let direct = first && !job.has("direct");
         Some((Wait { n, chat: c.chat, after, sent: c.sent, place, measures, direct }, key))
     }
 
@@ -793,16 +794,14 @@ impl Hub {
         let started = match &its {
             None if n.is_some() => return,
             None => Studio::start(&self.home),
-            Some(job) => seat
-                .for_window(job)
-                .and_then(|(quiet, parts)| {
-                    if matches!(n, Some((_, true))) && !job.has("direct") && !job.has("stop") {
-                        job.mark("direct", "").map_err(at(&job.dir))?;
-                        window::server(&self.home, &quiet, &parts, job)
-                    } else {
-                        window::start(&self.home, &quiet, &parts)
-                    }
-                }),
+            Some(job) => seat.for_window(job).and_then(|(quiet, parts)| {
+                if matches!(n, Some((_, true))) && !job.has("direct") && !job.has("stop") {
+                    job.mark("direct", "").map_err(at(&job.dir))?;
+                    window::server(&self.home, &quiet, &parts, job)
+                } else {
+                    window::start(&self.home, &quiet, &parts)
+                }
+            }),
         };
         let mut studio = match started {
             Ok(studio) => studio,
@@ -814,7 +813,7 @@ impl Hub {
                 {
                     died(&job, why.clone());
                 }
-                self.state().over(id);
+                self.state().over(id); // the next try needs room for Edit too
                 return self.no_start(why);
             }
         };
@@ -894,7 +893,7 @@ impl Hub {
             let (place, mut st) = (lies(&c, &file), self.state());
             if !st.seats.values().any(|s| s.idle() && s.place == place) {
                 let (name, .., size) = memory_key(&c, &file, &[]);
-                let needs = st.sizes.need(&name, size, "edit", 1, false, false);
+                let needs = st.sizes.need(&name, size, "edit", 1, (false, false));
                 st.guess = Some(Guess { file, place, needs, since: now_ms() });
                 self.bell.notify_all();
             }
@@ -1097,7 +1096,9 @@ impl Chair<'_> {
         loop {
             self.one(studio, &job)?;
             self.hub.state().over(self.id);
-            if studio.file().is_none() { return Ok(()) }
+            if studio.file().is_none() {
+                return Ok(());
+            }
             self.is("ready");
             let (long, played) = (began.elapsed().as_secs() > IN_A_ROW, Instant::now());
             let next = loop {

@@ -312,12 +312,18 @@ pub const TORN: &str = "this place is damaged: a chunk of it ends too early";
 fn direct_place_keeps_the_game() {
     use rbx_dom_weak::{InstanceBuilder as New, types::Enum};
     for existing in [false, true] {
-        let old = New::new("Script").with_name("Other").with_property("Source", "return 42")
+        let old = New::new("Script")
+            .with_name("Other")
+            .with_property("Source", "return 42")
             .with_child(New::new("ModuleScript").with_property("Source", "return false"));
         let mut root = New::new("DataModel")
-            .with_child(New::new("Workspace").with_child(New::new("Part").with_property("Anchored", true)))
+            .with_child(
+                New::new("Workspace").with_child(New::new("Part").with_property("Anchored", true)),
+            )
             .with_child(New::new("HttpService").with_property("HttpEnabled", true));
-        root = root.with_child(New::new(if existing { "TestService" } else { "ServerStorage" }).with_child(old));
+        root = root.with_child(
+            New::new(if existing { "TestService" } else { "ServerStorage" }).with_child(old),
+        );
         let raw = binary_of(&WeakDom::new(root), Path::new("game.rbxl")).unwrap();
         let read = |b: &[u8]| rbx_binary::from_reader(b).unwrap();
         let before = read(&raw);
@@ -325,12 +331,19 @@ fn direct_place_keeps_the_game() {
         let scripts = names.map(|a| a.map(String::from));
         let after = read(&plant(&raw, scripts, "module body").unwrap());
         let home = service(&after, "TestService").unwrap();
-        assert_eq!(after.descendants().count(), before.descendants().count()+4+usize::from(!existing));
+        assert_eq!(
+            after.descendants().count(),
+            before.descendants().count() + 4 + usize::from(!existing)
+        );
         for (i, [name, code]) in names.iter().enumerate() {
-            let script = home.children().iter().map(|r| item(&after, *r)).find(|s| s.name == *name).unwrap();
+            let script =
+                home.children().iter().map(|r| item(&after, *r)).find(|s| s.name == *name).unwrap();
             assert_eq!(script.class, "Script");
             assert_eq!(script.properties[&ustr("Source")], Variant::String(code.to_string()));
-            assert_eq!(script.properties[&ustr("RunContext")], Variant::Enum(Enum::from_u32(1+i as u32)));
+            assert_eq!(
+                script.properties[&ustr("RunContext")],
+                Variant::Enum(Enum::from_u32(1 + i as u32))
+            );
             assert_eq!(script.children().len(), 1);
             let module = item(&after, script.children()[0]);
             assert_eq!(module.class, "ModuleScript");
@@ -338,7 +351,8 @@ fn direct_place_keeps_the_game() {
             assert_eq!(module.properties[&ustr("Source")], Variant::String("module body".into()));
         }
         for old in before.descendants().filter(|i| i.class != "DataModel") {
-            let new = after.descendants().find(|i| i.name == old.name && i.class == old.class).unwrap();
+            let new =
+                after.descendants().find(|i| i.name == old.name && i.class == old.class).unwrap();
             let mut props = old.properties.clone();
             if old.class == "HttpService" {
                 assert_eq!(props.insert(ustr("HttpEnabled"), false.into()), Some(true.into()));
@@ -351,16 +365,15 @@ fn direct_place_keeps_the_game() {
 
 /// Keep unknown properties byte for byte. Only the parents, the counts and the web switch change (F376).
 fn plant(bytes: &[u8], scripts: [[String; 2]; 2], module: &str) -> Result<Vec<u8>, String> {
-    let chunks = chunks(bytes)?;
+    let valid = |ok: bool| ok.then_some(()).ok_or(TORN);
+    valid(bytes.starts_with(b"<roblox!\x89\xff\r\n\x1a\n\0\0"))?;
     let (mut classes, count) = (number(bytes, 16)?, number(bytes, 20)?);
-    let [body @ .., parents, end] = &chunks[..] else { return Err(TORN.into()); };
-    if !bytes.starts_with(b"<roblox!\x89\xff\r\n\x1a\n\0\0") || !parents.starts_with(b"PRNT") || !end.starts_with(b"END\0") {
-        return Err(TORN.into());
-    }
+    let chunks = chunks(bytes)?;
+    let (end, rest) = chunks.split_last().ok_or(TORN)?;
+    let (parents, body) = rest.split_last().ok_or(TORN)?;
+    valid(end.starts_with(b"END\0") && parents.starts_with(b"PRNT"))?;
     let data = unpack(parents)?;
-    if count == 0 || data.len() != 5 + 8 * count || data[0] != 0 || number(&data, 1)? != count {
-        return Err(TORN.into());
-    }
+    valid(count > 0 && data.len() == 5 + 8 * count && data[0] == 0 && number(&data, 1)? == count)?;
     // Four rows of bytes, high first. Each number is the change from the one before, with its sign in the low bit.
     let (mut ids, mut up) = (vec![], vec![]);
     for (row, list) in data[5..].chunks_exact(4 * count).zip([&mut ids, &mut up]) {
@@ -372,7 +385,8 @@ fn plant(bytes: &[u8], scripts: [[String; 2]; 2], module: &str) -> Result<Vec<u8
         }
     }
     let mut used = HashSet::new();
-    if ids.iter().any(|&id| !(0..=i32::MAX - 5).contains(&id) || !used.insert(id)) { return Err(TORN.into()); }
+    valid(ids.iter().all(|&id| (0..=i32::MAX - 5).contains(&id) && used.insert(id)))?;
+    valid(up.iter().all(|id| *id == -1 || used.contains(id)))?;
     let next = ids.iter().max().ok_or(TORN)? + 1;
     let mut out = bytes[..32].to_vec();
     let (mut test, mut web, mut seen) = (None, None, HashSet::new());
@@ -380,44 +394,58 @@ fn plant(bytes: &[u8], scripts: [[String; 2]; 2], module: &str) -> Result<Vec<u8
         if chunk.starts_with(b"INST") {
             let data = unpack(chunk)?;
             let (class, name, rest) = head(&data)?;
-            if class >= classes || !seen.insert(class) { return Err(TORN.into()); }
-            if matches!(&name[..], "TestService" | "HttpService") {
-                if number(rest, 1)? != 1 { return Err(TORN.into()); }
-                let id = u32::from_be_bytes(*rest[5..].first_chunk().ok_or(TORN)?);
-                let slot = if name == "TestService" { &mut test } else { &mut web };
-                let value = if name == "TestService" { (id / 2) as usize } else { class };
-                if id % 2 != 0 || !used.contains(&((id / 2) as i32)) || slot.replace(value).is_some() { return Err(TORN.into()); }
+            valid(class < classes && seen.insert(class))?;
+            if name == "TestService" {
+                valid(test.is_none() && number(rest, 1)? == 1)?;
+                let id = i32::from_be_bytes(*rest[5..].first_chunk().ok_or(TORN)?);
+                valid(id % 2 == 0 && used.contains(&(id / 2)))?;
+                test = Some(id / 2);
+            } else if name == "HttpService" {
+                valid(web.replace(class).is_none() && number(rest, 1)? == 1)?;
             }
         } else if chunk.starts_with(b"PROP") {
             let (class, name) = peek(chunk)?;
-            if !seen.contains(&class) { return Err(TORN.into()); }
-            if Some(class) == web && name == "HttpEnabled" { continue }
-        } else if chunk.starts_with(b"PRNT") { return Err(TORN.into()); }
+            valid(seen.contains(&class))?;
+            if Some(class) == web && name == "HttpEnabled" {
+                continue;
+            }
+        }
+        valid(!chunk.starts_with(b"PRNT"))?;
         out.extend(*chunk);
     }
-    if seen.len() != classes { return Err(TORN.into()); }
-    let chunk = |tag: &[u8; 4], data: &[u8]| [tag.as_slice(), &[0; 4], &(data.len() as u32).to_le_bytes(), &[0; 4], data].concat();
+    valid(seen.len() == classes)?;
+    let chunk = |tag: &[u8; 4], data: &[u8]| {
+        [tag.as_slice(), &[0; 4], &(data.len() as u32).to_le_bytes(), &[0; 4], data].concat()
+    };
     let text = |s: &str| [&(s.len() as u32).to_le_bytes()[..], s.as_bytes()].concat();
-    let column = |class: usize, name: &str, value: &[u8]| [&(class as u32).to_le_bytes()[..], &text(name), value].concat();
+    let column = |class: usize, name: &str, value: &[u8]| {
+        [&(class as u32).to_le_bytes()[..], &text(name), value].concat()
+    };
     let refs = |list: &[i32]| {
         let mut row = vec![0; 4 * list.len()];
         for (i, id) in list.iter().enumerate() {
             let n = id.wrapping_sub(if i == 0 { 0 } else { list[i - 1] });
-            for (j, byte) in ((n << 1) ^ (n >> 31)).to_be_bytes().into_iter().enumerate() { row[i + j * list.len()] = byte }
+            for (j, byte) in ((n << 1) ^ (n >> 31)).to_be_bytes().into_iter().enumerate() {
+                row[i + j * list.len()] = byte
+            }
         }
         row
     };
-    let home = test.map_or(next + 4, |id| id as i32);
+    let home = test.unwrap_or(next + 4);
     let mut props = Vec::new();
     let mut add = |class, id, parent, name, source: &str, context| {
         let mut data = column(classes, class, &[(parent == -1) as u8, 1, 0, 0, 0]);
         data.extend(refs(&[id]));
-        if parent == -1 { data.push(1) }
+        data.extend((parent == -1).then_some(1));
         out.extend(chunk(b"INST", &data));
         let mut prop = |key, data: &[u8]| props.extend(chunk(b"PROP", &column(classes, key, data)));
         prop("Name", &[&[1][..], &text(name)].concat());
-        if !source.is_empty() { prop("Source", &[&[1][..], &text(source)].concat()) }
-        if context != 0 { prop("RunContext", &[18, 0, 0, 0, context]) }
+        if !source.is_empty() {
+            prop("Source", &[&[1][..], &text(source)].concat())
+        }
+        if context != 0 {
+            prop("RunContext", &[18, 0, 0, 0, context])
+        }
         ids.push(id);
         up.push(parent);
         classes += 1;
@@ -427,9 +455,13 @@ fn plant(bytes: &[u8], scripts: [[String; 2]; 2], module: &str) -> Result<Vec<u8
         add("ModuleScript", id + 1, id, "Ours", module, 0);
         add("Script", id, home, name, source, i as u8 + 1);
     }
-    if test.is_none() { add("TestService", home, -1, "TestService", "", 0) }
+    if test.is_none() {
+        add("TestService", home, -1, "TestService", "", 0)
+    }
     out.extend(props);
-    if let Some(web) = web { out.extend(chunk(b"PROP", &column(web, "HttpEnabled", &[2, 0]))) }
+    if let Some(web) = web {
+        out.extend(chunk(b"PROP", &column(web, "HttpEnabled", &[2, 0])))
+    }
     let n = (ids.len() as u32).to_le_bytes();
     out[16..20].copy_from_slice(&(classes as u32).to_le_bytes());
     out[20..24].copy_from_slice(&n);

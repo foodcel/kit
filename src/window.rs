@@ -32,19 +32,27 @@ pub fn needed(parts: &[Part]) -> bool {
 
 pub fn direct(parts: &[Part], tries: usize, after: Option<u32>) -> bool {
     use Kind::*;
-    let outside = |p: &Part| matches!(p.kind, Edit | Studio { .. } | Save { .. } | Publish { .. } | Diff { .. } | Keep | Game { web: true, .. });
-    tries == 0 && after.is_none() && matches!(game(parts), (2.., None))
-        && !parts.iter().any(outside) && !parts.iter().take_while(|p| !crate::job::starts(&p.kind)).any(|p| matches!(p.kind, Shot { .. }))
+    let allowed = |p: &Part| match p.kind {
+        Game { players: 2.., size: None, web: false } | NoErrors | Shot { .. } => true,
+        Game { .. } => false,
+        _ => crate::job::starts(&p.kind),
+    };
+    let first = tries == 0 && after.is_none() && game(parts).0 > 1;
+    first && parts.iter().all(allowed) && crate::play::steps(parts, false).0.is_empty()
 }
 
 pub fn server(home: &Home, from: &Path, parts: &[Part], job: &Folder) -> Result<Studio, String> {
     let (count, path) = (game(parts).0, job.path("server.rbxl"));
     let name = crate::play::plant(parts, from, &path)?;
-    let gb = MOST_GB + 5.0 * f64::from(count - 1) + studio::MORE_GB * crate::line::bigger(from.metadata().map_err(at(from))?.len());
-    let args = ["-placeVersion", "0", "-creatorId", "0", "-task", "StartServer", "-localProjectFile", from.to_str().ok_or("bad path")?,
-        "-placeId", "0", "-universeId", "0", "-studiotestservicemode", "-port", "0", "-creatorType", "0",
-        "-numTestServerPlayersUponStartup", &count.to_string(), "-parentPid", &std::process::id().to_string(),
-        "-parentSessionGuid", &win::guid()?, "-baseUrl", "https://www.roblox.com", "-channel", "production", "-playTestSessionGuid", &win::guid()?];
+    let extra = studio::MORE_GB * crate::line::bigger(from.metadata().map_err(at(from))?.len());
+    let gb = MOST_GB + 5.0 * f64::from(count - 1) + extra;
+    let (pid, parent, play) = (std::process::id(), win::guid()?, win::guid()?);
+    let words = format!(
+        "-placeVersion 0 -creatorId 0 -task StartServer -localProjectFile server.rbxl \
+        -placeId 0 -universeId 0 -studiotestservicemode -port 0 -creatorType 0 -numTestServerPlayersUponStartup {count} \
+        -parentPid {pid} -parentSessionGuid {parent} -baseUrl https://www.roblox.com -channel production -playTestSessionGuid {play}"
+    );
+    let args = words.split_whitespace().collect::<Vec<_>>();
     shared(|file, since| {
         fs::rename(&path, file).map_err(at(file))?;
         let mut studio = Studio::launch(home, true, gb, &args)?;
@@ -202,7 +210,7 @@ impl Players {
 /// Takes the pictures away, also those the game itself has made.
 impl Drop for Players {
     fn drop(&mut self) {
-        if let Some(asked) = &self.asked { asked.rests(false) }
+        self.asked.iter().for_each(|s| s.rests(false));
         for file in self.pids.values().flat_map(|pid| pictures(*pid, self.since)) {
             let _ = fs::remove_file(file);
         }
@@ -215,7 +223,7 @@ fn shared<T>(run: impl FnOnce(&Path, SystemTime) -> Result<T, String>) -> Result
     while login_gets_old() {
         std::thread::sleep(Duration::from_secs(1));
     }
-    let file = studio::local().join("Roblox").join("server.rbxl");
+    let file = studio::local().join("Roblox/server.rbxl");
     // A young one is of somebody who does not know our lock, and his Studio still reads it
     let age = || file.metadata().ok()?.modified().ok()?.elapsed().ok();
     while age().is_some_and(|age| age < Duration::from_secs(20)) {
@@ -231,8 +239,8 @@ fn shared<T>(run: impl FnOnce(&Path, SystemTime) -> Result<T, String>) -> Result
     }
     let result = run(&file, since);
     if had {
-        give_back(&file);
-    } else {
+        give_back(&file)
+    } else if result.is_ok() {
         let _ = fs::remove_file(&file);
     }
     result
@@ -255,14 +263,18 @@ fn give_back(file: &Path) {
 fn come(studio: &mut Studio, name: &str, count: u8, since: SystemTime) -> Result<Players, String> {
     let asked = studio.file().is_some().then(|| studio.program.clone());
     let pids = gather(studio, name, count, since);
-    if pids.is_err() { let _ = studio::all_signed_in(Duration::from_secs(90)); }
+    if pids.is_err() {
+        let _ = studio::all_signed_in(Duration::from_secs(90));
+    }
     studio.program.holds(studio.most, true).map_err(|e| e.to_string())?;
     Ok(Players { pids: pids?, since, part: since, asked })
 }
 
 fn gather(studio: &mut Studio, name: &str, count: u8, since: SystemTime) -> Result<Pids, String> {
     let direct = studio.file().is_none();
-    if direct { silent(studio)? } else {
+    if direct {
+        silent(studio)?
+    } else {
         // shortcut: the link ends what it has started after 15 minutes (F275), this test too; when a job needs longer, a plugin has to start it
         let code = format!(
             r#"task.spawn(function()
@@ -282,7 +294,9 @@ end) return 42"#
             let head = studio::head(&path); // up to 2 MB: read again only until it names its program, a second after its birth
             if let Some(pid) = studio.program.pids().into_iter().find(|p| studio::is_of(&head, *p))
             {
-                if !direct { studio.program.rests(true) } // its copies play now, and need the memory
+                if !direct {
+                    studio.program.rests(true)
+                } // its copies play now, and need the memory
                 logs.push((pid, Log::follow(&path)?));
             }
             if head.contains("for process '") {
@@ -292,9 +306,16 @@ end) return 42"#
         for (pid, log) in &mut logs {
             for line in log.more() {
                 match greets(&line) {
-                    Some((whose, who)) if whose == name => drop(here.insert(who.into(), *pid)),
+                    Some((whose, who)) if whose == name => {
+                        if direct && who.is_empty() {
+                            give_back(&studio::local().join("Roblox/server.rbxl")); // the players read from the server (F376)
+                        }
+                        here.insert(who.into(), *pid);
+                    }
                     Some(_) => return Err("the test has loaded the place of another one".into()),
-                    None if direct && !here.values().any(|p| p == pid) && spelling(&line, name) => return Err("check spelling in Edit".into()),
+                    None if direct && !here.values().any(|p| p == pid) && spelling(&line, name) => {
+                        return Err("check spelling in Edit".into());
+                    }
                     None => lines.push(line),
                 }
             }
@@ -377,8 +398,14 @@ mod tests {
         assert!(!direct(&two, 0, Some(1)));
         assert!(!direct(&parts("--@ game"), 0, None));
         assert!(!direct(&parts("--@ shot\n--@ game players=2"), 0, None));
-        for kind in [Kind::Edit, Kind::Keep, Kind::Studio { tool: String::new(), args: json!({}) },
-            Kind::Save { to: None }, Kind::Diff { other: PathBuf::new() }, Kind::Publish { place: 1, draft: true }] {
+        for kind in [
+            Kind::Edit,
+            Kind::Keep,
+            Kind::Studio { tool: String::new(), args: json!({}) },
+            Kind::Save { to: None },
+            Kind::Diff { other: PathBuf::new() },
+            Kind::Publish { place: 1, draft: true },
+        ] {
             two[1].kind = kind;
             assert!(!direct(&two, 0, None));
         }
