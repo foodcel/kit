@@ -84,6 +84,7 @@ struct State {
     /// When the last job of each chat was taken.
     served: HashMap<String, u64>,
     sizes: Sizes,
+    direct_failures: u8,
     /// GB that stay free in hours when the owner gives us the PC: see `Hub::given`.
     given: Option<f64>,
     /// So many Studios of ours may be open at this hour: `line::most`.
@@ -146,7 +147,10 @@ impl State {
     }
     /// It needs a Studio with a window. That one keeps its place for life (F265), so it plays only jobs that want the same.
     fn has_window(&self, w: &Wait) -> bool {
-        matches!(self.jobs.get(&w.n), Some((_, Some((_, "window", ..)))))
+        matches!(self.jobs.get(&w.n), Some((_, Some((_, "window" | "direct", ..)))))
+    }
+    fn direct(&self, n: u32) -> bool {
+        matches!(self.jobs.get(&n), Some((_, Some((_, "direct", ..)))))
     }
     /// More players are copies of Studio, and all of them go with their job.
     fn one_player(&self, w: &Wait) -> bool {
@@ -666,6 +670,15 @@ impl Hub {
                 self.bell.notify_all();
             }
 
+            // A changed Studio switch must not hold up every start on the PC. Leave running tests alone.
+            if st.direct_failures >= 2 {
+                let queued = st.open().filter(|w| st.direct(w.n)).map(|w| w.n);
+                for n in queued.collect::<Vec<_>>() {
+                    if let Some((_, Some(key))) = st.jobs.get_mut(&n) {
+                        key.1 = "window";
+                    }
+                }
+            }
             let second = told.map(|t| t.elapsed().as_secs_f64());
             if second.is_none_or(|s| s >= 1.0) {
                 told = Some(Instant::now());
@@ -805,10 +818,17 @@ impl Hub {
         let needs_none = job.has("played.json") || file;
         let file = job.path(&c.copy);
         parts.extend(own);
-        let key = (!needs_none).then(|| memory_key(&c, &file, &parts));
+        let mut key = (!needs_none).then(|| memory_key(&c, &file, &parts));
+        if let Some((_, world, 2.., ..)) = &mut key
+            && !c.copy.to_ascii_lowercase().ends_with(".rbxlx")
+            && window::direct(&parts, job.tries(), c.after)
+            && !job.has("direct")
+        {
+            *world = "direct";
+        }
         let (place, measures) = (lies(&c, &file), parts.iter().any(|p| p.measure));
         // A Studio that holds a game has no window: such a job plays all from the start.
-        let after = c.after.filter(|_| key.as_ref().is_none_or(|k| k.1 != "window"));
+        let after = c.after.filter(|_| !window::needed(&parts));
         Some((Wait { n, chat: c.chat, after, sent: c.sent, place, measures }, key))
     }
 
@@ -831,9 +851,20 @@ impl Hub {
         let started = match &its {
             None if n.is_some() => return,
             None => Studio::start(&self.home),
-            Some(job) => seat
-                .for_window(job)
-                .and_then(|(quiet, parts)| window::start(&self.home, &quiet, &parts)),
+            Some(job) => seat.for_window(job).and_then(|(quiet, parts)| {
+                if self.state().direct(job.n) && !job.has("stop") {
+                    job.mark("direct", "").map_err(at(&job.dir))?;
+                    let result = window::server(&self.home, &quiet, &parts, job);
+                    match &result {
+                        Ok(_) => self.state().direct_failures = 0,
+                        Err(why) if why == window::SPELLING => (),
+                        Err(_) => self.state().direct_failures += 1,
+                    }
+                    result
+                } else {
+                    window::start(&self.home, &quiet, &parts)
+                }
+            }),
         };
         let mut studio = match started {
             Ok(studio) => studio,
@@ -845,6 +876,7 @@ impl Hub {
                 {
                     died(&job, why.clone());
                 }
+                self.state().over(id); // the next try needs room for Edit too
                 return self.no_start(why);
             }
         };
@@ -968,11 +1000,13 @@ impl Hub {
     /// The answer is out: the promise is kept. One line for the board, and for the sizes of the next jobs.
     fn log(&self, job: &Folder, began: u64, seat: Option<usize>) {
         let Some(a) = job.answer() else { return }; // could not be written: the job is tried again
+        let key = self.state().jobs.get(&job.n).and_then(|(_, k)| k.clone());
         self.home.off_the_line(job.n);
         let Ok(c) = job.call() else { return };
         let (before, own) = self.parts(&c);
         let parts = [&before[..], &own].concat();
-        let (place, world, players, picture, size) = memory_key(&c, &job.path(&c.copy), &parts);
+        let (place, world, players, picture, size) =
+            key.unwrap_or_else(|| memory_key(&c, &job.path(&c.copy), &parts));
         let ok = a.verdict == Verdict::Ok;
         let verdict = if a.why.starts_with(STOPPED) { "STOPPED" } else { a.verdict.word() };
         let published = (1..).zip(&own).find_map(|(n, p)| {
@@ -1132,6 +1166,9 @@ impl Chair<'_> {
         loop {
             self.one(studio, &job)?;
             self.hub.state().over(self.id);
+            if studio.file().is_none() {
+                return Ok(());
+            }
             self.is("ready");
             let (long, played) = (began.elapsed().as_secs() > IN_A_ROW, Instant::now());
             let next = loop {
@@ -1234,7 +1271,7 @@ impl Chair<'_> {
             ));
         }
         let held = self.hub.state().seats.get(&self.id).is_some_and(|s| s.held.is_some());
-        if !held || saves {
+        if studio.server.is_none() && (!held || saves) {
             self.is("opens");
             self.set(|s| s.place.clear());
             if let Err(why) = studio.open(&quiet) {
@@ -1621,6 +1658,30 @@ mod tests {
         for lost in ["place.rbxl", "job.luau", "call.json"] {
             assert_eq!(send(lost, 0), (false, Some(Verdict::Broken), true), "{lost}");
         }
+    }
+
+    #[test]
+    fn direct_mark_sends_the_next_start_to_edit() {
+        let dir = std::env::temp_dir().join(format!("kit-test-direct-{}", std::process::id()));
+        let (state, bell, quiets) = (Mutex::default(), Condvar::new(), Mutex::default());
+        let hub = Hub { home: Home::at(dir.clone()).unwrap(), state, bell, quiets };
+        for (copy, expected) in [("a.rbxl", "direct"), ("b.rbxlx", "window")] {
+            let job = hub.home.new_folder().unwrap();
+            fs::write(job.path(copy), copy).unwrap();
+            let call = Call {
+                copy: copy.into(),
+                what: copy.into(),
+                text: "--@ game players=2".into(),
+                sent: now_ms(),
+                ..Call::default()
+            };
+            hub.home.make(&call, &job).unwrap();
+            let route = || hub.look(job.n).unwrap().1.unwrap().1;
+            assert_eq!(route(), expected);
+            job.mark("direct", "").unwrap();
+            assert_eq!(route(), "window");
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 
     fn waiting(worlds: &[&'static str]) -> State {

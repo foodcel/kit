@@ -2,11 +2,11 @@
 //! (F265), so it goes with the job, or with the last one that wants the same place. More players run in copies of Studio that the link does not
 //! reach (F98): the job travels in the place, its words come out of the logs of the copies, and a player's picture out of a folder of Roblox.
 
-use crate::folder::Home;
+use crate::folder::{Folder, Home, at};
 use crate::job::{Kind, Part};
 use crate::link::{self, SILENT};
 use crate::log::{Line, Log};
-use crate::play::as_player;
+use crate::play::{as_player, session};
 use crate::studio::{self, Heard, MOST_GB, Studio};
 use crate::win::{self, Program};
 use serde_json::json;
@@ -30,11 +30,45 @@ pub fn needed(parts: &[Part]) -> bool {
     matches!(game(parts), (2.., _) | (_, Some(_)))
 }
 
+pub fn direct(parts: &[Part], tries: usize, after: Option<u32>) -> bool {
+    use Kind::*;
+    let allowed = |p: &Part| match p.kind {
+        Game { players: 2.., size: None, web: false } | NoErrors | Shot { .. } => true,
+        Game { .. } => false,
+        _ => crate::job::starts(&p.kind),
+    };
+    let first = tries == 0 && after.is_none() && game(parts).0 > 1;
+    first && parts.iter().all(allowed) && crate::play::steps(parts, false).0.is_empty()
+}
+
+pub const SPELLING: &str = "check spelling in Edit";
+
+pub fn server(home: &Home, from: &Path, parts: &[Part], job: &Folder) -> Result<Studio, String> {
+    let (count, path) = (game(parts).0, job.path("server.rbxl"));
+    let name = crate::play::plant(parts, from, &path)?;
+    let extra = studio::MORE_GB * crate::line::bigger(from.metadata().map_err(at(from))?.len());
+    let gb = MOST_GB + 5.0 * f64::from(count - 1) + extra;
+    let (parent, play) = (session(), session());
+    let words = format!(
+        "-placeVersion 0 -creatorId 0 -task StartServer -localProjectFile server.rbxl \
+        -placeId 0 -universeId 0 -studiotestservicemode -port 0 -creatorType 0 -numTestServerPlayersUponStartup {count} \
+        -parentSessionGuid {parent} -baseUrl https://www.roblox.com -playTestSessionGuid {play}"
+    );
+    let args = words.split_whitespace().collect::<Vec<_>>();
+    locked(|file, since| {
+        fs::rename(&path, file).map_err(at(file))?;
+        let mut studio = Studio::launch(home, true, gb, &args)?;
+        let players = come(&mut studio, &name, count, since).inspect_err(|_| studio.end())?;
+        studio.server = Some((name, players));
+        Ok(studio)
+    })
+}
+
 /// Silent, a copy of `from` open, the phone's screen set: ready for `play`.
 pub fn start(home: &Home, from: &Path, parts: &[Part]) -> Result<Studio, String> {
     let players = game(parts).0;
     let gb = MOST_GB + 5.0 * f64::from(players.max(1) - 1); // two and the server took 10.2 at the peak (F256)
-    let mut studio = Studio::launch(home, true, gb)?;
+    let mut studio = Studio::launch(home, true, gb, &[])?;
     std::thread::sleep(Duration::from_millis(300)); // it refuses right after our questions, and each refusal brings the next one (F294)
     let ready = studio.open(from).and_then(|()| silent(&mut studio));
     let ready = ready.and_then(|()| screen(&mut studio, parts));
@@ -138,7 +172,7 @@ pub struct Players {
     /// When the part that plays began: a picture the game took before is not the one we asked for.
     pub part: SystemTime,
     /// The Studio that asked for the test.
-    asked: Arc<Program>,
+    asked: Option<Arc<Program>>,
 }
 
 impl Players {
@@ -146,39 +180,10 @@ impl Players {
     /// `studio` hears all of their logs. All tests of a PC go through one file, `server.rbxl` (F99), and two that start within seconds load
     /// each other's place (F260): so until then we hold the lock that all starts of kit share.
     pub fn start(studio: &mut Studio, name: &str, count: u8) -> Result<Players, String> {
-        let _one = studio::lock()?;
-        studio::all_signed_in(Duration::from_secs(90))?;
-        while login_gets_old() {
-            std::thread::sleep(Duration::from_secs(1));
-        }
-        let file = studio::local().join("Roblox").join("server.rbxl");
-        // A young one is of somebody who does not know our lock, and his Studio still reads it
-        let age = || file.metadata().ok()?.modified().ok()?.elapsed().ok();
-        while age().is_some_and(|age| age < Duration::from_secs(20)) {
-            std::thread::sleep(Duration::from_millis(200));
-        }
-        give_back(&file); // what a killed run of ours has left (F261)
-        let no = |e| format!("Windows does not keep the players alive: {e}");
-        studio.program.holds(studio.most, false).map_err(no)?;
-        // The owner's own file, from his last test, goes aside, with the second in its name. Nothing returns before it is back
-        let (since, had) = (SystemTime::now(), file.exists());
-        let second = since.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        if had {
-            fs::rename(&file, file.with_extension(format!("rbxl.kit-{second}")))
-                .map_err(|e| format!("{} can not be put aside: {e}", file.display()))?;
-        }
-        let pids = come(studio, name, count, since);
-        if pids.is_err() {
-            let _ = studio::all_signed_in(Duration::from_secs(90)); // the caller ends them now
-        }
-        let ends = studio.program.holds(studio.most, true).map_err(no);
-        if had {
-            give_back(&file);
-        } else if pids.is_ok() {
-            let _ = fs::remove_file(&file); // he had none: this one is ours
-        }
-        ends?;
-        Ok(Players { pids: pids?, since, part: since, asked: studio.program.clone() })
+        locked(|_, since| {
+            studio.program.holds(studio.most, false).map_err(|e| e.to_string())?;
+            come(studio, name, count, since)
+        })
     }
 
     /// The picture that a player has just taken, as a file of ours; gives the line for the answer. `raw`: where it is safe until then, as any
@@ -207,11 +212,42 @@ impl Players {
 /// Takes the pictures away, also those the game itself has made.
 impl Drop for Players {
     fn drop(&mut self) {
-        self.asked.rests(false);
+        self.asked.iter().for_each(|s| s.rests(false));
         for file in self.pids.values().flat_map(|pid| pictures(*pid, self.since)) {
             let _ = fs::remove_file(file);
         }
     }
+}
+
+fn locked<T>(run: impl FnOnce(&Path, SystemTime) -> Result<T, String>) -> Result<T, String> {
+    let _one = studio::lock()?;
+    studio::all_signed_in(Duration::from_secs(90))?;
+    wait_for_login();
+    let file = studio::local().join("Roblox/server.rbxl");
+    // A young one is of somebody who does not know our lock, and his Studio still reads it
+    let age = || file.metadata().ok()?.modified().ok()?.elapsed().ok();
+    while age().is_some_and(|age| age < Duration::from_secs(20)) {
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    shared(&file, |since| run(&file, since))
+}
+
+fn shared<T>(file: &Path, run: impl FnOnce(SystemTime) -> Result<T, String>) -> Result<T, String> {
+    give_back(file); // what a killed run of ours has left (F261)
+    // The owner's own file, from his last test, goes aside, with the second in its name. Nothing returns before it is back
+    let (since, had) = (SystemTime::now(), file.exists());
+    let second = since.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    if had {
+        fs::rename(file, file.with_extension(format!("rbxl.kit-{second}")))
+            .map_err(|e| format!("{} can not be put aside: {e}", file.display()))?;
+    }
+    let result = run(since);
+    if had {
+        give_back(file)
+    } else if result.is_ok() {
+        let _ = fs::remove_file(file);
+    }
+    result
 }
 
 /// Puts the owner's `server.rbxl` back. Studio writes over it at every test. So when the one there now came more than 2 minutes after ours
@@ -228,17 +264,32 @@ fn give_back(file: &Path) {
 }
 
 /// Waits for the server and all players: a new log is ours when its program is one of ours.
-fn come(studio: &mut Studio, name: &str, count: u8, since: SystemTime) -> Result<Pids, String> {
-    // shortcut: the link ends what it has started after 15 minutes (F275), this test too; when a job needs longer, a plugin has to start it
-    let code = format!(
-        r#"task.spawn(function()
+fn come(studio: &mut Studio, name: &str, count: u8, since: SystemTime) -> Result<Players, String> {
+    let asked = studio.file().is_some().then(|| studio.program.clone());
+    let pids = gather(studio, name, count, since);
+    if pids.is_err() {
+        let _ = studio::all_signed_in(Duration::from_secs(90));
+    }
+    studio.program.holds(studio.most, true).map_err(|e| e.to_string())?;
+    Ok(Players { pids: pids?, since, part: since, asked })
+}
+
+fn gather(studio: &mut Studio, name: &str, count: u8, since: SystemTime) -> Result<Pids, String> {
+    let direct = studio.file().is_none();
+    if direct {
+        silent(studio)?
+    } else {
+        // shortcut: the link ends what it has started after 15 minutes (F275), this test too; when a job needs longer, a plugin has to start it
+        let code = format!(
+            r#"task.spawn(function()
 	local good, e = pcall(function() game:GetService("StudioTestService"):ExecuteMultiplayerTestAsync({count}, {{}}) end)
 	print("{name}|over|" .. (if good then "it is over already" else tostring(e)))
 end) return 42"#
-    );
-    let said = studio.luau("Edit", &code, Duration::from_secs(30))?;
-    if said.trim() != "42" {
-        return Err(said);
+        );
+        let said = studio.luau("Edit", &code, Duration::from_secs(30))?;
+        if said.trim() != "42" {
+            return Err(said);
+        }
     }
     let end = Instant::now() + Duration::from_secs(90); // 22 to 32 s is usual (F101)
     let (mut seen, mut logs, mut lines, mut here) = (vec![], vec![], vec![], HashMap::new());
@@ -247,7 +298,9 @@ end) return 42"#
             let head = studio::head(&path); // up to 2 MB: read again only until it names its program, a second after its birth
             if let Some(pid) = studio.program.pids().into_iter().find(|p| studio::is_of(&head, *p))
             {
-                studio.program.rests(true); // its copies play now, and need the memory
+                if !direct {
+                    studio.program.rests(true)
+                } // its copies play now, and need the memory
                 logs.push((pid, Log::follow(&path)?));
             }
             if head.contains("for process '") {
@@ -257,8 +310,16 @@ end) return 42"#
         for (pid, log) in &mut logs {
             for line in log.more() {
                 match greets(&line) {
-                    Some((whose, who)) if whose == name => drop(here.insert(who.into(), *pid)),
+                    Some((whose, who)) if whose == name => {
+                        if direct && who.is_empty() {
+                            give_back(&studio::local().join("Roblox/server.rbxl")); // the players read from the server (F376)
+                        }
+                        here.insert(who.into(), *pid);
+                    }
                     Some(_) => return Err("the test has loaded the place of another one".into()),
+                    None if direct && !here.values().any(|p| p == pid) && spelling(&line, name) => {
+                        return Err(SPELLING.into());
+                    }
                     None => lines.push(line),
                 }
             }
@@ -278,6 +339,10 @@ end) return 42"#
     Ok(here)
 }
 
+fn spelling(line: &Line, name: &str) -> bool {
+    matches!(line, Line::Error(text) if text.split_once(name).is_some_and(|(_, tail)| tail.starts_with("Server:") || tail.starts_with("Client:")))
+}
+
 /// What our scripts say first: whose try it is, and which player, nobody on the server.
 fn greets(line: &Line) -> Option<(&str, &str)> {
     let Line::Print(t) = line else { return None };
@@ -287,12 +352,14 @@ fn greets(line: &Line) -> Option<(&str, &str)> {
 /// The players' copies start in the same second (158 of 203 tests), up to 15 s behind us. Is the login 14 minutes old by then, both renew
 /// it, and the PC is signed out (F20). Older is fine: the server's copy comes first and renews it alone. All 67 renewals in the logs of
 /// 23 Dec came within 3 s of a start, at a login of 14 minutes, so the birth of that log tells its age.
-fn login_gets_old() -> bool {
+pub fn wait_for_login() {
     let renewed = |ago| {
         let mut logs = studio::logs_since(SystemTime::now() - Duration::from_secs(ago));
         logs.any(|l| studio::head(&l).contains("Retrieved new access token"))
     };
-    renewed(850) && !renewed(780)
+    while renewed(850) && !renewed(780) {
+        std::thread::sleep(Duration::from_secs(1));
+    }
 }
 
 fn pictures(pid: u32, since: SystemTime) -> Vec<PathBuf> {
@@ -327,6 +394,45 @@ fn is_of(file: &str, pid: u32) -> bool {
 mod tests {
     use super::*;
 
+    #[test]
+    fn direct_only_once_and_without_edit() {
+        let parts = |text: &str| crate::job::read(text).unwrap().remove(0).parts;
+        let mut two = parts("--@ game players=2\n--@ shot player=2\n--@ noerrors");
+        assert!(direct(&two, 0, None));
+        assert!(direct(&parts("--@ game players=3"), 0, None));
+        assert!(!direct(&two, 1, None));
+        assert!(!direct(&two, 0, Some(1)));
+        assert!(!direct(&parts("--@ game"), 0, None));
+        assert!(!direct(&parts("--@ shot\n--@ game players=2"), 0, None));
+        for kind in [
+            Kind::Edit,
+            Kind::Keep,
+            Kind::Studio { tool: String::new(), args: json!({}) },
+            Kind::Save { to: None },
+            Kind::Diff { other: PathBuf::new() },
+            Kind::Publish { place: 1, draft: true },
+        ] {
+            two[1].kind = kind;
+            assert!(!direct(&two, 0, None));
+        }
+        for (size, web) in [(Some((20, 20)), false), (None, true)] {
+            two[0].kind = Kind::Game { players: 2, size, web };
+            two[1].kind = Kind::NoErrors;
+            assert!(!direct(&two, 0, None));
+        }
+    }
+
+    #[test]
+    fn direct_spelling_ends_the_wait() {
+        for side in ["Server", "Client"] {
+            let text = format!("TestService.KITabc{side}:3: Expected identifier");
+            assert!(spelling(&Line::Error(text.clone()), "KITabc"));
+            assert!(!spelling(&Line::Error(text.clone()), "KITdef"));
+            assert!(!spelling(&Line::Print(text), "KITabc"));
+        }
+        assert!(!spelling(&Line::Error("TestService.KITabcServer.Ours:4: nil".into()), "KITabc"));
+    }
+
     /// Red when a job that needs a window gets none.
     #[test]
     fn which_jobs_need_a_window() {
@@ -350,6 +456,27 @@ mod tests {
         {
             assert!(!is_of(file, pid), "{file} of {pid}");
         }
+    }
+
+    #[test]
+    fn direct_file_is_back_even_on_error() {
+        let dir = std::env::temp_dir().join(format!("kit-test-direct-file-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("server.rbxl");
+        fs::write(&file, "his").unwrap();
+        for result in [Ok(()), Err("failed".to_string())] {
+            let got = shared(&file, |_| {
+                assert!(!file.exists());
+                let aside = fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path();
+                assert_eq!(fs::read_to_string(aside).unwrap(), "his");
+                fs::write(&file, "ours").unwrap();
+                result.clone()
+            });
+            assert_eq!(got, result);
+            assert_eq!(fs::read_to_string(&file).unwrap(), "his");
+            assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 
     /// Red when the owner loses a `server.rbxl`: his old one after a killed run of ours, or the newer one of a test he made since.

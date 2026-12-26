@@ -93,10 +93,11 @@ const ONLY_WINDOW: &str = "it came with a window though kit had asked for none";
 /// What one Studio may take at most, so that a job that eats memory ends itself and not the PC. And so much more for each 19 MB that its
 /// place is bigger: one of 53.5 MB had promised 7.1 GB after its first minute of play, and still grew (F331).
 pub const MOST_GB: f64 = 8.0;
-const MORE_GB: f64 = 4.0;
+pub const MORE_GB: f64 = 4.0;
 
 pub struct Studio {
     link: Arc<Link>,
+    pub server: Option<(String, crate::window::Players)>,
     /// Its own, and in a test with more players those of all copies (window.rs).
     logs: Vec<Log>,
     /// The hub's first thread measures it while a job is played.
@@ -212,21 +213,25 @@ pub fn secs(n: u64) -> Duration {
 impl Studio {
     /// Empty, signed in, ours.
     pub fn start(home: &Home) -> Result<Studio, String> {
-        Studio::launch(home, false, MOST_GB)
+        Studio::launch(home, false, MOST_GB, &[])
     }
 
     /// With a `window` it keeps the first place it opens for life (F265).
-    pub fn launch(home: &Home, window: bool, gb: f64) -> Result<Studio, String> {
+    pub fn launch(home: &Home, window: bool, gb: f64, server: &[&str]) -> Result<Studio, String> {
         few_aside()?;
-        let one = lock()?;
+        let one = lock()?; // reentrant: shared keeps it until the last player answers
         let folder = folder(home)?;
         let dir = home.dir.join("open");
         let no = |e: std::io::Error| format!("Studio does not start: {e}");
         fs::create_dir_all(&dir).map_err(no)?;
         let link = link::shared(&folder)?;
         all_signed_in(secs(90))?;
-        let others = numbers(&link, window).inspect_err(|_| link::forget())?;
-        let args: &[&str] = if window { &[] } else { &["--headless"] };
+        let list = || numbers(&link, window).inspect_err(|_| link::forget());
+        let others = server.is_empty().then(list).transpose()?;
+        let args: &[&str] = if window { server } else { &["--headless"] };
+        if !server.is_empty() {
+            crate::window::wait_for_login();
+        }
         let program: Arc<Program> =
             Program::start(&folder.join(STUDIO), args, &dir, gb).map_err(no)?.into();
         FAILED.fetch_add(1, Ordering::Relaxed);
@@ -241,6 +246,7 @@ impl Studio {
         };
         let mut studio = Studio {
             link,
+            server: None,
             logs: vec![Log::follow(&log)?],
             program,
             usual: gb,
@@ -260,6 +266,11 @@ impl Studio {
             end_after_sign_in();
             return Err("login: the new Studio has not signed in for 3 minutes. Is the owner signed in to Roblox Studio on this PC?".into());
         }
+        let Some(others) = others else {
+            studio.logs.clear(); // come reads the server from its first line, like every player
+            FAILED.store(0, Ordering::Relaxed);
+            return Ok(studio);
+        };
         drop(one);
         studio.program.holds(gb, true).map_err(no)?;
         let program = studio.program.clone();
