@@ -52,7 +52,7 @@ impl Studio {
         self.file = Some(to);
         Ok(())
     }
-    pub fn play(&mut self, job: &Folder, parts: &[Part]) -> End {
+    pub fn play(&mut self, job: &Folder, _call: &Call, parts: &[Part], _again: bool) -> End {
         let Some(file) = self.file.clone() else { return End::Dead("no place is open".into()) };
         let mut a = Answer::short(Verdict::Ok, "");
         if fs::read(&file).unwrap().starts_with(b"<roblox!") {
