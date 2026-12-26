@@ -71,21 +71,35 @@ fn main() -> ExitCode {
     if verdict == Verdict::Ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
 
-/// The page, and behind it what is in the place that lies here: that was the next call of every agent.
+/// The page, and behind it what is in the one place file here: that was the next call of every agent.
+/// A project folder is never built here: building and dumping its scripts can cost seconds and hundreds of MB.
 fn page() -> Done {
     let paused = Home::open().is_ok_and(|h| h.dir.join("pause").exists());
-    let tree = here(".").filter(|_| !paused).and_then(|place| {
-        let (_, tree, read) = ask(&[place.clone(), "--@ tree".into()]).ok()?;
+    page_in(".", paused, |place| ask(&[place.into(), "--@ tree".into()]).ok())
+}
+
+fn page_in(
+    dir: &str,
+    paused: bool,
+    run: impl FnOnce(&str) -> Option<(Verdict, String, Vec<(Home, Folder)>)>,
+) -> Done {
+    if Path::new(dir).join("default.project.json").is_file() {
+        let hint =
+            "\nIn this folder lies a project: run  kit do . '--@ tree'  to build and read it\n";
+        return Ok((Verdict::Ok, format!("{PAGE}{hint}"), vec![]));
+    }
+    let tree = here(dir).filter(|_| !paused).and_then(|place| {
+        let (_, tree, read) = run(&place)?;
         Some((format!("{PAGE}\nIn your folder, kit do {place} '--@ tree'\n{tree}"), read))
     });
     let (text, read) = tree.unwrap_or((PAGE.into(), vec![]));
     Ok((Verdict::Ok, text, read))
 }
 
-/// The project of this folder, or its place if there is only one.
+/// The one place file of this folder, if there is no project and only one place.
 fn here(dir: &str) -> Option<String> {
     if Path::new(dir).join("default.project.json").is_file() {
-        return Some(dir.into());
+        return None;
     }
     let all = [matching(dir, "*.rbxl"), matching(dir, "*.rbxlx")].concat();
     if let [one] = &all[..] { Some(one.trim_start_matches("./").into()) } else { None }
@@ -653,7 +667,7 @@ mod tests {
         }
     }
 
-    /// Red when `kit` alone shows an agent one of several places, or none where only one lies.
+    /// Red when `kit` alone builds a project folder, shows one of several places, or skips the one place file.
     #[test]
     fn the_place_that_lies_here() {
         let t = Try::new("here");
@@ -663,10 +677,25 @@ mod tests {
         assert_eq!(lies(), None);
         t.write("Town.rbxl", "");
         assert_eq!(lies().as_deref(), Some("/Town.rbxl"));
+        let mut built = 0;
+        let (_, text, _) = page_in(dir, false, |_| {
+            built += 1;
+            Some((Verdict::Ok, "TREE".into(), vec![]))
+        })
+        .unwrap();
+        assert_eq!(built, 1);
+        assert!(text.contains("TREE"));
         t.write("Old.rbxlx", "");
         assert_eq!(lies(), None);
         t.write("default.project.json", "{}");
-        assert_eq!(lies().as_deref(), Some(""));
+        assert_eq!(lies(), None, "a project folder is not built by bare `kit`");
+        let (_, text, _) = page_in(dir, false, |_| {
+            built += 1;
+            Some((Verdict::Ok, "SHOULD NOT RUN".into(), vec![]))
+        })
+        .unwrap();
+        assert_eq!(built, 1, "bare `kit` must not build default.project.json");
+        assert!(text.contains("kit do . '--@ tree'"), "{text}");
     }
 
     /// Red when a file whose bytes a crash of the PC has taken goes over his place: his work would be gone, and the answer OK.
