@@ -36,9 +36,11 @@ use std::time::{Duration, Instant, SystemTime};
 fn switches(theirs: &Value, players: bool) -> String {
     // The picture's level: this Windows user's Studios stand on 1, where glow and smooth edges are missing, with a window too
     let mut all = json!({"DFIntDebugFRMQualityLevelOverride": "21", "DFIntTaskSchedulerTargetFps": "240", "FFlagGameBasicSettingsFramerateCap5": "False", "DFLogWebSocketTrace": "7",
-        "FFlagDeviceSimulatorPerformanceV1": "False", "FFlagTexturePackShadowUploadPropertySets": "False", "FIntTexturePackShadowUploadPropertySetsHundredthPercent": "0",
-        "DFIntHttpParallelLimit_RequestContentProvider": "12", "FIntStudioMaxInstanceCount": "256", "FIntStudioPerInstanceMemoryMB": "500",
-        "FFlagRbxStorageSessionScopedSqliteCache": "True", "DFIntRbxStorageNumSessionScopedDataRemovedPerIter": "0"});
+        "FFlagDeviceSimulatorPerformanceV1": "False", "DFIntHttpParallelLimit_RequestContentProvider": "12", "FIntStudioMaxInstanceCount": "256",
+        "FIntStudioPerInstanceMemoryMB": "500"});
+    for (name, value) in HIS {
+        all[name] = value.into();
+    }
     let sent = |name| theirs["applicationSettings"][name].as_str().or(theirs[name].as_str());
     for name in ["DFStringHttpRetryOverridesDsv2", "FStringHttpRetryOverridesDsv2Static"] {
         let rules = sent(name).filter(|t| !t.is_empty()).into_iter().chain([NO_REST]);
@@ -58,6 +60,14 @@ fn switches(theirs: &Value, players: bool) -> String {
     }
     all.to_string()
 }
+/// The owner has said yes to these in his own Studio, too (23 and 26 Dec): no second file of a surface (F319), and no player stops its game (F390).
+/// One more only with his word, and after a trial in a copy of his version with a window.
+const HIS: [(&str, &str); 4] = [
+    ("FFlagTexturePackShadowUploadPropertySets", "False"),
+    ("FIntTexturePackShadowUploadPropertySetsHundredthPercent", "0"),
+    ("FFlagRbxStorageSessionScopedSqliteCache", "True"),
+    ("DFIntRbxStorageNumSessionScopedDataRemovedPerIter", "0"),
+];
 /// Roblox's own list of add-ons that Studio does not load. Our value stands in place of its, so its names stay in front. No list, none of ours.
 const SHUT: &str = "FStringExternalUserPluginLoadDenyList";
 /// Panels of Studio's window. A test server and its players load each of them, where nobody sees one: 1 GB of a test's 5.7 (F383).
@@ -1027,9 +1037,11 @@ const PLAYERS: &str = "players";
 fn ready(home: &Home, players: bool) -> Result<PathBuf, String> {
     let ours = home.dir.join("studio");
     let all = |d: &Path| fs::read_dir(d).into_iter().flatten().flatten().map(|d| d.path());
+    let his = local().join("Roblox").join("Versions");
+    all(&his).for_each(|d| guard(&d, &ours));
     let kept = all(&ours).filter(|d| works(d).exists());
-    let from = newest(kept.chain(all(&local().join("Roblox").join("Versions"))), &ours)
-        .ok_or("Roblox Studio is not installed on this PC")?;
+    let from =
+        newest(kept.chain(all(&his)), &ours).ok_or("Roblox Studio is not installed on this PC")?;
     let to = if players { ours.join(PLAYERS) } else { ours };
     let to = to.join(from.file_name().unwrap_or_default());
     let no = |e: std::io::Error| format!("{} can not be made: {e}", to.display());
@@ -1048,6 +1060,33 @@ fn ready(home: &Home, players: bool) -> Result<PathBuf, String> {
     match fs::remove_file(to.join(UPDATER)) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(no(e)),
         _ => Ok(to),
+    }
+}
+
+/// `HIS` for one version of the owner's own Studio: each update brings a folder without them, and they count from its next start. Only a version
+/// that has come up here, whether with a window or without, gets them. What he or somebody else has written there stays.
+fn guard(his: &Path, ours: &Path) {
+    let our = ours.join(his.file_name().unwrap_or_default());
+    let whole = his.join("AppSettings.xml").exists();
+    if !whole || !(works(&our).exists() || only_window(&our).exists()) {
+        return;
+    }
+    let dir = his.join("ClientSettings");
+    let file = dir.join("ClientAppSettings.json");
+    let all = match fs::read(&file) {
+        Ok(text) => serde_json::from_slice(&text).ok(),
+        Err(e) => (e.kind() == std::io::ErrorKind::NotFound).then(serde_json::Map::new),
+    };
+    let Some(mut all) = all else { return };
+    let before = all.len();
+    for (name, value) in HIS {
+        all.entry(name).or_insert(value.into());
+    }
+    if all.len() > before {
+        let new = file.with_extension("new");
+        let text = format!("{:#}", Value::from(all));
+        let write = fs::create_dir_all(&dir).and_then(|()| fs::write(&new, text));
+        let _ = write.and_then(|()| fs::rename(&new, &file)); // not now: at the next start of a Studio
     }
 }
 
@@ -1244,6 +1283,41 @@ mod tests {
             fs::write(only_window(&ours.join(v)), ONLY_WINDOW).unwrap();
             assert_eq!(takes(), versions[next], "all came with a window: in turn");
         }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// Red when an update of Studio leaves the owner's own without the four, when kit overrules him, writes over a file it can not read, or gives
+    /// them to a version that has never come up here.
+    #[test]
+    fn the_owners_studio_gets_only_what_is_missing() {
+        let dir = std::env::temp_dir().join(format!("kit-test-his-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (his, ours) = (dir.join("version-1"), dir.join("ours"));
+        let file = his.join("ClientSettings").join("ClientAppSettings.json");
+        let all = |mark: fn(&Path) -> PathBuf| {
+            let _ = (fs::remove_dir_all(&his), fs::remove_dir_all(&ours));
+            [&his, &ours].into_iter().for_each(|d| fs::create_dir_all(d).unwrap());
+            fs::write(his.join("AppSettings.xml"), "").unwrap();
+            fs::write(mark(&ours.join("version-1")), "").unwrap();
+            guard(&his, &ours);
+            fs::read_to_string(&file).ok()
+        };
+        assert_eq!(all(|d| d.with_extension("new")), None, "never seen here");
+        let four = Value::from(serde_json::Map::from_iter(HIS.map(|(n, v)| (n.into(), v.into()))));
+        for mark in [works, only_window] {
+            let text = all(mark).expect("a new version gets them");
+            assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), four);
+        }
+        let (name, _) = HIS[2];
+        fs::write(&file, json!({name: "False", "FFlagHisOwn": "True"}).to_string()).unwrap();
+        guard(&his, &ours);
+        let mut right = four;
+        (right[name], right["FFlagHisOwn"]) = ("False".into(), "True".into());
+        let read = || fs::read_to_string(&file).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&read()).unwrap(), right, "his word stands");
+        fs::write(&file, "{ half").unwrap();
+        guard(&his, &ours);
+        assert_eq!(read(), "{ half");
         let _ = fs::remove_dir_all(dir);
     }
 
