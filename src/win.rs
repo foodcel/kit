@@ -113,9 +113,10 @@ thread_local! {
     pub static WAITS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
-/// Is this the error of a file that somebody else has in his hand just now?
+/// Is this the error of a file that somebody else has in his hand just now? Or of a transaction that Windows has dropped by itself (6701,
+/// 6704): nothing of it has happened. Both times the whole may begin again (F393).
 pub fn is_held(e: &io::Error) -> bool {
-    matches!(e.raw_os_error(), Some(5 | 32 | 33 | 1224 | 6800))
+    matches!(e.raw_os_error(), Some(5 | 32 | 33 | 1224 | 6701 | 6704 | 6800))
 }
 
 /// Somebody has it open and lets nobody else read or write it.
@@ -769,6 +770,25 @@ pub fn silence(pid: u32) -> bool {
 mod tests {
     use super::*;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetDoubleClickTime, SetDoubleClickTime};
+
+    /// Red when a save is refused for good because Windows has dropped its transaction in the middle: nothing has happened, so it may begin again.
+    #[test]
+    fn a_dropped_transaction_is_no_refusal() {
+        use {std::io::Write, windows_sys::Win32::Storage::FileSystem::RollbackTransaction};
+        let file = std::env::temp_dir().join(format!("kit-test-dropped-{}", std::process::id()));
+        std::fs::write(&file, "his").unwrap();
+        let one = Transaction::new().unwrap();
+        let mut f = one.file(&file, false).unwrap();
+        f.write_all(b"ours").unwrap();
+        check(unsafe { RollbackTransaction(one.0.as_raw_handle()) }).unwrap();
+        let late = [f.write_all(b"ours").err(), one.file(&file, false).err(), {
+            drop(f);
+            one.commit().err()
+        }];
+        assert!(late.iter().all(|e| e.as_ref().is_some_and(is_held)), "{late:?}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "his");
+        let _ = std::fs::remove_file(file);
+    }
 
     /// Red when a film gives no picture, or one on its head, or one of another shape than the screen. This one is white above and black below.
     #[test]

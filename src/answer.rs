@@ -40,6 +40,9 @@ pub struct Answer {
     pub errors: Vec<String>,
     #[serde(default)]
     pub warnings: u32,
+    /// The most common kinds of them in words, short, and in the end how many kinds more there are.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub common: Vec<String>,
     /// What Studio could not show, said once.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub grey: String,
@@ -153,7 +156,13 @@ fn block(j: &Shown, room: usize) -> String {
     lines.extend(Some(a.grey.clone()).filter(|g| !g.is_empty()));
     let prints = j.file.with_file_name("prints.txt");
     if prints.metadata().is_ok_and(|m| m.len() > 0) {
-        lines.push(format!("printed by the game, {} warnings: {}", a.warnings, prints.display()));
+        // A job that was stopped knows of none, and there may be some
+        let many = Some(a.warnings).filter(|n| *n > 0).map(|n| format!(", {n} warnings"));
+        lines.push(format!(
+            "printed by the game{}: {}",
+            many.unwrap_or_default(),
+            prints.display()
+        ));
     }
     // The head keeps 600 letters whatever else there is: verdict and reason stand in it. The rest shares what is left.
     let short = cut(&head, 600);
@@ -171,6 +180,10 @@ fn block(j: &Shown, room: usize) -> String {
         whole &= short == *l;
         out += &format!("  {short}\n");
     }
+    // Right behind the line that counts them, in the room that is left: no result gives way to a warning
+    for kind in a.common.iter().take(room.saturating_sub(out.len()) / 170) {
+        out += &format!("    {}\n", cut(kind, 170));
+    }
     if !whole {
         out += &format!("  whole: {}\n", j.file.display());
     }
@@ -178,7 +191,7 @@ fn block(j: &Shown, room: usize) -> String {
 }
 
 /// Not more than so many letters.
-fn cut(text: &str, most: usize) -> String {
+pub fn cut(text: &str, most: usize) -> String {
     let text = text.trim_end();
     let short: String = text.chars().take(most).collect();
     let end = if short.len() < text.len() { "…" } else { "" };
@@ -257,14 +270,42 @@ mod tests {
         assert!(!t.contains("whole:"), "nothing is missing that the agent does not know: {t}");
     }
 
+    /// Red when an agent reads only how many warnings came, when they push out anything else that he has to read, or when a stopped job, which
+    /// knows of none, says that there were 0.
+    #[test]
+    fn the_most_common_warnings_stand_there_in_words() {
+        let dir = std::env::temp_dir().join(format!("kit-test-warns-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("prints.txt"), "warning: no room\n").unwrap();
+        let say = |a: &Answer| {
+            block(&Shown { file: dir.join("answer.json"), ..shown(7, a.clone()) }, 2_000)
+        };
+        let mut a = answer(Verdict::Ok, "");
+        a.parts[0].value = Some("é".repeat(20_000));
+        let plain = say(&a);
+        assert!(plain.contains("  printed by the game, 3 warnings: "), "{plain}");
+        a.common =
+            ["90x no room", "3 like no look for 9", "and 7 kinds more"].map(String::from).into();
+        let (front, end) = plain.split_once("  whole: ").unwrap();
+        let right = format!(
+            "{front}    90x no room\n    3 like no look for 9\n    and 7 kinds more\n  whole: {end}"
+        );
+        assert_eq!(say(&a), right);
+        a.warnings = 0;
+        assert!(say(&a).contains("  printed by the game: "), "{}", say(&a));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// The error of a `try` part on the way is not the reason at the end, and is shown.
     #[test]
     fn many_errors_are_counted_and_none_is_hidden() {
         let mut a = answer(Verdict::Fail, "line 9: oh nil");
         a.parts[0].error = Some("nil".into());
         a.errors = (0..90).map(|k| format!("Shop:{k}: {}", "x".repeat(300))).collect();
+        a.common = vec!["9x no room".repeat(17); 4]; // no room is left for them
         let t = text(&[shown(7, a)], "");
         assert!(t.contains("R[1] shot: error: nil") && !t.contains("error: line 9"), "{t}");
+        assert!(!t.contains("9x no room"), "{t}");
         assert!(t.contains("lines more\n  whole: ") && t.len() < 8_300, "{} {t}", t.len());
     }
 }
