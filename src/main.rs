@@ -41,6 +41,10 @@ const PAGE: &str = include_str!("../PAGE.md");
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    if words.first() == Some(&"window") || words.is_empty() && win::by_icon() {
+        studio_kit::open();
+        return ExitCode::SUCCESS;
+    }
     let done = match words[..] {
         ["do", ..] => ask(&args[1..]),
         ["wait", ..] => numbers(&args[1..]).and_then(|(home, jobs)| wait(&home, jobs, vec![], "")),
