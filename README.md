@@ -17,8 +17,9 @@ EOF
 ## Set it up on a PC
 
 1. Windows 11, and Roblox Studio, opened once and signed in.
-2. `cargo install --path .` (Rust from rustup.rs).
+2. `cargo install --path .` (Rust from rustup.rs, Node 22.13 or newer).
 3. `kit do blank '--@ shot to=hello.png'` makes a picture of an empty place. The first call ever takes about 15 seconds: kit makes its own copy of Studio's folder and starts a Studio. The next ones take seconds.
+4. A shortcut to `kit.exe` is the icon of studio kit, the owner's window: what every agent does in Studio, live, the pictures, the errors, his yes or no. `kit window` opens the same one. (Before Windows 11 24H2 a black box comes along with the click.)
 
 A project folder needs Rojo from Rokit, in the version the project names. There is nothing to configure, only `publish` and `cloud` need a Roblox key: the file `key` in kit's folder (`cloud.rs`). `KIT_HOME` gives kit another folder of its own (the usual one is `%LOCALAPPDATA%/kit-jobs`), and so a second kit beside the first: that is how it is tested.
 
@@ -44,11 +45,12 @@ In this order; each file says in its first lines what it does and the one idea b
 | `window.rs` | the few jobs that need a window: a phone's screen, more players |
 | `cloud.rs` | publish, code on Roblox's servers, only after the owner's yes |
 | `answer.rs`, `win.rs` | the text an agent reads; every call to Windows |
+| `app/` | the owner's window, a part of the same program: begin with `app/src/lib.rs` |
 
 ## Work on it
 
-- To try a change: `cargo build`, 2 s after a changed line, in `app/` too. The program that gets installed (`--release`) takes 72 s, in `app/` 29: only for installing and for measuring time.
-- `cargo test` needs no Studio and ends in seconds. `docs/RULES.md` says how code is written here.
+- To try a change: `cargo build`, 2 s after a changed line, in `app/` too. The program that gets installed (`--release`) takes a minute: only for installing and for measuring time.
+- `cargo test --workspace` (tool and window) needs no Studio and ends in seconds. `docs/RULES.md` says how code is written here.
 - `docs/FACTS.md`: what it cost days to find out. `F114` in a comment means fact 114.
 - A try with a real Studio starts only through `lab/turn.py`, so all tries together leave memory for others. `lab/README.md` says how; `lab/HANDS-OFF.md` says what nobody may touch.
 - `proof/` kills kit and its Studios at random and counts what is lost. `docs/EXAM.md` has forty real jobs.

@@ -593,12 +593,7 @@ fn told(a: Answer) -> Value {
 /// Which day it is here: the phone may be in another time zone. kit names its files by this one.
 fn day(now: i64) -> String {
     #[cfg(windows)]
-    {
-        let _ = now;
-        let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
-        format!("{}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay)
-    }
-    #[cfg(not(windows))]
+    let now = now + crate::win::zone();
     data::date(now)
 }
 

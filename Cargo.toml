@@ -4,8 +4,12 @@ version = "1.0.0"
 edition = "2024"
 description = "Jobs in Roblox Studio for many agents at once: one command, one answer"
 
+[workspace]
+members = ["app"]
+
 # The whole list. No new line here without the lead.
 [dependencies]
+studio-kit = { path = "app" } # its window: `kit window`
 lz4_flex = "0.13"
 rbx_binary = "3"
 rbx_dom_weak = "4"

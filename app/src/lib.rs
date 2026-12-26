@@ -1,22 +1,24 @@
-#![cfg_attr(windows, windows_subsystem = "windows")]
+//! studio kit's window, a part of kit.exe: `kit window`, or its icon. A process of its own, that only reads what the hub writes down:
+//! whatever happens to it, no job hears of it.
 #![cfg_attr(not(windows), allow(dead_code))]
 #[cfg(windows)]
 mod aloud;
+mod camera;
 mod data;
 mod line;
 mod op;
 mod phone;
 mod pick;
-mod camera;
 mod town;
-#[cfg(windows)]
-mod world;
 mod view;
 #[cfg(windows)]
 mod win;
-
 #[cfg(windows)]
-fn main() {
+mod world;
+
+/// Opens the window, and comes back when it is closed. `--shot <file>` draws it into a picture instead.
+#[cfg(windows)]
+pub fn open() {
     use std::ffi::OsString;
     use std::path::PathBuf;
     let flag = |name: &str| std::env::args_os().skip_while(|a| a != name).nth(1);
@@ -51,7 +53,11 @@ fn main() {
         return;
     }
 
-    std::panic::set_hook(Box::new(|e| win::tell(&format!("studio kit has to close.\n\n{e}"))));
+    // Half a window is worse than none: whichever thread falls, all of it goes.
+    std::panic::set_hook(Box::new(|e| {
+        win::tell(&format!("studio kit has to close.\n\n{e}"));
+        std::process::abort()
+    }));
     let count = std::env::args_os().any(|a| a == OsString::from("--count"));
     let done = match home {
         Some(home) => win::run(home, count).map_err(|e| e.to_string()),
@@ -61,9 +67,4 @@ fn main() {
         win::tell(&format!("studio kit could not open its window.\n\n{e}"));
         std::process::exit(1);
     }
-}
-
-#[cfg(not(windows))]
-fn main() {
-    eprintln!("The window is Windows only. Here: cargo test.");
 }

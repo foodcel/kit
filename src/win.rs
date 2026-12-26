@@ -249,6 +249,11 @@ pub fn today() -> String {
     format!("{}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay)
 }
 
+/// Started by a click: nobody has given us anything to print to. Windows opens no black box for it either (icon/kit.manifest).
+pub fn by_icon() -> bool {
+    unsafe { GetFileType(io::stdout().as_raw_handle()) == FILE_TYPE_UNKNOWN }
+}
+
 /// Starts a program that lives on when we end, out of the job of the agent's shell (F146).
 pub fn start_alone(exe: &Path, args: &[&str], cwd: &Path) -> io::Result<()> {
     // Some shells do not let their children out (error 5): then it ends with that shell, and the next call starts another one.

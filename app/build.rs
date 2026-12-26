@@ -1,18 +1,11 @@
-//! Puts the page into one file, makes the shaders into code, and gives the program its name and icon. After a change of those: `rc /fo app.res app.rc`.
+//! Puts the page into one file and makes the shaders into code.
 use std::process::Command;
 
 fn main() {
     let (dir, out) = (env!("CARGO_MANIFEST_DIR"), std::env::var("OUT_DIR").unwrap());
-    for file in [
-        "app.res",
-        "build.mjs",
-        "page.html",
-        "page.js",
-        "town.js",
-        "host.js",
-        "fox.png",
-        "../board/core.ts",
-    ] {
+    for file in
+        ["build.mjs", "page.html", "page.js", "town.js", "host.js", "fox.png", "../board/core.ts"]
+    {
         println!("cargo:rerun-if-changed={file}");
     }
     let made = Command::new("node")
@@ -22,10 +15,6 @@ fn main() {
     println!("cargo:rerun-if-changed=src/world.hlsl");
     for (entry, target) in [("place", "vs_5_0"), ("solid", "ps_5_0"), ("flat_", "ps_5_0")] {
         std::fs::write(format!("{out}/{entry}.cso"), shader(entry, target)).unwrap();
-    }
-    // Only Windows' linker knows the icon; the tests run on Linux too.
-    if std::env::var_os("CARGO_CFG_WINDOWS").is_some() {
-        println!("cargo:rustc-link-arg-bins={dir}/app.res");
     }
 }
 

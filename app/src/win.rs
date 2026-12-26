@@ -29,7 +29,8 @@ use windows::Win32::System::DataExchange::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::*;
 use windows::Win32::System::Threading::{
-    CreateMutexW, GetStartupInfoW, STARTF_USESHOWWINDOW, STARTUPINFOW,
+    CreateMutexW, GetStartupInfoW, OpenProcess, PROCESS_SYNCHRONIZE, STARTF_USESHOWWINDOW,
+    STARTUPINFOW, WaitForSingleObject,
 };
 use windows::Win32::System::Time::*;
 use windows::Win32::UI::Accessibility::*;
@@ -54,6 +55,9 @@ const BG: u32 = 0xff1a1a1a;
 const ON: u32 = 0xff404040;
 pub const SIZE: (f32, f32) = (1180.0, 820.0);
 const LEAST: (i32, i32) = (480, 480);
+/// So long he has not touched the window before that of a new kit takes its place.
+const REST: i64 = 600_000;
+const INSTEAD: &str = "--instead";
 const CLASS: PCWSTR = w!("studio-kit");
 const NAME: PCWSTR = w!("studio kit");
 /// `BG` as GDI has it: 0x00BBGGRR.
@@ -63,7 +67,7 @@ fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
 }
 /// Local time minus world time in ms, as of now: a clock change moves the hours of the whole graph.
-fn zone() -> i64 {
+pub fn zone() -> i64 {
     let mut z = TIME_ZONE_INFORMATION::default();
     let summer = unsafe { GetTimeZoneInformation(&mut z) } == 2;
     -60_000 * (z.Bias + if summer { z.DaylightBias } else { z.StandardBias }) as i64
@@ -802,6 +806,8 @@ struct App {
     /// When the last picture was drawn, and when he last touched the window.
     painted: i64,
     touched: i64,
+    /// This program's file as it was at the start.
+    file: Option<(SystemTime, u64)>,
     count: bool,
 }
 
@@ -879,8 +885,29 @@ impl App {
             unsafe { SetTimer(Some(self.hwnd), LOOK, 1000, None) };
         }
         if is == Seen::Open && was != is {
+            self.touched = now();
             self.refresh();
         }
+        if is == Seen::Open && now() - self.touched > REST {
+            self.renew();
+        }
+    }
+
+    /// Lies another kit where this one came from, its window takes the place of this one (`run`). Does it not come, this one stays.
+    fn renew(&mut self) {
+        let new = file();
+        if new.is_none() || new == self.file {
+            return;
+        }
+        self.file = new;
+        save_place(self.hwnd);
+        let more = std::env::args_os().skip(1).filter(|a| a != "window" && a != INSTEAD);
+        let none = std::process::Stdio::null;
+        let _ = std::env::current_exe().and_then(|me| {
+            let mut c = std::process::Command::new(me);
+            c.args(["window", INSTEAD]).args(more).stdin(none()).stdout(none()).stderr(none());
+            c.spawn()
+        });
     }
 
     fn paint(&mut self) {
@@ -1674,6 +1701,12 @@ fn save_place(hwnd: HWND) {
     }
 }
 
+/// The file this program was started from: when it was written, how long it is. A new kit comes under the same name.
+fn file() -> Option<(SystemTime, u64)> {
+    let m = std::fs::metadata(std::env::current_exe().ok()?).ok()?;
+    Some((m.modified().ok()?, m.len()))
+}
+
 fn old_place() -> Option<WINDOWPLACEMENT> {
     const LONG: usize = size_of::<WINDOWPLACEMENT>();
     let bytes: [u8; LONG] = std::fs::read(own_file("window")?).ok()?.try_into().ok()?;
@@ -1700,10 +1733,13 @@ fn screen(hwnd: HWND) -> Option<RECT> {
 }
 
 /// Shows the window where it was, or the first time in the middle; all of it on a screen that is there.
-fn show(hwnd: HWND) -> Result<()> {
+fn show(hwnd: HWND, instead: bool) -> Result<()> {
     unsafe {
-        let old = old_place();
-        if let Some(p) = &old {
+        let mut old = old_place();
+        if let Some(p) = &mut old {
+            if instead && p.showCmd == SW_SHOWNORMAL.0 as u32 {
+                p.showCmd = SW_SHOWNOACTIVATE.0 as u32;
+            }
             SetWindowPlacement(hwnd, p)?;
         }
         if !IsZoomed(hwnd).as_bool()
@@ -1773,12 +1809,30 @@ fn front() -> bool {
     }
 }
 
+/// Closes the window of an older kit and waits until its program is gone, so far as it goes at all.
+fn end(old: HWND) {
+    unsafe {
+        let mut pid = 0;
+        GetWindowThreadProcessId(old, Some(&mut pid));
+        let its = OpenProcess(PROCESS_SYNCHRONIZE, false, pid);
+        let _ = PostMessageW(Some(old), WM_CLOSE, WPARAM(0), LPARAM(0));
+        if let Ok(its) = its {
+            WaitForSingleObject(its, 3000);
+            let _ = CloseHandle(its);
+        }
+    }
+}
+
 pub fn run(home: PathBuf, count: bool) -> Result<()> {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         // Held until the program ends. The error is read at once, before another call sets its own.
         let one = CreateMutexW(None, false, w!("Local\\studio-kit"));
-        if one.is_ok() && GetLastError() == ERROR_ALREADY_EXISTS && front() {
+        let there = one.is_ok() && GetLastError() == ERROR_ALREADY_EXISTS;
+        // The window of the kit before this one: `renew` has started us.
+        let instead = std::env::args_os().any(|a| a == INSTEAD);
+        let old = FindWindowW(CLASS, None).ok().filter(|_| instead);
+        if there && old.is_none() && front() {
             return Ok(());
         }
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
@@ -1824,15 +1878,13 @@ pub fn run(home: PathBuf, count: bool) -> Result<()> {
         // Never read here: the window does not wait for it.
         let second = reader.player(player.clone());
         let watch = [second, reader].map(|r| r.watch(zone, move |data| post(to, NEW_DATA, data)));
-        let line = Line::new(home.clone(), own_file("phone.json"));
-        ui.phone = line.shown();
         APP.set(Some(App {
             hwnd,
-            home,
+            home: home.clone(),
             player,
             ui,
             watch,
-            line,
+            line: Line::new(home.clone(), None),
             live: live(to),
             lives: false,
             seen: Seen::Open,
@@ -1858,21 +1910,35 @@ pub fn run(home: PathBuf, count: bool) -> Result<()> {
             drawn: 0,
             painted: 0,
             touched: 0,
+            file: file(),
             count,
         }));
 
         // For Windows it is open, for the eye not before the first picture is on it: a hidden window would throw that picture away.
         set_dwm(hwnd, DWMWA_CLOAK, 1);
-        show(hwnd)?;
+        show(hwnd, old.is_some())?;
         let _ = UpdateWindow(hwnd);
         if let Some(e) = with(|app| app.failed.take()).flatten() {
             return Err(e);
         }
         let _ = DwmFlush();
-        set_dwm(hwnd, DWMWA_CLOAK, 0);
-        if !quiet() {
-            let _ = SetForegroundWindow(hwnd);
+        if let Some(old) = old {
+            // Right behind it, and only then it goes: he sees no gap, and nothing jumps up.
+            let how = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+            let _ = SetWindowPos(hwnd, Some(old), 0, 0, 0, 0, how);
         }
+        set_dwm(hwnd, DWMWA_CLOAK, 0);
+        match old {
+            Some(old) => end(old),
+            None if quiet() => {}
+            None => drop(SetForegroundWindow(hwnd)),
+        }
+        // Only now: the window before this one held the same door.
+        let line = Line::new(home, own_file("phone.json"));
+        with(|app| {
+            app.ui.phone = line.shown();
+            app.line = line;
+        });
 
         with(App::look);
         // Whoever comes to the front or goes may uncover the window: 3 to 23 are those events, none of them frequent.
