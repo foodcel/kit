@@ -111,6 +111,18 @@ struct Guess {
 type MemoryKey = (String, &'static str, u64, bool, u64);
 
 impl State {
+    /// So many seconds lie between two starts while they fail. Each signs in to the owner's one login: on 25 Dec a Studio that could not come up
+    /// was started 67 times in six minutes, and Roblox refused his account (F374). So each one that did not come up (`failed`) doubles it.
+    fn rest(&self, failed: u32) -> u64 {
+        let says = |w| self.trouble.as_ref().is_some_and(|(why, _)| why.starts_with(w));
+        match () {
+            // Roblox's own no holds until another Studio has gone, or the owner has signed in: to ask often is only a burden for those that work
+            () if says(studio::HIS_TURN) => 90, // such a start may take 65 s
+            () if says(studio::TOO_MANY) => 20,
+            () if self.trouble.is_none() && failed == 0 => 0,
+            () => (5 << failed.saturating_sub(1).min(6)).min(300),
+        }
+    }
     fn waiting(&self) -> impl Iterator<Item = &Wait> {
         self.jobs.values().filter(|(_, key)| key.is_some()).map(|(w, _)| w)
     }
@@ -212,6 +224,7 @@ impl State {
         let starts = self.seats.values().filter(|s| s.state == "starts");
         let since = starts.map(|s| now_ms().saturating_sub(s.since) / 1000).max().unwrap_or(0);
         let alone = (free + ours).min(promise + promised) - line::FLOOR_OF_ONE.min(floor);
+        let failed = studio::FAILED.load(Relaxed);
         let first = self.open().find(|w| Some(w.n) == self.first).map(|w| (w.n, self.needs(w)));
         let why = |w: &Wait| {
             let (needs, warm) = (self.needs(w), warm.filter(|_| !self.has_window(w)));
@@ -229,6 +242,12 @@ impl State {
                     format!("j{n} has waited longer and needs {gb:.1} GB: it goes first")
                 }
                 _ if !self.full.is_empty() => self.full.clone(),
+                _ if self.trouble.is_some() && failed > 1 => {
+                    let rest = self.rest(failed);
+                    format!(
+                        "its Studio starts again: the last {failed} starts failed, the next one comes {rest} s after the last"
+                    )
+                }
                 _ if self.trouble.is_some() => {
                     "its Studio starts again: the last start failed".into()
                 }
@@ -242,12 +261,12 @@ impl State {
         };
         self.open().map(|w| (w.n, why(w))).collect()
     }
-    /// The others of ours that have a job or start: what each holds, what it had before packing, and what it will need. One with a window
-    /// between two jobs has a claim against a new Studio (`None`), but not against others: two that wait for memory would hold each other up.
-    fn at_work(&self, me: Option<usize>) -> Vec<(f64, f64, f64)> {
+    /// The others of ours that have a job or start: what each holds, and what it will need. One with a window between two jobs has a claim
+    /// against a new Studio (`None`), but not against others: two that wait for memory would hold each other up.
+    fn at_work(&self, me: Option<usize>) -> Vec<(f64, f64)> {
         let works = |s: &Seat| s.job.is_some() || s.state == "starts" || s.again && me.is_none();
         let others = self.seats.iter().filter(|(k, s)| Some(**k) != me && works(s));
-        others.map(|(_, s)| s.work()).collect()
+        others.map(|(_, s)| (s.gb, s.needs)).collect()
     }
     /// GB for the guess, in this Studio or in one more: when nobody waits, no other is idle, and all 6 GB stay free.
     fn ahead(&self, id: Option<usize>, (free, promise): (f64, f64)) -> Option<f64> {
@@ -362,7 +381,7 @@ impl State {
             let not_here = id.is_some() && at_window.is_none() && window;
             let (holds, holds_promised) =
                 if not_here { (0.0, 0.0) } else { (me.gb, me.promised()) };
-            let idle = idle.iter().filter(|_| !window).map(|gb| (*gb, *gb, needs));
+            let idle = idle.iter().filter(|_| !window).map(|gb| (*gb, needs));
             let beside: Vec<_> = at_work.iter().copied().chain(idle).collect();
             // Only a new Studio asks for a place under the roof; none of ours counts when it is asked whether the job would fit beside nobody
             let new = id.is_none() || not_here;
@@ -416,13 +435,13 @@ impl State {
         let go = go.iter().fold((0.0, 0.0), |(g, p), (_, s)| (g + s.gb, p + s.promised())); // the idle ones go for `w`
         let fits = |ends: Option<usize>, beside_it: bool| {
             let stay = || stay.iter().filter(|(id, _)| Some(**id) != ends).map(|(_, s)| s);
-            let mut at_work: Vec<_> = stay().map(|s| s.work()).collect();
+            let mut at_work: Vec<_> = stay().map(|s| (s.gb, s.needs)).collect();
             let mut open: usize = stay().map(|s| s.studios()).sum();
             let end =
                 ends.map_or((0.0, 0.0), |id| (self.seats[&id].gb, self.seats[&id].promised()));
             let (mut back, mut back_promised) = (go.0 + end.0, go.1 + end.1);
             if beside_it {
-                at_work.push((holds, holds, self.needs(more)));
+                at_work.push((holds, self.needs(more)));
                 open += 1;
             } else {
                 back += holds;
@@ -475,9 +494,16 @@ impl Seat {
     fn promised(&self) -> f64 {
         self.promised.max(self.gb)
     }
-    /// RAM held, high-water mark already promised before packing, and what its job will need.
-    fn work(&self) -> (f64, f64, f64) {
-        (self.gb, self.gb.max(self.was), self.needs)
+    /// One tick of the hub's clock: record what this Studio holds, what Windows has promised it, and its processor use.
+    fn sample(&mut self, cpu: f64, (gb, promised): (f64, f64), game: bool, second: f64) {
+        self.calm = if gb > self.gb + 0.05 { 0 } else { self.calm + 1 };
+        self.game = game;
+        if !self.game {
+            self.needs = self.needs.max(self.was); // the next game of its job loads all again
+        }
+        (self.gb, self.promised, self.burns, self.cpu) =
+            (gb, promised, (cpu - self.cpu) / second, cpu);
+        self.most = self.most.max(self.gb);
     }
     /// All of its own that run, or will run.
     fn studios(&self) -> usize {
@@ -657,15 +683,7 @@ impl Hub {
                     .or_else(|| paused().then_some("the owner has paused kit"));
                 for s in st.seats.values_mut() {
                     let Some(p) = &s.studio else { continue };
-                    let (cpu, (gb, promised)) = (p.cpu(), p.gb());
-                    s.calm = if gb > s.gb + 0.05 { 0 } else { s.calm + 1 };
-                    s.game = p.game.load(Relaxed);
-                    if !s.game {
-                        s.needs = s.needs.max(s.was); // the next game of its job loads all again
-                    }
-                    (s.gb, s.promised, s.burns, s.cpu) =
-                        (gb, promised, (cpu - s.cpu) / second.unwrap_or(1.0), cpu);
-                    s.most = s.most.max(s.gb);
+                    s.sample(p.cpu(), p.gb(), p.game.load(Relaxed), second.unwrap_or(1.0));
                 }
                 let was = std::mem::replace(&mut idle, win::idle());
                 let ours = st.seats.values().map(|s| s.burns).sum();
@@ -697,17 +715,11 @@ impl Hub {
             }
             // One start after the other: they wait for each other's sign-in anyway, and until then the jobs may be done.
             let starts = st.seats.values().any(|s| s.state == "starts");
-            // Roblox's own no holds until another Studio has gone, or the owner has signed in: to ask often is only a burden for those that work
-            let says = |w| st.trouble.as_ref().is_some_and(|(why, _)| why.starts_with(w));
-            let rest = match () {
-                () if says(studio::HIS_TURN) => 90, // such a start may take 65 s
-                () if says(studio::TOO_MANY) => 20,
-                () => 5,
-            };
+            let rest = st.rest(studio::FAILED.load(Relaxed));
             st.full.clear();
             if st.closed.is_none()
                 && !starts
-                && (st.trouble.is_none() || started.is_none_or(|t| t.elapsed().as_secs() >= rest))
+                && started.is_none_or(|t| t.elapsed().as_secs() >= rest)
                 && let memory = win::memory()
                 && let w = st.pick(None, memory)
                 && let Some(needs) =
@@ -1843,6 +1855,24 @@ mod tests {
         assert_eq!(take(&mut st), 3, "4 GB more for each, and 6 stay free");
     }
 
+    /// Red when a Studio that never comes up is started every 5 s for ever, when each new job gets it one more start at once, or when jobs wait
+    /// longer than before though none was started.
+    #[test]
+    fn a_studio_that_never_comes_up_is_started_ever_less_often() {
+        let mut st = State { trouble: Some(("Studio has ended".into(), 0)), ..State::default() };
+        let (mut at, mut tries) = (0, 0);
+        while at < 600 {
+            tries += 1;
+            at += st.rest(tries);
+        }
+        assert_eq!((tries, st.rest(99)), (7, 300), "in ten minutes, and it were 120");
+        st.trouble = None;
+        assert_eq!(st.rest(7), 300, "the jobs had gone, and here is a new one");
+        assert_eq!(st.rest(0), 0, "all is well");
+        st.trouble = Some((AWAY.into(), 0));
+        assert_eq!(st.rest(0), 5);
+    }
+
     /// Red when a Studio that starts slowly is named as the reason of a job that has no memory anyway, or Roblox as the one who is slow though
     /// the last start failed for another reason: on 25 Dec nobody was signed in, and kit said that for ever.
     #[test]
@@ -1981,11 +2011,13 @@ mod tests {
         );
     }
 
-    /// Red when a packed Studio's promised memory (`PrivateUsage`) is forgotten: `whys` falsely said "even alone" for 194 s of
-    /// 25 Dec's watch, `beside_nobody` lost `first`, `leaves` and `in_the_way` missed the returning promise, and `room` counted
-    /// packed regrowth twice against `promise`.
+    /// Red when a packed Studio's promised memory (`PrivateUsage`) is forgotten: `sample` drops it, `whys` falsely says
+    /// "even alone" for 194 s of 25 Dec's watch, `beside_nobody` loses `first`, or `leaves`, `back` and `in_the_way` miss it.
     #[test]
     fn a_packed_studio_still_counts_what_windows_promised_it() {
+        let mut sampled = Seat { state: "plays", ..Seat::default() };
+        sampled.sample(1.0, (3.2, 10.8), true, 1.0);
+        assert_eq!(sampled.promised(), 10.8, "hub loop stores PrivateUsage on the Seat");
         // Real 25 Dec 15:11:12 state: packed 2p job holds 3.2 GB RAM (was 6.6, needs 3.6) and 10.8 GB promised; idle holds 0.23 / 0.5.
         let mut st = waiting(&["window", "edit"]);
         st.jobs.get_mut(&1).unwrap().1.as_mut().unwrap().2 = 2; // 2p: needs 6.5 GB (or learned 7.2)
@@ -2012,9 +2044,9 @@ mod tests {
         waits_long(&mut st, 1);
         assert_eq!(st.pick(None, mem), None);
         assert_eq!(st.first, Some(1), "beside_nobody sees the packed Studio's returning promise");
-        // Beside the packed Studio, `room` does not count packed regrowth twice against promise, and `leaves` sees 10.8 GB returning when seat 1 ends
-        assert_eq!(st.pick(Some(2), (11.0, 6.9)).map(|w| w.n), Some(2));
-        // `in_the_way` sees an idle Studio's promised GB returning when promise is the tight wall (free plenty, prom tight)
+        // Beside the packed Studio, `leaves` sees 10.8 GB returning when seat 1 ends (with 3.2 GB only, seat 2 would be blocked)
+        assert_eq!(st.pick(Some(2), (11.0, 7.1)).map(|w| w.n), Some(2));
+        // `in_the_way` sees both idle and ending Studios' promised GB returning when promise is the tight wall
         let mut st2 = waiting(&["window"]); // needs 4.0 GB
         st2.seats.insert(1, Seat { state: "empty", gb: 0.2, promised: 1.5, ..Seat::default() });
         assert!(
@@ -2022,5 +2054,11 @@ mod tests {
             "freeing 1.5 GB of promise gives 7.5 - 3 >= 4.0"
         );
         assert!(st2.whys((20.0, 5.0))[0].1.contains("even alone"), "5.0 + 1.5 - 3 = 3.5 < 4.0");
+        // `back()` counts the ending Studio's promised GB (2.0), so the idle Studio does not need to leave
+        st2.seats.insert(2, Seat { state: "ends", gb: 0.2, promised: 2.0, ..Seat::default() });
+        assert!(
+            !st2.in_the_way(1, false, (20.0, 5.5)),
+            "ending Studio returns 2.0 GB of promise: 5.5 + 2.0 - 3 = 4.5 >= 4.0"
+        );
     }
 }

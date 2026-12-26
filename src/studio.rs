@@ -16,7 +16,7 @@ use std::collections::VecDeque;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
@@ -214,6 +214,7 @@ impl Studio {
         let args: &[&str] = if window { &[] } else { &["--headless"] };
         let program: Arc<Program> =
             Program::start(&folder.join(STUDIO), args, &dir, gb).map_err(no)?.into();
+        FAILED.fetch_add(1, Ordering::Relaxed);
         let (pid, born) = (program.pid, SystemTime::now());
         let left = program.clone();
         let end_after_sign_in = || aside(pid, born, left, |p| p.lives(), |p| p.end());
@@ -269,6 +270,7 @@ impl Studio {
             let _ = fs::write(works(&folder), "");
             let _ = fs::remove_file(only_window(&folder)); // the last try counts
         }
+        FAILED.store(0, Ordering::Relaxed);
         Ok(studio)
     }
 
@@ -861,6 +863,8 @@ fn aside<T: Send + 'static>(
 }
 
 static ASIDE: AtomicUsize = AtomicUsize::new(0);
+/// So many Studios in a row were started and did not come up. The hub starts ever fewer then: `State::rest`.
+pub static FAILED: AtomicU32 = AtomicU32::new(0);
 
 /// Each start leaves one more Studio aside while Roblox does not answer, and nobody may end them: at three it is enough.
 fn few_aside() -> Result<(), String> {

@@ -770,7 +770,19 @@ mod tests {
     /// Red when `gb()` stops reading `PrivateUsage` alongside `PrivateWorkingSetSize`.
     #[test]
     fn process_memory_reads_both_held_and_promised() {
-        let (held, promised) = mem(std::process::id()).unwrap();
-        assert!(held > 0 && promised >= held, "held={held} promised={promised}");
+        use windows_sys::Win32::System::Memory::{
+            MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree,
+        };
+        let size = 64 << 20;
+        let before = mem(std::process::id()).unwrap();
+        let p = unsafe { VirtualAlloc(null(), size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) };
+        assert!(!p.is_null(), "VirtualAlloc failed");
+        let after = mem(std::process::id()).unwrap();
+        unsafe { VirtualFree(p, 0, MEM_RELEASE) };
+        let (held, promised) = (after.0.saturating_sub(before.0), after.1.saturating_sub(before.1));
+        assert!(
+            after.0 > 0 && promised >= 48 << 20 && held < 16 << 20,
+            "before={before:?} after={after:?} delta=({held}, {promised})"
+        );
     }
 }
