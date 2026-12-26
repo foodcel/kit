@@ -40,7 +40,7 @@ pub struct Answer {
     pub errors: Vec<String>,
     #[serde(default)]
     pub warnings: u32,
-    /// Each kind of them, the most common first: how often it came, and the first of it.
+    /// The most common kinds of them in words, short, and in the end how many kinds more there are.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub common: Vec<String>,
     /// What Studio could not show, said once.
@@ -110,8 +110,6 @@ pub struct Shown {
 /// Letters for a whole call, its jobs share them: more than that an agent cuts away itself, and not where we would (F195). Two of four
 /// fresh agents had to ask again when a job alone got no more than 2,000.
 pub const ALL: usize = 8000;
-/// So many kinds of warnings are said in words. In 4 of 5 jobs of 25 and 26 Dec that was all there were (F392).
-const COMMON: usize = 3;
 
 /// The whole answer to a call. `note` stands under line 1: "your same call from 10:31", for instance.
 pub fn text(jobs: &[Shown], note: &str) -> String {
@@ -183,12 +181,8 @@ fn block(j: &Shown, room: usize) -> String {
         out += &format!("  {short}\n");
     }
     // Right behind the line that counts them, in the room that is left: no result gives way to a warning
-    let said = a.common.len().min(COMMON).min(room.saturating_sub(out.len()) / 170);
-    for kind in &a.common[..said] {
-        out += &format!("    {}\n", cut(kind, 160));
-    }
-    if (1..a.common.len()).contains(&said) {
-        out += &format!("    and {} kinds more\n", a.common.len() - said);
+    for kind in a.common.iter().take(room.saturating_sub(out.len()) / 170) {
+        out += &format!("    {}\n", cut(kind, 170));
     }
     if !whole {
         out += &format!("  whole: {}\n", j.file.display());
@@ -197,7 +191,7 @@ fn block(j: &Shown, room: usize) -> String {
 }
 
 /// Not more than so many letters.
-fn cut(text: &str, most: usize) -> String {
+pub fn cut(text: &str, most: usize) -> String {
     let text = text.trim_end();
     let short: String = text.chars().take(most).collect();
     let end = if short.len() < text.len() { "…" } else { "" };
@@ -276,24 +270,30 @@ mod tests {
         assert!(!t.contains("whole:"), "nothing is missing that the agent does not know: {t}");
     }
 
-    /// Red when an agent reads only how many warnings came, when the most common ones are not the first, or when they push a result out.
+    /// Red when an agent reads only how many warnings came, when they push out anything else that he has to read, or when a stopped job, which
+    /// knows of none, says that there were 0.
     #[test]
     fn the_most_common_warnings_stand_there_in_words() {
-        let mut a = answer(Verdict::Ok, "");
-        a.common = [90, 12, 2, 1].map(|n| format!("{n}x no room {}", "x".repeat(300))).into();
-        let long = |a: &Answer, v: usize| {
-            let mut a = a.clone();
-            a.parts[0].value = Some("é".repeat(v));
-            block(&shown(7, a), 2_000)
+        let dir = std::env::temp_dir().join(format!("kit-test-warns-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("prints.txt"), "warning: no room\n").unwrap();
+        let say = |a: &Answer| {
+            block(&Shown { file: dir.join("answer.json"), ..shown(7, a.clone()) }, 2_000)
         };
-        let t = long(&a, 1);
-        let at = |what: &str| t.find(what).unwrap_or_else(|| panic!("no {what:?} in {t}"));
-        assert!(at("    90x no room x") < at("    12x no") && at("    12x") < at("    2x no"));
-        assert!(t.ends_with("…\n    and 1 kinds more\n") && t.len() < 1_000, "{t}");
-        let full = long(&a, 20_000);
-        let without = full.split("    90x").next().unwrap().len();
-        a.common.clear();
-        assert_eq!(without, long(&a, 20_000).split("  whole").next().unwrap().len(), "{full}");
+        let mut a = answer(Verdict::Ok, "");
+        a.parts[0].value = Some("é".repeat(20_000));
+        let plain = say(&a);
+        assert!(plain.contains("  printed by the game, 3 warnings: "), "{plain}");
+        a.common =
+            ["90x no room", "3 like no look for 9", "and 7 kinds more"].map(String::from).into();
+        let (front, end) = plain.split_once("  whole: ").unwrap();
+        let right = format!(
+            "{front}    90x no room\n    3 like no look for 9\n    and 7 kinds more\n  whole: {end}"
+        );
+        assert_eq!(say(&a), right);
+        a.warnings = 0;
+        assert!(say(&a).contains("  printed by the game: "), "{}", say(&a));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// The error of a `try` part on the way is not the reason at the end, and is shown.
@@ -302,8 +302,10 @@ mod tests {
         let mut a = answer(Verdict::Fail, "line 9: oh nil");
         a.parts[0].error = Some("nil".into());
         a.errors = (0..90).map(|k| format!("Shop:{k}: {}", "x".repeat(300))).collect();
+        a.common = vec!["9x no room".repeat(17); 4]; // no room is left for them
         let t = text(&[shown(7, a)], "");
         assert!(t.contains("R[1] shot: error: nil") && !t.contains("error: line 9"), "{t}");
+        assert!(!t.contains("9x no room"), "{t}");
         assert!(t.contains("lines more\n  whole: ") && t.len() < 8_300, "{} {t}", t.len());
     }
 }

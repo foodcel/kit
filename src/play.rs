@@ -7,7 +7,7 @@
 //! An answer is never a guess: every line of ours carries a random word of this try, the part's number and how many pieces it has.
 //! What we can not tell from the agent's code is `Dead`, and the hub plays the job again in another Studio.
 
-use crate::answer::{Answer, Ended, Verdict};
+use crate::answer::{Answer, Ended, Verdict, cut};
 use crate::finish::takes_time;
 use crate::folder::{Call, Folder, at};
 use crate::job::{Kind, Part, Target, starts};
@@ -18,7 +18,7 @@ use crate::win;
 use crate::window::{self, Players};
 use serde_json::{Value, json};
 use std::cmp::Reverse;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::path::{Path, PathBuf};
@@ -77,7 +77,8 @@ struct Ear {
     /// The next line may belong to the last of them.
     open_error: bool,
     warnings: u32,
-    kinds: Vec<Alike>,
+    /// Each kind of them, by what all of it share (`words_of`).
+    kinds: HashMap<String, Alike>,
     /// The images that `shot` has asked for in the place of surfaces: what Studio says of them is no word of the game.
     lent: Vec<String>,
     /// The surfaces whose pack Studio could not fetch.
@@ -96,9 +97,10 @@ struct Ear {
     starved: bool,
 }
 
-/// Warnings that differ only in names and numbers (`words_of`).
+/// Warnings that differ only in names and numbers.
 struct Alike {
-    words: String,
+    /// So many kinds had come before.
+    nth: usize,
     times: u32,
     first: String,
     /// All of them are the first one again.
@@ -781,9 +783,10 @@ impl<'a> Play<'a> {
 }
 
 const NO_PACK: &str = "Failed to fetch TexturePack in ";
-/// Roblox's own menus say that, twelve times for each player, in an empty place, too (F392).
-const NO_CORNER: &str =
-    "Failed to apply StyleRule property 'CornerRadius' from '>> .RoundedCorner8 ";
+/// Roblox's own menus say that, twelve times a game, in an empty place, too (F392).
+const NO_CORNER: &str = "Failed to apply StyleRule property 'CornerRadius' from '>> .RoundedCorner8 ::UICorner': Unable to cast string to UDim";
+/// So many kinds of warnings are said in words. In 4 of 5 jobs of 25 and 26 Dec that was all there were (F392).
+const COMMON: usize = 3;
 const OURS: &str = "kit's own line";
 /// How Roblox ends code that runs for 10 s without a wait on the server of a game. On the player's side and in Edit nothing ends it (F327).
 const TOO_LONG: &str = "exhausted allowed execution time";
@@ -840,18 +843,17 @@ impl Ear {
                 self.tripped.get_or_insert(t);
             }
             Line::Warning(t)
-                if t.starts_with(NO_CORNER)
-                    || self.lent.iter().any(|url| t.contains(&format!("{url} "))) => {}
+                if t == NO_CORNER || self.lent.iter().any(|url| t.contains(&format!("{url} "))) => {
+            }
             Line::Warning(t) => {
                 self.warned = t.starts_with("Script has run for over");
                 self.warnings += 1;
                 self.write("warning: ", &t);
-                let words = words_of(&t);
-                if let Some(k) = self.kinds.iter_mut().find(|k| k.words == words) {
-                    (k.times, k.same) = (k.times + 1, k.same && k.first == t);
-                } else if self.kinds.len() < 50 {
-                    self.kinds.push(Alike { words, times: 1, first: t, same: true });
-                }
+                // A warning of 64,000 letters is told by its beginning
+                let (nth, t) = (self.kinds.len(), cut(&t, 400));
+                let new = || Alike { nth, times: 0, first: t.clone(), same: true };
+                let k = self.kinds.entry(words_of(&t)).or_insert_with(new);
+                (k.times, k.same) = (k.times + 1, k.same && k.first == t);
             }
             Line::Stack(t) if warned => {
                 let place = self.words(&t.replace("', Line ", ":")).0;
@@ -900,20 +902,33 @@ impl Ear {
         grey.into_iter().chain(tripped).collect::<Vec<_>>().join("\n")
     }
 
-    /// The kinds of warnings, the most common first: `3x` one and the same, or `3 like` the first of them.
+    /// The most common kinds of warnings: `3x` one and the same, or `3 like` the first of them.
     fn common(&self) -> Vec<String> {
-        let mut all: Vec<_> = self.kinds.iter().collect();
-        all.sort_by_key(|k| Reverse(k.times));
-        let say = |k: &Alike| {
+        let mut all: Vec<_> = self.kinds.values().collect();
+        all.sort_by_key(|k| (Reverse(k.times), k.nth));
+        let say = |k: &&Alike| {
             let how = if k.same { "x" } else { " like" };
-            format!("{}{how} {}", k.times, self.nameless(&self.words(&k.first).0))
+            let first = self.nameless(&self.words(&k.first).0);
+            format!("{}{how} {}", k.times, cut(&first, 150))
         };
-        all.into_iter().map(say).collect()
+        let rest = all.len().saturating_sub(COMMON);
+        let more = (rest > 0).then(|| format!("and {rest} kinds more"));
+        all.iter().take(COMMON).map(say).chain(more).collect()
     }
 
     /// In a game the one player has the account's name. In what the job says he is `LocalPlayer`.
     fn nameless(&self, text: &str) -> String {
-        if self.player.is_empty() { text.into() } else { text.replace(&self.player, "LocalPlayer") }
+        if self.player.is_empty() {
+            return text.into();
+        }
+        // However it is spelled: a game may write each name in small letters
+        let [low, name] = [text, &self.player].map(str::to_ascii_lowercase);
+        let (mut out, mut from) = (String::new(), 0);
+        for (at, _) in low.match_indices(&name) {
+            out += &format!("{}LocalPlayer", &text[from..at]);
+            from = at + name.len();
+        }
+        out + &text[from..]
     }
 
     /// Roblox has ended code of the part that runs: a script of the game, if the log has named one.
@@ -979,13 +994,11 @@ impl Ear {
     }
 }
 
-/// What warnings of one kind share: the plain words, and the `[Tag]` in front. Names, numbers and paths differ from thing to thing.
+/// What warnings of one kind share: all words of letters only. Numbers, paths and `names_like_this` differ from thing to thing.
 fn words_of(text: &str) -> String {
-    let name = |w: &str| {
-        let w = w.trim_matches(|c: char| !c.is_alphanumeric());
-        !w.chars().all(char::is_alphabetic) || w.chars().skip(1).any(char::is_uppercase)
-    };
-    let word = |w| if name(w) && !w.starts_with('[') { "#" } else { w };
+    let plain =
+        |w: &str| w.trim_matches(|c: char| !c.is_alphanumeric()).chars().all(char::is_alphabetic);
+    let word = |w| if plain(w) || w.starts_with('[') { w } else { "#" };
     text.split_whitespace().map(word).collect::<Vec<_>>().join(" ")
 }
 
@@ -1214,6 +1227,10 @@ return 1"#;
             assert_eq!(ear.hear(Line::Print(line.into())), None);
         }
         assert_eq!(ear.nameless(&ear.said), "LocalPlayer is here\n");
+        assert_eq!(
+            ear.nameless("é SOMEBODY_9, somebody_9, Some"),
+            "é LocalPlayer, LocalPlayer, Some"
+        );
     }
 
     /// Red when a job fails or warns because of the twins that `shot` puts into the game, or when the game's own words go with them.
@@ -1233,31 +1250,40 @@ return 1"#;
         assert_eq!((ear.warnings, ear.said.lines().count()), (1, 2));
     }
 
-    /// Red when the same fault of a hundred things fills the answer, when two faults are taken for one, when Roblox's own word is a warning
-    /// of the game, or when the account's name comes along.
+    /// Red when the same fault of a hundred things fills the answer, when two faults are taken for one, when the most common one is not the
+    /// first, when Roblox's own word is a warning of the game, or when the account's name comes along.
     #[test]
     fn warnings_of_one_kind_are_one() {
         let mut ear = ear();
         ear.player = "Somebody_9".into();
-        let mut hear = |t: String| _ = ear.hear(Line::Warning(t));
-        hear("[Saves] no DataStore: it lasts as long as this server".into());
-        (0..3).for_each(|n| hear(format!("[Sky] no look for {n}99 (signs/a_{n}), Somebody_9")));
-        (0..2).for_each(|n| hear(format!("[Sky] no sound for {n}99 (signs/a_{n})")));
-        (0..12)
-            .for_each(|_| hear(format!("{NO_CORNER}::UICorner': Unable to cast string to UDim")));
-        ["AmbientLight", "Carry_2"]
-            .iter()
-            .for_each(|n| hear(format!("[Client] {n} failed to start")));
-        (0..4).for_each(|_| hear("No room for an EditableMesh.".into()));
+        let mut hear = |t: &str| _ = ear.hear(Line::Warning(t.into()));
+        hear("[Saves] no DataStore for somebody_9");
+        (0..3).for_each(|n| hear(&format!("[Sky3D] no look for {n}99 (signs/a_{n})")));
+        (0..2).for_each(|n| hear(&format!("[Sky3D] no sound for {n}99 (signs/a_{n})")));
+        hear("[Fog2D] no look for 7 (signs/b)");
+        (0..12).for_each(|_| hear(NO_CORNER));
         let right = [
-            "4x No room for an EditableMesh.",
-            "3 like [Sky] no look for 099 (signs/a_0), LocalPlayer",
-            "2 like [Sky] no sound for 099 (signs/a_0)",
-            "2 like [Client] AmbientLight failed to start",
-            "1x [Saves] no DataStore: it lasts as long as this server",
+            "3 like [Sky3D] no look for 099 (signs/a_0)",
+            "2 like [Sky3D] no sound for 099 (signs/a_0)",
+            "1x [Saves] no DataStore for LocalPlayer",
+            "and 1 kinds more",
         ];
         assert_eq!(ear.common(), right);
-        assert_eq!((ear.warnings, ear.said.lines().count()), (12, 12));
+        assert_eq!((ear.warnings, ear.said.lines().count()), (7, 7));
+        let mut hear = |t: &str| _ = ear.hear(Line::Warning(t.into()));
+        (0..60).for_each(|n| hear(&format!("kind {}", "a ".repeat(n))));
+        (0..9).for_each(|_| hear("No room for an EditableMesh."));
+        (0..4).for_each(|_| hear("No room for an EditableImage."));
+        hear(&format!("{NO_CORNER}, of the game"));
+        let right = [
+            "9x No room for an EditableMesh.",
+            "4x No room for an EditableImage.",
+            "3 like [Sky3D] no look for 099 (signs/a_0)",
+            "and 64 kinds more",
+        ];
+        assert_eq!(ear.common(), right);
+        ear.hear(Line::Warning("x".repeat(64_000)));
+        assert!(ear.kinds.values().all(|k| k.first.len() < 410));
     }
 
     /// Red when each pack of another login is an error of the game, or when nobody hears of them.

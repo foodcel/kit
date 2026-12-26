@@ -137,6 +137,27 @@ mod tests {
     use super::*;
     use crate::folder::{Call, tests::home};
 
+    /// Red when a job loses its save because somebody had the file in his hand for a moment. A transaction that Windows has dropped is the same
+    /// to it (`win::is_held`).
+    #[test]
+    fn a_save_waits_for_who_holds_the_file() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let h = home("wait");
+        let town = h.dir.join("town");
+        fs::write(&town, "old").unwrap();
+        let j = job(&h, "new", &town, Some("old"));
+        let his = File::options().read(true).share_mode(0).open(&town).unwrap();
+        std::thread::scope(|s| {
+            s.spawn(move || {
+                sleep(Duration::from_millis(200));
+                drop(his);
+            });
+            assert_eq!(run(&h, &j).why, "");
+        });
+        assert_eq!(fs::read_to_string(&town).unwrap(), "new");
+        let _ = fs::remove_dir_all(&h.dir);
+    }
+
     /// Red when a file of no job is written over though somebody has changed or made it since it was read, or when a folder that has gone comes back.
     #[test]
     fn one_file_goes_only_onto_what_was_read() {
