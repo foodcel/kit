@@ -878,10 +878,8 @@ fn few_aside() -> Result<(), String> {
 
 /// Is one of these Studios in the middle of its sign-in: a young one whose log has not the line, or that has no log yet?
 /// When Roblox does not answer, a Studio says its number only after 64 s, and signs in the second after (4 of 4 on 23 Dec).
-fn signs_in(st: &[(u32, SystemTime)], logs: impl FnOnce() -> Vec<(SystemTime, String)>) -> bool {
-    let young: Vec<_> = st.iter().filter(|(_, born)| age(*born) < SIGN_IN).collect();
-    let logs = if young.is_empty() { return false } else { logs() };
-    young.into_iter().any(|(pid, born)| {
+fn signs_in(studios: &[(u32, SystemTime)], logs: &[(SystemTime, String)]) -> bool {
+    studios.iter().filter(|(_, born)| age(*born) < SIGN_IN).any(|(pid, born)| {
         // Windows gives a number out again: a log from before its birth is another one's
         let log = logs.iter().find(|(made, l)| *made + secs(1) >= *born && is_of(l, *pid));
         log.map_or(age(*born) < secs(90), |(_, l)| !l.contains(SIGNED_IN))
@@ -898,7 +896,7 @@ pub fn all_signed_in(limit: Duration) -> Result<(), String> {
         let all = logs_since(SystemTime::now() - SIGN_IN);
         all.filter_map(|l| Some((l.metadata().ok()?.created().ok()?, head(&l)))).collect()
     };
-    while signs_in(&studios(), logs) {
+    while signs_in(&studios(), &logs()) {
         if Instant::now() > end {
             return Err(format!(
                 "login: a Studio on this PC has been signing in for more than {} s, so no other may start",
@@ -1020,13 +1018,11 @@ fn mirror(from: &Path, to: &Path) -> std::io::Result<()> {
 pub fn old_versions(home: &Home) {
     let _one = FOLDERS.lock();
     let Some(newest) = ready(home).ok().filter(|f| works(f).exists()) else { return };
-    let mut runs = None;
-    for dir in fs::read_dir(home.dir.join("studio")).into_iter().flatten().flatten() {
-        let dir = dir.path();
-        let busy = |r: &Vec<(_, PathBuf)>| r.iter().any(|(_, p)| p.starts_with(&dir));
-        if dir.is_dir() && older(&dir, &newest) && !busy(runs.get_or_insert_with(win::programs)) {
-            let _ = fs::remove_dir_all(dir);
-        }
+    let dirs = fs::read_dir(home.dir.join("studio")).into_iter().flatten().flatten();
+    let old: Vec<_> = dirs.map(|d| d.path()).filter(|d| d.is_dir() && older(d, &newest)).collect();
+    let runs = if old.is_empty() { return } else { win::programs() };
+    for dir in old.into_iter().filter(|d| !runs.iter().any(|(_, p)| p.starts_with(d))) {
+        let _ = fs::remove_dir_all(dir);
     }
 }
 
@@ -1234,22 +1230,13 @@ mod tests {
         let ago = |s: u64| SystemTime::now() - secs(s);
         let log = |pid: u32, more: &str| format!("Notifier for process '{pid}' with id\n{more}\n");
         let (signs, signed) = ((ago(2), log(7, "")), (ago(2), log(7, SIGNED_IN)));
-        assert!(signs_in(&[(7, ago(300))], || vec![(ago(2), log(77, SIGNED_IN)), signs.clone()]));
-        assert!(
-            signs_in(&[(7, ago(3))], || vec![(ago(99), log(7, SIGNED_IN))]),
-            "another one's old log"
-        );
-        assert!(signs_in(&[(7, ago(3))], Vec::new), "it is too young to have a log");
-        assert!(
-            signs_in(&[(7, ago(64))], Vec::new),
-            "Roblox does not answer it: it signs in later"
-        );
-        assert!(!signs_in(&[(7, ago(100))], Vec::new), "no log for so long: not one that signs in");
-        assert!(!signs_in(&[(7, ago(3))], || vec![signed.clone()]));
-        assert!(!signs_in(&[(7, ago(16 * 60))], || panic!(
-            "no log is read when no Studio is young"
-        )));
-        assert!(!signs_in(&[], || panic!("no log is read when no Studio runs")));
+        assert!(signs_in(&[(7, ago(300))], &[(ago(2), log(77, SIGNED_IN)), signs.clone()]));
+        assert!(signs_in(&[(7, ago(3))], &[(ago(99), log(7, SIGNED_IN))]), "another one's old log");
+        assert!(signs_in(&[(7, ago(3))], &[]), "it is too young to have a log");
+        assert!(signs_in(&[(7, ago(64))], &[]), "Roblox does not answer it: it signs in later");
+        assert!(!signs_in(&[(7, ago(100))], &[]), "no log for so long: not one that signs in");
+        assert!(!signs_in(&[(7, ago(3))], std::slice::from_ref(&signed)));
+        assert!(!signs_in(&[(7, ago(16 * 60))], std::slice::from_ref(&signs)));
 
         // The same for the end: nothing until the line is there
         let dir = std::env::temp_dir().join(format!("kit-test-aside-{}", std::process::id()));

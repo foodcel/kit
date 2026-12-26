@@ -100,10 +100,8 @@ enum Got {
 
 const INSIDE: &str = concat!(include_str!("input.luau"), include_str!("play.luau"));
 /// The same as the module `Ours` under our scripts.
-fn ours() -> &'static str {
-    static ONE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    let f = "return function(SIDE, N, PARTS, KEEP, START, COUNT, script)";
-    ONE.get_or_init(|| quoted(&format!("{f} {INSIDE}\nend")))
+fn ours() -> String {
+    quoted(&format!("return function(SIDE, N, PARTS, KEEP, START, COUNT, script) {INSIDE}\nend"))
 }
 
 impl Studio {
@@ -260,7 +258,7 @@ impl<'a> Play<'a> {
             u8::from(!self.alone),
             join(check),
             join(plant),
-            if scripts.is_empty() { "nil" } else { ours() }
+            if scripts.is_empty() { "nil".into() } else { ours() }
         );
         if !edits.is_empty() {
             self.studio.changed();
@@ -1032,7 +1030,6 @@ return 1"#;
     #[test]
     fn a_text_as_luau_writes_it() {
         assert_eq!(quoted("a \"b\"\\\n\r\0é"), "\"a \\\"b\\\"\\\\\\n\\r\\0é\"");
-        assert!(std::ptr::eq(ours(), ours()), "escaped once");
     }
 
     /// Red when our own code could be taken for the agent's, and when one of our names stays in what he reads.

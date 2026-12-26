@@ -155,12 +155,6 @@ async function callOf(home: string, job: number) {
 const answer = async (home: string, job: number) => (await is(join(jobDir(home, job), "yes"))) || is(join(jobDir(home, job), "no"));
 interface Now { at: number; studios: { state: string; job?: number; part?: string; since: number; gb: number; cpu: number }[]; waiting: { job: number; why: string }[]; trouble: Live["trouble"] }
 
-const studioSum = (p: Now["studios"]) => ({ n: p.length, gb: p.reduce((n, s) => n + (s.gb || 0), 0), cpu: p.reduce((n, s) => n + (s.cpu || 0), 0) });
-/** Just `studios` from `now.json`; falls back to `live` when stale or missing. */
-export async function studiosNow(home: string, now = Date.now()): Promise<Live["studios"]> {
-  const s = await readJson<Now>(join(home, "now.json"));
-  return s && Math.abs(now - (s.at ?? 0)) <= STALE ? studioSum(s.studios ?? []) : (await live(home, now)).studios;
-}
 /** What goes on this second. `line/` holds every job without an answer, so a job the hub forgot shows too. */
 export async function live(home: string, now = Date.now()): Promise<Live> {
   const [said, line] = await Promise.all([readJson<Now>(join(home, "now.json")), readdir(join(home, "line")).catch(() => [])]);
@@ -187,7 +181,7 @@ export async function live(home: string, now = Date.now()): Promise<Live> {
     paused, running, waiting, stale: stale ? (said?.at ?? 0) : null,
     asks: open.flatMap(({ sent, asks, ...j }) => (asks ? [{ ...j, ...asks, place: asks.place, since: sent }] : [])),
     trouble: old ? [] : (said?.trouble ?? []),
-    studios: stale ? null : studioSum(plays),
+    studios: stale ? null : { n: plays.length, gb: plays.reduce((n, s) => n + (s.gb || 0), 0), cpu: plays.reduce((n, s) => n + (s.cpu || 0), 0) },
   };
 }
 

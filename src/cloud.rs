@@ -171,22 +171,21 @@ impl Web<'_> {
         let mut held = tell("open the place file", win::open_unwritten(&self.job.join(file)))?;
         let mut bytes = Vec::new();
         tell("read the place file", held.read_to_end(&mut bytes))?;
-        let bytes = SharedString::new(bytes);
-        let print = bytes.hash().to_string();
+        let print = SharedString::new(bytes.clone()).hash().to_string();
         let known = text(&self.home.join(BY_STUDIO)).lines().any(|l| l == print);
         if !draft && (known || file.starts_with("saved")) {
             return Err(format!("{PREVIEW} Right: --@ publish {place} draft"));
         }
-        let kind = match bytes.data() {
+        let kind = match &bytes {
             b if b.starts_with(b"<roblox!") => "application/octet-stream",
             b if b.starts_with(b"<roblox") => "application/xml",
             _ => return Err(format!("{file} is no .rbxl or .rbxlx.")),
         };
         let state = if draft { "saved, not live" } else { "live" };
         let studio = left_out(&self.job.join(file));
-        let mb = bytes.data().len() as f64 / 1e6;
+        let mb = bytes.len() as f64 / 1e6;
         let say = format!("Send this place file ({mb:.1} MB) to place {place}: {state}{studio}");
-        if !self.allowed(if draft { "draft" } else { "publish" }, &say, print.into_bytes())? {
+        if !self.allowed(if draft { "draft" } else { "publish" }, &say, bytes)? {
             return Ok(None);
         }
 

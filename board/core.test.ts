@@ -5,7 +5,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { Day, live, respond, studiosNow } from "./core.ts";
+import { Day, live, respond } from "./core.ts";
 
 const NOW = Date.now();
 function home(t: TestContext) {
@@ -158,17 +158,4 @@ test("a job that ran three times is one row, with its last result, its failures 
   const [coins, other] = [...day.runs.values()];
   assert.deepEqual([coins!.n, coins!.failed, coins!.ok, coins!.picture, coins!.job, other!.n], [3, 1, true, "a.jpg", 3, 1]);
   assert.deepEqual([coins!.folder, other!.folder, day.chatList(NOW)[0]!.ms], ["Town", "Hat", coins!.ms * 4]);
-});
-
-test("studiosNow matches live().studios when fresh, stale, missing or paused", async (t) => {
-  const h = home(t);
-  h.job(1, NOW - 60_000);
-  h.says(NOW - 2000);
-  assert.deepEqual(await studiosNow(h.dir, NOW), (await live(h.dir, NOW)).studios);
-  h.says(NOW - 11_000);
-  assert.equal(await studiosNow(h.dir, NOW), null);
-  rmSync(join(h.dir, "now.json"));
-  assert.equal(await studiosNow(h.dir, NOW), null);
-  writeFileSync(join(h.dir, "pause"), "");
-  assert.deepEqual(await studiosNow(h.dir, NOW), { n: 0, gb: 0, cpu: 0 });
 });
