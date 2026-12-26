@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -621,13 +621,10 @@ fn ask_names(names: &Shared, ask: impl Fn(&[&str]) -> Result<Value, String>) {
 /// and eight that hang are enough.
 fn run(program: &str, args: &[&str], home: Option<&Path>) -> Result<String, String> {
     static RUN: AtomicUsize = AtomicUsize::new(0);
-    let mut c = Command::new(program);
-    c.args(args).stdin(Stdio::null());
+    let mut c = command(program, args);
     if let Some(home) = home {
         c.env("KIT_HOME", home);
     }
-    #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000); // CREATE_NO_WINDOW
     if RUN.fetch_add(1, SeqCst) >= 8 {
         RUN.fetch_sub(1, SeqCst);
         return Err("too much at once".into());
@@ -641,7 +638,16 @@ fn run(program: &str, args: &[&str], home: Option<&Path>) -> Result<String, Stri
     if went.is_err() {
         RUN.fetch_sub(1, SeqCst);
     }
-    let out = told.recv_timeout(Duration::from_secs(20)).map_err(|_| "no answer in 20 s")?;
+    printed(program, told.recv_timeout(Duration::from_secs(20)).map_err(|_| "no answer in 20 s")?)
+}
+fn command(program: &str, args: &[&str]) -> Command {
+    let mut c = Command::new(program);
+    c.args(args).stdin(Stdio::null());
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000); // CREATE_NO_WINDOW
+    c
+}
+fn printed(program: &str, out: std::io::Result<Output>) -> Result<String, String> {
     let out = out.map_err(|e| format!("{program}: {e}"))?;
     let text = |b: &[u8]| String::from_utf8_lossy(b).trim().to_string();
     if out.status.success() {
@@ -664,26 +670,63 @@ pub struct Guard {
     pub says: String,
     /// The test players that run now.
     pub players: usize,
+    /// The sign-in window for a new account is open.
+    pub signing: bool,
+    /// The test accounts. `None`: this `live` does not know of any yet.
+    pub accounts: Option<Vec<Account>>,
+}
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Account {
+    pub id: u64,
+    pub name: String,
+    /// What it does now, in words.
+    pub does: String,
+    pub out: bool,
+    /// Its sign-in window is open.
+    pub signing: bool,
+    /// Since when its game is open. 0: none is.
+    pub since: i64,
+    /// Whose it is now: the last part of the folder the call came from.
+    pub folder: String,
+}
+fn live_exe() -> Option<String> {
+    let local = std::env::var_os("LOCALAPPDATA").filter(|d| !d.is_empty())?;
+    let live = Path::new(&local).join("live").join("live.exe");
+    live.is_file().then(|| live.to_string_lossy().into_owned())
+}
+/// Opens the window in which he signs in a new account, or this one again. Back only when that is closed, minutes
+/// later: it needs a thread of its own, and `run` with its 20 s and its eight at once is not for it.
+pub fn login(who: Option<u64>) -> Result<(), String> {
+    let live = live_exe().ok_or("live is not installed")?;
+    let id = who.map(|id| id.to_string());
+    let of: &[&str] = if let Some(id) = &id { &["--as", id] } else { &[] };
+    let args = [of, &["login", "--json"]].concat();
+    let said = printed(&live, command(&live, &args).output());
+    answer(&said).map(drop).map_err(|why| upper(&why))
 }
 /// Asks `live` how it stands, or turns it. Nothing where that tool is not installed.
 pub fn live(turn: Option<bool>) -> Option<Result<Guard, String>> {
-    let local = std::env::var_os("LOCALAPPDATA").filter(|d| !d.is_empty())?;
-    let live = Path::new(&local).join("live").join("live.exe");
+    let live = live_exe()?;
     let args: &[&str] = match turn {
         None => &["guard", "--json"],
         Some(true) => &["guard", "on", "--json"],
         Some(false) => &["guard", "off", "--json"],
     };
     // What did not work is in its answer too, with an exit code.
-    live.is_file().then(|| guard(&run(live.to_str().ok_or("live: no such path")?, args, None)))
+    Some(guard(&run(&live, args, None)))
 }
-fn guard(said: &Result<String, String>) -> Result<Guard, String> {
+fn answer(said: &Result<String, String>) -> Result<Value, String> {
     let (Ok(text) | Err(text)) = said;
     let v: Value = serde_json::from_str(text).unwrap_or_default();
-    let (Some(on), true) = (v["on"].as_bool(), v["verdict"] == "OK") else {
-        let why = v["why"].as_str().map(String::from);
-        return Err(why.or(said.clone().err()).unwrap_or("live: no answer to read".into()));
-    };
+    if v["verdict"] == "OK" {
+        return Ok(v);
+    }
+    let why = v["why"].as_str().map(String::from);
+    Err(why.or(said.clone().err()).unwrap_or("live: no answer to read".into()))
+}
+fn guard(said: &Result<String, String>) -> Result<Guard, String> {
+    let v = answer(said)?;
+    let on = v["on"].as_bool().ok_or("live: no answer to read")?;
     let players = v["players"].as_array().map_or(0, Vec::len);
     let says = match (v["state"].as_str(), players) {
         (Some("waiting"), _) => "Close Roblox once, then it works".into(),
@@ -691,7 +734,36 @@ fn guard(said: &Result<String, String>) -> Result<Guard, String> {
         (_, 1) => "1 test player runs".into(),
         (_, n) => format!("{n} test players run"),
     };
-    Ok(Guard { on: Some(on), says, players })
+    let accounts = v["accounts"].as_array().map(|all| all.iter().filter_map(account).collect());
+    Ok(Guard { on: Some(on), says, players, signing: v["signing_in"] == true, accounts })
+}
+/// Without a number there is nothing to sign in.
+fn account(v: &Value) -> Option<Account> {
+    let id = v["id"].as_u64()?;
+    // Names come from Roblox: one line, whatever is in them.
+    let line = |v: &Value| text(v).split_whitespace().collect::<Vec<_>>().join(" ");
+    let (state, game) = (line(&v["state"]), line(&v["game"]));
+    let does = match (&*state, v["works"] == true, &*game) {
+        ("playing", true, "") => "Playing".into(),
+        ("playing", true, game) => format!("Playing {game}"),
+        ("playing", false, "") => "Open, nothing to do".into(),
+        ("playing", false, game) => format!("Open in {game}, nothing to do"),
+        ("starting", ..) => "Starts".into(),
+        ("out", ..) => "Signed out".into(),
+        _ => upper(&state),
+    };
+    let (open, used) = (state == "playing", ["playing", "starting"].contains(&&*state));
+    let folder = line(&v["folder"]);
+    let folder = folder.split(['/', '\\']).rfind(|part| used && !part.is_empty());
+    Some(Account {
+        id,
+        name: Some(line(&v["name"])).filter(|n| !n.is_empty()).unwrap_or(format!("Account {id}")),
+        does,
+        out: state == "out",
+        signing: state == "signing in",
+        since: if open { time(&v["since"]).min(now()) } else { 0 },
+        folder: folder.unwrap_or_default().into(),
+    })
 }
 
 // ---- This PC
@@ -1818,6 +1890,52 @@ mod tests {
         assert_eq!(why(Err(r#"{"verdict":"BAD","why":"no","on":true}"#.into())), "no");
         assert_eq!(why(Err("no answer in 20 s".into())), "no answer in 20 s");
         assert_eq!(why(Ok("{\"verdict\":\"OK\"}".into())), "live: no answer to read");
+    }
+    #[test]
+    fn what_live_says_of_its_accounts() {
+        let of = |more: &str| {
+            guard(&Ok(format!(r#"{{"verdict":"OK","on":true,"players":[]{more}}}"#))).unwrap()
+        };
+        // An older one knows of none; that is not the same as having none.
+        assert_eq!((of("").signing, of("").accounts), (false, None));
+        assert_eq!(of(r#","signing_in":true,"accounts":[]"#).accounts, Some(vec![]));
+        assert!(of(r#","signing_in":true,"accounts":[]"#).signing);
+        let all = r#","signing_in":false,"accounts":[
+            {"id":1,"name":"builder1","state":"playing","game":"Cool Puzzle Game","since":5000,"folder":"C:/AgentWork/tmp/pt26","works":true},
+            {"id":2,"name":"b","state":"playing","game":"Hat\nTrade","since":5000,"folder":"C:\\x\\pt27\\","works":false},
+            {"id":3,"name":"c","state":"starting","game":null,"since":null,"folder":"/a","works":true},
+            {"id":4,"name":null,"state":"free","game":"Old","since":5000,"folder":"C:/old","works":false},
+            {"id":5,"name":"e","state":"out","game":null,"since":null,"folder":null,"works":false},
+            {"id":6,"name":"f","state":"signing in","game":null,"since":null,"folder":null,"works":false}]"#;
+        let all = of(all).accounts.unwrap();
+        let said: Vec<_> = all.iter().map(|a| (&*a.name, &*a.does, a.since, &*a.folder)).collect();
+        let want = [
+            ("builder1", "Playing Cool Puzzle Game", 5000, "pt26"),
+            ("b", "Open in Hat Trade, nothing to do", 5000, "pt27"),
+            ("c", "Starts", 0, "a"),
+            ("Account 4", "Free", 0, ""),
+            ("e", "Signed out", 0, ""),
+            ("f", "Signing in", 0, ""),
+        ];
+        assert_eq!(said, want);
+        let is: Vec<_> = all.iter().map(|a| (a.out, a.signing)).collect();
+        assert_eq!(is[3..], [(false, false), (true, false), (false, true)]);
+        // Odd ones: without a number there is no row, and nothing else breaks.
+        let odd = r#","signing_in":"yes","accounts":[7,null,{"name":"x"},{"id":-1},{"id":"8"},
+            {"id":9,"name":["x"],"state":"broken","game":4,"since":"now","folder":7,"works":"no"},
+            {"id":10,"state":"playing","since":1e300,"works":true},{"id":11}]"#;
+        let odd = of(odd);
+        assert!(!odd.signing);
+        let odd = odd.accounts.unwrap();
+        assert!(odd[1].since <= now(), "what counts from it would run over");
+        let said: Vec<_> = odd.iter().map(|a| (a.id, &*a.name, &*a.does, a.out)).collect();
+        let want = [
+            (9, "Account 9", "Broken", false),
+            (10, "Account 10", "Playing", false),
+            (11, "Account 11", "", false),
+        ];
+        assert_eq!(said, want);
+        assert_eq!(of(r#","accounts":"none""#).accounts, None);
     }
     use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
     use std::sync::mpsc;

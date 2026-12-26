@@ -47,6 +47,9 @@ const ROW: f32 = 36.0;
 const NAME: f32 = 22.0;
 /// A row on a narrow page, with two lines.
 const TWO: f32 = 52.0;
+/// The part with the test accounts.
+const ACCOUNTS: Part = Part::Page(5);
+const SIGNS: &str = "Finish in the sign-in window, then close it";
 /// A list gets no wider: further apart its columns are no row any more.
 const WIDE: f32 = 1180.0;
 /// A tile whose picture is less wide says in two lines whose it is and what it does, and its title may have two.
@@ -119,6 +122,8 @@ pub enum Hit {
     Phone(bool),
     /// Several Roblox clients at once.
     Guard(bool),
+    /// Signs this test account in; none: a new one.
+    Login(Option<u64>),
     Paste,
     Code,
     Forget(u64),
@@ -155,6 +160,7 @@ pub enum Act {
     Keep,
     Phone(bool),
     Guard(bool),
+    Login(Option<u64>),
     /// "": what the clipboard holds.
     Address(String),
     Code,
@@ -1134,6 +1140,8 @@ pub struct Ui {
     guard: Option<Guard>,
     /// Where he has just turned it, until that is answered.
     turning: Option<bool>,
+    /// For whom he has opened the sign-in window, until it is closed.
+    signing: Vec<Option<u64>>,
     data: Rc<Data>,
     known: bool,
     /// What the Roblox Player's folder says.
@@ -1624,6 +1632,12 @@ impl Ui {
                     return Some(Act::Guard(*on));
                 }
             }
+            Hit::Login(who) => {
+                if !self.signs(*who) {
+                    self.signing.push(*who);
+                    return Some(Act::Login(*who));
+                }
+            }
             Hit::Paste => return Some(Act::Address(String::new())),
             Hit::Code => return Some(Act::Code),
             Hit::Forget(id) => return Some(Act::Forget(*id)),
@@ -1663,9 +1677,12 @@ impl Ui {
             Some(Part::Sheet)
         } else {
             let pane = self.open.filter(|_| self.covers() || self.focus == Some(Hit::Close));
-            pane.map(Part::Pane)
-                .filter(|p| self.mv.order.contains(p))
-                .or_else(|| self.mv.order.iter().copied().find(|p| matches!(p, Part::Page(_))))
+            pane.map(Part::Pane).filter(|p| self.mv.order.contains(p)).or_else(|| {
+                // Under the players the accounts scroll for themselves: when the focus is there.
+                let low = matches!(self.focus, Some(Hit::Guard(_) | Hit::Login(_)));
+                let pages = self.mv.order.iter().filter(|p| matches!(p, Part::Page(_)));
+                pages.copied().min_by_key(|p| (*p == ACCOUNTS) != low)
+            })
         };
         let page = part.and_then(|p| self.mv.rolls.get(&p)).map_or(0.0, |r| r.0.r.h - 40.0);
         let by = match key {
@@ -1724,6 +1741,7 @@ impl Ui {
                     self.shut();
                 }
             }
+            Act::Login(who) => self.signing.retain(|s| *s != who),
             _ => {}
         }
         if let Err(e) = done
@@ -1749,6 +1767,14 @@ impl Ui {
             Some(Err(why)) if turn.is_some() => self.says = upper(&why),
             Some(Err(why)) => self.guard.get_or_insert_default().says = upper(&why),
         }
+    }
+    /// Is its sign-in window open? He may have opened it before this window was.
+    fn signs(&self, who: Option<u64>) -> bool {
+        let says = |g: &Guard| match who {
+            None => g.signing,
+            Some(_) => g.accounts.iter().flatten().any(|a| Some(a.id) == who && a.signing),
+        };
+        self.signing.contains(&who) || self.guard.as_ref().is_some_and(says)
     }
     pub fn on_players(&self) -> bool {
         self.page == Page::Player
@@ -2107,46 +2133,107 @@ impl Ui {
         let aside = if nobody { vec![] } else { self.aside() };
         let sub = if nobody { String::new() } else { dots(&[&work, &done[0], &done[1]]) };
         let mut area = self.head(p, part, &title, &sub, &aside, SOFT);
-        let row = self.several(p, None, area);
         if nobody && d.error.is_empty() {
             let mut y = area.y;
             if !tests {
                 let t = "When an agent plays a game in Roblox, its picture and what it does show up here.";
                 y = p.hint(area, t) + 24.0;
             }
-            self.several(p, Some(y), area);
-            return;
+            let r = Rect { y, h: (area.y + area.h - y).max(0.0), ..area };
+            return p.rolled(ACCOUNTS, r, &|p, y| self.several(p, y, area) + 24.0);
         }
-        // Under who plays, at the lower edge.
-        self.several(p, Some(area.y + area.h - 16.0 - row), area);
-        let row = if row > 0.0 { row + 28.0 } else { 0.0 };
+        // Under who plays, at the lower edge. The pictures are what the page is for: ten accounts scroll in two fifths of it.
+        let long = p.dry(|p| self.several(p, 0.0, area));
+        let long = long.min((area.h * 0.4).max(68.0));
+        let low = Rect { y: area.y + area.h - 16.0 - long, h: long, ..area };
+        let row = if long > 0.0 { long + 28.0 } else { 0.0 };
         area.h = (area.h - row).max(0.0);
         if self.view() == View::List {
             self.list(p, d, area);
         } else {
             self.wall(p, d, area, row + if needs { FOOT } else { 0.0 });
         }
+        if long > 0.0 {
+            p.rolled(ACCOUNTS, low, &|p, y| self.several(p, y, area));
+        }
     }
-    /// The switch of `live`, one quiet row at this y. Gives back how high it is; without a y only that.
-    fn several(&self, p: &mut Pen, y: Option<f32>, area: Rect) -> f32 {
-        let Some(g) = &self.guard else { return 0.0 };
+    /// What the tool `live` has: its switch, and the test accounts. Gives back where that ends.
+    fn several(&self, p: &mut Pen, y: f32, area: Rect) -> f32 {
+        let Some(g) = &self.guard else { return y };
         let stands = self.turning.or(g.on);
         let parts = [("Off", false), ("On", true)]
             .map(|(name, on)| (name, Hit::Guard(on), stands == Some(on)));
-        let (x, w, name) = (24.0, area.w - 48.0, "Several Roblox clients at once");
-        let (wide, right) = (p.wide(name, Type::Bold), x + w - 16.0 - p.switch_wide(&parts));
-        // Beside the name, or below it where there is no room.
-        let below = x + 28.0 + wide + p.wide(&g.says, Type::Body) > right - 12.0;
-        let h = if below && !g.says.is_empty() { 68.0 } else { 48.0 };
-        let Some(y) = y else { return h };
-        p.fill(rect(x, y, w, h), 8.0, CARD);
+        let name = "Several Roblox clients at once";
+        let how = stands.map_or("not known", |on| if on { "on" } else { "off" });
+        let how = format!("{name}, {how}");
+        let (at, y) = self.quiet(p, y, area, (name, &g.says, &how), p.switch_wide(&parts), 0.0);
+        p.switch("guard", at.x, at.y, &parts);
+        let Some(all) = &g.accounts else { return y };
+
+        // Rows as in the List, 4 more apart for their buttons.
+        let (name, add, high) = ("Test accounts", "Add account", tall(p.page));
+        let (new, wide) = (self.signs(None), p.button_wide(add, Type::Body));
+        let says = match (new, all.len()) {
+            (true, _) => SIGNS,
+            (_, 0) => "For agents to play with, beside your own",
+            _ => "",
+        };
+        let rows = (high + 4.0) * all.len() as f32;
+        let more = if all.is_empty() { 0.0 } else { rows + 4.0 };
+        let side = if new { 0.0 } else { wide };
+        let (at, mut y) = self.quiet(p, y + 12.0, area, (name, says, name), side, more);
+        if !new {
+            p.button(at, add, Kind::Plain, Hit::Login(None), false);
+        }
+        let wide = p.button_wide("Sign in", Type::Body);
+        for a in all {
+            let signs = self.signs(Some(a.id));
+            let (does, asks) = (if signs { SIGNS } else { &a.does }, a.out && !signs);
+            let mut r = rect(28.0, y + 2.0, area.w - 56.0, high);
+            let at = rect(r.x + r.w - 12.0 - wide, r.y + (high - 32.0) / 2.0, wide, 32.0);
+            // In one line the button stands where the folder and the time would.
+            if asks && high == TWO {
+                r.w -= wide + 12.0;
+            }
+            // Only who is seen has a time that runs, and it is not read aloud: it would be told anew each minute.
+            let time = if a.since > 0 && p.sees(r) { p.age(a.since) } else { String::new() };
+            let aloud = [&*a.name, &lower(does), &*a.folder];
+            let aloud = aloud.into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(", ");
+            let does = say(Icon::None, does, SOFT);
+            let (chat, game) = (&*a.folder, &*a.folder);
+            self.row(p, r, &Row { title: &a.name, does, bar: None, chat, game, time }, None, aloud);
+            if asks {
+                let first = p.s.spots.len();
+                p.button(at, "Sign in", Kind::Plain, Hit::Login(Some(a.id)), false);
+                if let Some(s) = p.s.spots.get_mut(first) {
+                    s.name = format!("Sign in {}", a.name);
+                }
+            }
+            y += high + 4.0;
+        }
+        if all.is_empty() { y } else { y + 4.0 }
+    }
+    /// One quiet row on a card that goes on for `more`: a name, soft what he has to know, beside it or, where that has no room, below, and
+    /// `side` points free at the right. Gives back where those are, and where the row ends.
+    fn quiet(
+        &self,
+        p: &mut Pen,
+        y: f32,
+        area: Rect,
+        (name, says, aloud): (&str, &str, &str),
+        side: f32,
+        more: f32,
+    ) -> (Rect, f32) {
+        let (x, w) = (24.0, area.w - 48.0);
+        let (wide, right) = (p.wide(name, Type::Bold), x + w - 16.0 - side);
+        let below = x + 28.0 + wide + p.wide(says, Type::Body) > right - 12.0;
+        let h = if below && !says.is_empty() { 68.0 } else { 48.0 };
+        p.fill(rect(x, y, w, h + more), 8.0, CARD);
         p.text(x + 16.0, y + 14.0, wide, name, Type::Bold, INK);
         let (left, top) = if below { (x + 16.0, y + 34.0) } else { (x + 28.0 + wide, y + 14.0) };
-        p.text(left, top, right - 12.0 - left, &g.says, Type::Body, SOFT);
-        let how = stands.map_or("not known", |on| if on { "on" } else { "off" });
-        p.read(rect(x + 16.0, y + 14.0, wide, 20.0), dots(&[&format!("{name}, {how}"), &g.says]));
-        p.switch("guard", right, y + (h - 32.0) / 2.0, &parts);
-        h
+        p.text(left, top, right - 12.0 - left, says, Type::Body, SOFT);
+        p.read(rect(x + 16.0, y + 14.0, wide, 20.0), dots(&[aloud, says]));
+        (rect(right, y + (h - 32.0) / 2.0, side, 32.0), y + h)
     }
     /// Nothing to see on the page Roblox Player, and nothing to pause.
     fn nobody(&self, now: i64, d: &Data) -> bool {
@@ -4009,6 +4096,28 @@ mod tests {
         d.free = (1..=n.div_ceil(4)).map(free).collect();
         d
     }
+    fn accounts(n: u64, long: bool) -> Vec<Account> {
+        let one = |id: u64| {
+            let (name, more) =
+                (format!("tester{id}"), if long { job(id, long).title } else { String::new() });
+            let (does, since) = match id % 4 {
+                1 => ("Playing Slime Shop", T - 720_000),
+                2 => ("Open in Slime Shop, nothing to do", T - 4 * HOUR),
+                3 => ("Free", 0),
+                _ => ("Signed out", 0),
+            };
+            Account {
+                id,
+                name: name + &more,
+                does: if since > 0 { format!("{does}{more}") } else { does.into() },
+                out: id % 4 == 0,
+                since,
+                folder: if since > 0 { format!("pt{id}{more}") } else { String::new() },
+                ..Default::default()
+            }
+        };
+        (1..=n).map(one).collect()
+    }
     fn still(d: Data) -> Ui {
         let mut ui = Ui { still: true, ..Default::default() };
         ui.take(d, T);
@@ -4062,6 +4171,7 @@ mod tests {
                 all.spawn(move || {
                     for (n, long) in [
                         (0, false),
+                        (0, true),
                         (3, false),
                         (3, true),
                         (12, false),
@@ -4074,7 +4184,17 @@ mod tests {
                             d.finished = data(12, true).finished;
                         }
                         for page in PAGES {
-                            for menu in [false, true] {
+                            for (menu, own) in [
+                                (false, None),
+                                (true, None),
+                                (false, Some(0)),
+                                (false, Some(1)),
+                                (false, Some(4)),
+                                (false, Some(10)),
+                            ] {
+                                if own.is_some() && !page.starts_with("player") {
+                                    continue;
+                                }
                                 let mut ui = still(d.clone());
                                 ui.take(players(n, long), T);
                                 ui.phone = Phone {
@@ -4084,10 +4204,12 @@ mod tests {
                                     phones: vec![(1, job(1, long).title, T)],
                                     error: job(1, long).title,
                                 };
-                                ui.guard = (n != 3).then(|| Guard {
+                                ui.guard = (n != 3 || own.is_some()).then(|| Guard {
                                     on: Some(long),
                                     says: if long { job(1, long).title } else { String::new() },
                                     players: 0,
+                                    signing: long && own == Some(4),
+                                    accounts: own.map(|n| accounts(n, long)),
                                 });
                                 ui.page(page, T);
                                 if menu && (ui.page != Page::Done || n == 0) {
@@ -4098,8 +4220,15 @@ mod tests {
                                     ui.press(&Hit::Menu, T);
                                     s = ui.scene(size, T, &Wide);
                                 }
+                                // The last of ten can be reached, and so can its button.
+                                if own == Some(10) && ui.open.is_none() {
+                                    ui.go(ACCOUNTS, f32::MAX, MOVE, T);
+                                    s = ui.scene(size, T, &Wide);
+                                    let last = accounts(10, long).remove(9).name;
+                                    assert!(find(&s, &last).is_some(), "{page} {size:?}, {n} jobs");
+                                }
                                 let at = format!(
-                                    "{page} {size:?}, {n} jobs, long: {long}, menu: {menu}"
+                                    "{page} {size:?}, {n} jobs, long: {long}, menu: {menu}, accounts: {own:?}"
                                 );
                                 let texts = seen(&s);
                                 for (i, (ink, text, r, clip)) in texts.iter().enumerate() {
@@ -4669,7 +4798,9 @@ mod tests {
         };
         // Not installed, or not asked yet: no switch.
         assert!(!on(&mut ui).1.spots.iter().any(|s| matches!(s.does, Hit::Guard(_))));
-        let is = |on, players| Some(Ok(Guard { on: Some(on), says: String::new(), players }));
+        let is = |on, players| {
+            Some(Ok(Guard { on: Some(on), says: String::new(), players, ..Default::default() }))
+        };
         ui.guard(None, is(true, 0));
         assert_eq!(on(&mut ui).0, Some(Hit::Guard(true)));
         // It turns at once, and an answer from before the click does not turn it back.
@@ -4687,6 +4818,65 @@ mod tests {
         assert!(find(&s, "No agent is playing").is_some());
         ui.guard(None, is(true, 2));
         assert!(find(&on(&mut ui).1, "No agent is playing").is_none());
+    }
+
+    #[test]
+    fn the_test_accounts() {
+        let mut ui = still(data(3, false));
+        ui.take(players(0, false), T);
+        ui.page("player", T);
+        let is = |signing, accounts| {
+            Some(Ok(Guard { on: Some(true), signing, accounts, ..Default::default() }))
+        };
+        let logins = |ui: &mut Ui| {
+            let s = ui.scene(SIZE, T, &Wide);
+            let all = s.spots.iter().filter_map(|x| match x.does {
+                Hit::Login(who) => Some((who, x.name.clone())),
+                _ => None,
+            });
+            (all.collect::<Vec<_>>(), s)
+        };
+        // An older `live` has no accounts, and nothing that it does not know can be asked of it.
+        ui.guard(None, is(false, None));
+        let (all, s) = logins(&mut ui);
+        assert!(all.is_empty() && find(&s, "Test accounts").is_none());
+        ui.guard(None, is(false, Some(accounts(4, false))));
+        let (add, again) =
+            ((None, "Add account".to_string()), (Some(4), "Sign in tester4".to_string()));
+        let (all, s) = logins(&mut ui);
+        assert_eq!(all, [add.clone(), again.clone()]);
+        assert!(find(&s, "12 min").is_some() && find(&s, "pt1").is_some());
+        assert!(s.spots.iter().any(|s| s.name == "tester1, playing Slime Shop, pt1"));
+        for (who, left) in [(None, again.clone()), (Some(4), add.clone())] {
+            assert_eq!(ui.press(&Hit::Login(who), T), Some(Act::Login(who)));
+            // While that window is open a second click opens no other one, also after `live` was asked again.
+            assert_eq!(ui.press(&Hit::Login(who), T), None);
+            ui.guard(None, is(false, Some(accounts(4, false))));
+            let (all, s) = logins(&mut ui);
+            assert!(all == [left] && find(&s, SIGNS).is_some());
+            // It is closed: why nobody is signed in, and the button is back.
+            ui.said(Act::Login(who), Err("The window was closed".into()), T);
+            let (all, s) = logins(&mut ui);
+            assert_eq!(all, [add.clone(), again.clone()]);
+            assert!(find(&s, "The window was closed").is_some() && find(&s, SIGNS).is_none());
+        }
+        // Opened before this app was, or by somebody else.
+        let mut all = accounts(4, false);
+        (all[3].out, all[3].signing) = (false, true);
+        ui.guard(None, is(true, Some(all)));
+        assert!(logins(&mut ui).0.is_empty());
+        assert_eq!(ui.press(&Hit::Login(None), T), None);
+        assert_eq!(ui.press(&Hit::Login(Some(4)), T), None);
+        // Beside a wall the arrows scroll the players, and the accounts once the focus is there.
+        ui.take(players(30, false), T);
+        ui.guard(None, is(false, Some(accounts(10, false))));
+        ui.scene(SIZE, T, &Wide);
+        for focus in [None, Some(Hit::Login(None))] {
+            let low = focus.is_some();
+            ui.focus = focus;
+            ui.key(Key::End, T);
+            assert_eq!(find(&ui.scene(SIZE, T, &Wide), "tester10").is_some(), low);
+        }
     }
 
     #[test]
