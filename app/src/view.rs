@@ -785,9 +785,9 @@ impl Pen<'_> {
         self.stroke(edge, 1.0, 0.0, UP);
     }
     /// A plain one that is read aloud by a name of its own: which one of many it is.
-    fn named(&mut self, r: Rect, name: &str, aloud: &str, does: Hit) {
+    fn named(&mut self, r: Rect, name: &str, aloud: &str, does: Hit, off: bool) {
         let first = self.s.spots.len();
-        self.button(r, name, Kind::Plain, does, false);
+        self.button(r, name, Kind::Plain, does, off);
         if let Some(s) = self.s.spots.get_mut(first) {
             s.name = aloud.into();
         }
@@ -1824,8 +1824,17 @@ impl Ui {
     pub fn link(&mut self, copied: &str) {
         match link(copied) {
             Some(link) => self.link = link.into(),
-            None => self.says = "First copy the link of a game or a private server".into(),
+            None => self.says = "First copy a game link or an invite link".into(),
         }
+    }
+    /// A link is of no use to a `live` that knows no window, nor without an account.
+    fn links(&self) -> bool {
+        let some = |g: &Guard| g.window.is_some() && g.accounts.iter().flatten().next().is_some();
+        self.guard.as_ref().is_some_and(some)
+    }
+    /// Ctrl+V means the link.
+    pub fn takes_link(&self) -> bool {
+        self.page == Page::Player && self.sheet.is_none() && self.links()
     }
     fn under_way(&self, id: u64) -> Option<&'static str> {
         self.moving.iter().find(|m| m.0 == id).map(|m| m.1)
@@ -2274,46 +2283,62 @@ impl Ui {
     fn several(&self, p: &mut Pen, mut y: f32, area: Rect) -> f32 {
         let Some(g) = &self.guard else { return y };
         let Some(all) = &g.accounts else { return y };
-        // A link is of no use to a `live` that knows no window, nor without an account.
-        let links = g.window.is_some() && !all.is_empty();
-        let ready = links && !self.link.is_empty();
+        let (links, ready) = (self.links(), self.links() && !self.link.is_empty());
         // All as wide as the widest: one column.
         let wide = p.button_wide("Sign in", Type::Body);
+        let (x, w) = (24.0, area.w - 48.0);
         if links {
+            let name = p.wide("Link", Type::Bold);
+            p.fill(rect(x, y, w, 48.0), 8.0, CARD);
+            p.text(x + 16.0, y + 14.0, name, "Link", Type::Bold, INK);
+            let at = rect(x + w - 16.0 - wide, y + 8.0, wide, 32.0);
+            let field = rect(x + 28.0 + name, at.y, at.x - 40.0 - x - name, 32.0);
+            p.fill(field, 6.0, WELL);
+            p.edge(field);
             // The room is for what tells one link from another.
             let short = self.link.trim_start_matches("https://").trim_start_matches("www.");
-            let (says, ink) = match ready {
-                true => (short, INK),
-                false => ("Paste a link to a game or a private server", SOFT),
+            let (says, ink, end) = match ready {
+                true => (short, INK, 32.0),
+                false => ("Paste a game or invite link here", SOFT, 12.0),
             };
-            let side = wide + if ready { 40.0 } else { 0.0 };
-            let (at, end) = self.quiet(p, y, area, ("Link", says, ink), side, 0.0);
+            p.text(field.x + 12.0, y + 14.0, field.w - 12.0 - end, says, Type::Body, ink);
+            p.read(field, format!("Link, {}", lower(says)));
             if ready {
-                let cross = Rect { w: 32.0, ..at };
+                let cross = Rect { x: field.x + field.w - 32.0, w: 32.0, ..field };
                 p.small(cross, Icon::Cross, "Remove the link", Hit::Link(false), false, false);
             }
-            let at = Rect { x: at.x + side - wide, w: wide, ..at };
-            p.named(at, "Paste", "Paste a link", Hit::Link(true));
-            y = end + 12.0;
+            p.named(at, "Paste", "Paste a link", Hit::Link(true), false);
+            // An empty field is pressed as its button is. One that is filled is not: he may only want to read it.
+            if let Some(s) = p.s.spots.last_mut().filter(|s| !ready && s.does == Hit::Link(true)) {
+                (s.r.x, s.r.w) = (field.x, s.r.x + s.r.w - field.x);
+            }
+            y += 60.0;
         }
         // Rows as in the List, 4 more apart for their buttons.
         let high = tall(p.page);
-        let says = match (self.signs(None), all.len()) {
-            (true, _) => SIGNS,
-            (_, 0) => "For agents to play with, beside your own",
-            _ if ready && !all.iter().any(|a| a.free) => "None is free to join",
+        let says = match (self.signs(None), all.is_empty(), all.iter().any(|a| a.free)) {
+            (true, ..) => SIGNS,
+            (_, true, _) => "For agents to play with, beside your own",
+            (_, _, true) if links && !ready => "Paste a link above, then press Join",
+            (_, _, false) if ready => "None is free to join",
             _ => "",
         };
         let more = if all.is_empty() { 0.0 } else { (high + 4.0) * all.len() as f32 + 4.0 };
-        let (_, mut y) = self.quiet(p, y, area, ("Test accounts", says, SOFT), 0.0, more);
+        let (name, own) = ("Test accounts", p.wide("Test accounts", Type::Bold));
+        p.fill(rect(x, y, w, 48.0 + more), 8.0, CARD);
+        p.text(x + 16.0, y + 14.0, own, name, Type::Bold, INK);
+        p.text(x + 28.0 + own, y + 14.0, w - 44.0 - own, says, Type::Body, SOFT);
+        p.read(rect(x + 16.0, y + 14.0, own, 20.0), dots(&[name, says]));
+        y += 48.0;
         for a in all {
             let (signs, word) = (self.signs(Some(a.id)), self.under_way(a.id));
             let does = word.unwrap_or(if signs { SIGNS } else { &a.does });
             let button = match a {
                 _ if signs || word.is_some() => None,
-                _ if a.out => Some(("Sign in", "Sign in", Hit::Login(Some(a.id)))),
-                _ if a.free && ready => Some(("Join", "Join as", Hit::Join(a.id))),
-                _ if a.joined && links => Some(("Leave", "Leave as", Hit::Leave(a.id))),
+                _ if a.out => Some(("Sign in", "Sign in", Hit::Login(Some(a.id)), false)),
+                // Pale until there is a link: so he sees what the link is for.
+                _ if a.free && links => Some(("Join", "Join as", Hit::Join(a.id), !ready)),
+                _ if a.joined && links => Some(("Leave", "Leave as", Hit::Leave(a.id), false)),
                 _ => None,
             };
             let mut r = rect(28.0, y + 2.0, area.w - 56.0, high);
@@ -2332,34 +2357,12 @@ impl Ui {
             let does = say(Icon::None, does, SOFT);
             let row = Row { title: &a.name, does, bar: None, chat: folder, game: folder, time };
             self.row(p, r, &row, None, aloud);
-            if let Some((name, aloud, hit)) = button {
-                p.named(at, name, &format!("{aloud} {}", a.name), hit);
+            if let Some((name, aloud, hit, off)) = button {
+                p.named(at, name, &format!("{aloud} {}", a.name), hit, off);
             }
             y += high + 4.0;
         }
         if all.is_empty() { y } else { y + 4.0 }
-    }
-    /// One quiet row on a card that goes on for `more`: a name, soft what he has to know, beside it or, where that has no room, below, and
-    /// `side` points free at the right. Gives back where those are, and where the row ends.
-    fn quiet(
-        &self,
-        p: &mut Pen,
-        y: f32,
-        area: Rect,
-        (name, says, ink): (&str, &str, u32),
-        side: f32,
-        more: f32,
-    ) -> (Rect, f32) {
-        let (x, w) = (24.0, area.w - 48.0);
-        let (wide, right) = (p.wide(name, Type::Bold), x + w - 16.0 - side);
-        let below = x + 28.0 + wide + p.wide(says, Type::Body) > right - 12.0;
-        let h = if below && !says.is_empty() { 68.0 } else { 48.0 };
-        p.fill(rect(x, y, w, h + more), 8.0, CARD);
-        p.text(x + 16.0, y + 14.0, wide, name, Type::Bold, INK);
-        let (left, top) = if below { (x + 16.0, y + 34.0) } else { (x + 28.0 + wide, y + 14.0) };
-        p.text(left, top, right - 12.0 - left, says, Type::Body, ink);
-        p.read(rect(x + 16.0, y + 14.0, wide, 20.0), dots(&[name, says]));
-        (rect(right, y + (h - 32.0) / 2.0, side, 32.0), y + h)
     }
     /// Nothing to see on the page Roblox Player, and nothing to pause.
     fn nobody(&self, now: i64, d: &Data) -> bool {
@@ -5069,7 +5072,7 @@ mod tests {
         let buttons = |ui: &mut Ui| {
             let s = ui.scene(SIZE, T, &Wide);
             let ours = |h: &Hit| matches!(h, Hit::Link(_) | Hit::Join(_) | Hit::Leave(_));
-            let all = s.spots.iter().filter(|s| ours(&s.does)).map(|s| s.name.clone());
+            let all = s.spots.iter().filter(|s| ours(&s.does) && !s.off).map(|s| s.name.clone());
             (all.collect::<Vec<_>>(), s)
         };
         let good = "https://www.roblox.com/games/1/x?privateServerLinkCode=2";
@@ -5077,11 +5080,18 @@ mod tests {
         ui.link(good);
         ui.guard(None, is(None, "Free"));
         let (all, s) = buttons(&mut ui);
-        assert!(all.is_empty() && find(&s, "Link").is_none());
+        assert!(all.is_empty() && find(&s, "Link").is_none() && !ui.takes_link());
         // Without a link nobody can be sent.
         assert_eq!(ui.press(&Hit::Link(false), T), None);
         ui.guard(None, is(Some(false), "Free"));
-        assert_eq!(buttons(&mut ui).0, ["Paste a link", "Leave as tester2"]);
+        let (all, s) = buttons(&mut ui);
+        assert!(all == ["Paste a link", "Leave as tester2"] && ui.takes_link());
+        // But he sees how: a field that can be pressed, and the button that waits for it.
+        let hint = find(&s, "Paste a game or invite link here").unwrap();
+        let field = s.spots.iter().find(|s| s.does == Hit::Link(true)).unwrap();
+        assert!(field.has((hint.x + 1.0, hint.y + 1.0)));
+        assert!(s.spots.iter().any(|s| s.name == "Join as tester3" && s.off));
+        assert!(find(&s, "Paste a link above, then press Join").is_some());
         assert_eq!(ui.press(&Hit::Join(3), T), None);
         assert_eq!(ui.press(&Hit::Link(true), T), Some(Act::Link));
         ui.link(good);

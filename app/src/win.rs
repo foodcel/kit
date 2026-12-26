@@ -1255,6 +1255,12 @@ impl App {
                 self.marked = end.map(|end| ((0, 0), end));
                 return self.again();
             }
+            VK_V if held(VK_CONTROL) => {
+                if !repeats && self.ui.takes_link() {
+                    self.act(Some(Act::Link));
+                }
+                return;
+            }
             VK_C if held(VK_CONTROL) => {
                 if let Some((a, b)) = self.selection() {
                     let _ = copy(self.hwnd, &pick::copied(&pieces(&self.scene), a, b));
