@@ -708,10 +708,9 @@ impl<'a> Play<'a> {
             if let Some(got) = self.studio.wait(slice, self.asked.as_mut(), hear)? {
                 return Ok(Some(got));
             }
-            // It stands still for good, and `limit` can be many minutes (F388). One that computes for so long is silent, too, but the log has named
-            // its loop by then, or the processor is busy. Of several players' Studios one can stand still while the others compute
-            let still = self.studio.silent(secs(60)) && self.ear.runs_on.is_none();
-            if still && (self.players.is_some() || self.idle()) {
+            // It stands still for good, and `limit` can be many minutes (F388). On a full PC one that computes may get no turn, but its loop has a
+            // name in the log
+            if self.studio.silent(secs(60)) && self.ear.runs_on.is_none() && !self.full() {
                 self.studio.hangs = true;
                 return Err(Stop::Dead("Studio hangs".into()));
             }

@@ -507,10 +507,20 @@ pub fn programs() -> Vec<(u32, PathBuf)> {
 
 /// When a program was started. `None`: it is gone, or not ours to ask.
 pub fn born(pid: u32) -> Option<SystemTime> {
+    times(pid).map(|t| time(t[0]))
+}
+
+/// Seconds of one core that this one program has used since its start.
+pub fn burnt(pid: u32) -> Option<f64> {
+    times(pid).map(|t| (t[2] + t[3]) as f64 / 1e7)
+}
+
+/// Its start, its end, and what it has used of the processor: inside Windows, and by itself.
+fn times(pid: u32) -> Option<[u64; 4]> {
     let h = process(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
-    let [mut born, mut a, mut b, mut c] = [FILETIME::default(); 4];
-    check(unsafe { GetProcessTimes(h.as_raw_handle(), &mut born, &mut a, &mut b, &mut c) }).ok()?;
-    Some(time(u64::from(born.dwHighDateTime) << 32 | u64::from(born.dwLowDateTime)))
+    let [mut a, mut b, mut c, mut d] = [FILETIME::default(); 4];
+    check(unsafe { GetProcessTimes(h.as_raw_handle(), &mut a, &mut b, &mut c, &mut d) }).ok()?;
+    Some([a, b, c, d].map(|t| u64::from(t.dwHighDateTime) << 32 | u64::from(t.dwLowDateTime)))
 }
 
 /// The program that listens on this port of the PC.

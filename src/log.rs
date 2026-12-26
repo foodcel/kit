@@ -2,6 +2,7 @@
 //! the link knows of it (F274). `studio.rs` waits here for "signed in", "open" and "closed", `play.rs` for the values of the parts.
 //! The log also holds the account's name: only what games print may leave this file (F27).
 
+use crate::win;
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
@@ -16,8 +17,9 @@ pub struct Log {
     rest: Vec<u8>,
     /// Does the last head belong to something a game said? Then lines without a head go on with it.
     said: bool,
-    /// When Studio last took a message of the link, which asks it every 5 s. Connection 0 is Roblox's own: that one lives on in a frozen Studio.
-    pub pulse: Option<Instant>,
+    /// When Studio last took a message of the link, which asks it every 5 s, and what it had used of the processor by then. Connection 0 is
+    /// Roblox's own: that one lives on in a frozen Studio.
+    pub pulse: Option<(Instant, f64)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -72,7 +74,7 @@ impl Log {
         }
         let line = line(l);
         if line == Some(Line::Message) && !l.contains(" ws: 0 ") {
-            self.pulse = Some(Instant::now());
+            self.pulse = win::burnt(self.pid).map(|cpu| (Instant::now(), cpu));
         }
         self.said = matches!(line, Some(Line::Print(_) | Line::Warning(_) | Line::Error(_)));
         line
@@ -141,7 +143,7 @@ mod tests {
     fn a_log_that_grows_in_bad_places() {
         let path = std::env::temp_dir().join(format!("kit-test-log-{}", std::process::id()));
         let mut out = File::create(&path).unwrap();
-        let mut log = Log::follow(&path, 0).unwrap();
+        let mut log = Log::follow(&path, std::process::id()).unwrap();
         let head = "2026-12-23T15:41:36.372Z,0.372715,647c,6";
         let mut say = |t: String| {
             out.write_all(t.as_bytes()).unwrap();
