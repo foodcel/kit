@@ -363,7 +363,7 @@ function KIT.go()
 			end)
 			repeat lives = false until not wait_for(p.max + 10, function() return got or lives end) or got
 			if not got then
-				good, text = false, "\0the player's side does not answer any more: does its code run for ever without a task.wait()?\0"
+				good, text = false, "\0the player's side does not answer any more: its code runs for ever without a task.wait(), or the game sent it something very big (a script of 27 MB cuts it off from the server)\0"
 			elseif not got[1] then
 				good, text = false, "\0the player's side broke off: " .. safe(tostring(got[2])) .. "\0"
 			else
