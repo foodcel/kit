@@ -251,6 +251,19 @@ fn misfits(at: usize, before: &[Part], parts: &[Part]) -> Vec<(usize, String)> {
             ));
         }
     }
+    // Surely too long for one script of Roblox (F130). `play.rs` still checks the whole one, with what kit adds to it
+    let long = |is: fn(&Kind) -> bool| {
+        parts.iter().filter(|p| is(&p.kind)).map(|p| p.code.trim().len()).sum::<usize>() > 190_000
+    };
+    for (side, long) in [
+        ("server", long(|k| matches!(k, Kind::Server { .. }))),
+        ("client", long(|k| matches!(k, Kind::Client { .. }))),
+    ] {
+        if long {
+            let why = "parts are too long together: a script in Roblox takes 200,000 letters";
+            wrong.push((at, format!("the {side} {why}")));
+        }
+    }
     wrong
 }
 
@@ -838,5 +851,17 @@ mod tests {
         }
         let many = read(&"--@ wait\n".repeat(13)).unwrap_err();
         assert!(many.lines().count() == 11 && many.ends_with("and 3 more"), "{many}");
+    }
+
+    /// Red when a job that no script of Roblox can hold is handed in, waits for a Studio and only then is refused (j123 on 25 Dec: 34 s).
+    #[test]
+    fn a_job_too_long_for_roblox_is_refused_at_once() {
+        let of = |n| read(&format!("--@ server\n{}\n--@ client\nreturn 1", "a".repeat(n)));
+        assert!(of(190_000).is_ok());
+        assert!(of(190_001).unwrap_err().contains("the server parts are too long together"));
+        let two = "a".repeat(100_000);
+        assert!(read(&format!("--@ server\n{two}\n--@ client\n{two}")).is_ok(), "a script each");
+        assert!(read(&format!("--@ client\n{two}\n--@ client\n{two}")).is_err(), "one script");
+        assert!(read(&format!("--@ edit\n{two}{two}")).is_ok(), "edit parts go one by one");
     }
 }
