@@ -40,6 +40,9 @@ pub struct Answer {
     pub errors: Vec<String>,
     #[serde(default)]
     pub warnings: u32,
+    /// Each kind of them, the most common first: how often it came, and the first of it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub common: Vec<String>,
     /// What Studio could not show, said once.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub grey: String,
@@ -107,6 +110,8 @@ pub struct Shown {
 /// Letters for a whole call, its jobs share them: more than that an agent cuts away itself, and not where we would (F195). Two of four
 /// fresh agents had to ask again when a job alone got no more than 2,000.
 pub const ALL: usize = 8000;
+/// So many kinds of warnings are said in words. In 4 of 5 jobs of 25 and 26 Dec that was all there were (F392).
+const COMMON: usize = 3;
 
 /// The whole answer to a call. `note` stands under line 1: "your same call from 10:31", for instance.
 pub fn text(jobs: &[Shown], note: &str) -> String {
@@ -153,7 +158,13 @@ fn block(j: &Shown, room: usize) -> String {
     lines.extend(Some(a.grey.clone()).filter(|g| !g.is_empty()));
     let prints = j.file.with_file_name("prints.txt");
     if prints.metadata().is_ok_and(|m| m.len() > 0) {
-        lines.push(format!("printed by the game, {} warnings: {}", a.warnings, prints.display()));
+        // A job that was stopped knows of none, and there may be some
+        let many = Some(a.warnings).filter(|n| *n > 0).map(|n| format!(", {n} warnings"));
+        lines.push(format!(
+            "printed by the game{}: {}",
+            many.unwrap_or_default(),
+            prints.display()
+        ));
     }
     // The head keeps 600 letters whatever else there is: verdict and reason stand in it. The rest shares what is left.
     let short = cut(&head, 600);
@@ -170,6 +181,14 @@ fn block(j: &Shown, room: usize) -> String {
         let short = cut(l, each);
         whole &= short == *l;
         out += &format!("  {short}\n");
+    }
+    // Right behind the line that counts them, in the room that is left: no result gives way to a warning
+    let said = a.common.len().min(COMMON).min(room.saturating_sub(out.len()) / 170);
+    for kind in &a.common[..said] {
+        out += &format!("    {}\n", cut(kind, 160));
+    }
+    if (1..a.common.len()).contains(&said) {
+        out += &format!("    and {} kinds more\n", a.common.len() - said);
     }
     if !whole {
         out += &format!("  whole: {}\n", j.file.display());
@@ -255,6 +274,26 @@ mod tests {
         let t = text(&[shown(7, a)], "");
         assert!(t.contains("R[1] client until ") && t.contains("…: [1,2]  a.jpg\n"), "{t}");
         assert!(!t.contains("whole:"), "nothing is missing that the agent does not know: {t}");
+    }
+
+    /// Red when an agent reads only how many warnings came, when the most common ones are not the first, or when they push a result out.
+    #[test]
+    fn the_most_common_warnings_stand_there_in_words() {
+        let mut a = answer(Verdict::Ok, "");
+        a.common = [90, 12, 2, 1].map(|n| format!("{n}x no room {}", "x".repeat(300))).into();
+        let long = |a: &Answer, v: usize| {
+            let mut a = a.clone();
+            a.parts[0].value = Some("é".repeat(v));
+            block(&shown(7, a), 2_000)
+        };
+        let t = long(&a, 1);
+        let at = |what: &str| t.find(what).unwrap_or_else(|| panic!("no {what:?} in {t}"));
+        assert!(at("    90x no room x") < at("    12x no") && at("    12x") < at("    2x no"));
+        assert!(t.ends_with("…\n    and 1 kinds more\n") && t.len() < 1_000, "{t}");
+        let full = long(&a, 20_000);
+        let without = full.split("    90x").next().unwrap().len();
+        a.common.clear();
+        assert_eq!(without, long(&a, 20_000).split("  whole").next().unwrap().len(), "{full}");
     }
 
     /// The error of a `try` part on the way is not the reason at the end, and is shown.

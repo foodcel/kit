@@ -17,6 +17,7 @@ use crate::studio::{Heard, Studio, secs};
 use crate::win;
 use crate::window::{self, Players};
 use serde_json::{Value, json};
+use std::cmp::Reverse;
 use std::collections::VecDeque;
 use std::fs;
 use std::hash::{BuildHasher, Hasher, RandomState};
@@ -76,6 +77,7 @@ struct Ear {
     /// The next line may belong to the last of them.
     open_error: bool,
     warnings: u32,
+    kinds: Vec<Alike>,
     /// The images that `shot` has asked for in the place of surfaces: what Studio says of them is no word of the game.
     lent: Vec<String>,
     /// The surfaces whose pack Studio could not fetch.
@@ -92,6 +94,15 @@ struct Ear {
     burnt: VecDeque<(Instant, f64, f64)>,
     /// On a full PC the game could not keep up: Studio has stood still for seconds and did not compute in them (F346), or was late (F351).
     starved: bool,
+}
+
+/// Warnings that differ only in names and numbers (`words_of`).
+struct Alike {
+    words: String,
+    times: u32,
+    first: String,
+    /// All of them are the first one again.
+    same: bool,
 }
 
 enum Got {
@@ -198,6 +209,7 @@ impl Studio {
             parts: parts_ended,
             errors: ear.errors.iter().map(|e| ear.nameless(e)).collect(),
             warnings: ear.warnings,
+            common: ear.common(),
             grey: ear.nameless(&ear.grey()),
         };
         let good = verdict == Verdict::Ok;
@@ -769,6 +781,9 @@ impl<'a> Play<'a> {
 }
 
 const NO_PACK: &str = "Failed to fetch TexturePack in ";
+/// Roblox's own menus say that, twelve times for each player, in an empty place, too (F392).
+const NO_CORNER: &str =
+    "Failed to apply StyleRule property 'CornerRadius' from '>> .RoundedCorner8 ";
 const OURS: &str = "kit's own line";
 /// How Roblox ends code that runs for 10 s without a wait on the server of a game. On the player's side and in Edit nothing ends it (F327).
 const TOO_LONG: &str = "exhausted allowed execution time";
@@ -824,11 +839,19 @@ impl Ear {
             Line::Error(t) if t.contains(crate::shot::LENT) => {
                 self.tripped.get_or_insert(t);
             }
-            Line::Warning(t) if self.lent.iter().any(|url| t.contains(&format!("{url} "))) => {}
+            Line::Warning(t)
+                if t.starts_with(NO_CORNER)
+                    || self.lent.iter().any(|url| t.contains(&format!("{url} "))) => {}
             Line::Warning(t) => {
                 self.warned = t.starts_with("Script has run for over");
                 self.warnings += 1;
                 self.write("warning: ", &t);
+                let words = words_of(&t);
+                if let Some(k) = self.kinds.iter_mut().find(|k| k.words == words) {
+                    (k.times, k.same) = (k.times + 1, k.same && k.first == t);
+                } else if self.kinds.len() < 50 {
+                    self.kinds.push(Alike { words, times: 1, first: t, same: true });
+                }
             }
             Line::Stack(t) if warned => {
                 let place = self.words(&t.replace("', Line ", ":")).0;
@@ -875,6 +898,17 @@ impl Ear {
             )
         });
         grey.into_iter().chain(tripped).collect::<Vec<_>>().join("\n")
+    }
+
+    /// The kinds of warnings, the most common first: `3x` one and the same, or `3 like` the first of them.
+    fn common(&self) -> Vec<String> {
+        let mut all: Vec<_> = self.kinds.iter().collect();
+        all.sort_by_key(|k| Reverse(k.times));
+        let say = |k: &Alike| {
+            let how = if k.same { "x" } else { " like" };
+            format!("{}{how} {}", k.times, self.nameless(&self.words(&k.first).0))
+        };
+        all.into_iter().map(say).collect()
     }
 
     /// In a game the one player has the account's name. In what the job says he is `LocalPlayer`.
@@ -943,6 +977,16 @@ impl Ear {
         }
         Some((n.parse().unwrap_or(0), word.into(), unescaped(&self.pieces)))
     }
+}
+
+/// What warnings of one kind share: the plain words, and the `[Tag]` in front. Names, numbers and paths differ from thing to thing.
+fn words_of(text: &str) -> String {
+    let name = |w: &str| {
+        let w = w.trim_matches(|c: char| !c.is_alphanumeric());
+        !w.chars().all(char::is_alphabetic) || w.chars().skip(1).any(char::is_uppercase)
+    };
+    let word = |w| if name(w) && !w.starts_with('[') { "#" } else { w };
+    text.split_whitespace().map(word).collect::<Vec<_>>().join(" ")
 }
 
 /// `%0A` is a line break. `say` in play.luau writes each sign that could break a line so, and `%` itself.
@@ -1187,6 +1231,33 @@ return 1"#;
         assert!(ear.grey().contains(&path("Workspace.Camera.kit_lent")), "{}", ear.grey());
         ear.hear(no(123));
         assert_eq!((ear.warnings, ear.said.lines().count()), (1, 2));
+    }
+
+    /// Red when the same fault of a hundred things fills the answer, when two faults are taken for one, when Roblox's own word is a warning
+    /// of the game, or when the account's name comes along.
+    #[test]
+    fn warnings_of_one_kind_are_one() {
+        let mut ear = ear();
+        ear.player = "Somebody_9".into();
+        let mut hear = |t: String| _ = ear.hear(Line::Warning(t));
+        hear("[Saves] no DataStore: it lasts as long as this server".into());
+        (0..3).for_each(|n| hear(format!("[Sky] no look for {n}99 (signs/a_{n}), Somebody_9")));
+        (0..2).for_each(|n| hear(format!("[Sky] no sound for {n}99 (signs/a_{n})")));
+        (0..12)
+            .for_each(|_| hear(format!("{NO_CORNER}::UICorner': Unable to cast string to UDim")));
+        ["AmbientLight", "Carry_2"]
+            .iter()
+            .for_each(|n| hear(format!("[Client] {n} failed to start")));
+        (0..4).for_each(|_| hear("No room for an EditableMesh.".into()));
+        let right = [
+            "4x No room for an EditableMesh.",
+            "3 like [Sky] no look for 099 (signs/a_0), LocalPlayer",
+            "2 like [Sky] no sound for 099 (signs/a_0)",
+            "2 like [Client] AmbientLight failed to start",
+            "1x [Saves] no DataStore: it lasts as long as this server",
+        ];
+        assert_eq!(ear.common(), right);
+        assert_eq!((ear.warnings, ear.said.lines().count()), (12, 12));
     }
 
     /// Red when each pack of another login is an error of the game, or when nobody hears of them.
