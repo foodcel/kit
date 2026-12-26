@@ -111,6 +111,18 @@ struct Guess {
 type MemoryKey = (String, &'static str, u64, bool, u64);
 
 impl State {
+    /// So many seconds lie between two starts while they fail. Each signs in to the owner's one login: on 25 Dec a Studio that could not come up
+    /// was started 67 times in six minutes, and Roblox refused his account (F374). So each one that did not come up (`failed`) doubles it.
+    fn rest(&self, failed: u32) -> u64 {
+        let says = |w| self.trouble.as_ref().is_some_and(|(why, _)| why.starts_with(w));
+        match () {
+            // Roblox's own no holds until another Studio has gone, or the owner has signed in: to ask often is only a burden for those that work
+            () if says(studio::HIS_TURN) => 90, // such a start may take 65 s
+            () if says(studio::TOO_MANY) => 20,
+            () if self.trouble.is_none() && failed == 0 => 0,
+            () => (5 << failed.saturating_sub(1).min(6)).min(300),
+        }
+    }
     fn waiting(&self) -> impl Iterator<Item = &Wait> {
         self.jobs.values().filter(|(_, key)| key.is_some()).map(|(w, _)| w)
     }
@@ -211,6 +223,7 @@ impl State {
         let starts = self.seats.values().filter(|s| s.state == "starts");
         let since = starts.map(|s| now_ms().saturating_sub(s.since) / 1000).max().unwrap_or(0);
         let alone = free.min(promise) + ours - line::FLOOR_OF_ONE.min(floor);
+        let failed = studio::FAILED.load(Relaxed);
         let first = self.open().find(|w| Some(w.n) == self.first).map(|w| (w.n, self.needs(w)));
         let why = |w: &Wait| {
             let (needs, warm) = (self.needs(w), warm.filter(|_| !self.has_window(w)));
@@ -228,6 +241,12 @@ impl State {
                     format!("j{n} has waited longer and needs {gb:.1} GB: it goes first")
                 }
                 _ if !self.full.is_empty() => self.full.clone(),
+                _ if self.trouble.is_some() && failed > 1 => {
+                    let rest = self.rest(failed);
+                    format!(
+                        "its Studio starts again: the last {failed} starts failed, the next one comes {rest} s after the last"
+                    )
+                }
                 _ if self.trouble.is_some() => {
                     "its Studio starts again: the last start failed".into()
                 }
@@ -670,17 +689,11 @@ impl Hub {
             }
             // One start after the other: they wait for each other's sign-in anyway, and until then the jobs may be done.
             let starts = st.seats.values().any(|s| s.state == "starts");
-            // Roblox's own no holds until another Studio has gone, or the owner has signed in: to ask often is only a burden for those that work
-            let says = |w| st.trouble.as_ref().is_some_and(|(why, _)| why.starts_with(w));
-            let rest = match () {
-                () if says(studio::HIS_TURN) => 90, // such a start may take 65 s
-                () if says(studio::TOO_MANY) => 20,
-                () => 5,
-            };
+            let rest = st.rest(studio::FAILED.load(Relaxed));
             st.full.clear();
             if st.closed.is_none()
                 && !starts
-                && (st.trouble.is_none() || started.is_none_or(|t| t.elapsed().as_secs() >= rest))
+                && started.is_none_or(|t| t.elapsed().as_secs() >= rest)
                 && let memory = win::memory()
                 && let w = st.pick(None, memory)
                 && let Some(needs) =
@@ -1811,6 +1824,24 @@ mod tests {
             &json!({"place": "C:/agent7/Big.rbxl", "size": SIZE, "world": "game", "gb": 4.65}),
         );
         assert_eq!(take(&mut st), 3, "4 GB more for each, and 6 stay free");
+    }
+
+    /// Red when a Studio that never comes up is started every 5 s for ever, when each new job gets it one more start at once, or when jobs wait
+    /// longer than before though none was started.
+    #[test]
+    fn a_studio_that_never_comes_up_is_started_ever_less_often() {
+        let mut st = State { trouble: Some(("Studio has ended".into(), 0)), ..State::default() };
+        let (mut at, mut tries) = (0, 0);
+        while at < 600 {
+            tries += 1;
+            at += st.rest(tries);
+        }
+        assert_eq!((tries, st.rest(99)), (7, 300), "in ten minutes, and it were 120");
+        st.trouble = None;
+        assert_eq!(st.rest(7), 300, "the jobs had gone, and here is a new one");
+        assert_eq!(st.rest(0), 0, "all is well");
+        st.trouble = Some((AWAY.into(), 0));
+        assert_eq!(st.rest(0), 5);
     }
 
     /// Red when a Studio that starts slowly is named as the reason of a job that has no memory anyway, or Roblox as the one who is slow though
