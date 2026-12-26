@@ -359,10 +359,15 @@ impl Program {
         lives(&self.process, 0)
     }
 
-    /// Ends it and all it started, and waits until its files are free.
-    pub fn end(&self) {
+    /// Ends it and all it started, and waits until their files are free. Gives back their numbers, its own also when it had died before: nobody
+    /// else gets one as long as its handle is held.
+    pub fn end(&self) -> Vec<(u32, OwnedHandle)> {
+        let its = |pid| Some((pid, process(pid, PROCESS_SYNCHRONIZE)?));
+        let itself = self.process.try_clone().map(|its| (self.pid, its));
+        let all: Vec<_> = self.pids().into_iter().filter_map(its).chain(itself).collect();
         unsafe { TerminateJobObject(self.group.as_raw_handle(), 1) };
-        lives(&self.process, 10_000);
+        all.iter().for_each(|(_, its)| _ = lives(its, 10_000));
+        all
     }
 
     /// Itself and all it has started that still lives.
@@ -854,6 +859,7 @@ mod tests {
         }
         let said = std::fs::read_to_string(dir.join("said")).unwrap();
         assert!(said.starts_with("0 ") && said != "0 500..500", "mouse or pipe: {said}");
+        assert_eq!(program.end().last().map(|p| p.0), Some(program.pid), "it had died before");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

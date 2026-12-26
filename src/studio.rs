@@ -254,7 +254,7 @@ impl Studio {
         FAILED.fetch_add(1, Ordering::Relaxed);
         let (pid, born) = (program.pid, SystemTime::now());
         let left = program.clone();
-        let end_after_sign_in = || aside(pid, born, left, |p| p.lives(), |p| p.end());
+        let end_after_sign_in = || aside(pid, born, left, |p| p.lives(), |p| ended(p));
         let Some(log) = our_log(&program, born) else {
             if program.lives() {
                 end_after_sign_in();
@@ -702,10 +702,15 @@ impl Studio {
     }
 
     /// One of the Studios that it listens to still runs, but has taken no message and computed nothing for so long. That of a player who has left
-    /// the test is gone.
-    pub fn silent(&self, limit: Duration) -> bool {
+    /// the test is gone. What the logs hold by now comes first: we may have stood still ourselves.
+    pub fn silent(&mut self, limit: Duration) -> bool {
+        let now = Instant::now();
+        self.lines.extend(self.logs.iter_mut().flat_map(Log::more));
+        if !self.lines.is_empty() {
+            return false;
+        }
         self.logs.iter().any(|l| {
-            let long = l.pulse.filter(|(at, _)| at.elapsed() > limit);
+            let long = l.pulse.filter(|(at, _)| now.duration_since(*at) > limit);
             let still = |(at, cpu): (Instant, f64)| {
                 win::burnt(l.pid).is_some_and(|now| now - cpu < 0.8 * at.elapsed().as_secs_f64())
             };
@@ -723,15 +728,17 @@ impl Studio {
     }
 
     pub fn end(&mut self) {
-        let ours = self.program.pids();
-        self.program.end();
-        for pid in ours {
-            // What its games made at run time: ours no longer tidy up after dead ones (F390)
-            let _ = fs::remove_dir_all(local().join("Roblox/rbx-storage-sc").join(pid.to_string()));
-        }
+        ended(&self.program);
         if let Some(place) = self.place.take() {
             away(&place.file);
         }
+    }
+}
+
+/// Ends it, and takes away what its games made at run time: ours no longer tidy up after dead ones (F390).
+fn ended(program: &Program) {
+    for (pid, _its) in program.end() {
+        let _ = fs::remove_dir_all(local().join("Roblox/rbx-storage-sc").join(pid.to_string()));
     }
 }
 
