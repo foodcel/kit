@@ -708,6 +708,12 @@ impl<'a> Play<'a> {
             if let Some(got) = self.studio.wait(slice, self.asked.as_mut(), hear)? {
                 return Ok(Some(got));
             }
+            // It stands still for good, and `limit` can be many minutes (F388). On a full PC one that computes may get no turn, but its loop has a
+            // name in the log
+            if self.studio.silent(secs(60)) && self.ear.runs_on.is_none() && !self.full() {
+                self.studio.hangs = true;
+                return Err(Stop::Dead("Studio hangs".into()));
+            }
         }
         Ok(None)
     }

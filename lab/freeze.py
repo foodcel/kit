@@ -4,7 +4,8 @@ Red when a wait in the game goes by the clock on the wall: the gate, the player'
 Studio that had no turn is believed the first time: Roblox ends `counts` after 10 s on the wall, though it computes for 3. Red when `web`, which may
 not run twice, loses its own error.
 `twice`, 3 min: the gate, frozen in two Studios one after the other for longer than kit waits: red when it calls that a loop. And code that takes
-3 s in each frame, for ever: red when that has no end. And a loop that starts after a pause: on a PC that is not full it has to take one try, not two."""
+3 s in each frame, for ever: red when that has no end. And a loop that starts after a pause: on a PC that is not full it has to take one try, not two.
+And the gate with 5 minutes of patience in a Studio that stands still for 100 s: red when kit waits for it, and not only for the minute (F388)."""
 import ctypes, json, os, shutil, subprocess, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from turn import turn
@@ -14,6 +15,7 @@ GATE = '--@ job gate\n--@ server\ntask.delay(3, function() workspace:SetAttribut
 JOBS = [(GATE, 2, 70, 2, ['OK', 'open']),
     ('--@ job slow\n--@ server max=3s\nwhile true do local t = os.clock() repeat until os.clock() - t > 3 task.wait() end\n', 1, 0, 0,
      ['FAIL', 'not over after 3 s, and Studio stood still for']),
+    (GATE.replace('gate', 'patient', 1).replace('max=15s', 'max=300s'), 2, 100, 1, ['OK', 'open']),
     ('--@ job loop\n--@ server\ntask.wait(4) while true do end\n', 1, 0, 0, ['FAIL', 'Roblox ended this code after 10 s'])] if twice else [
     (GATE, 2, 16, 1, ['OK', 'open']),
     ('--@ job side\n--@ client max=4s\ntask.wait(3) return "back"\n', 1, 16, 1, ['OK', 'back']),
@@ -52,6 +54,6 @@ with turn(gb=2.6, minutes=5, who='freeze', core=True):
 wrong = 0
 for n, (_, _, _, times, right) in enumerate(JOBS, 1):
     a = read(f'{here}/home/jobs/{n}/answer.json'); said = json.dumps(a); tries = open(f'{here}/home/jobs/{n}/tries').read().strip()
-    froze = sum(j == n for j, _ in frozen); good = a.get('verdict') == right[0] and right[1] in said and froze == times; wrong += not good
+    froze = sum(j == n for j, _ in frozen); good = a.get('verdict') == right[0] and right[1] in said and froze == times and (not twice or len(tries) == froze + 1); wrong += not good
     print(f"{'right' if good else 'WRONG'}  job {n}: {a.get('verdict')}, frozen {froze} times, try {tries} | {a.get('why') or [p['value'] for p in a.get('parts', [])]}")
 print(f'{time.time() - t0:.0f} s, {"ALL RIGHT" if not wrong else str(wrong) + " WRONG"}'); sys.exit(bool(wrong))

@@ -30,12 +30,15 @@ use std::time::{Duration, Instant, SystemTime};
 /// until the last one is there no player would get his character, and the next job not even an answer (F345).
 /// And Roblox lets 12 Studios run on a PC, or fewer when 2 GB for each are more than it has: one too many ends itself as it starts (F349).
 /// Ours without a window need less than half. How many run is decided in line.rs, by the memory and the processors that are there.
+/// And what a game makes at run time lies in one file that Studio holds open, not in hundreds of small ones: a player that has run for a minute
+/// takes the small ones of every Studio away, as if it were dead, and the game stands still for good. Nor do ours take those of players (F390).
 /// `theirs`: what Roblox sends; Studio keeps it in a file, so a new version brings its own rules (F286).
 fn switches(theirs: &Value, players: bool) -> String {
     // The picture's level: this Windows user's Studios stand on 1, where glow and smooth edges are missing, with a window too
     let mut all = json!({"DFIntDebugFRMQualityLevelOverride": "21", "DFIntTaskSchedulerTargetFps": "240", "FFlagGameBasicSettingsFramerateCap5": "False", "DFLogWebSocketTrace": "7",
         "FFlagDeviceSimulatorPerformanceV1": "False", "FFlagTexturePackShadowUploadPropertySets": "False", "FIntTexturePackShadowUploadPropertySetsHundredthPercent": "0",
-        "DFIntHttpParallelLimit_RequestContentProvider": "12", "FIntStudioMaxInstanceCount": "256", "FIntStudioPerInstanceMemoryMB": "500"});
+        "DFIntHttpParallelLimit_RequestContentProvider": "12", "FIntStudioMaxInstanceCount": "256", "FIntStudioPerInstanceMemoryMB": "500",
+        "FFlagRbxStorageSessionScopedSqliteCache": "True", "DFIntRbxStorageNumSessionScopedDataRemovedPerIter": "0"});
     let sent = |name| theirs["applicationSettings"][name].as_str().or(theirs[name].as_str());
     for name in ["DFStringHttpRetryOverridesDsv2", "FStringHttpRetryOverridesDsv2Static"] {
         let rules = sent(name).filter(|t| !t.is_empty()).into_iter().chain([NO_REST]);
@@ -261,7 +264,7 @@ impl Studio {
         let mut studio = Studio {
             link,
             server: None,
-            logs: vec![Log::follow(&log)?],
+            logs: vec![Log::follow(&log, program.pid)?],
             program,
             usual: gb,
             most: gb,
@@ -698,6 +701,18 @@ impl Studio {
         self.lines.extend(lines);
     }
 
+    /// One of the Studios that it listens to still runs, but has taken no message and computed nothing for so long. That of a player who has left
+    /// the test is gone.
+    pub fn silent(&self, limit: Duration) -> bool {
+        self.logs.iter().any(|l| {
+            let long = l.pulse.filter(|(at, _)| at.elapsed() > limit);
+            let still = |(at, cpu): (Instant, f64)| {
+                win::burnt(l.pid).is_some_and(|now| now - cpu < 0.8 * at.elapsed().as_secs_f64())
+            };
+            long.is_some_and(still) && self.program.pids().contains(&l.pid)
+        })
+    }
+
     pub fn file(&self) -> Option<&Path> {
         self.place.as_ref().map(|p| p.file.as_path())
     }
@@ -708,7 +723,12 @@ impl Studio {
     }
 
     pub fn end(&mut self) {
+        let ours = self.program.pids();
         self.program.end();
+        for pid in ours {
+            // What its games made at run time: ours no longer tidy up after dead ones (F390)
+            let _ = fs::remove_dir_all(local().join("Roblox/rbx-storage-sc").join(pid.to_string()));
+        }
         if let Some(place) = self.place.take() {
             away(&place.file);
         }
@@ -1114,7 +1134,7 @@ mod tests {
     fn our_number_is_found_and_no_stranger_is_harmed() {
         let path = std::env::temp_dir().join(format!("kit-test-whose-{}", std::process::id()));
         let ours = fs::File::create(&path).unwrap();
-        let mut log = Log::follow(&path).unwrap();
+        let mut log = Log::follow(&path, 0).unwrap();
         let late = ours.try_clone().unwrap(); // the same place in the file
         let with_window = ours.try_clone().unwrap();
         let (tell, asked) = std::sync::mpsc::channel();

@@ -301,7 +301,7 @@ end) return 42"#
                 if !direct {
                     studio.program.rests(true)
                 } // its copies play now, and need the memory
-                logs.push((pid, Log::follow(&path)?));
+                logs.push((pid, Log::follow(&path, pid)?));
             }
             if head.contains("for process '") {
                 seen.push(path);
