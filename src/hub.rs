@@ -794,7 +794,14 @@ impl Hub {
             None => Studio::start(&self.home),
             Some(job) => seat
                 .for_window(job)
-                .and_then(|(quiet, parts)| window::start(&self.home, &quiet, &parts)),
+                .and_then(|(quiet, parts)| {
+                    if window::direct(&parts, job.tries(), job.call()?.after) && !job.has("direct") && !job.has("stop") {
+                        job.mark("direct", "").map_err(at(&job.dir))?;
+                        window::server(&self.home, &quiet, &parts, job)
+                    } else {
+                        window::start(&self.home, &quiet, &parts)
+                    }
+                }),
         };
         let mut studio = match started {
             Ok(studio) => studio,
@@ -1088,6 +1095,7 @@ impl Chair<'_> {
         loop {
             self.one(studio, &job)?;
             self.hub.state().over(self.id);
+            if studio.file().is_none() { return Ok(()) }
             self.is("ready");
             let (long, played) = (began.elapsed().as_secs() > IN_A_ROW, Instant::now());
             let next = loop {
@@ -1190,7 +1198,7 @@ impl Chair<'_> {
             ));
         }
         let held = self.hub.state().seats.get(&self.id).is_some_and(|s| s.held.is_some());
-        if !held || saves {
+        if studio.server.is_none() && (!held || saves) {
             self.is("opens");
             self.set(|s| s.place.clear());
             if let Err(why) = studio.open(&quiet) {

@@ -100,22 +100,50 @@ enum Got {
 
 const INSIDE: &str = concat!(include_str!("input.luau"), include_str!("play.luau"));
 /// The same as the module `Ours` under our scripts.
-fn ours() -> String {
-    quoted(&format!("return function(SIDE, N, PARTS, KEEP, START, COUNT, script) {INSIDE}\nend"))
+pub fn ours() -> String {
+    format!("return function(SIDE, N, PARTS, KEEP, START, COUNT, script) {INSIDE}\nend")
+}
+
+fn steps(parts: &[Part], on: bool) -> (Vec<usize>, Vec<usize>, Option<usize>, bool) {
+    let first = if on { Some(0) } else { parts.iter().position(|p| starts(&p.kind)) };
+    let silent = parts.iter().position(|p| p.kind == Kind::NoErrors).map(|i| i + 1);
+    let played = (1..=parts.len()).filter(|n| !of_the_hub(&parts[n-1].kind) && parts[n-1].kind != Kind::NoErrors);
+    let (before, mut game): (Vec<_>, Vec<_>) = played.partition(|n| *n <= first.unwrap_or(parts.len()));
+    if game.is_empty() {
+        // Alone, noerrors waits three seconds and game waits for the player.
+        game.extend(silent.or_else(|| parts.iter().position(|p| matches!(p.kind, Kind::Game { .. })).map(|i| i+1)));
+    }
+    (before, game, silent, first.is_some() || silent.is_some())
+}
+
+fn word() -> String {
+    format!("KIT{:x}", RandomState::new().build_hasher().finish())
+}
+
+pub fn plant(parts: &[Part], from: &std::path::Path, out: &std::path::Path) -> Result<String, String> {
+    let name = word();
+    let start = 15 + (from.metadata().map_err(at(from))?.len() >> 20);
+    let scripts = Play::scripts(parts, &steps(parts, false).1, &name, window::game(parts).0, start)?;
+    let scripts: Vec<_> = scripts.into_iter().map(|[side,a,b]| [name.clone()+&side, a+&b]).collect();
+    fs::write(out, json!(scripts).to_string()).map_err(at(out))?;
+    crate::place::ask("plant", &[from, out])?;
+    Ok(name)
 }
 
 impl Studio {
     /// The place is open, or the game of the job before is still held. Writes into the job's folder only. `again`: it may be played once more.
     pub fn play(&mut self, job: &Folder, parts: &[Part], again: bool) -> End {
         let began = Instant::now();
-        self.begin();
-        let name = format!("KIT{:x}", RandomState::new().build_hasher().finish());
+        let (name, players) = match self.server.take() {
+            Some((name, players)) => (name, Some(players)),
+            None => { self.begin(); (word(), None) }
+        };
         let text = fs::read_to_string(job.path("job.luau")).unwrap_or_default();
         let text: Vec<String> = text.lines().map(String::from).collect();
         let ear = Ear { name, lines: text.len(), ..Ear::default() };
         let alone = self.is_alone()
             || parts.iter().any(|p| matches!(p.kind, Kind::Game { players: 0, .. }));
-        let (asked, ended, saved, players) = (None, vec![], None, None);
+        let (asked, ended, saved) = (None, vec![], None);
         let studio = self;
         let mut play = Play { studio, job, parts, text, ear, alone, asked, ended, saved, players };
         let end = play.run();
@@ -178,24 +206,12 @@ impl<'a> Play<'a> {
             let why = "`size=` and more players need a Studio with a window, and this one has none";
             return Err(Stop::Dead(why.into()));
         }
-        let all: Vec<(usize, &Part)> = (1..).zip(parts).collect();
         let on = self.studio.plays();
-        let silent = all.iter().find(|(_, p)| p.kind == Kind::NoErrors).copied();
-        let first = if on { Some(0) } else { all.iter().position(|(_, p)| starts(&p.kind)) };
-        let first = first.unwrap_or(all.len());
-        let (before, game) = all.split_at(first);
-        let played = |list: &[(usize, &'_ Part)]| -> Vec<usize> {
-            let mine = |(_, p): &&(usize, &Part)| !of_the_hub(&p.kind) && p.kind != Kind::NoErrors;
-            list.iter().filter(mine).map(|(n, _)| *n).collect()
-        };
-        let (before, mut in_game) = (played(before), played(game));
-        if in_game.is_empty() {
-            // Alone, `noerrors` is a wait for the first 3 seconds of the game, and `game` one until the player is in
-            let game = all.iter().find(|(_, p)| matches!(p.kind, Kind::Game { .. }));
-            in_game.extend(silent.as_ref().or(game).map(|(n, _)| *n));
-        }
-        let plays = first < all.len() || silent.is_some();
-        let mut scripts = if plays { self.scripts(&in_game)? } else { vec![] };
+        let (before, in_game, silent, plays) = steps(parts, on);
+        let count = if self.alone { 0 } else { window::game(parts).0 };
+        let mut scripts = if plays && self.players.is_none() {
+            Self::scripts(parts, &in_game, &self.ear.name, count, self.start()).map_err(|e| Stop::Over(Verdict::Bad, e))?
+        } else { vec![] };
         let edits = before.iter().any(|n| parts[n - 1].kind == Kind::Edit);
         let save = edits
             && parts.iter().any(|p| {
@@ -203,7 +219,8 @@ impl<'a> Play<'a> {
             });
 
         // The place, in as few trips as its pictures allow. The first one looks at the spelling of everything
-        let mut trip = Edit { check: spelling(parts), ..Edit::default() };
+        let mut trip = Edit::default();
+        if self.players.is_none() { trip.check = spelling(parts) }
         for n in before {
             if self.part(n).kind == Kind::Edit {
                 trip.edits.push(n);
@@ -226,7 +243,7 @@ impl<'a> Play<'a> {
         if plays {
             self.game(&in_game, on)?;
         }
-        if let Some((n, _)) = silent {
+        if let Some(n) = silent {
             let error =
                 self.ear.errors.first().map(|e| format!("the game has logged an error: {e}"));
             self.note(n, "", error, vec![], 0)?;
@@ -258,7 +275,7 @@ impl<'a> Play<'a> {
             u8::from(!self.alone),
             join(check),
             join(plant),
-            if scripts.is_empty() { "nil".into() } else { ours() }
+            if scripts.is_empty() { "nil".into() } else { quoted(&ours()) }
         );
         if !edits.is_empty() {
             self.studio.changed();
@@ -294,11 +311,10 @@ impl<'a> Play<'a> {
     }
 
     /// The two scripts: our half, then each part on the line it has in the agent's text, then the start.
-    fn scripts(&self, in_game: &[usize]) -> Result<Vec<[String; 3]>, Stop> {
-        let count = if self.alone { 0 } else { window::game(self.parts).0 };
-        let start = self.start() + if count > 1 { 60 } else { 0 }; // the copies come up to 15 s apart
+    fn scripts(parts: &[Part], in_game: &[usize], name: &str, count: u8, start: u64) -> Result<Vec<[String; 3]>, String> {
+        let start = start + if count > 1 { 60 } else { 0 }; // the copies come up to 15 s apart
         let list = in_game.iter().map(|n| {
-            let p = self.part(*n);
+            let p = &parts[*n - 1];
             let (kind, seconds) = match &p.kind {
                 Kind::Server { .. } => ("server", 0.0),
                 Kind::Client { .. } => ("client", 0.0),
@@ -319,23 +335,23 @@ impl<'a> Play<'a> {
                 p.measure, p.player
             )
         });
-        let (list, keep) = (join(list), keeps(self.parts));
+        let (list, keep) = (join(list), keeps(parts));
         let mut both = vec![];
-        for side in ["Server", "Client"].into_iter().filter(|s| !self.alone || *s == "Server") {
-            let hello = if count > 1 { window::hello(side, &self.ear.name) } else { String::new() };
+        for side in ["Server", "Client"].into_iter().filter(|s| count > 0 || *s == "Server") {
+            let hello = if count > 1 { window::hello(side, name) } else { String::new() };
             let mut before = format!(
                 "{hello}local KIT = require(script:WaitForChild(\"Ours\"))(\"{side}\", \"{}\", {{{list}}}, {keep}, {}, {}, script) local R, onscreen, settings, UserSettings = KIT.R, KIT.INPUT.onscreen, KIT.owners, KIT.owners ",
-                self.ear.name, start, count
+                name, start, count
             );
             // A click or a key is ours, so it stands on our side of the agent's line 1
             for n in in_game.iter().filter(|_| side == "Client") {
-                if let Some(code) = window::code(self.part(*n), count) {
+                if let Some(code) = window::code(&parts[*n - 1], count) {
                     before += &format!("KIT.F[{n}] = function() {code} end ");
                 }
             }
             let (mut after, mut line) = (String::new(), 0);
             for n in in_game {
-                let p = self.part(*n);
+                let p = &parts[*n - 1];
                 let here = match side {
                     "Server" => matches!(p.kind, Kind::Server { .. }),
                     _ => matches!(p.kind, Kind::Client { .. }),
@@ -361,7 +377,7 @@ impl<'a> Play<'a> {
                     "the {} parts are too long together: a script in Roblox takes 200,000 letters",
                     side.to_lowercase()
                 );
-                return Err(Stop::Over(Verdict::Bad, why));
+                return Err(why);
             }
             both.push([side.to_string(), before, after]);
         }
@@ -374,7 +390,7 @@ impl<'a> Play<'a> {
         for [side, before, after] in scripts.iter().rev() {
             let code = format!(
                 "local s, ours = Instance.new(\"Script\"), Instance.new(\"ModuleScript\") ours.Name, ours.Source, ours.Parent = \"Ours\", {}, s s.Name = \"{}{side}\" s.RunContext = Enum.RunContext.{side} s.Source = {} s.Parent = game:GetService(\"TestService\") return 42",
-                ours(),
+                quoted(&ours()),
                 self.ear.name,
                 quoted(&format!("{before}{after}"))
             );
@@ -399,9 +415,9 @@ impl<'a> Play<'a> {
 
     fn game(&mut self, in_game: &[usize], on: bool) -> Result<(), Stop> {
         let count = window::game(self.parts).0;
-        if count > 1 {
+        if count > 1 && self.players.is_none() {
             self.players = Some(Players::start(self.studio, &self.ear.name, count)?);
-        } else if !on && !self.alone {
+        } else if count == 1 && !on && !self.alone {
             self.asked = Some(self.studio.start_game()?);
         }
         self.listen(in_game, false, self.start() + CHARACTER)
