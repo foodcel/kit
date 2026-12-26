@@ -249,9 +249,15 @@ pub fn today() -> String {
     format!("{}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay)
 }
 
-/// Started by a click: nobody has given us anything to print to. Windows opens no black box for it either (icon/kit.manifest).
+/// Started by a click: whoever does that says how the window shall be shown, and gives nothing to print to. An agent's program that gives
+/// nothing either says no word of a window. No black box comes with the click (icon/kit.manifest).
 pub fn by_icon() -> bool {
-    unsafe { GetFileType(io::stdout().as_raw_handle()) == FILE_TYPE_UNKNOWN }
+    let mut start = STARTUPINFOW::default();
+    unsafe {
+        GetStartupInfoW(&mut start);
+        let shown = start.dwFlags & STARTF_USESHOWWINDOW != 0 && start.wShowWindow != 0;
+        shown && GetFileType(io::stdout().as_raw_handle()) == FILE_TYPE_UNKNOWN
+    }
 }
 
 /// Starts a program that lives on when we end, out of the job of the agent's shell (F146).

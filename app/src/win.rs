@@ -11,7 +11,9 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::io::Read;
 use std::mem::ManuallyDrop;
+use std::os::windows::process::CommandExt;
 use std::path::{Component, Path, PathBuf, Prefix};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use windows::Win32::Foundation::*;
@@ -29,8 +31,9 @@ use windows::Win32::System::DataExchange::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::*;
 use windows::Win32::System::Threading::{
-    CreateMutexW, GetStartupInfoW, OpenProcess, PROCESS_SYNCHRONIZE, STARTF_USESHOWWINDOW,
-    STARTUPINFOW, WaitForSingleObject,
+    CreateMutexW, DETACHED_PROCESS, GetCurrentProcess, GetStartupInfoW, OpenProcess,
+    PROCESS_NAME_WIN32, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, QueryFullProcessImageNameW,
+    STARTF_USESHOWWINDOW, STARTUPINFOW, TerminateProcess, WaitForSingleObject,
 };
 use windows::Win32::System::Time::*;
 use windows::Win32::UI::Accessibility::*;
@@ -57,7 +60,8 @@ pub const SIZE: (f32, f32) = (1180.0, 820.0);
 const LEAST: (i32, i32) = (480, 480);
 /// So long he has not touched the window before that of a new kit takes its place.
 const REST: i64 = 600_000;
-const INSTEAD: &str = "--instead";
+/// Names the window that such a one replaces, as `<window>:<process>`.
+const INSTEAD: &str = "KIT_INSTEAD";
 const CLASS: PCWSTR = w!("studio-kit");
 const NAME: PCWSTR = w!("studio kit");
 /// `BG` as GDI has it: 0x00BBGGRR.
@@ -806,8 +810,8 @@ struct App {
     /// When the last picture was drawn, and when he last touched the window.
     painted: i64,
     touched: i64,
-    /// This program's file as it was at the start.
-    file: Option<(SystemTime, u64)>,
+    /// The window of a new kit that was called to take this one's place, and which file it is from.
+    heir: Option<(Child, Stamp)>,
     count: bool,
 }
 
@@ -893,21 +897,27 @@ impl App {
         }
     }
 
-    /// Lies another kit where this one came from, its window takes the place of this one (`run`). Does it not come, this one stays.
+    /// Lies another kit where this one came from, its window takes the place of this one (`run`). Does it not come, this one stays,
+    /// and calls no second time for the same file.
     fn renew(&mut self) {
-        let new = file();
-        if new.is_none() || new == self.file {
+        let Some(new) = newer() else { return };
+        if let Some((child, file)) = &mut self.heir
+            && (*file == new || matches!(child.try_wait(), Ok(None)))
+        {
             return;
         }
-        self.file = new;
         save_place(self.hwnd);
-        let more = std::env::args_os().skip(1).filter(|a| a != "window" && a != INSTEAD);
-        let none = std::process::Stdio::null;
-        let _ = std::env::current_exe().and_then(|me| {
-            let mut c = std::process::Command::new(me);
-            c.args(["window", INSTEAD]).args(more).stdin(none()).stdout(none()).stderr(none());
-            c.spawn()
+        let more = std::env::args_os().skip(1).filter(|a| a != "window");
+        let calls = std::env::current_exe().and_then(|me| {
+            let mut c = Command::new(me);
+            c.arg("window").args(more);
+            c.env(INSTEAD, format!("{}:{}", self.hwnd.0 as isize, std::process::id()));
+            c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+            // A kit from before this one knows no `window`: it shall not say so in a black box.
+            c.creation_flags(DETACHED_PROCESS.0).spawn()
         });
+        // It may still be written to: a second later it is asked again.
+        self.heir = calls.ok().map(|child| (child, new));
     }
 
     fn paint(&mut self) {
@@ -1701,10 +1711,22 @@ fn save_place(hwnd: HWND) {
     }
 }
 
-/// The file this program was started from: when it was written, how long it is. A new kit comes under the same name.
-fn file() -> Option<(SystemTime, u64)> {
-    let m = std::fs::metadata(std::env::current_exe().ok()?).ok()?;
+/// When a file was written and how long it is: enough to tell one kit from another.
+type Stamp = (SystemTime, u64);
+fn stamp(file: impl AsRef<Path>) -> Option<Stamp> {
+    let m = std::fs::metadata(file).ok()?;
     Some((m.modified().ok()?, m.len()))
+}
+
+/// The kit that lies where this program was started from, if it is another one by now. A file that runs can not be overwritten, only
+/// renamed: Windows knows what it is called today.
+fn newer() -> Option<Stamp> {
+    let (mut name, mut long) = ([0; 1024], 1024);
+    let to = PWSTR(name.as_mut_ptr());
+    unsafe { QueryFullProcessImageNameW(GetCurrentProcess(), PROCESS_NAME_WIN32, to, &mut long) }
+        .ok()?;
+    let own = stamp(String::from_utf16_lossy(&name[..long as usize]))?;
+    stamp(std::env::current_exe().ok()?).filter(|there| *there != own)
 }
 
 fn old_place() -> Option<WINDOWPLACEMENT> {
@@ -1809,29 +1831,51 @@ fn front() -> bool {
     }
 }
 
-/// Closes the window of an older kit and waits until its program is gone, so far as it goes at all.
-fn end(old: HWND) {
-    unsafe {
+/// The window of the kit before this one, that has called us (`renew`).
+#[derive(Clone, Copy)]
+struct Old(HWND, u32);
+impl Old {
+    fn named() -> Option<Old> {
+        let name = std::env::var(INSTEAD).ok()?;
+        // Not for the programs that the window starts. No other thread runs yet.
+        unsafe { std::env::remove_var(INSTEAD) };
+        let (hwnd, pid) = name.split_once(':')?;
+        Some(Old(HWND(hwnd.parse::<isize>().ok()? as *mut c_void), pid.parse().ok()?))
+    }
+    /// It is there, and the very same: he may have closed it meanwhile.
+    fn lives(&self) -> bool {
         let mut pid = 0;
-        GetWindowThreadProcessId(old, Some(&mut pid));
-        let its = OpenProcess(PROCESS_SYNCHRONIZE, false, pid);
-        let _ = PostMessageW(Some(old), WM_CLOSE, WPARAM(0), LPARAM(0));
-        if let Ok(its) = its {
-            WaitForSingleObject(its, 3000);
-            let _ = CloseHandle(its);
+        unsafe { GetWindowThreadProcessId(self.0, Some(&mut pid)) != 0 && pid == self.1 }
+    }
+    /// Closes it and waits until its program is gone: it holds the phone's door. One that hangs would stay in front of us.
+    fn end(self) {
+        unsafe {
+            let its = OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, false, self.1);
+            let _ = PostMessageW(Some(self.0), WM_CLOSE, WPARAM(0), LPARAM(0));
+            if let Ok(its) = its {
+                if WaitForSingleObject(its, 3000) == WAIT_TIMEOUT {
+                    let _ = TerminateProcess(its, 1);
+                }
+                let _ = CloseHandle(its);
+            }
         }
     }
 }
 
 pub fn run(home: PathBuf, count: bool) -> Result<()> {
+    let done = stand(home, count);
+    // However it ends, and before the program does: by then the threads of the drawing are gone, and whoever lets go of it waits forever.
+    APP.set(None);
+    done
+}
+
+fn stand(home: PathBuf, count: bool) -> Result<()> {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         // Held until the program ends. The error is read at once, before another call sets its own.
         let one = CreateMutexW(None, false, w!("Local\\studio-kit"));
         let there = one.is_ok() && GetLastError() == ERROR_ALREADY_EXISTS;
-        // The window of the kit before this one: `renew` has started us.
-        let instead = std::env::args_os().any(|a| a == INSTEAD);
-        let old = FindWindowW(CLASS, None).ok().filter(|_| instead);
+        let old = Old::named();
         if there && old.is_none() && front() {
             return Ok(());
         }
@@ -1910,7 +1954,7 @@ pub fn run(home: PathBuf, count: bool) -> Result<()> {
             drawn: 0,
             painted: 0,
             touched: 0,
-            file: file(),
+            heir: None,
             count,
         }));
 
@@ -1923,13 +1967,17 @@ pub fn run(home: PathBuf, count: bool) -> Result<()> {
         }
         let _ = DwmFlush();
         if let Some(old) = old {
+            // He has closed it just now, so he wants no window.
+            if !old.lives() {
+                return Ok(());
+            }
             // Right behind it, and only then it goes: he sees no gap, and nothing jumps up.
             let how = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
-            let _ = SetWindowPos(hwnd, Some(old), 0, 0, 0, 0, how);
+            let _ = SetWindowPos(hwnd, Some(old.0), 0, 0, 0, 0, how);
         }
         set_dwm(hwnd, DWMWA_CLOAK, 0);
         match old {
-            Some(old) => end(old),
+            Some(old) => old.end(),
             None if quiet() => {}
             None => drop(SetForegroundWindow(hwnd)),
         }
@@ -1951,7 +1999,6 @@ pub fn run(home: PathBuf, count: bool) -> Result<()> {
             DispatchMessageW(&m);
         }
         let _ = UnhookWinEvent(hook);
-        APP.set(None);
         Ok(())
     }
 }
