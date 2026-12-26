@@ -1037,6 +1037,16 @@ impl App {
             }
             Act::Phone(on) => return self.phone(|l| l.switch(*on)),
             Act::Guard(on) => return drop(self.live.send(Live::Turn(*on))),
+            Act::Login(who) => {
+                let (who, hwnd) = (*who, self.hwnd.0 as isize);
+                std::thread::spawn(move || {
+                    let done: Said = data::login(who);
+                    // First how it stands now, else its button would be back for a moment.
+                    post(hwnd, GUARD, (None::<bool>, data::live(None)));
+                    post(hwnd, STOPPED, (act, done));
+                });
+                return;
+            }
             Act::Address(text) => {
                 let text = if text.is_empty() { paste(self.hwnd) } else { text.clone() };
                 return self.phone(|l| l.address(&text));
