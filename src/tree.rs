@@ -74,13 +74,11 @@ pub fn tree(file: &Path, dir: &Path, room: usize) -> Result<String, String> {
         code.push((file, source));
     }
     code.sort();
-    let write = |(name, source): &(String, &str)| {
-        let file = dir.join(name);
-        let folder = file.parent().expect("it lies in `code`");
-        std::fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-        write_file(&file, source.as_bytes())
-    };
-    in_eight(&code, write)?;
+    for folder in code.iter().filter_map(|(n, _)| Path::new(n).parent()).collect::<HashSet<_>>() {
+        let folder = dir.join(folder);
+        std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    }
+    in_eight(&code, |(name, source)| write_file(&dir.join(name), source.as_bytes()))?;
 
     let end = format!(
         "\nevery thing with its whole path and value, parts with position and size to 0.01: {0}/tree.txt ({1} lines)\n{2} scripts, {3} lines: {0}/code",
