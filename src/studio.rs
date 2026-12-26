@@ -794,12 +794,12 @@ pub fn local() -> PathBuf {
     std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_default()
 }
 
-/// Studio's logs that were born after `since`.
+/// Studio's logs that were born after `since`. Only birth: size and last change in `DirEntry` stay old while a program writes.
 pub fn logs_since(since: SystemTime) -> impl Iterator<Item = PathBuf> {
     let files = fs::read_dir(local().join("Roblox").join("logs")).into_iter().flatten().flatten();
-    let young = move |f: &PathBuf| f.metadata().and_then(|m| m.created()).is_ok_and(|t| t >= since);
+    let young = move |f: &fs::DirEntry| f.metadata().and_then(|m| m.created()).ok() >= Some(since);
     let studios = files.filter(|f| f.file_name().to_string_lossy().contains("Studio"));
-    studios.map(|f| f.path()).filter(young)
+    studios.filter(young).map(|f| f.path())
 }
 
 pub fn head(path: &Path) -> String {
@@ -1033,12 +1033,11 @@ fn mirror(from: &Path, to: &Path) -> std::io::Result<()> {
 pub fn old_versions(home: &Home) {
     let _one = FOLDERS.lock();
     let Some(newest) = ready(home).ok().filter(|f| works(f).exists()) else { return };
-    let runs = win::programs();
-    for dir in fs::read_dir(home.dir.join("studio")).into_iter().flatten().flatten() {
-        let dir = dir.path();
-        if dir.is_dir() && older(&dir, &newest) && !runs.iter().any(|(_, p)| p.starts_with(&dir)) {
-            let _ = fs::remove_dir_all(dir);
-        }
+    let dirs = fs::read_dir(home.dir.join("studio")).into_iter().flatten().flatten();
+    let old: Vec<_> = dirs.map(|d| d.path()).filter(|d| d.is_dir() && older(d, &newest)).collect();
+    let runs = if old.is_empty() { return } else { win::programs() };
+    for dir in old.into_iter().filter(|d| !runs.iter().any(|(_, p)| p.starts_with(d))) {
+        let _ = fs::remove_dir_all(dir);
     }
 }
 

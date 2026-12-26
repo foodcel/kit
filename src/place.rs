@@ -145,8 +145,11 @@ fn raw(value: &Variant) -> Option<&[u8]> {
 
 /// Each class with the names of the properties that the file stores for it, and with an empty one.
 fn stored(dom: &WeakDom) -> HashSet<(Ustr, Ustr)> {
-    let names = |i: &Instance| i.properties.keys().copied().chain([ustr("")]).collect::<Vec<_>>();
-    dom.descendants().flat_map(|i| names(i).into_iter().map(|name| (i.class, name))).collect()
+    let mut out = HashSet::new();
+    for i in dom.descendants() {
+        out.extend(i.properties.keys().copied().chain([ustr("")]).map(|n| (i.class, n)));
+    }
+    out
 }
 
 /// Takes out what a save by Studio writes though nobody edited it (F120, `lab/saved.rbxl`). `other`
@@ -215,7 +218,7 @@ fn write_tidy(base: &Path, place: &Path, a: &Path, b: &Path) -> Result<BTreeSet<
     let unsure = tidy(&mut dom, &base_says);
     keep_case(&mut dom, &names);
     let mut bytes = binary_of(&dom, place)?;
-    if stored(&dom).iter().any(|(_, name)| is_pack(name)) {
+    if dom.descendants().any(|i| i.properties.keys().any(|name| is_pack(name))) {
         bytes = surfaces::put_back(bytes, &bytes_of(a)?)?; // no old pack beside a new map
     }
     write_file(b, &bytes).map(|()| unsure)
@@ -602,6 +605,9 @@ fn changes(a: &Side, b: &Side, old: Ref, new: Ref, same: &HashMap<Ref, Ref>) -> 
         out.push(format!("renamed{how}, was {:?}", i.name));
     }
     let (x, y) = (&a.says[&old], &b.says[&new]);
+    if x == y {
+        return out; // every key would hit from == to below
+    }
     for name in x.keys().chain(y.keys()).collect::<BTreeSet<_>>() {
         let default = default_of(&i.class, name);
         let (from, to) = (x.get(name).copied().or(default), y.get(name).copied().or(default));
