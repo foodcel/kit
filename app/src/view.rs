@@ -1136,6 +1136,10 @@ enum Opened<'a> {
 enum Aside<'a> {
     Menu,
     Switch(&'static str, Vec<(&'a str, Hit, bool)>),
+    /// A switch whose parts do not say what it turns: its name before it, and how it stands for the screen reader.
+    Named(&'static str, String, Vec<(&'a str, Hit, bool)>),
+    /// The last word: it cannot be pressed now.
+    Button(&'static str, Hit, bool),
 }
 struct Row<'a> {
     title: &'a str,
@@ -1720,9 +1724,7 @@ impl Ui {
                 // Under the players the accounts scroll for themselves: when the focus is there.
                 let low = matches!(
                     self.focus,
-                    Some(
-                        Hit::Guard(_) | Hit::Login(_) | Hit::Link(_) | Hit::Join(_) | Hit::Leave(_)
-                    )
+                    Some(Hit::Login(Some(_)) | Hit::Link(_) | Hit::Join(_) | Hit::Leave(_))
                 );
                 let pages = self.mv.order.iter().filter(|p| matches!(p, Part::Page(_)));
                 pages.copied().min_by_key(|p| (*p == ACCOUNTS) != low)
@@ -2063,7 +2065,7 @@ impl Ui {
         self.footer(p, needs, low);
     }
 
-    /// Title, a soft line on the same base line, switches at the right or, where they have no room, below. Gives back the page under it.
+    /// Title, a soft line on the same base line, switches at the right or, where they have no room, below, in as many lines as they need. Gives back the page under it.
     fn head(
         &mut self,
         p: &mut Pen,
@@ -2078,15 +2080,22 @@ impl Ui {
         let one = |a: &Aside| match a {
             Aside::Menu => (games + 44.0).min(240.0),
             Aside::Switch(_, parts) => p.switch_wide(parts),
+            Aside::Named(name, _, parts) => p.wide(name, Type::Body) + 8.0 + p.switch_wide(parts),
+            Aside::Button(name, ..) => p.button_wide(name, Type::Body),
         };
+        // A name belongs to the switch behind it, not to the one before.
+        let gap = |a: &Aside| if matches!(a, Aside::Named(..)) { 24.0 } else { 12.0 };
         let wides: Vec<f32> = aside.iter().map(one).collect();
-        let long = wides.iter().sum::<f32>() + 12.0 * wides.len().saturating_sub(1) as f32;
-        let below = !aside.is_empty() && p.page <= NARROW && 280.0 + 12.0 + long > p.page - 48.0;
+        let gaps = aside.iter().rev().skip(1).map(gap).sum::<f32>();
+        let long = wides.iter().sum::<f32>() + gaps;
+        let (player, some) = (self.page == Page::Player, !aside.is_empty());
+        let below = some && (p.page <= NARROW || player) && 280.0 + 12.0 + long > p.page - 48.0;
         let room = if aside.is_empty() || below { w } else { w - long - 12.0 };
         let a = p.wide(title, Type::Big).min(room);
         p.text(x, y, a, title, Type::Big, INK);
-        // Beside title and views there is no room for the soft line.
-        let low = matches!(aside, [Aside::Switch("view", _)]) && !sub.is_empty();
+        // Beside title and views there is no room for the soft line, and beside the player's switches not for a long one.
+        let cut = player && some && a + 12.0 + p.wide(sub, Type::Body) > room;
+        let low = !sub.is_empty() && (cut || matches!(aside, [Aside::Switch("view", _)]));
         let (left, top, ends) =
             if low { (x, y + 36.0, w) } else { (x + a + 12.0, y + 10.0, room - a - 12.0) };
         p.read(rect(x, y, room, 32.0), [title, sub].join(", ").trim_end_matches(", "));
@@ -2107,10 +2116,23 @@ impl Ui {
             }
             None => p.text(left, top, ends, sub, Type::Body, soft),
         }
-        let (mut at, y) = if below { (x, y + 44.0) } else { (x + w - long, y) };
+        let under = if low { 20.0 } else { 0.0 };
+        let (mut at, mut y) = if below { (x, y + 44.0 + under) } else { (x + w - long, y) };
         for (a, wide) in aside.iter().zip(wides) {
+            if below && at > x && at + wide > x + w {
+                (at, y) = (x, y + 40.0);
+            }
             match a {
                 Aside::Switch(key, parts) => p.switch(key, at, y, parts),
+                Aside::Named(name, aloud, parts) => {
+                    let own = p.wide(name, Type::Body);
+                    p.text(at, y + 6.0, own, name, Type::Body, SOFT);
+                    p.read(rect(at, y + 6.0, own, 20.0), aloud.as_str());
+                    p.switch(name, at + own + 8.0, y, parts);
+                }
+                Aside::Button(name, does, off) => {
+                    p.button(rect(at, y, wide, 32.0), name, Kind::Plain, does.clone(), *off);
+                }
                 Aside::Menu => {
                     let r = rect(at, y, wide, 32.0);
                     let lit = p.glow(&Hit::Menu, if p.over(r) || self.menu { 1.0 } else { 0.0 });
@@ -2126,9 +2148,9 @@ impl Ui {
                     }
                 }
             }
-            at += wide + 12.0;
+            at += wide + gap(a);
         }
-        let top = y + if low { 68.0 } else { 48.0 };
+        let top = y + 48.0 + if below { 0.0 } else { under };
         rect(0.0, top, part.w, (part.y + part.h - top).max(0.0))
     }
     fn names(&self) -> Vec<String> {
@@ -2197,8 +2219,10 @@ impl Ui {
             (false, _) => (open, format!("{busy} at work")),
         };
         let nobody = self.nobody(p.now, d);
-        let aside = if nobody { vec![] } else { self.aside() };
-        let sub = if nobody { String::new() } else { dots(&[&work, &done[0], &done[1]]) };
+        let mut aside = if nobody { vec![] } else { self.aside() };
+        aside.extend(self.controls());
+        let says = self.guard.as_ref().map_or("", |g| &g.says);
+        let sub = if nobody { says.into() } else { dots(&[&work, says, &done[0], &done[1]]) };
         let mut area = self.head(p, part, &title, &sub, &aside, SOFT);
         if nobody && d.error.is_empty() {
             let mut y = area.y;
@@ -2224,62 +2248,64 @@ impl Ui {
             p.rolled(ACCOUNTS, low, &|p, y| self.several(p, y, area));
         }
     }
-    /// What the tool `live` has: its switch, and the test accounts. Gives back where that ends.
-    fn several(&self, p: &mut Pen, y: f32, area: Rect) -> f32 {
-        let Some(g) = &self.guard else { return y };
-        let several = (Switch::Several, "Several Roblox clients at once", ["Off", "On"]);
-        let mut y = self.turns(p, y, area, several, &g.says);
+    /// What the tool `live` has to turn, beside the title. A new account cannot be added twice at once.
+    fn controls(&self) -> Vec<Aside<'static>> {
+        let Some(g) = &self.guard else { return vec![] };
+        let turns = |which, name, aloud, ways: [&'static str; 2]| {
+            let stands = self.stands(which);
+            let parts = [(ways[0], false), (ways[1], true)]
+                .map(|(name, on)| (name, Hit::Guard((which, on)), stands == Some(on)));
+            let how = stands.map_or("not known".into(), |on| lower(ways[usize::from(on)]));
+            Aside::Named(name, format!("{aloud}, {how}"), parts.into())
+        };
+        let several = "Several Roblox clients at once";
+        let mut all = vec![turns(Switch::Several, "Several clients", several, ["Off", "On"])];
         if g.window.is_some() {
-            let says = if g.players > 0 { "Those that run stay as they are" } else { "" };
-            let window = (Switch::Window, "Test players open", ["Hidden", "Window"]);
-            y = self.turns(p, y + 12.0, area, window, says);
+            // "New": those that run stay as they are.
+            let name = "New test players";
+            all.push(turns(Switch::Window, name, name, ["Hidden", "Window"]));
         }
+        if g.accounts.is_some() {
+            all.push(Aside::Button("Add account", Hit::Login(None), self.signs(None)));
+        }
+        all
+    }
+    /// The link, and the test accounts of `live`. Gives back where that ends.
+    fn several(&self, p: &mut Pen, mut y: f32, area: Rect) -> f32 {
+        let Some(g) = &self.guard else { return y };
         let Some(all) = &g.accounts else { return y };
-
-        // Rows as in the List, 4 more apart for their buttons.
-        let (name, add, high) = ("Test accounts", "Add account", tall(p.page));
-        let (new, wide) = (self.signs(None), p.button_wide(add, Type::Body));
         // A link is of no use to a `live` that knows no window, nor without an account.
         let links = g.window.is_some() && !all.is_empty();
         let ready = links && !self.link.is_empty();
-        let says = match (new, all.len()) {
+        // All as wide as the widest: one column.
+        let wide = p.button_wide("Sign in", Type::Body);
+        if links {
+            // The room is for what tells one link from another.
+            let short = self.link.trim_start_matches("https://").trim_start_matches("www.");
+            let (says, ink) = match ready {
+                true => (short, INK),
+                false => ("Paste a link to a game or a private server", SOFT),
+            };
+            let side = wide + if ready { 40.0 } else { 0.0 };
+            let (at, end) = self.quiet(p, y, area, ("Link", says, ink), side, 0.0);
+            if ready {
+                let cross = Rect { w: 32.0, ..at };
+                p.small(cross, Icon::Cross, "Remove the link", Hit::Link(false), false, false);
+            }
+            let at = Rect { x: at.x + side - wide, w: wide, ..at };
+            p.named(at, "Paste", "Paste a link", Hit::Link(true));
+            y = end + 12.0;
+        }
+        // Rows as in the List, 4 more apart for their buttons.
+        let high = tall(p.page);
+        let says = match (self.signs(None), all.len()) {
             (true, _) => SIGNS,
             (_, 0) => "For agents to play with, beside your own",
             _ if ready && !all.iter().any(|a| a.free) => "None is free to join",
             _ => "",
         };
-        let rows = (high + 4.0) * (all.len() + usize::from(links)) as f32;
-        let more = if all.is_empty() { 0.0 } else { rows + 4.0 };
-        let side = if new { 0.0 } else { wide };
-        let (at, mut y) = self.quiet(p, y + 12.0, area, (name, says, name), side, more);
-        if !new {
-            p.button(at, add, Kind::Plain, Hit::Login(None), false);
-        }
-        // All as wide as the widest: one column.
-        let wide = p.button_wide("Sign in", Type::Body);
-        if links {
-            let mut r = rect(28.0, y + 2.0, area.w - 56.0, high);
-            let at = rect(r.x + r.w - 12.0 - wide, r.y + (high - 32.0) / 2.0, wide, 32.0);
-            if high == TWO {
-                r.w -= wide + 12.0 + if ready { 40.0 } else { 0.0 };
-            }
-            // The room is for what tells one link from another.
-            let short = self.link.trim_start_matches("https://").trim_start_matches("www.");
-            let (does, ink) = match ready {
-                true => (short, INK),
-                false => ("Paste a link to a game or a private server", SOFT),
-            };
-            let (aloud, does) = (format!("Link, {}", lower(does)), say(Icon::None, does, ink));
-            let time = String::new();
-            let row = Row { title: "Link", does, bar: None, chat: "", game: "", time };
-            self.row(p, r, &row, None, aloud);
-            if ready {
-                let cross = rect(at.x - 40.0, at.y, 32.0, 32.0);
-                p.small(cross, Icon::Cross, "Remove the link", Hit::Link(false), false, false);
-            }
-            p.named(at, "Paste", "Paste a link", Hit::Link(true));
-            y += high + 4.0;
-        }
+        let more = if all.is_empty() { 0.0 } else { (high + 4.0) * all.len() as f32 + 4.0 };
+        let (_, mut y) = self.quiet(p, y, area, ("Test accounts", says, SOFT), 0.0, more);
         for a in all {
             let (signs, word) = (self.signs(Some(a.id)), self.under_way(a.id));
             let does = word.unwrap_or(if signs { SIGNS } else { &a.does });
@@ -2313,24 +2339,6 @@ impl Ui {
         }
         if all.is_empty() { y } else { y + 4.0 }
     }
-    /// A switch of `live`. Gives back where its row ends.
-    fn turns(
-        &self,
-        p: &mut Pen,
-        y: f32,
-        area: Rect,
-        (which, name, ways): (Switch, &'static str, [&str; 2]),
-        says: &str,
-    ) -> f32 {
-        let stands = self.stands(which);
-        let parts = [(ways[0], false), (ways[1], true)]
-            .map(|(name, on)| (name, Hit::Guard((which, on)), stands == Some(on)));
-        let how = stands.map_or("not known".into(), |on| lower(ways[usize::from(on)]));
-        let how = format!("{name}, {how}");
-        let (at, y) = self.quiet(p, y, area, (name, says, &how), p.switch_wide(&parts), 0.0);
-        p.switch(name, at.x, at.y, &parts);
-        y
-    }
     /// One quiet row on a card that goes on for `more`: a name, soft what he has to know, beside it or, where that has no room, below, and
     /// `side` points free at the right. Gives back where those are, and where the row ends.
     fn quiet(
@@ -2338,7 +2346,7 @@ impl Ui {
         p: &mut Pen,
         y: f32,
         area: Rect,
-        (name, says, aloud): (&str, &str, &str),
+        (name, says, ink): (&str, &str, u32),
         side: f32,
         more: f32,
     ) -> (Rect, f32) {
@@ -2349,8 +2357,8 @@ impl Ui {
         p.fill(rect(x, y, w, h + more), 8.0, CARD);
         p.text(x + 16.0, y + 14.0, wide, name, Type::Bold, INK);
         let (left, top) = if below { (x + 16.0, y + 34.0) } else { (x + 28.0 + wide, y + 14.0) };
-        p.text(left, top, right - 12.0 - left, says, Type::Body, SOFT);
-        p.read(rect(x + 16.0, y + 14.0, wide, 20.0), dots(&[aloud, says]));
+        p.text(left, top, right - 12.0 - left, says, Type::Body, ink);
+        p.read(rect(x + 16.0, y + 14.0, wide, 20.0), dots(&[name, says]));
         (rect(right, y + (h - 32.0) / 2.0, side, 32.0), y + h)
     }
     /// Nothing to see on the page Roblox Player, and nothing to pause.
@@ -4965,7 +4973,7 @@ mod tests {
         let logins = |ui: &mut Ui| {
             let s = ui.scene(SIZE, T, &Wide);
             let all = s.spots.iter().filter_map(|x| match x.does {
-                Hit::Login(who) => Some((who, x.name.clone())),
+                Hit::Login(who) if !x.off => Some((who, x.name.clone())),
                 _ => None,
             });
             (all.collect::<Vec<_>>(), s)
@@ -5005,7 +5013,7 @@ mod tests {
         ui.take(players(30, false), T);
         ui.guard(None, is(false, Some(accounts(10, false))));
         ui.scene(SIZE, T, &Wide);
-        for focus in [None, Some(Hit::Login(None))] {
+        for focus in [None, Some(Hit::Login(Some(4)))] {
             let low = focus.is_some();
             ui.focus = focus;
             ui.key(Key::End, T);
