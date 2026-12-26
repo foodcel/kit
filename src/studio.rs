@@ -124,6 +124,8 @@ struct Place {
     id: String,
     /// Our private copy; a save lands here.
     file: PathBuf,
+    /// The immutable job copy it was opened from: hard links to the same state match without reading a byte.
+    from: PathBuf,
     plays: bool,
     /// A job has had it since it was opened or tidied.
     used: bool,
@@ -132,6 +134,19 @@ struct Place {
     /// Its server runs without a player.
     alone: bool,
     view: View,
+}
+
+impl Place {
+    /// Is `from` the same unchanged place that lies open here? Hard links of one file match without reading a byte; the same path is
+    /// compared against our private copy, in case a new file of the same length was put there.
+    fn same(&self, from: &Path) -> bool {
+        let norm = |p: &Path| {
+            std::path::absolute(p).unwrap_or_else(|_| p.into()).to_string_lossy().to_lowercase()
+        };
+        !self.changed
+            && (norm(from) != norm(&self.from) && alike(from, &self.from).unwrap_or(false)
+                || alike(from, &self.file).unwrap_or(false))
+    }
 }
 
 /// What the pictures of a game have left behind. Each game begins with an empty one.
@@ -277,9 +292,9 @@ impl Studio {
     /// `from` lies open as it is on the disk, no game runs. The place of the job before is used again if it is the same and that job had
     /// no edit parts (F288); else a copy of `from` is opened. A missing file would open as an empty place (F2), so the copy is made here.
     pub fn open(&mut self, from: &Path) -> Result<(), String> {
-        let same = |p: &Place| !p.changed && alike(from, &p.file).unwrap_or(false);
-        let same = !self.hangs && self.place.as_ref().is_some_and(same);
+        let same = !self.hangs && self.place.as_ref().is_some_and(|p| p.same(from));
         if same && (self.place.as_ref().is_some_and(|p| !p.used) || self.tidy() == Ok(true)) {
+            self.place.iter_mut().for_each(|p| p.from = from.into());
             return Ok(());
         }
         self.close().map_err(|e| format!("{BEFORE}{e}"))?;
@@ -311,7 +326,7 @@ impl Studio {
                     .ok_or("the place was not open after 2 minutes")?
             })
             .inspect_err(|_| away(&file))?;
-        self.place = Some(Place { id, file, ..Place::default() });
+        self.place = Some(Place { id, file, from: from.into(), ..Place::default() });
         // The link learns of the new number a moment later
         self.again(secs(60), &["not connected"], |s| s.luau("Edit", "return 42", secs(60)))
             .map_err(|e| format!("the open place does not answer: {e}"))?;
@@ -1265,6 +1280,40 @@ mod tests {
         fs::write(logs.join("1_Studio_last.log"), signed.1).unwrap();
         assert!(ended.recv_timeout(secs(5)).is_ok());
         assert!(soon(), "one is through");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// Red when reusing a hard-linked copy still reads the open file, when a changed place is reused, or when a new file under the same path
+    /// (same length, other bytes) is taken for the old one.
+    #[test]
+    fn a_hard_linked_copy_is_known_without_reading_it() {
+        let dir = std::env::temp_dir().join(format!("kit-test-same-place-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let [a, b, open, other] =
+            ["a.rbxl", "b.rbxl", "open.rbxl", "other.rbxl"].map(|f| dir.join(f));
+        fs::write(&a, "old place bytes!").unwrap();
+        fs::hard_link(&a, &b).unwrap();
+        fs::copy(&a, &open).unwrap();
+
+        // Hard-linked copy matches via `p.from` even if `p.file` is absent (proves 0 bytes read from `p.file`).
+        let no_open = Place { file: dir.join("missing.rbxl"), from: a.clone(), ..Place::default() };
+        assert!(no_open.same(&b), "hard link must match without reading the open copy");
+        assert!(!Place { changed: true, ..no_open }.same(&b), "a changed place is never reused");
+
+        // A file overwritten or replaced under the same path (same length, other bytes) is never taken for the old one.
+        let p = Place { file: open.clone(), from: a.clone(), ..Place::default() };
+        fs::write(&a, "new place bytes!").unwrap();
+        assert!(!p.same(&a), "same path overwritten in place");
+        assert!(!p.same(&dir.join(".").join("a.rbxl")), "equivalent path overwritten in place");
+        fs::write(&other, "3rd place bytes!").unwrap();
+        fs::rename(&other, &a).unwrap();
+        assert!(!p.same(&a), "same path replaced by rename");
+
+        // When `p.from` was swept away, fallback to `p.file` still recognises the same bytes.
+        fs::remove_file(&a).unwrap();
+        fs::write(&b, "old place bytes!").unwrap();
+        assert!(p.same(&b), "fallback to open copy when p.from is gone");
         let _ = fs::remove_dir_all(dir);
     }
 }
