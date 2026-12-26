@@ -342,6 +342,15 @@ fn plan(home: &Home, call: Call, job: &Job) -> Result<Plan, String> {
         let copy = old.path(&was.copy);
         // The file has to be as that job left it, or the last one before it that saved there.
         let chain = chain(home, &old);
+        let first = chain.last().map_or(&was.what, |(_, c)| &c.what);
+        if !copy.exists() {
+            let right = if first.is_empty() {
+                "name the place again".into()
+            } else {
+                format!("kit do {first} ...")
+            };
+            return Err(format!("j{n}'s place is gone (kept for an hour). Right: {right}"));
+        }
         own = was.place.clone().map(|place| {
             let saved = |(job, c): &(Folder, Call)| {
                 let new = c.saves.iter().find(|w| w.to == place)?.new.as_ref()?;
@@ -352,7 +361,6 @@ fn plan(home: &Home, call: Call, job: &Job) -> Result<Plan, String> {
             (place, left)
         });
         if has_changed(&chain, &copy, own.as_ref()) {
-            let first = chain.last().map_or(&was.what, |(_, c)| &c.what);
             note = Some(format!(
                 "{first} has changed since j{n}: this went on with j{n}'s copy. For the new one send a new job"
             ));
@@ -753,5 +761,33 @@ mod tests {
         assert_eq!(t.next("j1", EDIT).unwrap().note, None);
         t.write("src/a.luau", "return 2");
         assert!(t.next("j1", EDIT).unwrap().note.is_some());
+    }
+
+    /// Red when a read non-saving job keeps its place past an hour or `kit do j<n>` fails within the hour.
+    #[test]
+    fn going_on_works_within_the_hour_and_says_why_after() {
+        let t = Try::new("after-hour");
+        t.write("Town.rbxl", "old");
+        let finish = |text: &str, hours: f64| {
+            let p = t.next("Town.rbxl", text).unwrap();
+            let job = t.0.new_folder().unwrap();
+            fs::write(job.path("place.rbxl"), "old").unwrap();
+            t.0.make(&p.call, &job).unwrap();
+            job.end(&Answer::short(Verdict::Ok, "")).unwrap();
+            t.0.off_the_line(job.n);
+            let f = File::options().write(true).open(job.path("answer.json")).unwrap();
+            f.set_modified(SystemTime::now() - Duration::from_secs_f64(hours * 3600.0)).unwrap();
+            t.0.read(&job);
+            job.n
+        };
+        let young = finish("--@ edit\nreturn 1", 0.5);
+        let old = finish("--@ edit\nreturn 2", 2.0);
+        t.0.sweep(&[], u64::MAX, || false);
+        assert!(t.next(&format!("j{young}"), EDIT).is_ok(), "within the hour goes on");
+        let err = t.next(&format!("j{old}"), EDIT).err().unwrap();
+        assert_eq!(
+            err,
+            format!("j{old}'s place is gone (kept for an hour). Right: kit do Town.rbxl ...")
+        );
     }
 }
