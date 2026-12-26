@@ -41,4 +41,4 @@ Any line takes at its end: max=60s (default 30s, up to 30m), try (its error ends
 
 kit wait j812 j813 | kit stop j812 | kit list
 
-Answers: OK | FAIL your code or test | BAD the call, nothing ran | WAIT not done after 50 s, or it needs the owner's yes | BROKEN Studio failed for good, your files are untouched.
+Answers: OK | FAIL your code or test | BAD the call, nothing changed | WAIT not done after 50 s, or it needs the owner's yes | BROKEN Studio failed for good, your files are untouched.
