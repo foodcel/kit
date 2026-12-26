@@ -25,15 +25,6 @@ use windows_sys::Win32::System::Threading::*;
 use windows_sys::Win32::System::{JobObjects::*, ProcessStatus::*, StationsAndDesktops::*};
 use windows_sys::core::{BOOL, GUID};
 
-pub fn guid() -> Result<String, String> {
-    use windows_sys::Win32::System::Com::{CoCreateGuid, StringFromGUID2};
-    let (mut id, mut text) = (GUID::from_u128(0), [0; 39]);
-    if unsafe { CoCreateGuid(&mut id) != 0 || StringFromGUID2(&id, text.as_mut_ptr(), 39) != 39 } {
-        return Err("Windows gave no session number".into());
-    }
-    Ok(String::from_utf16_lossy(&text[1..37]))
-}
-
 const GB: f64 = (1u64 << 30) as f64;
 
 fn check(ok: BOOL) -> io::Result<()> {

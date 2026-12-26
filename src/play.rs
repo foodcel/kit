@@ -119,6 +119,12 @@ pub fn steps(parts: &[Part], on: bool) -> (Vec<usize>, Vec<usize>, Option<usize>
     (before, game, silent, first.is_some() || silent.is_some())
 }
 
+pub fn session() -> String {
+    let half = || RandomState::new().build_hasher().finish();
+    let id = format!("{:016x}{:016x}", half(), half());
+    format!("{}-{}-4{}-8{}-{}", &id[..8], &id[8..12], &id[13..16], &id[17..20], &id[20..])
+}
+
 fn word() -> String {
     format!("KIT{:x}", RandomState::new().build_hasher().finish())
 }

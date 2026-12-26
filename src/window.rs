@@ -6,7 +6,7 @@ use crate::folder::{Folder, Home, at};
 use crate::job::{Kind, Part};
 use crate::link::{self, SILENT};
 use crate::log::{Line, Log};
-use crate::play::as_player;
+use crate::play::{as_player, session};
 use crate::studio::{self, Heard, MOST_GB, Studio};
 use crate::win::{self, Program};
 use serde_json::json;
@@ -41,19 +41,21 @@ pub fn direct(parts: &[Part], tries: usize, after: Option<u32>) -> bool {
     first && parts.iter().all(allowed) && crate::play::steps(parts, false).0.is_empty()
 }
 
+pub const SPELLING: &str = "check spelling in Edit";
+
 pub fn server(home: &Home, from: &Path, parts: &[Part], job: &Folder) -> Result<Studio, String> {
     let (count, path) = (game(parts).0, job.path("server.rbxl"));
     let name = crate::play::plant(parts, from, &path)?;
     let extra = studio::MORE_GB * crate::line::bigger(from.metadata().map_err(at(from))?.len());
     let gb = MOST_GB + 5.0 * f64::from(count - 1) + extra;
-    let (pid, parent, play) = (std::process::id(), win::guid()?, win::guid()?);
+    let (parent, play) = (session(), session());
     let words = format!(
         "-placeVersion 0 -creatorId 0 -task StartServer -localProjectFile server.rbxl \
         -placeId 0 -universeId 0 -studiotestservicemode -port 0 -creatorType 0 -numTestServerPlayersUponStartup {count} \
-        -parentPid {pid} -parentSessionGuid {parent} -baseUrl https://www.roblox.com -channel production -playTestSessionGuid {play}"
+        -parentSessionGuid {parent} -baseUrl https://www.roblox.com -channel production -playTestSessionGuid {play}"
     );
     let args = words.split_whitespace().collect::<Vec<_>>();
-    shared(|file, since| {
+    locked(|file, since| {
         fs::rename(&path, file).map_err(at(file))?;
         let mut studio = Studio::launch(home, true, gb, &args)?;
         let players = come(&mut studio, &name, count, since).inspect_err(|_| studio.end())?;
@@ -178,7 +180,7 @@ impl Players {
     /// `studio` hears all of their logs. All tests of a PC go through one file, `server.rbxl` (F99), and two that start within seconds load
     /// each other's place (F260): so until then we hold the lock that all starts of kit share.
     pub fn start(studio: &mut Studio, name: &str, count: u8) -> Result<Players, String> {
-        shared(|_, since| {
+        locked(|_, since| {
             studio.program.holds(studio.most, false).map_err(|e| e.to_string())?;
             come(studio, name, count, since)
         })
@@ -217,31 +219,33 @@ impl Drop for Players {
     }
 }
 
-fn shared<T>(run: impl FnOnce(&Path, SystemTime) -> Result<T, String>) -> Result<T, String> {
+fn locked<T>(run: impl FnOnce(&Path, SystemTime) -> Result<T, String>) -> Result<T, String> {
     let _one = studio::lock()?;
     studio::all_signed_in(Duration::from_secs(90))?;
-    while login_gets_old() {
-        std::thread::sleep(Duration::from_secs(1));
-    }
+    wait_for_login();
     let file = studio::local().join("Roblox/server.rbxl");
     // A young one is of somebody who does not know our lock, and his Studio still reads it
     let age = || file.metadata().ok()?.modified().ok()?.elapsed().ok();
     while age().is_some_and(|age| age < Duration::from_secs(20)) {
         std::thread::sleep(Duration::from_millis(200));
     }
-    give_back(&file); // what a killed run of ours has left (F261)
+    shared(&file, |since| run(&file, since))
+}
+
+fn shared<T>(file: &Path, run: impl FnOnce(SystemTime) -> Result<T, String>) -> Result<T, String> {
+    give_back(file); // what a killed run of ours has left (F261)
     // The owner's own file, from his last test, goes aside, with the second in its name. Nothing returns before it is back
     let (since, had) = (SystemTime::now(), file.exists());
     let second = since.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     if had {
-        fs::rename(&file, file.with_extension(format!("rbxl.kit-{second}")))
+        fs::rename(file, file.with_extension(format!("rbxl.kit-{second}")))
             .map_err(|e| format!("{} can not be put aside: {e}", file.display()))?;
     }
-    let result = run(&file, since);
+    let result = run(since);
     if had {
-        give_back(&file)
+        give_back(file)
     } else if result.is_ok() {
-        let _ = fs::remove_file(&file);
+        let _ = fs::remove_file(file);
     }
     result
 }
@@ -314,7 +318,7 @@ end) return 42"#
                     }
                     Some(_) => return Err("the test has loaded the place of another one".into()),
                     None if direct && !here.values().any(|p| p == pid) && spelling(&line, name) => {
-                        return Err("check spelling in Edit".into());
+                        return Err(SPELLING.into());
                     }
                     None => lines.push(line),
                 }
@@ -348,12 +352,14 @@ fn greets(line: &Line) -> Option<(&str, &str)> {
 /// The players' copies start in the same second (158 of 203 tests), up to 15 s behind us. Is the login 14 minutes old by then, both renew
 /// it, and the PC is signed out (F20). Older is fine: the server's copy comes first and renews it alone. All 67 renewals in the logs of
 /// 23 Dec came within 3 s of a start, at a login of 14 minutes, so the birth of that log tells its age.
-fn login_gets_old() -> bool {
+pub fn wait_for_login() {
     let renewed = |ago| {
         let mut logs = studio::logs_since(SystemTime::now() - Duration::from_secs(ago));
         logs.any(|l| studio::head(&l).contains("Retrieved new access token"))
     };
-    renewed(850) && !renewed(780)
+    while renewed(850) && !renewed(780) {
+        std::thread::sleep(Duration::from_secs(1));
+    }
 }
 
 fn pictures(pid: u32, since: SystemTime) -> Vec<PathBuf> {
@@ -450,6 +456,27 @@ mod tests {
         {
             assert!(!is_of(file, pid), "{file} of {pid}");
         }
+    }
+
+    #[test]
+    fn direct_file_is_back_even_on_error() {
+        let dir = std::env::temp_dir().join(format!("kit-test-direct-file-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("server.rbxl");
+        fs::write(&file, "his").unwrap();
+        for result in [Ok(()), Err("failed".to_string())] {
+            let got = shared(&file, |_| {
+                assert!(!file.exists());
+                let aside = fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path();
+                assert_eq!(fs::read_to_string(aside).unwrap(), "his");
+                fs::write(&file, "ours").unwrap();
+                result.clone()
+            });
+            assert_eq!(got, result);
+            assert_eq!(fs::read_to_string(&file).unwrap(), "his");
+            assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 
     /// Red when the owner loses a `server.rbxl`: his old one after a killed run of ours, or the newer one of a test he made since.

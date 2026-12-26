@@ -214,6 +214,9 @@ impl Studio {
         let list = || numbers(&link, window).inspect_err(|_| link::forget());
         let others = server.is_empty().then(list).transpose()?;
         let args: &[&str] = if window { server } else { &["--headless"] };
+        if !server.is_empty() {
+            crate::window::wait_for_login();
+        }
         let program: Arc<Program> =
             Program::start(&folder.join(STUDIO), args, &dir, gb).map_err(no)?.into();
         FAILED.fetch_add(1, Ordering::Relaxed);
