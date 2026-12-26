@@ -3,10 +3,11 @@
 //!
 //! The one idea: Studio's own log says what has happened, 0.35 s before the link does, and it says things the link does not.
 
-use crate::folder::{Home, alike};
+use crate::folder::{Home, INSTALLED, alike};
 use crate::line;
 use crate::link::{self, Link, Trip};
 use crate::log::{Line, Log, SIGNED_IN};
+use crate::save;
 use crate::win::{self, Lock, Program};
 use crate::window::films;
 use serde_json::{Value, json};
@@ -58,6 +59,14 @@ fn switches(theirs: &Value, players: bool) -> String {
     }
     all.to_string()
 }
+/// The owner has said yes to these in his own Studio, too (23 and 26 Dec): no second file of a surface (F319), and no player stops its game (F390).
+/// One more only with his word, and after a trial in a copy of his version with a window.
+const HIS: [&str; 4] = [
+    "FFlagTexturePackShadowUploadPropertySets",
+    "FIntTexturePackShadowUploadPropertySetsHundredthPercent",
+    "FFlagRbxStorageSessionScopedSqliteCache",
+    "DFIntRbxStorageNumSessionScopedDataRemovedPerIter",
+];
 /// Roblox's own list of add-ons that Studio does not load. Our value stands in place of its, so its names stay in front. No list, none of ours.
 const SHUT: &str = "FStringExternalUserPluginLoadDenyList";
 /// Panels of Studio's window. A test server and its players load each of them, where nobody sees one: 1 GB of a test's 5.7 (F383).
@@ -1018,25 +1027,30 @@ static FOLDERS: Mutex<()> = Mutex::new(());
 /// every Studio that runs from it.
 pub fn folder(home: &Home, players: bool) -> Result<PathBuf, String> {
     let _one = FOLDERS.lock();
-    ready(home, players)
+    ready(home, &local(), players)
 }
 
 /// Lies among the versions in our folder, and holds the same ones again.
 const PLAYERS: &str = "players";
 
-fn ready(home: &Home, players: bool) -> Result<PathBuf, String> {
-    let ours = home.dir.join("studio");
+/// `pc`: `%LOCALAPPDATA%`, where the owner's own Studio lies, too.
+fn ready(home: &Home, pc: &Path, players: bool) -> Result<PathBuf, String> {
+    let (ours, roblox) = (home.dir.join("studio"), pc.join("Roblox"));
     let all = |d: &Path| fs::read_dir(d).into_iter().flatten().flatten().map(|d| d.path());
+    let his = || all(&roblox.join("Versions"));
     let kept = all(&ours).filter(|d| works(d).exists());
-    let from = newest(kept.chain(all(&local().join("Roblox").join("Versions"))), &ours)
-        .ok_or("Roblox Studio is not installed on this PC")?;
-    let to = if players { ours.join(PLAYERS) } else { ours };
+    let from =
+        newest(kept.chain(his()), &ours).ok_or("Roblox Studio is not installed on this PC")?;
+    let to = if players { ours.join(PLAYERS) } else { ours.clone() };
     let to = to.join(from.file_name().unwrap_or_default());
     let no = |e: std::io::Error| format!("{} can not be made: {e}", to.display());
     let file = to.join("ClientSettings").join("ClientAppSettings.json");
-    let theirs = local().join("Roblox").join("ClientSettings").join("StudioAppSettings.json");
+    let theirs = roblox.join("ClientSettings").join("StudioAppSettings.json");
     let theirs = fs::read(theirs).ok().and_then(|b| serde_json::from_slice(&b).ok());
     let switches = switches(&theirs.unwrap_or_default(), players);
+    if home.dir == pc.join(INSTALLED) {
+        his().for_each(|d| drop(guard(&d, &ours, &switches))); // a file that can not be changed just now: at the next start of a Studio
+    }
     // It is written last, so where it is right the whole folder is
     if fs::read_to_string(&file).ok().as_ref() != Some(&switches) {
         mirror(&from, &to)
@@ -1049,6 +1063,34 @@ fn ready(home: &Home, players: bool) -> Result<PathBuf, String> {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(no(e)),
         _ => Ok(to),
     }
+}
+
+/// Puts `HIS` into the settings of one version of the owner's own Studio: each update brings a folder without them. They count from its next start.
+/// Only a version that has come up here, asked to come without a window, gets them. What he or somebody else has written there stays.
+fn guard(his: &Path, ours: &Path, switches: &str) -> std::io::Result<()> {
+    let our = ours.join(his.file_name().unwrap_or_default());
+    let whole = [STUDIO, "AppSettings.xml"].iter().all(|f| his.join(f).exists());
+    if his.extension().is_some() || !whole || !(works(&our).exists() || only_window(&our).exists())
+    {
+        return Ok(());
+    }
+    let dir = his.join("ClientSettings");
+    let file = dir.join("ClientAppSettings.json");
+    let old = match fs::read(&file) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        old => Some(old?),
+    };
+    let mut all: serde_json::Map<String, Value> =
+        old.as_ref().map_or(Ok(Default::default()), |t| serde_json::from_slice(t))?;
+    let (before, right): (_, Value) = (all.len(), serde_json::from_str(switches)?);
+    for name in HIS {
+        all.entry(name).or_insert(right[name].clone());
+    }
+    if all.len() == before {
+        return Ok(());
+    }
+    let _ = fs::create_dir(&dir); // only this one: his version may be gone by now
+    save::put(&file, old.as_deref(), format!("{:#}", Value::from(all)).as_bytes())
 }
 
 /// Not in our folders: while another account was signed in, a Studio of ours ran it, put the public version on this PC and in the place of
@@ -1089,7 +1131,9 @@ fn mirror(from: &Path, to: &Path) -> std::io::Result<()> {
 /// newest has run without a window: until then an older one may be the only one that does.
 pub fn old_versions(home: &Home) {
     let _one = FOLDERS.lock();
-    let Some(newest) = ready(home, false).ok().filter(|f| works(f).exists()) else { return };
+    let Some(newest) = ready(home, &local(), false).ok().filter(|f| works(f).exists()) else {
+        return;
+    };
     let old = old(&home.dir.join("studio"), &newest);
     let runs = if old.is_empty() { return } else { win::programs() };
     for dir in old.into_iter().filter(|d| !runs.iter().any(|(_, p)| p.starts_with(d))) {
@@ -1245,6 +1289,50 @@ mod tests {
             assert_eq!(takes(), versions[next], "all came with a window: in turn");
         }
         let _ = fs::remove_dir_all(dir);
+    }
+
+    /// Red when an update of Studio leaves the owner's own without the four, when a trial of ours changes it, when kit overrules him, writes over a
+    /// file it can not read, or gives them to a version that has never come up here, is still being unpacked, or is only a copy of his.
+    #[test]
+    fn the_owners_studio_gets_only_what_is_missing() {
+        let pc = std::env::temp_dir().join(format!("kit-test-his-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&pc);
+        let versions = pc.join("Roblox").join("Versions");
+        let all = ["version-1", "version-2", "version-3", "version-4", "version-1.old"];
+        for v in all {
+            fs::create_dir_all(versions.join(v)).unwrap();
+            fs::write(versions.join(v).join(STUDIO), "").unwrap();
+            fs::write(versions.join(v).join("AppSettings.xml"), "").unwrap();
+        }
+        fs::remove_file(versions.join("version-4").join("AppSettings.xml")).unwrap();
+        let [trial, home] =
+            ["trial", INSTALLED].map(|d| Home::at(pc.join(d)).expect("a home of its own"));
+        let file = |v: &str| versions.join(v).join("ClientSettings").join("ClientAppSettings.json");
+        let run = |home: &Home| {
+            for mark in ["version-1.works", "version-2.window", "version-4.works"] {
+                fs::write(home.dir.join("studio").join(mark), "").unwrap();
+            }
+            ready(home, &pc, false).unwrap();
+            all.map(|v| fs::read_to_string(file(v)).ok())
+        };
+        let read = |text: &Option<String>| -> Value {
+            serde_json::from_str(text.as_ref().expect("it has a file")).unwrap()
+        };
+        assert_eq!(run(&trial), [const { None }; 5], "a trial leaves his alone");
+        let mut four = json!({"FFlagTexturePackShadowUploadPropertySets": "False", "FIntTexturePackShadowUploadPropertySetsHundredthPercent": "0",
+            "FFlagRbxStorageSessionScopedSqliteCache": "True", "DFIntRbxStorageNumSessionScopedDataRemovedPerIter": "0"});
+        let [one, two, never, half, copy] = run(&home);
+        assert_eq!([read(&one), read(&two)], [four.clone(), four.clone()]);
+        assert_eq!([never, half, copy], [const { None }; 3]);
+        let his = json!({"FFlagRbxStorageSessionScopedSqliteCache": "False", "FFlagOfHis": "True"});
+        fs::write(file("version-1"), his.to_string()).unwrap();
+        fs::write(file("version-2"), "{ half").unwrap();
+        let [one, two, ..] = run(&home);
+        four["FFlagRbxStorageSessionScopedSqliteCache"] = "False".into();
+        four["FFlagOfHis"] = "True".into();
+        assert_eq!(read(&one), four, "his word stands");
+        assert_eq!(two.unwrap(), "{ half");
+        let _ = fs::remove_dir_all(pc);
     }
 
     /// Red when our copy no longer brings the early access along once Roblox does not send it (25 Dec: no job ran), or when it overrules Roblox.

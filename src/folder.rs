@@ -21,6 +21,9 @@ pub struct Home {
     pub dir: PathBuf,
 }
 
+/// The home of the installed kit, in `%LOCALAPPDATA%`; trials have another.
+pub const INSTALLED: &str = "kit-jobs";
+
 /// `jobs/812`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Folder {
@@ -129,7 +132,7 @@ pub fn append(file: &Path, text: &str) -> io::Result<()> {
 impl Home {
     pub fn open() -> Result<Home, String> {
         let own = std::env::var_os("KIT_HOME").filter(|d| !d.is_empty()).map(PathBuf::from);
-        let local = || std::env::var_os("LOCALAPPDATA").map(|d| Path::new(&d).join("kit-jobs"));
+        let local = || std::env::var_os("LOCALAPPDATA").map(|d| Path::new(&d).join(INSTALLED));
         let dir = own.or_else(local);
         let dir = dir.ok_or("neither KIT_HOME nor LOCALAPPDATA is set, so kit has no folder")?;
         // The hub works in another folder than the call that starts it.
