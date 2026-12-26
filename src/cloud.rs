@@ -824,6 +824,7 @@ mod tests {
         let began = Instant::now();
         let error = fake.stopped("PATCH", || {
             // While job 1 sends, job 2 must wait for the place.
+            fake.job(2); // here, or two threads make it at once
             scope(|s| {
                 let two = s.spawn(|| fake.send(2, LIVE));
                 sleep(Duration::from_millis(100));
