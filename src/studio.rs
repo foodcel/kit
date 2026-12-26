@@ -261,7 +261,7 @@ impl Studio {
         let mut studio = Studio {
             link,
             server: None,
-            logs: vec![Log::follow(&log)?],
+            logs: vec![Log::follow(&log, program.pid)?],
             program,
             usual: gb,
             most: gb,
@@ -698,6 +698,12 @@ impl Studio {
         self.lines.extend(lines);
     }
 
+    /// One of the Studios that it listens to still runs, and has taken no message for so long. That of a player who has left the test is gone.
+    pub fn silent(&self, limit: Duration) -> bool {
+        let old = |l: &&Log| l.pulse.is_some_and(|at| at.elapsed() > limit);
+        self.logs.iter().filter(old).any(|l| self.program.pids().contains(&l.pid))
+    }
+
     pub fn file(&self) -> Option<&Path> {
         self.place.as_ref().map(|p| p.file.as_path())
     }
@@ -1114,7 +1120,7 @@ mod tests {
     fn our_number_is_found_and_no_stranger_is_harmed() {
         let path = std::env::temp_dir().join(format!("kit-test-whose-{}", std::process::id()));
         let ours = fs::File::create(&path).unwrap();
-        let mut log = Log::follow(&path).unwrap();
+        let mut log = Log::follow(&path, 0).unwrap();
         let late = ours.try_clone().unwrap(); // the same place in the file
         let with_window = ours.try_clone().unwrap();
         let (tell, asked) = std::sync::mpsc::channel();

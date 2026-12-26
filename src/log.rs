@@ -5,14 +5,19 @@
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
+use std::time::Instant;
 
 pub const SIGNED_IN: &str = "Login ready to enter User scope";
 
 pub struct Log {
     file: File,
+    /// The Studio that writes it.
+    pub pid: u32,
     rest: Vec<u8>,
     /// Does the last head belong to something a game said? Then lines without a head go on with it.
     said: bool,
+    /// When Studio last took a message of the link, which asks it every 5 s. Connection 0 is Roblox's own: that one lives on in a frozen Studio.
+    pub pulse: Option<Instant>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -42,9 +47,9 @@ pub enum Line {
 }
 
 impl Log {
-    pub fn follow(path: &Path) -> Result<Log, String> {
+    pub fn follow(path: &Path, pid: u32) -> Result<Log, String> {
         let file = File::open(path).map_err(|e| format!("Studio's log can not be read: {e}"))?;
-        Ok(Log { file, rest: vec![], said: false })
+        Ok(Log { file, pid, rest: vec![], said: false, pulse: None })
     }
 
     pub fn more(&mut self) -> Vec<Line> {
@@ -66,6 +71,9 @@ impl Log {
             return self.said.then(|| Line::More(l.into()));
         }
         let line = line(l);
+        if line == Some(Line::Message) && !l.contains(" ws: 0 ") {
+            self.pulse = Some(Instant::now());
+        }
         self.said = matches!(line, Some(Line::Print(_) | Line::Warning(_) | Line::Error(_)));
         line
     }
@@ -127,12 +135,13 @@ mod tests {
     use super::*;
     use std::io::Write;
 
-    /// Red when a line is taken before its end is written, or when the second half of a print gets lost between two looks.
+    /// Red when a line is taken before its end is written, or when the second half of a print gets lost between two looks. And when Roblox's own
+    /// connection counts as the link's: it goes on in a Studio that stands still.
     #[test]
     fn a_log_that_grows_in_bad_places() {
         let path = std::env::temp_dir().join(format!("kit-test-log-{}", std::process::id()));
         let mut out = File::create(&path).unwrap();
-        let mut log = Log::follow(&path).unwrap();
+        let mut log = Log::follow(&path, 0).unwrap();
         let head = "2026-12-23T15:41:36.372Z,0.372715,647c,6";
         let mut say = |t: String| {
             out.write_all(t.as_bytes()).unwrap();
@@ -165,6 +174,9 @@ mod tests {
             {head},Warning [FLog::CreatorWarning] Warning: TexturePack property set failed to upload: 429\r\n"
         );
         assert_eq!(say(pack), vec![Line::Upload, Line::Upload]);
+        assert!(log.pulse.take().is_some());
+        out.write_all(message.replace("ws: 1", "ws: 0").as_bytes()).unwrap();
+        assert_eq!((log.more(), log.pulse), (vec![Line::Message], None));
         std::fs::remove_file(path).unwrap();
     }
 }
