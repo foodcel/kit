@@ -6,7 +6,7 @@ use crate::win;
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 pub const SIGNED_IN: &str = "Login ready to enter User scope";
 
@@ -20,6 +20,8 @@ pub struct Log {
     /// When Studio last took a message of the link, which asks it every 5 s, and what it had used of the processor by then. Connection 0 is
     /// Roblox's own: that one lives on in a frozen Studio.
     pub pulse: Option<(Instant, f64)>,
+    /// When we last looked.
+    looked: Instant,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -51,10 +53,19 @@ pub enum Line {
 impl Log {
     pub fn follow(path: &Path, pid: u32) -> Result<Log, String> {
         let file = File::open(path).map_err(|e| format!("Studio's log can not be read: {e}"))?;
-        Ok(Log { file, pid, rest: vec![], said: false, pulse: None })
+        Ok(Log { file, pid, rest: vec![], said: false, pulse: None, looked: Instant::now() })
+    }
+
+    fn beats(&mut self) {
+        self.pulse = win::burnt(self.pid).map(|cpu| (Instant::now(), cpu));
     }
 
     pub fn more(&mut self) -> Vec<Line> {
+        // Have we stood still ourselves, or slept with the whole PC, that says nothing of Studio: its silence begins anew
+        let before = std::mem::replace(&mut self.looked, Instant::now());
+        if self.pulse.is_some() && before.elapsed() > Duration::from_secs(10) {
+            self.beats();
+        }
         let _ = self.file.read_to_end(&mut self.rest); // what a failed read misses comes with the next one
         let whole = self.rest.iter().rposition(|b| *b == b'\n').map_or(0, |end| end + 1);
         let bytes: Vec<u8> = self.rest.drain(..whole).collect();
@@ -74,7 +85,7 @@ impl Log {
         }
         let line = line(l);
         if line == Some(Line::Message) && !l.contains(" ws: 0 ") {
-            self.pulse = win::burnt(self.pid).map(|cpu| (Instant::now(), cpu));
+            self.beats();
         }
         self.said = matches!(line, Some(Line::Print(_) | Line::Warning(_) | Line::Error(_)));
         line
@@ -138,7 +149,7 @@ mod tests {
     use std::io::Write;
 
     /// Red when a line is taken before its end is written, or when the second half of a print gets lost between two looks. And when Roblox's own
-    /// connection counts as the link's: it goes on in a Studio that stands still.
+    /// connection counts as the link's: it goes on in a Studio that stands still. And when a PC that wakes up calls every Studio silent.
     #[test]
     fn a_log_that_grows_in_bad_places() {
         let path = std::env::temp_dir().join(format!("kit-test-log-{}", std::process::id()));
@@ -179,6 +190,9 @@ mod tests {
         assert!(log.pulse.take().is_some());
         out.write_all(message.replace("ws: 1", "ws: 0").as_bytes()).unwrap();
         assert_eq!((log.more(), log.pulse), (vec![Line::Message], None));
+        let long_ago = Instant::now() - Duration::from_secs(20);
+        (log.looked, log.pulse) = (long_ago, Some((long_ago, 0.0)));
+        assert!(log.more().is_empty() && log.pulse.is_some_and(|(at, _)| at > long_ago));
         std::fs::remove_file(path).unwrap();
     }
 }
