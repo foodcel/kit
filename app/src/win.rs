@@ -1037,16 +1037,22 @@ impl App {
             }
             Act::Phone(on) => return self.phone(|l| l.switch(*on)),
             Act::Guard(on) => return drop(self.live.send(Live::Turn(*on))),
-            Act::Login(who) => {
-                let (who, hwnd) = (*who, self.hwnd.0 as isize);
+            Act::Login(_) | Act::Join(..) | Act::Leave(_) => {
+                let hwnd = self.hwnd.0 as isize;
                 std::thread::spawn(move || {
-                    let done: Said = data::login(who);
+                    let done: Said = match &act {
+                        Act::Join(id, link) => data::join(*id, link),
+                        Act::Leave(id) => data::leave(*id),
+                        Act::Login(who) => data::login(*who),
+                        _ => return,
+                    };
                     // First how it stands now, else its button would be back for a moment.
-                    post(hwnd, GUARD, (None::<bool>, data::live(None)));
+                    post(hwnd, GUARD, (None::<data::Turn>, data::live(None)));
                     post(hwnd, STOPPED, (act, done));
                 });
                 return;
             }
+            Act::Link => return self.ui.link(&paste(self.hwnd)),
             Act::Address(text) => {
                 let text = if text.is_empty() { paste(self.hwnd) } else { text.clone() };
                 return self.phone(|l| l.address(&text));
@@ -1305,7 +1311,7 @@ fn paste(hwnd: HWND) -> String {
 enum Live {
     /// Its page can be seen, or not any more.
     Seen(bool),
-    Turn(bool),
+    Turn(data::Turn),
 }
 /// Asks `live` on a thread of its own, one thing after the other: when its page opens, every 5 s while it can be seen, and what he turns.
 fn live(hwnd: isize) -> Sender<Live> {
@@ -1540,7 +1546,7 @@ fn handle(app: &mut App, message: u32, w: WPARAM, l: LPARAM) -> Option<isize> {
             }
         }
         GUARD => {
-            let (turn, got) = *unsafe { Box::from_raw(l.0 as *mut (Option<bool>, _)) };
+            let (turn, got) = *unsafe { Box::from_raw(l.0 as *mut (Option<data::Turn>, _)) };
             app.ui.guard(turn, got);
         }
         STOPPED => {
@@ -1912,12 +1918,12 @@ pub fn shot(home: PathBuf, file: &Path, page: &str, size: (f32, f32), scale: f32
         let kit = Reader::new(home);
         let mut readers = [kit.player(player), kit];
         readers.iter_mut().for_each(|r| ui.take(r.read(now, zone(), None), now));
+        if page.starts_with("player") {
+            ui.guard(None, data::live(None));
+        }
         // An open job has more to read.
         if let Some(Act::Open(job)) = ui.page(page, now) {
             readers.iter_mut().for_each(|r| ui.take(r.read(now, zone(), job), now));
-        }
-        if ui.on_players() {
-            ui.guard(None, data::live(None));
         }
         let scene = scene(&mut ui, size, now, &fonts);
 

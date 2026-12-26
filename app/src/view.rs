@@ -120,10 +120,15 @@ pub enum Hit {
     Answer(bool),
     SetUp,
     Phone(bool),
-    /// Several Roblox clients at once.
-    Guard(bool),
+    /// A switch of `live`.
+    Guard(Turn),
     /// Signs this test account in; none: a new one.
     Login(Option<u64>),
+    /// Takes the link to a game from the clipboard, or forgets it.
+    Link(bool),
+    /// Sends this account into that game, and takes it out.
+    Join(u64),
+    Leave(u64),
     Paste,
     Code,
     Forget(u64),
@@ -159,8 +164,12 @@ pub enum Act {
     /// `kept()` is to be written down.
     Keep,
     Phone(bool),
-    Guard(bool),
+    Guard(Turn),
     Login(Option<u64>),
+    /// What the clipboard holds goes to `Ui::link`.
+    Link,
+    Join(u64, String),
+    Leave(u64),
     /// "": what the clipboard holds.
     Address(String),
     Code,
@@ -775,6 +784,14 @@ impl Pen<'_> {
         edge.push(edge[0]);
         self.stroke(edge, 1.0, 0.0, UP);
     }
+    /// A plain one that is read aloud by a name of its own: which one of many it is.
+    fn named(&mut self, r: Rect, name: &str, aloud: &str, does: Hit) {
+        let first = self.s.spots.len();
+        self.button(r, name, Kind::Plain, does, false);
+        if let Some(s) = self.s.spots.get_mut(first) {
+            s.name = aloud.into();
+        }
+    }
     fn button_wide(&self, name: &str, font: Type) -> f32 {
         self.wide(name, font) + 32.0
     }
@@ -1138,10 +1155,14 @@ pub struct Ui {
     pub phone: Phone,
     /// Nothing: `live` is not installed, or was not asked yet.
     guard: Option<Guard>,
-    /// Where he has just turned it, until that is answered.
-    turning: Option<bool>,
+    /// Where he has just turned its switches, until that is answered.
+    turning: Vec<Turn>,
     /// For whom he has opened the sign-in window, until it is closed.
     signing: Vec<Option<u64>>,
+    /// The game that accounts are sent into. A private server's link is a kind of key: it is kept nowhere else.
+    link: String,
+    /// Whom he has just sent into a game or taken out, and the word for it, until that is answered.
+    moving: Vec<(u64, &'static str)>,
     data: Rc<Data>,
     known: bool,
     /// What the Roblox Player's folder says.
@@ -1625,17 +1646,35 @@ impl Ui {
             }
             Hit::SetUp => self.show(Sheet::Phone),
             Hit::Phone(on) => return Some(Act::Phone(*on)),
-            Hit::Guard(on) => {
-                let stands = self.turning.or(self.guard.as_ref().and_then(|g| g.on));
-                if stands != Some(*on) {
-                    self.turning = Some(*on);
-                    return Some(Act::Guard(*on));
+            Hit::Guard(turn) => {
+                if self.stands(turn.0) != Some(turn.1) {
+                    self.turning.retain(|t| t.0 != turn.0);
+                    self.turning.push(*turn);
+                    return Some(Act::Guard(*turn));
                 }
             }
             Hit::Login(who) => {
                 if !self.signs(*who) {
                     self.signing.push(*who);
                     return Some(Act::Login(*who));
+                }
+            }
+            Hit::Link(true) => return Some(Act::Link),
+            Hit::Link(false) => {
+                self.link.clear();
+                // Its cross is gone with it.
+                self.focus = self.focus.take().map(|_| Hit::Link(true));
+            }
+            Hit::Join(id) => {
+                if !self.link.is_empty() && self.under_way(*id).is_none() {
+                    self.moving.push((*id, "Joining"));
+                    return Some(Act::Join(*id, self.link.clone()));
+                }
+            }
+            Hit::Leave(id) => {
+                if self.under_way(*id).is_none() {
+                    self.moving.push((*id, "Leaving"));
+                    return Some(Act::Leave(*id));
                 }
             }
             Hit::Paste => return Some(Act::Address(String::new())),
@@ -1679,7 +1718,12 @@ impl Ui {
             let pane = self.open.filter(|_| self.covers() || self.focus == Some(Hit::Close));
             pane.map(Part::Pane).filter(|p| self.mv.order.contains(p)).or_else(|| {
                 // Under the players the accounts scroll for themselves: when the focus is there.
-                let low = matches!(self.focus, Some(Hit::Guard(_) | Hit::Login(_)));
+                let low = matches!(
+                    self.focus,
+                    Some(
+                        Hit::Guard(_) | Hit::Login(_) | Hit::Link(_) | Hit::Join(_) | Hit::Leave(_)
+                    )
+                );
                 let pages = self.mv.order.iter().filter(|p| matches!(p, Part::Page(_)));
                 pages.copied().min_by_key(|p| (*p == ACCOUNTS) != low)
             })
@@ -1742,6 +1786,7 @@ impl Ui {
                 }
             }
             Act::Login(who) => self.signing.retain(|s| *s != who),
+            Act::Join(id, _) | Act::Leave(id) => self.moving.retain(|m| m.0 != id),
             _ => {}
         }
         if let Err(e) = done
@@ -1754,19 +1799,34 @@ impl Ui {
         }
     }
 
-    /// What `live` says, asked for nothing more or to turn it. What did not work leaves the switch where it was.
-    pub fn guard(&mut self, turn: Option<bool>, got: Option<Result<Guard, String>>) {
-        // From before his click: the answer to that one follows.
-        if self.turning.is_some() && self.turning != turn {
-            return;
-        }
-        self.turning = None;
+    /// What `live` says, asked for nothing more or to turn a switch. What did not work leaves that where it was.
+    pub fn guard(&mut self, turn: Option<Turn>, got: Option<Result<Guard, String>>) {
+        // One from before his click leaves his choice standing: the answer to that one follows.
+        self.turning.retain(|t| Some(*t) != turn);
         match got {
             None => self.guard = None,
             Some(Ok(g)) => self.guard = Some(g),
             Some(Err(why)) if turn.is_some() => self.says = upper(&why),
             Some(Err(why)) => self.guard.get_or_insert_default().says = upper(&why),
         }
+    }
+    /// Where a switch of `live` stands, as he sees it.
+    fn stands(&self, which: Switch) -> Option<bool> {
+        let turned = self.turning.iter().find(|t| t.0 == which).map(|t| t.1);
+        turned.or(self.guard.as_ref().and_then(|g| match which {
+            Switch::Several => g.on,
+            Switch::Window => g.window,
+        }))
+    }
+    /// What he copied. Other text than a link is not shown and not kept.
+    pub fn link(&mut self, copied: &str) {
+        match link(copied) {
+            Some(link) => self.link = link.into(),
+            None => self.says = "First copy the link of a game or a private server".into(),
+        }
+    }
+    fn under_way(&self, id: u64) -> Option<&'static str> {
+        self.moving.iter().find(|m| m.0 == id).map(|m| m.1)
     }
     /// Is its sign-in window open? He may have opened it before this window was.
     fn signs(&self, who: Option<u64>) -> bool {
@@ -1823,6 +1883,13 @@ impl Ui {
                 }
             }
             "queue" => open = (!d.waiting.is_empty()).then_some(QUEUE),
+            "link" | "join" => {
+                self.link("https://www.roblox.com/games/920587237/Slime-Shop?privateServerLinkCode=48213377490162835517");
+                let all = self.guard.iter().flat_map(|g| &g.accounts).flatten();
+                if let Some(id) = all.filter(|a| a.free && name == "join").map(|a| a.id).next() {
+                    self.press(&Hit::Join(id), 0);
+                }
+            }
             _ => {}
         }
         self.open = open;
@@ -2160,58 +2227,109 @@ impl Ui {
     /// What the tool `live` has: its switch, and the test accounts. Gives back where that ends.
     fn several(&self, p: &mut Pen, y: f32, area: Rect) -> f32 {
         let Some(g) = &self.guard else { return y };
-        let stands = self.turning.or(g.on);
-        let parts = [("Off", false), ("On", true)]
-            .map(|(name, on)| (name, Hit::Guard(on), stands == Some(on)));
-        let name = "Several Roblox clients at once";
-        let how = stands.map_or("not known", |on| if on { "on" } else { "off" });
-        let how = format!("{name}, {how}");
-        let (at, y) = self.quiet(p, y, area, (name, &g.says, &how), p.switch_wide(&parts), 0.0);
-        p.switch("guard", at.x, at.y, &parts);
+        let several = (Switch::Several, "Several Roblox clients at once", ["Off", "On"]);
+        let mut y = self.turns(p, y, area, several, &g.says);
+        if g.window.is_some() {
+            let says = if g.players > 0 { "Those that run stay as they are" } else { "" };
+            let window = (Switch::Window, "Test players open", ["Hidden", "Window"]);
+            y = self.turns(p, y + 12.0, area, window, says);
+        }
         let Some(all) = &g.accounts else { return y };
 
         // Rows as in the List, 4 more apart for their buttons.
         let (name, add, high) = ("Test accounts", "Add account", tall(p.page));
         let (new, wide) = (self.signs(None), p.button_wide(add, Type::Body));
+        // A link is of no use to a `live` that knows no window, nor without an account.
+        let links = g.window.is_some() && !all.is_empty();
+        let ready = links && !self.link.is_empty();
         let says = match (new, all.len()) {
             (true, _) => SIGNS,
             (_, 0) => "For agents to play with, beside your own",
+            _ if ready && !all.iter().any(|a| a.free) => "None is free to join",
             _ => "",
         };
-        let rows = (high + 4.0) * all.len() as f32;
+        let rows = (high + 4.0) * (all.len() + usize::from(links)) as f32;
         let more = if all.is_empty() { 0.0 } else { rows + 4.0 };
         let side = if new { 0.0 } else { wide };
         let (at, mut y) = self.quiet(p, y + 12.0, area, (name, says, name), side, more);
         if !new {
             p.button(at, add, Kind::Plain, Hit::Login(None), false);
         }
+        // All as wide as the widest: one column.
         let wide = p.button_wide("Sign in", Type::Body);
+        if links {
+            let mut r = rect(28.0, y + 2.0, area.w - 56.0, high);
+            let at = rect(r.x + r.w - 12.0 - wide, r.y + (high - 32.0) / 2.0, wide, 32.0);
+            if high == TWO {
+                r.w -= wide + 12.0 + if ready { 40.0 } else { 0.0 };
+            }
+            // The room is for what tells one link from another.
+            let short = self.link.trim_start_matches("https://").trim_start_matches("www.");
+            let (does, ink) = match ready {
+                true => (short, INK),
+                false => ("Paste a link to a game or a private server", SOFT),
+            };
+            let (aloud, does) = (format!("Link, {}", lower(does)), say(Icon::None, does, ink));
+            let time = String::new();
+            let row = Row { title: "Link", does, bar: None, chat: "", game: "", time };
+            self.row(p, r, &row, None, aloud);
+            if ready {
+                let cross = rect(at.x - 40.0, at.y, 32.0, 32.0);
+                p.small(cross, Icon::Cross, "Remove the link", Hit::Link(false), false, false);
+            }
+            p.named(at, "Paste", "Paste a link", Hit::Link(true));
+            y += high + 4.0;
+        }
         for a in all {
-            let signs = self.signs(Some(a.id));
-            let (does, asks) = (if signs { SIGNS } else { &a.does }, a.out && !signs);
+            let (signs, word) = (self.signs(Some(a.id)), self.under_way(a.id));
+            let does = word.unwrap_or(if signs { SIGNS } else { &a.does });
+            let button = match a {
+                _ if signs || word.is_some() => None,
+                _ if a.out => Some(("Sign in", "Sign in", Hit::Login(Some(a.id)))),
+                _ if a.free && ready => Some(("Join", "Join as", Hit::Join(a.id))),
+                _ if a.joined && links => Some(("Leave", "Leave as", Hit::Leave(a.id))),
+                _ => None,
+            };
             let mut r = rect(28.0, y + 2.0, area.w - 56.0, high);
             let at = rect(r.x + r.w - 12.0 - wide, r.y + (high - 32.0) / 2.0, wide, 32.0);
             // In one line the button stands where the folder and the time would.
-            if asks && high == TWO {
+            if button.is_some() && high == TWO {
                 r.w -= wide + 12.0;
             }
             // Only who is seen has a time that runs, and it is not read aloud: it would be told anew each minute.
-            let time = if a.since > 0 && p.sees(r) { p.age(a.since) } else { String::new() };
-            let aloud = [&*a.name, &lower(does), &*a.folder];
+            // Who was sent from here has only this app's own folder, and "Leave" stands where the time would.
+            let bare = word.is_some() || a.joined;
+            let (since, folder) = if bare { (0, "") } else { (a.since, &*a.folder) };
+            let time = if since > 0 && p.sees(r) { p.age(since) } else { String::new() };
+            let aloud = [&*a.name, &lower(does), folder];
             let aloud = aloud.into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(", ");
             let does = say(Icon::None, does, SOFT);
-            let (chat, game) = (&*a.folder, &*a.folder);
-            self.row(p, r, &Row { title: &a.name, does, bar: None, chat, game, time }, None, aloud);
-            if asks {
-                let first = p.s.spots.len();
-                p.button(at, "Sign in", Kind::Plain, Hit::Login(Some(a.id)), false);
-                if let Some(s) = p.s.spots.get_mut(first) {
-                    s.name = format!("Sign in {}", a.name);
-                }
+            let row = Row { title: &a.name, does, bar: None, chat: folder, game: folder, time };
+            self.row(p, r, &row, None, aloud);
+            if let Some((name, aloud, hit)) = button {
+                p.named(at, name, &format!("{aloud} {}", a.name), hit);
             }
             y += high + 4.0;
         }
         if all.is_empty() { y } else { y + 4.0 }
+    }
+    /// A switch of `live`. Gives back where its row ends.
+    fn turns(
+        &self,
+        p: &mut Pen,
+        y: f32,
+        area: Rect,
+        (which, name, ways): (Switch, &'static str, [&str; 2]),
+        says: &str,
+    ) -> f32 {
+        let stands = self.stands(which);
+        let parts = [(ways[0], false), (ways[1], true)]
+            .map(|(name, on)| (name, Hit::Guard((which, on)), stands == Some(on)));
+        let how = stands.map_or("not known".into(), |on| lower(ways[usize::from(on)]));
+        let how = format!("{name}, {how}");
+        let (at, y) = self.quiet(p, y, area, (name, says, &how), p.switch_wide(&parts), 0.0);
+        p.switch(name, at.x, at.y, &parts);
+        y
     }
     /// One quiet row on a card that goes on for `more`: a name, soft what he has to know, beside it or, where that has no room, below, and
     /// `side` points free at the right. Gives back where those are, and where the row ends.
@@ -3927,10 +4045,11 @@ mod tests {
     const T: i64 = 1_800_000_000_000;
     const SIZE: (f32, f32) = (1180.0, 820.0);
     #[rustfmt::skip]
-    const PAGES: [&str; 20] = [
+    const PAGES: [&str; 22] = [
         "list", "wall", "town", "done", "failing", "pc", "cpu", "job", "fail", "review", "stop",
         "queue", "donejob", "phone",
         "player", "playerlist", "playerjob", "playerstop", "playerfail", "playerqueue",
+        "playerlink", "playerjoin",
     ];
 
     fn job(id: u64, long: bool) -> Job {
@@ -4111,6 +4230,7 @@ mod tests {
                 name: name + &more,
                 does: if since > 0 { format!("{does}{more}") } else { does.into() },
                 out: id % 4 == 0,
+                free: id % 4 == 3,
                 since,
                 folder: if since > 0 { format!("pt{id}{more}") } else { String::new() },
                 ..Default::default()
@@ -4209,9 +4329,18 @@ mod tests {
                                     says: if long { job(1, long).title } else { String::new() },
                                     players: 0,
                                     signing: long && own == Some(4),
-                                    accounts: own.map(|n| accounts(n, long)),
+                                    // An older one has no second switch and takes no link.
+                                    window: (n != 12).then_some(long),
+                                    accounts: own.map(|own| {
+                                        let mut all = accounts(own, long);
+                                        all.iter_mut().for_each(|a| a.joined = n != 12 && a.id % 4 == 2);
+                                        all
+                                    }),
                                 });
                                 ui.page(page, T);
+                                if long && !ui.link.is_empty() {
+                                    ui.link(&format!("https://{}", "a".repeat(492)));
+                                }
                                 if menu && (ui.page != Page::Done || n == 0) {
                                     continue;
                                 }
@@ -4247,6 +4376,9 @@ mod tests {
                                 }
                                 for x in &s.spots {
                                     let r = x.r;
+                                    let cross = x.does == Hit::Link(false);
+                                    let over = |t: &Rect| both(*t, r).w > 0.6 && both(*t, r).h > 0.6;
+                                    assert!(!cross || !texts.iter().any(|t| over(&t.0)), "{at}: {x:?}");
                                     assert!(
                                         r.x >= 0.0
                                             && r.y >= 0.0
@@ -4791,9 +4923,11 @@ mod tests {
         let mut ui = still(data(3, false));
         ui.take(players(0, false), T);
         ui.page("player", T);
+        let several = |on| (Switch::Several, on);
         let on = |ui: &mut Ui| {
             let s = ui.scene(SIZE, T, &Wide);
-            let at = s.spots.iter().find(|s| matches!(s.does, Hit::Guard(_)) && s.on);
+            let at =
+                s.spots.iter().find(|s| matches!(s.does, Hit::Guard((Switch::Several, _))) && s.on);
             (at.map(|s| s.does.clone()), s)
         };
         // Not installed, or not asked yet: no switch.
@@ -4802,17 +4936,17 @@ mod tests {
             Some(Ok(Guard { on: Some(on), says: String::new(), players, ..Default::default() }))
         };
         ui.guard(None, is(true, 0));
-        assert_eq!(on(&mut ui).0, Some(Hit::Guard(true)));
+        assert_eq!(on(&mut ui).0, Some(Hit::Guard(several(true))));
         // It turns at once, and an answer from before the click does not turn it back.
-        assert_eq!(ui.press(&Hit::Guard(true), T), None);
-        assert_eq!(ui.press(&Hit::Guard(false), T), Some(Act::Guard(false)));
-        assert_eq!(ui.press(&Hit::Guard(false), T), None);
+        assert_eq!(ui.press(&Hit::Guard(several(true)), T), None);
+        assert_eq!(ui.press(&Hit::Guard(several(false)), T), Some(Act::Guard(several(false))));
+        assert_eq!(ui.press(&Hit::Guard(several(false)), T), None);
         ui.guard(None, is(true, 0));
-        assert_eq!(on(&mut ui).0, Some(Hit::Guard(false)));
+        assert_eq!(on(&mut ui).0, Some(Hit::Guard(several(false))));
         // It did not work: why, and the switch stands where it was.
-        ui.guard(Some(false), Some(Err("the disk is full".into())));
+        ui.guard(Some(several(false)), Some(Err("the disk is full".into())));
         let (stands, s) = on(&mut ui);
-        assert_eq!(stands, Some(Hit::Guard(true)));
+        assert_eq!(stands, Some(Hit::Guard(several(true))));
         assert!(find(&s, "The disk is full").is_some());
         // Test players run: then nobody says that no player is open.
         assert!(find(&s, "No agent is playing").is_some());
@@ -4877,6 +5011,110 @@ mod tests {
             ui.key(Key::End, T);
             assert_eq!(find(&ui.scene(SIZE, T, &Wide), "tester10").is_some(), low);
         }
+    }
+
+    #[test]
+    fn the_switch_for_hidden_or_window() {
+        let mut ui = still(players(0, false));
+        ui.page("player", T);
+        let is = |on, window| Some(Ok(Guard { on: Some(on), window, ..Default::default() }));
+        let on = |ui: &mut Ui| {
+            let s = ui.scene(SIZE, T, &Wide);
+            let all = s.spots.iter().filter(|s| s.on);
+            let all = all.filter_map(|s| if let Hit::Guard(t) = s.does { Some(t) } else { None });
+            all.collect::<Vec<_>>()
+        };
+        let (several, window) = ((Switch::Several, false), (Switch::Window, true));
+        // An older `live` has no such switch.
+        ui.guard(None, is(true, None));
+        let s = ui.scene(SIZE, T, &Wide);
+        assert!(!s.spots.iter().any(|s| matches!(s.does, Hit::Guard((Switch::Window, _)))));
+        ui.guard(None, is(true, Some(false)));
+        assert_eq!(on(&mut ui), [(Switch::Several, true), (Switch::Window, false)]);
+        // Both turned, one right after the other: each once, and the answer to the first turns the second not back.
+        for turn in [several, window] {
+            assert_eq!(ui.press(&Hit::Guard(turn), T), Some(Act::Guard(turn)));
+            assert_eq!(ui.press(&Hit::Guard(turn), T), None);
+        }
+        ui.guard(None, is(true, Some(false)));
+        assert_eq!(on(&mut ui), [several, window]);
+        ui.guard(Some(several), is(false, Some(false)));
+        assert_eq!(on(&mut ui), [several, window]);
+        // It did not work: back, and only this one.
+        ui.guard(Some(window), Some(Err("the disk is full".into())));
+        assert_eq!(on(&mut ui), [several, (Switch::Window, false)]);
+        assert_eq!(ui.says, "The disk is full");
+    }
+
+    #[test]
+    fn a_link_sends_accounts_into_its_game() {
+        let mut ui = still(players(0, false));
+        ui.page("player", T);
+        let is = |window, state: &str| {
+            let mut all = accounts(4, false);
+            (all[1].joined, all[1].does) = (true, "In Slime Shop".into());
+            // What `live` says of the free one.
+            (all[2].free, all[2].joined) = (state == "Free", state.starts_with("In "));
+            all[2].does = state.into();
+            Some(Ok(Guard { on: Some(true), window, accounts: Some(all), ..Default::default() }))
+        };
+        let buttons = |ui: &mut Ui| {
+            let s = ui.scene(SIZE, T, &Wide);
+            let ours = |h: &Hit| matches!(h, Hit::Link(_) | Hit::Join(_) | Hit::Leave(_));
+            let all = s.spots.iter().filter(|s| ours(&s.does)).map(|s| s.name.clone());
+            (all.collect::<Vec<_>>(), s)
+        };
+        let good = "https://www.roblox.com/games/1/x?privateServerLinkCode=2";
+        // An older `live` takes no link.
+        ui.link(good);
+        ui.guard(None, is(None, "Free"));
+        let (all, s) = buttons(&mut ui);
+        assert!(all.is_empty() && find(&s, "Link").is_none());
+        // Without a link nobody can be sent.
+        assert_eq!(ui.press(&Hit::Link(false), T), None);
+        ui.guard(None, is(Some(false), "Free"));
+        assert_eq!(buttons(&mut ui).0, ["Paste a link", "Leave as tester2"]);
+        assert_eq!(ui.press(&Hit::Join(3), T), None);
+        assert_eq!(ui.press(&Hit::Link(true), T), Some(Act::Link));
+        ui.link(good);
+        // Other text is not shown, and the link stays.
+        ui.link("hunter2");
+        let (all, s) = buttons(&mut ui);
+        let every = ["Remove the link", "Paste a link", "Leave as tester2", "Join as tester3"];
+        assert_eq!(all, every);
+        let short = "roblox.com/games/1/x?privateServerLinkCode=2";
+        assert!(find(&s, short).is_some() && !seen(&s).iter().any(|t| t.1.contains("hunter2")));
+        assert!(find(&s, "That did not work").is_some());
+
+        // Once, whatever `live` says of it until it has answered.
+        let join = Act::Join(3, good.into());
+        assert_eq!(ui.press(&Hit::Join(3), T), Some(join.clone()));
+        assert_eq!(ui.press(&Hit::Join(3), T), None);
+        for state in ["Free", "Starts", "In Slime Shop"] {
+            ui.guard(None, is(Some(false), state));
+            let (all, s) = buttons(&mut ui);
+            assert!(all == every[..3] && find(&s, "Joining").is_some(), "{state}: {all:?}");
+        }
+        // Refused: why, and he can try again.
+        ui.guard(None, is(Some(false), "Free"));
+        ui.said(join.clone(), Err("The server is full".into()), T);
+        let (all, s) = buttons(&mut ui);
+        assert!(all == every && find(&s, "The server is full").is_some());
+        ui.press(&Hit::Join(3), T);
+        ui.guard(None, is(Some(false), "In Slime Shop"));
+        ui.said(join, Ok(()), T);
+        let (all, s) = buttons(&mut ui);
+        assert_eq!(all[2..], ["Leave as tester2", "Leave as tester3"]);
+        assert!(find(&s, "None is free to join").is_some());
+        // And out again, also when the link is gone.
+        ui.press(&Hit::Link(false), T);
+        assert_eq!(ui.press(&Hit::Leave(3), T), Some(Act::Leave(3)));
+        assert_eq!(ui.press(&Hit::Leave(3), T), None);
+        let (all, s) = buttons(&mut ui);
+        assert!(all == ["Paste a link", "Leave as tester2"] && find(&s, "Leaving").is_some());
+        ui.guard(None, is(Some(false), "Free"));
+        ui.said(Act::Leave(3), Ok(()), T);
+        assert!(find(&buttons(&mut ui).1, "Free").is_some());
     }
 
     #[test]
