@@ -133,7 +133,7 @@ pub fn finish(
     if files.is_empty() { job.end(&a).map(drop) } else { save::commit(home, job, &files, &a) }
         .map_err(at(&job.dir))?;
     // A refused save has another reason in its answer: then all lies as before.
-    let done = job.answer().is_some_and(|now| now.why == a.why);
+    let done = !bare.is_empty() && job.answer().is_some_and(|now| now.why == a.why);
     for dir in bare.iter().filter(|_| done) {
         let _ = fs::remove_dir(dir); // Windows takes away an empty folder only
     }

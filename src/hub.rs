@@ -799,12 +799,12 @@ impl Hub {
             }
             return None;
         }
-        let (before, own) = self.parts(&c);
+        let (mut parts, own) = self.parts(&c);
         let file = !own.is_empty() && world(&own) == "file";
         let file = file && (c.after.is_none() || own[0].kind == Kind::Tree);
         let needs_none = job.has("played.json") || file;
         let file = job.path(&c.copy);
-        let parts = [before, own].concat();
+        parts.extend(own);
         let key = (!needs_none).then(|| memory_key(&c, &file, &parts));
         let (place, measures) = (lies(&c, &file), parts.iter().any(|p| p.measure));
         // A Studio that holds a game has no window: such a job plays all from the start.
@@ -1155,9 +1155,9 @@ impl Chair<'_> {
     /// The file that Studio shall open for this job, and all parts that will run there.
     fn for_window(&self, job: &Folder) -> Result<(PathBuf, Vec<Part>), String> {
         let c = job.call()?;
-        let (before, own) = self.hub.parts(&c);
+        let (mut parts, own) = self.hub.parts(&c);
         let (quiet, _) = self.hub.quiet(&job.path(&c.copy))?;
-        let parts = [before, own].concat();
+        parts.extend(own);
         let changes = |p: &Part| matches!(p.kind, Kind::Edit | Kind::Studio { .. });
         let again = window::game(&parts).0 == 1 && !parts.iter().any(changes);
         self.set(|s| s.again = again);

@@ -195,7 +195,7 @@ fn misfits(at: usize, before: &[Part], parts: &[Part]) -> Vec<(usize, String)> {
     let any = |parts: &[Part], is: fn(&Kind) -> bool| parts.iter().any(|p| is(&p.kind));
     let both = |is| any(before, is) || any(parts, is);
     let game = |kind: &Kind| matches!(kind, Kind::Game { .. });
-    let more = window::game(&[before, parts].concat()).0 > 1;
+    let more = window::game(before.iter().chain(parts)).0 > 1;
     for (n, part) in parts.iter().enumerate() {
         let above = &parts[..n];
         let of_more = more && (any(before, starts) || any(&parts[..=n], starts));
@@ -778,6 +778,7 @@ mod tests {
         // Going on from j812: its edits can be saved, its second player is there
         let before = read("--@ edit\nx()\n--@ game players=2").unwrap().remove(0).parts;
         assert!(read_on(&before, "--@ shot player=2\n--@ noerrors\n--@ save").is_ok());
+        assert!(read_on(&before, "--@ keep").unwrap_err().contains("more players"));
     }
 
     /// Text, and what its lines of answer hold, one behind each `|`. `--nocapture` shows every sentence as an agent gets it.
