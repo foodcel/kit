@@ -107,11 +107,11 @@ pub fn ours() -> String {
 fn steps(parts: &[Part], on: bool) -> (Vec<usize>, Vec<usize>, Option<usize>, bool) {
     let first = if on { Some(0) } else { parts.iter().position(|p| starts(&p.kind)) };
     let silent = parts.iter().position(|p| p.kind == Kind::NoErrors).map(|i| i + 1);
-    let played = (1..=parts.len()).filter(|n| !of_the_hub(&parts[n-1].kind) && parts[n-1].kind != Kind::NoErrors);
+    let played = (1..=parts.len()).filter(|n| !of_the_hub(&parts[n - 1].kind) && parts[n - 1].kind != Kind::NoErrors);
     let (before, mut game): (Vec<_>, Vec<_>) = played.partition(|n| *n <= first.unwrap_or(parts.len()));
     if game.is_empty() {
         // Alone, noerrors waits three seconds and game waits for the player.
-        game.extend(silent.or_else(|| parts.iter().position(|p| matches!(p.kind, Kind::Game { .. })).map(|i| i+1)));
+        game.extend(silent.or_else(|| parts.iter().position(|p| matches!(p.kind, Kind::Game { .. })).map(|i| i + 1)));
     }
     (before, game, silent, first.is_some() || silent.is_some())
 }
@@ -124,7 +124,7 @@ pub fn plant(parts: &[Part], from: &std::path::Path, out: &std::path::Path) -> R
     let name = word();
     let start = 15 + (from.metadata().map_err(at(from))?.len() >> 20);
     let scripts = Play::scripts(parts, &steps(parts, false).1, &name, window::game(parts).0, start)?;
-    let scripts: Vec<_> = scripts.into_iter().map(|[side,a,b]| [name.clone()+&side, a+&b]).collect();
+    let scripts: Vec<_> = scripts.into_iter().map(|[side, a, b]| [name.clone() + &side, a + &b]).collect();
     fs::write(out, json!(scripts).to_string()).map_err(at(out))?;
     crate::place::ask("plant", &[from, out])?;
     Ok(name)
@@ -209,39 +209,41 @@ impl<'a> Play<'a> {
         let on = self.studio.plays();
         let (before, in_game, silent, plays) = steps(parts, on);
         let count = if self.alone { 0 } else { window::game(parts).0 };
-        let mut scripts = if plays && self.players.is_none() {
-            Self::scripts(parts, &in_game, &self.ear.name, count, self.start()).map_err(|e| Stop::Over(Verdict::Bad, e))?
-        } else { vec![] };
-        let edits = before.iter().any(|n| parts[n - 1].kind == Kind::Edit);
-        let save = edits
-            && parts.iter().any(|p| {
-                matches!(p.kind, Kind::Save { .. } | Kind::Publish { .. } | Kind::Diff { .. })
-            });
-
-        // The place, in as few trips as its pictures allow. The first one looks at the spelling of everything
-        let mut trip = Edit::default();
-        if self.players.is_none() { trip.check = spelling(parts) }
-        for n in before {
-            if self.part(n).kind == Kind::Edit {
-                trip.edits.push(n);
-                continue;
+        if self.players.is_none() {
+            let mut scripts = if plays {
+                Self::scripts(parts, &in_game, &self.ear.name, count, self.start()).map_err(|e| Stop::Over(Verdict::Bad, e))?
+            } else { vec![] };
+            let edits = before.iter().any(|n| parts[n - 1].kind == Kind::Edit);
+            let saves = |p: &Part| matches!(p.kind, Kind::Save { .. } | Kind::Publish { .. } | Kind::Diff { .. });
+            // The place, in as few trips as its pictures allow. The first one looks at the spelling of everything
+            let mut trip = Edit { check: spelling(parts), ..Edit::default() };
+            for n in before {
+                if self.part(n).kind == Kind::Edit {
+                    trip.edits.push(n);
+                    continue;
+                }
+                self.edit(&mut trip)?;
+                self.shows(n);
+                self.outside(n, false, Instant::now())?;
+            }
+            if edits && parts.iter().any(saves) {
+                trip.save = true;
+                self.edit(&mut trip)?;
+                self.save()?;
+            }
+            if !on {
+                trip.scripts = std::mem::take(&mut scripts);
             }
             self.edit(&mut trip)?;
-            self.shows(n);
-            self.outside(n, false, Instant::now())?;
+            self.plant_in_game(&scripts)?; // it holds some only when the game runs already
+            if plays && count > 1 {
+                self.players = Some(Players::start(self.studio, &self.ear.name, count)?);
+            } else if plays && count == 1 && !on {
+                self.asked = Some(self.studio.start_game()?);
+            }
         }
-        if save {
-            trip.save = true;
-            self.edit(&mut trip)?;
-            self.save()?;
-        }
-        if !on {
-            trip.scripts = std::mem::take(&mut scripts);
-        }
-        self.edit(&mut trip)?;
-        self.plant_in_game(&scripts)?; // it holds some only when the game runs already
         if plays {
-            self.game(&in_game, on)?;
+            self.listen(&in_game, false, self.start() + CHARACTER)?;
         }
         if let Some(n) = silent {
             let error =
@@ -411,16 +413,6 @@ impl<'a> Play<'a> {
     /// Seconds until the player must be in. A small game speaks after 1 to 3 s or never (F85), a big map takes longer.
     fn start(&self) -> u64 {
         15 + self.studio.mb()
-    }
-
-    fn game(&mut self, in_game: &[usize], on: bool) -> Result<(), Stop> {
-        let count = window::game(self.parts).0;
-        if count > 1 && self.players.is_none() {
-            self.players = Some(Players::start(self.studio, &self.ear.name, count)?);
-        } else if count == 1 && !on && !self.alone {
-            self.asked = Some(self.studio.start_game()?);
-        }
-        self.listen(in_game, false, self.start() + CHARACTER)
     }
 
     /// Hears these parts begin and end, one after the other, in Edit or in the game. `first`: seconds until the first one begins.

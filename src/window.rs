@@ -32,24 +32,24 @@ pub fn needed(parts: &[Part]) -> bool {
 
 pub fn direct(parts: &[Part], tries: usize, after: Option<u32>) -> bool {
     use Kind::*;
-    let outside = |p: &Part| matches!(p.kind, Edit | Studio { .. } | Save { .. } | Publish { .. } | Diff { .. } | Keep | Game { web:true, .. });
+    let outside = |p: &Part| matches!(p.kind, Edit | Studio { .. } | Save { .. } | Publish { .. } | Diff { .. } | Keep | Game { web: true, .. });
     tries == 0 && after.is_none() && matches!(game(parts), (2.., None))
         && !parts.iter().any(outside) && !parts.iter().take_while(|p| !crate::job::starts(&p.kind)).any(|p| matches!(p.kind, Shot { .. }))
 }
 
-pub fn server(home: &Home, from: &Path, parts: &[Part], job: &Folder) -> Result<Studio,String> {
+pub fn server(home: &Home, from: &Path, parts: &[Part], job: &Folder) -> Result<Studio, String> {
     let (count, path) = (game(parts).0, job.path("server.rbxl"));
     let name = crate::play::plant(parts, from, &path)?;
-    let gb = MOST_GB + 5.0 * f64::from(count-1) + studio::MORE_GB * crate::line::bigger(from.metadata().map_err(at(from))?.len());
-    let args = ["-placeVersion","0","-creatorId","0","-task","StartServer","-localProjectFile",from.to_str().ok_or("bad path")?,
-        "-placeId","0","-universeId","0","-studiotestservicemode","-port","0","-creatorType","0",
-        "-numTestServerPlayersUponStartup",&count.to_string(),"-parentPid",&std::process::id().to_string(),
-        "-parentSessionGuid",&win::guid()?,"-baseUrl","https://www.roblox.com","-channel","production","-playTestSessionGuid",&win::guid()?];
-    shared(|file,since| {
+    let gb = MOST_GB + 5.0 * f64::from(count - 1) + studio::MORE_GB * crate::line::bigger(from.metadata().map_err(at(from))?.len());
+    let args = ["-placeVersion", "0", "-creatorId", "0", "-task", "StartServer", "-localProjectFile", from.to_str().ok_or("bad path")?,
+        "-placeId", "0", "-universeId", "0", "-studiotestservicemode", "-port", "0", "-creatorType", "0",
+        "-numTestServerPlayersUponStartup", &count.to_string(), "-parentPid", &std::process::id().to_string(),
+        "-parentSessionGuid", &win::guid()?, "-baseUrl", "https://www.roblox.com", "-channel", "production", "-playTestSessionGuid", &win::guid()?];
+    shared(|file, since| {
         fs::rename(&path, file).map_err(at(file))?;
-        let mut studio = Studio::launch(home,true,gb,&args)?;
+        let mut studio = Studio::launch(home, true, gb, &args)?;
         let players = come(&mut studio, &name, count, since).inspect_err(|_| studio.end())?;
-        studio.server = Some((name,players));
+        studio.server = Some((name, players));
         Ok(studio)
     })
 }
@@ -170,9 +170,9 @@ impl Players {
     /// `studio` hears all of their logs. All tests of a PC go through one file, `server.rbxl` (F99), and two that start within seconds load
     /// each other's place (F260): so until then we hold the lock that all starts of kit share.
     pub fn start(studio: &mut Studio, name: &str, count: u8) -> Result<Players, String> {
-        shared(|_,since| {
-            studio.program.holds(studio.most,false).map_err(|e| e.to_string())?;
-            come(studio,name,count,since)
+        shared(|_, since| {
+            studio.program.holds(studio.most, false).map_err(|e| e.to_string())?;
+            come(studio, name, count, since)
         })
     }
 
@@ -209,7 +209,7 @@ impl Drop for Players {
     }
 }
 
-fn shared<T>(run: impl FnOnce(&Path, SystemTime) -> Result<T,String>) -> Result<T,String> {
+fn shared<T>(run: impl FnOnce(&Path, SystemTime) -> Result<T, String>) -> Result<T, String> {
     let _one = studio::lock()?;
     studio::all_signed_in(Duration::from_secs(90))?;
     while login_gets_old() {
@@ -256,24 +256,24 @@ fn come(studio: &mut Studio, name: &str, count: u8, since: SystemTime) -> Result
     let asked = studio.file().is_some().then(|| studio.program.clone());
     let pids = gather(studio, name, count, since);
     if pids.is_err() { let _ = studio::all_signed_in(Duration::from_secs(90)); }
-    studio.program.holds(studio.most,true).map_err(|e| e.to_string())?;
-    Ok(Players { pids:pids?, since, part:since, asked })
+    studio.program.holds(studio.most, true).map_err(|e| e.to_string())?;
+    Ok(Players { pids: pids?, since, part: since, asked })
 }
 
 fn gather(studio: &mut Studio, name: &str, count: u8, since: SystemTime) -> Result<Pids, String> {
     let direct = studio.file().is_none();
     if direct { silent(studio)? } else {
-    // shortcut: the link ends what it has started after 15 minutes (F275), this test too; when a job needs longer, a plugin has to start it
-    let code = format!(
-        r#"task.spawn(function()
+        // shortcut: the link ends what it has started after 15 minutes (F275), this test too; when a job needs longer, a plugin has to start it
+        let code = format!(
+            r#"task.spawn(function()
 	local good, e = pcall(function() game:GetService("StudioTestService"):ExecuteMultiplayerTestAsync({count}, {{}}) end)
 	print("{name}|over|" .. (if good then "it is over already" else tostring(e)))
 end) return 42"#
-    );
-    let said = studio.luau("Edit", &code, Duration::from_secs(30))?;
-    if said.trim() != "42" {
-        return Err(said);
-    }
+        );
+        let said = studio.luau("Edit", &code, Duration::from_secs(30))?;
+        if said.trim() != "42" {
+            return Err(said);
+        }
     }
     let end = Instant::now() + Duration::from_secs(90); // 22 to 32 s is usual (F101)
     let (mut seen, mut logs, mut lines, mut here) = (vec![], vec![], vec![], HashMap::new());
@@ -315,7 +315,7 @@ end) return 42"#
 }
 
 fn spelling(line: &Line, name: &str) -> bool {
-    matches!(line, Line::Error(text) if text.split_once(name).is_some_and(|(_,tail)| tail.starts_with("Server:") || tail.starts_with("Client:")))
+    matches!(line, Line::Error(text) if text.split_once(name).is_some_and(|(_, tail)| tail.starts_with("Server:") || tail.starts_with("Client:")))
 }
 
 /// What our scripts say first: whose try it is, and which player, nobody on the server.
@@ -375,23 +375,23 @@ mod tests {
         assert!(direct(&parts("--@ game players=3"), 0, None));
         assert!(!direct(&two, 1, None));
         assert!(!direct(&two, 0, Some(1)));
-        assert!(!direct(&parts("--@ game"),0,None));
-        assert!(!direct(&parts("--@ shot\n--@ game players=2"),0,None));
-        for kind in [Kind::Edit, Kind::Keep, Kind::Studio { tool:String::new(), args:json!({}) },
-            Kind::Save { to:None }, Kind::Diff { other:PathBuf::new() }, Kind::Publish { place:1, draft:true }] {
+        assert!(!direct(&parts("--@ game"), 0, None));
+        assert!(!direct(&parts("--@ shot\n--@ game players=2"), 0, None));
+        for kind in [Kind::Edit, Kind::Keep, Kind::Studio { tool: String::new(), args: json!({}) },
+            Kind::Save { to: None }, Kind::Diff { other: PathBuf::new() }, Kind::Publish { place: 1, draft: true }] {
             two[1].kind = kind;
-            assert!(!direct(&two,0,None));
+            assert!(!direct(&two, 0, None));
         }
-        for (size,web) in [(Some((20,20)),false),(None,true)] {
-            two[0].kind = Kind::Game { players:2,size,web };
+        for (size, web) in [(Some((20, 20)), false), (None, true)] {
+            two[0].kind = Kind::Game { players: 2, size, web };
             two[1].kind = Kind::NoErrors;
-            assert!(!direct(&two,0,None));
+            assert!(!direct(&two, 0, None));
         }
     }
 
     #[test]
     fn direct_spelling_ends_the_wait() {
-        for side in ["Server","Client"] {
+        for side in ["Server", "Client"] {
             let text = format!("TestService.KITabc{side}:3: Expected identifier");
             assert!(spelling(&Line::Error(text.clone()), "KITabc"));
             assert!(!spelling(&Line::Error(text.clone()), "KITdef"));
