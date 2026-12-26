@@ -1664,7 +1664,8 @@ mod tests {
     fn direct_mark_sends_the_next_start_to_edit() {
         let dir = std::env::temp_dir().join(format!("kit-test-direct-{}", std::process::id()));
         let (state, bell, quiets) = (Mutex::default(), Condvar::new(), Mutex::default());
-        let hub = Hub { home: Home::at(dir.clone()).unwrap(), state, bell, quiets };
+        let lead = win::Bell::new().unwrap();
+        let hub = Hub { home: Home::at(dir.clone()).unwrap(), state, bell, lead, quiets };
         for (copy, expected) in [("a.rbxl", "direct"), ("b.rbxlx", "window")] {
             let job = hub.home.new_folder().unwrap();
             fs::write(job.path(copy), copy).unwrap();
