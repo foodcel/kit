@@ -221,7 +221,7 @@ if SIDE == "Edit" then
 			source = string.gsub(source, ":%s*IsClient%s*%(%s*%)", ':IsA("")') -- no, as on every server, and on the same line
 			if string.find(source, "[%.:\"']%s*IsClient%f[^%w_]") then return source, "would take the player's road: it asks IsClient" end
 		end
-		return source, if string.find(source, "%f[%w_]loadstring%f[^%w_]") then "would find a loadstring that works, a game has none" else nil
+		return source, if string.find(source, "loadstring", 1, true) and string.find(source, "%f[%w_]loadstring%f[^%w_]") then "would find a loadstring that works, a game has none" else nil
 	end
 	local function notices()
 		local still = {}
@@ -235,8 +235,9 @@ if SIDE == "Edit" then
 			if not s:IsA("LuaSourceContainer") or s:IsA("LocalScript") or table.find(was.ours, s) then continue end
 			local context = s:IsA("Script") and s.RunContext
 			if context == Enum.RunContext.Client then continue end
-			local source, why = right(s.Source)
-			if source ~= s.Source then table.insert(still, { s, "Source", source }) end
+			local had = s.Source
+			local source, why = right(had)
+			if source ~= had then table.insert(still, { s, "Source", source }) end
 			if context == Enum.RunContext.Server then
 				if s:IsDescendantOf(workspace) or s:FindFirstAncestorOfClass("ServerScriptService") or s:FindFirstAncestorOfClass("ServerStorage") then
 					table.insert(still, { s, "RunContext", Enum.RunContext.Legacy })
