@@ -61,10 +61,11 @@ the call: kit do Town.rbxl job.luau                                             
      plan             what the job saves and onto what; are the places there, may they be written
   3  lay              copies the place while nobody can write into it (Home::copy), or builds the project (pull::build)
   4  Home::make       the promise: same/<key>, then line/812. The same call sent again finds its first job here
-  5  wait             looks for answer.json, for 50 s; starts a hub when nobody holds hub.lock (wake)
+  5  wait             sleeps until a line goes, looks for answer.json then and once a second, for 50 s; starts a hub when nobody holds
+                      hub.lock (wake)
 the hub: one process for each home                                                           hub.rs
-  6  Hub::lead        its first thread sees the new line and what the job needs (look). No empty Studio is there: one more, if there is
-                      memory (line::room) and processor (line::pays) for it
+  6  Hub::lead        its first thread wakes for the new line (win::Watch) and sees what the job needs (look). No empty Studio is there:
+                      one more, if there is memory (line::room) and processor (line::pays) for it
   7  Chair::work      each Studio has a thread of its own, and it takes the next job itself (take, State::pick, line::next). One letter
                       more in `tries` (begin); three stand there already: BROKEN
 a Studio: it belongs to nobody; one with a window plays its job and those at the same place  play.rs, studio.rs
@@ -178,6 +179,7 @@ Found by the reviews, judged, and left on purpose: rare, harmless or not worth t
 - Something the game prints can look like a line of Studio's log, and a job's code can destroy or imitate our scripts. The job harms only its own answer.
 - A loop without a wait at the very start of a server part ends with the whole chain of calls, kit's own included (F327): the job fails there with the reason, also behind `try`. Starting each part in a chain of its own (`task.defer`) would cost every part a frame.
 - `settings()` and `UserSettings()` are the owner's own (F227), so the agent's code does not get them. A game's own scripts still can change what a player's settings hold, as when the owner plays the game himself.
+- A question to the owner leaves no mark in `line/`, so the call that waits for that job says so with its next look, within a second; so does a call whose answer is there while another program holds the job's file in `line/` open and it can not go. On a folder that Windows says it watches and does not (some network drives), every job and every answer may come a second late.
 - Every start of a Studio with a window leaves one handle open; while a Studio starts, the folder of logs is read ten times a second.
 - A Studio with a window writes our copy into the owner's list of recent files, one without never. kit deletes the copy, and Studio drops the line when it writes that list again.
 - `size=390x844` stands upright only if the game allows it (`StarterGui.ScreenOrientation`); else Roblox turns the screen, and the picture's own size in the answer says so.
