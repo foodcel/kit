@@ -249,6 +249,17 @@ pub fn today() -> String {
     format!("{}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay)
 }
 
+/// Started by a click: whoever does that says how the window shall be shown, and gives nothing to print to. An agent's program that gives
+/// nothing either says no word of a window. No black box comes with the click (icon/kit.manifest).
+pub fn by_icon() -> bool {
+    let mut start = STARTUPINFOW::default();
+    unsafe {
+        GetStartupInfoW(&mut start);
+        let shown = start.dwFlags & STARTF_USESHOWWINDOW != 0 && start.wShowWindow != 0;
+        shown && GetFileType(io::stdout().as_raw_handle()) == FILE_TYPE_UNKNOWN
+    }
+}
+
 /// Starts a program that lives on when we end, out of the job of the agent's shell (F146).
 pub fn start_alone(exe: &Path, args: &[&str], cwd: &Path) -> io::Result<()> {
     // Some shells do not let their children out (error 5): then it ends with that shell, and the next call starts another one.

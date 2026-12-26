@@ -2,7 +2,7 @@
 name = "studio-kit"
 version = "1.0.0"
 edition = "2024"
-description = "studio kit's window: what the agents do in Studio, live"
+description = "The window of kit.exe: what the agents do in Studio, live"
 
 [dependencies]
 serde_json = "1"
@@ -38,10 +38,3 @@ windows = { version = "0.101", features = [
 ] }
 windows-core = "0.101" # the part of `windows` that its `#[implement]` names (aloud.rs)
 windows-numerics = "0.101" # Vector2 and Matrix3x2; `windows` brings it anyway, but does not hand it on
-
-[profile.release]
-opt-level = "s"
-lto = true
-codegen-units = 1
-panic = "abort"
-strip = true
