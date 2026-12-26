@@ -31,7 +31,7 @@ use std::time::{Duration, Instant, SystemTime};
 /// And Roblox lets 12 Studios run on a PC, or fewer when 2 GB for each are more than it has: one too many ends itself as it starts (F349).
 /// Ours without a window need less than half. How many run is decided in line.rs, by the memory and the processors that are there.
 /// `theirs`: what Roblox sends; Studio keeps it in a file, so a new version brings its own rules (F286).
-fn switches(theirs: &Value) -> String {
+fn switches(theirs: &Value, players: bool) -> String {
     // The picture's level: this Windows user's Studios stand on 1, where glow and smooth edges are missing, with a window too
     let mut all = json!({"DFIntDebugFRMQualityLevelOverride": "21", "DFIntTaskSchedulerTargetFps": "240", "FFlagGameBasicSettingsFramerateCap5": "False", "DFLogWebSocketTrace": "7",
         "FFlagDeviceSimulatorPerformanceV1": "False", "FFlagTexturePackShadowUploadPropertySets": "False", "FIntTexturePackShadowUploadPropertySetsHundredthPercent": "0",
@@ -49,8 +49,22 @@ fn switches(theirs: &Value) -> String {
         all["FFlagWinBackgroundDownloadUpdates2"] = "False".into();
         all["FStringDisableOTAForPlugins"] = "Assistant".into();
     }
+    if let Some(shut) = sent(SHUT).filter(|t| players && !t.is_empty()) {
+        let ours = PANELS.split_whitespace().map(|p| format!(",{p}.rbxm"));
+        all[SHUT] = (shut.to_string() + &ours.collect::<String>()).into();
+    }
     all.to_string()
 }
+/// Roblox's own list of add-ons that Studio does not load. Our value stands in place of its, so its names stay in front. No list, none of ours.
+const SHUT: &str = "FStringExternalUserPluginLoadDenyList";
+/// Panels of Studio's window. A test server and its players load each of them, where nobody sees one: 1.1 GB of a test's 5.7 (F383).
+/// FlagEditor, ModerationDialog and Notifications are none of these: Studio asks for them before a place opens.
+const PANELS: &str = "
+    ActivityFeed AnimationGraphEditor AnnotationsEditor AssetAccess AssetExport AssetManager AssetQualityValidation AttenuationCurveEditor
+    AudioActions AudioActivityMonitor AudioCompressorEditor AudioEqualizerEditor AudioPlayerEditor AudioViewportVisualizations AvatarSettings
+    BuildPlugin CollectionDebugger CollisionGroupsEditor ConnectionIndicator ControlsEmulator CreatorConfig Debugger DirectionalCurveEditor
+    ExplorerPlugin FindReplaceAll Footer Gen3d InputActionManager MultitouchEmulator PartyEmulator PerformanceTools PlaceAnnotations
+    PlaceVersionHistory PropertiesPlugin Reimport SceneAnalysis TeamCreateCollaborators TextDocumentAssetEditor Tutorials VisualizationModes";
 /// The early access to a Studio without a window is nothing but these settings, and Roblox sends them by a line that belongs to the whole PC
 /// user: another account in the owner's Studio for a moment, and they were gone, though he was back in his own (F372). Then our copy brings
 /// them along. If Roblox sends the first of them, on or off, its word counts.
@@ -220,7 +234,7 @@ impl Studio {
     pub fn launch(home: &Home, window: bool, gb: f64, server: &[&str]) -> Result<Studio, String> {
         few_aside()?;
         let one = lock()?; // reentrant: shared keeps it until the last player answers
-        let folder = folder(home)?;
+        let folder = folder(home, !server.is_empty())?;
         let dir = home.dir.join("open");
         let no = |e: std::io::Error| format!("Studio does not start: {e}");
         fs::create_dir_all(&dir).map_err(no)?;
@@ -286,7 +300,7 @@ impl Studio {
                 return why;
             }
             let _ = fs::write(only_window(&folder), ONLY_WINDOW); // not empty: that would leave the time of the last try as it was
-            match self::folder(home) {
+            match self::folder(home, false) {
                 Ok(next) if !only_window(&next).exists() => format!("{why}: kit takes another version"),
                 Ok(_) => format!("{HIS_TURN}: {why}. Open it, signed in with the account that has the early access: it brings the right version back by itself"),
                 Err(e) => format!("{why}, and {e}"),
@@ -973,24 +987,29 @@ fn newest(versions: impl Iterator<Item = PathBuf>, ours: &Path) -> Option<PathBu
 static FOLDERS: Mutex<()> = Mutex::new(());
 
 /// Our own folder of the newest Studio on this PC: hard links, so it takes no space, and what runs from here is ours. Roblox may have taken
-/// away the last one that runs without a window: then it still lies here.
-pub fn folder(home: &Home) -> Result<PathBuf, String> {
+/// away the last one that runs without a window: then it still lies here. Tests with more `players` have a second one: its switches count for
+/// every Studio that runs from it.
+pub fn folder(home: &Home, players: bool) -> Result<PathBuf, String> {
     let _one = FOLDERS.lock();
-    ready(home)
+    ready(home, players)
 }
 
-fn ready(home: &Home) -> Result<PathBuf, String> {
+/// Lies among the versions in our folder, and holds the same ones again.
+const PLAYERS: &str = "players";
+
+fn ready(home: &Home, players: bool) -> Result<PathBuf, String> {
     let ours = home.dir.join("studio");
     let all = |d: &Path| fs::read_dir(d).into_iter().flatten().flatten().map(|d| d.path());
     let kept = all(&ours).filter(|d| works(d).exists());
     let from = newest(kept.chain(all(&local().join("Roblox").join("Versions"))), &ours)
         .ok_or("Roblox Studio is not installed on this PC")?;
-    let to = ours.join(from.file_name().unwrap_or_default());
+    let to = if players { ours.join(PLAYERS) } else { ours };
+    let to = to.join(from.file_name().unwrap_or_default());
     let no = |e: std::io::Error| format!("{} can not be made: {e}", to.display());
     let file = to.join("ClientSettings").join("ClientAppSettings.json");
     let theirs = local().join("Roblox").join("ClientSettings").join("StudioAppSettings.json");
     let theirs = fs::read(theirs).ok().and_then(|b| serde_json::from_slice(&b).ok());
-    let switches = switches(&theirs.unwrap_or_default());
+    let switches = switches(&theirs.unwrap_or_default(), players);
     // It is written last, so where it is right the whole folder is
     if fs::read_to_string(&file).ok().as_ref() != Some(&switches) {
         mirror(&from, &to)
@@ -1043,13 +1062,18 @@ fn mirror(from: &Path, to: &Path) -> std::io::Result<()> {
 /// newest has run without a window: until then an older one may be the only one that does.
 pub fn old_versions(home: &Home) {
     let _one = FOLDERS.lock();
-    let Some(newest) = ready(home).ok().filter(|f| works(f).exists()) else { return };
-    let dirs = fs::read_dir(home.dir.join("studio")).into_iter().flatten().flatten();
-    let old: Vec<_> = dirs.map(|d| d.path()).filter(|d| d.is_dir() && older(d, &newest)).collect();
+    let Some(newest) = ready(home, false).ok().filter(|f| works(f).exists()) else { return };
+    let old = old(&home.dir.join("studio"), &newest);
     let runs = if old.is_empty() { return } else { win::programs() };
     for dir in old.into_iter().filter(|d| !runs.iter().any(|(_, p)| p.starts_with(d))) {
         let _ = fs::remove_dir_all(dir);
     }
+}
+
+fn old(ours: &Path, newest: &Path) -> Vec<PathBuf> {
+    let all = |d: PathBuf| fs::read_dir(d).into_iter().flatten().flatten().map(|d| d.path());
+    let dirs = all(ours.into()).filter(|d| !d.ends_with(PLAYERS)).chain(all(ours.join(PLAYERS)));
+    dirs.filter(|d| d.is_dir() && older(d, newest)).collect()
 }
 
 /// Never a newer one: it came with a window today, and is the right one again when the owner is signed in as always.
@@ -1168,6 +1192,14 @@ mod tests {
         let takes = || newest(versions.iter().cloned(), &ours).unwrap();
         assert_eq!(takes(), versions[1], "the newest");
         assert!(older(&versions[0], &versions[1]) && !older(&versions[1], &versions[0]));
+        // Red when the sweep takes the copy that tests with two players run from, or leaves an old one: 23,000 links each
+        for v in ["players/version-1", "players/version-2"] {
+            fs::create_dir_all(dir.join(v)).unwrap();
+            fs::hard_link(dir.join(&v[8..]).join(STUDIO), dir.join(v).join(STUDIO)).unwrap();
+        }
+        let mut gone = old(&dir, &versions[1]);
+        gone.sort();
+        assert_eq!(gone, [dir.join("ours"), dir.join("players/version-1"), versions[0].clone()]);
         for (v, next) in [(0, 0), (1, 1)] {
             fs::write(versions[v].join("AppSettings.xml"), "").unwrap();
             assert_eq!(takes(), versions[next], "not the one that Roblox is still unpacking");
@@ -1185,7 +1217,8 @@ mod tests {
     /// Red when our copy no longer brings the early access along once Roblox does not send it (25 Dec: no job ran), or when it overrules Roblox.
     #[test]
     fn the_early_access_comes_from_roblox_or_from_us() {
-        let ours = |theirs: Value| -> Value { serde_json::from_str(&switches(&theirs)).unwrap() };
+        let ours =
+            |theirs: Value| -> Value { serde_json::from_str(&switches(&theirs, false)).unwrap() };
         let without = ours(json!({"FFlagStudioTray": "True"}));
         assert_eq!(without["FFlagStudioHeadlessLaunch"], "True");
         assert_eq!(without["FFlagOffscreenRenderingEnabled"], "True");
@@ -1196,6 +1229,21 @@ mod tests {
                 assert!(ours(theirs)["FFlagStudioHeadlessLaunch"].is_null());
             }
         }
+    }
+
+    /// Red when a test with one player loses panels, too, or when our list drives out the names that Roblox has on it.
+    #[test]
+    fn only_tests_with_more_players_go_without_the_panels() {
+        let list = |theirs: Value, players| -> Value {
+            serde_json::from_str::<Value>(&switches(&theirs, players)).unwrap()[SHUT].take()
+        };
+        let theirs = json!({"applicationSettings": {SHUT: "Flipbook.rbxm,SuperTemplate.rbxm"}});
+        let ours = list(theirs.clone(), true);
+        let ours: Vec<_> = ours.as_str().unwrap().split(',').collect();
+        assert_eq!(ours[..3], ["Flipbook.rbxm", "SuperTemplate.rbxm", "ActivityFeed.rbxm"]);
+        assert!(ours.len() == 42 && ours.iter().all(|n| n.ends_with(".rbxm") && !n.contains(' ')));
+        assert!(!ours.iter().any(|n| n.starts_with("Assistant") || n.starts_with("Notifications")));
+        assert!(list(theirs, false).is_null() && list(json!({}), true).is_null());
     }
 
     /// Red when a Studio that ends at its start leaves the owner without the reason: only he can sign in.
