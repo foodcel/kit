@@ -3,6 +3,7 @@
 #   withpacks.py word=yes   opens it once and watches 60 s. Ends its Studio at the first sign of a new pack. About 90 s, 2 GB
 # Three guards, because Studio's log tells only of REFUSED uploads: 1. a refused try in the log, 2. a word of the pack maker in the log (its own log is switched
 # on), 3. every 0.3 s the packs of all surfaces against the ones written. If the idea is wrong, some of the ten can still be made before the first sign.
+# It builds with --release: it is no try-out of a change, but reads big maps, and the quick build does that 3 to 4 times slower.
 import sys,os; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
 from fit import *
 SAVED='C:/tmp/kit-final/lab/rs/'; ORIGINAL='C:/AgentWork/kit-final/private/real7.rbxl'; COPY=raw.OUT+'real7-packs.rbxl'; ROOT=os.path.dirname(os.path.dirname(HERE))
