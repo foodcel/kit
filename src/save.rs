@@ -11,7 +11,7 @@ use crate::answer::{Answer, Verdict};
 use crate::folder::{Folder, Home, Write, alike, copied, same_bytes};
 use crate::win::{self, Transaction};
 use std::fs::{self, File};
-use std::io::{self, ErrorKind, Seek, Write as _};
+use std::io::{self, ErrorKind, Read as _, Seek, Write as _};
 use std::path::Path;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -99,6 +99,21 @@ fn attempt<'a>(home: &Home, job: &Folder, files: &'a [Write], good: &Answer) -> 
     all.commit().map_err(own)
 }
 
+/// One file that belongs to no job, by the same idea: `new` goes only onto exactly `old` (`None`: there is none yet), or nothing happens.
+pub fn put(file: &Path, old: Option<&[u8]>, new: &[u8]) -> io::Result<()> {
+    let one = Transaction::new()?;
+    let mut f = one.file(file, old.is_none())?;
+    // From here on nobody else can write there.
+    let mut now = Vec::new();
+    f.read_to_end(&mut now)?;
+    if now != old.unwrap_or_default() {
+        return Err(io::Error::other("somebody has changed it just now"));
+    }
+    over(&mut f, new)?;
+    drop(f);
+    one.commit()
+}
+
 fn over(f: &mut File, new: &[u8]) -> io::Result<()> {
     f.rewind()?;
     f.write_all(new)?;
@@ -121,6 +136,25 @@ fn who(home: &Home, me: &Folder, w: &Write) -> Option<u32> {
 mod tests {
     use super::*;
     use crate::folder::{Call, tests::home};
+
+    /// Red when a file of no job is written over though somebody has changed or made it since it was read, or when a folder that has gone comes back.
+    #[test]
+    fn one_file_goes_only_onto_what_was_read() {
+        let h = home("put");
+        let f = h.dir.join("one.json");
+        let read = || fs::read_to_string(&f).unwrap();
+        put(&f, None, b"the first").unwrap();
+        assert!(put(&f, None, b"mine").is_err(), "somebody has made it");
+        fs::write(&f, "his").unwrap();
+        assert!(put(&f, Some(b"the first"), b"mine").is_err(), "somebody has changed it");
+        assert_eq!(read(), "his");
+        put(&f, Some(b"his"), b"2").unwrap();
+        assert_eq!(read(), "2");
+        let gone = h.dir.join("gone");
+        assert!(put(&gone.join("one.json"), None, b"mine").is_err());
+        assert!(!gone.exists());
+        let _ = fs::remove_dir_all(&h.dir);
+    }
 
     /// A job that puts `text` to `target`, where it has seen `old`.
     fn job(h: &Home, text: &str, target: &Path, old: Option<&str>) -> (Folder, Vec<Write>) {
