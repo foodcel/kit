@@ -57,7 +57,7 @@ fn switches(theirs: &Value, players: bool) -> String {
 }
 /// Roblox's own list of add-ons that Studio does not load. Our value stands in place of its, so its names stay in front. No list, none of ours.
 const SHUT: &str = "FStringExternalUserPluginLoadDenyList";
-/// Panels of Studio's window. A test server and its players load each of them, where nobody sees one: 1.1 GB of a test's 5.7 (F383).
+/// Panels of Studio's window. A test server and its players load each of them, where nobody sees one: 1 GB of a test's 5.7 (F383).
 /// FlagEditor, ModerationDialog and Notifications are none of these: Studio asks for them before a place opens.
 const PANELS: &str = "
     ActivityFeed AnimationGraphEditor AnnotationsEditor AssetAccess AssetExport AssetManager AssetQualityValidation AttenuationCurveEditor
@@ -1070,10 +1070,12 @@ pub fn old_versions(home: &Home) {
     }
 }
 
+/// Only what is called like a version of Studio: whatever else lies there is not ours to take away.
 fn old(ours: &Path, newest: &Path) -> Vec<PathBuf> {
-    let all = |d: PathBuf| fs::read_dir(d).into_iter().flatten().flatten().map(|d| d.path());
-    let dirs = all(ours.into()).filter(|d| !d.ends_with(PLAYERS)).chain(all(ours.join(PLAYERS)));
-    dirs.filter(|d| d.is_dir() && older(d, newest)).collect()
+    let all = |d: &Path| fs::read_dir(d).into_iter().flatten().flatten();
+    let dirs = all(ours).chain(all(&ours.join(PLAYERS)));
+    let dirs = dirs.filter(|d| d.file_name().to_string_lossy().starts_with("version-"));
+    dirs.map(|d| d.path()).filter(|d| d.is_dir() && older(d, newest)).collect()
 }
 
 /// Never a newer one: it came with a window today, and is the right one again when the owner is signed in as always.
@@ -1199,7 +1201,11 @@ mod tests {
         }
         let mut gone = old(&dir, &versions[1]);
         gone.sort();
-        assert_eq!(gone, [dir.join("ours"), dir.join("players/version-1"), versions[0].clone()]);
+        assert_eq!(
+            gone,
+            [dir.join("players/version-1"), versions[0].clone()],
+            "nor what is no version"
+        );
         for (v, next) in [(0, 0), (1, 1)] {
             fs::write(versions[v].join("AppSettings.xml"), "").unwrap();
             assert_eq!(takes(), versions[next], "not the one that Roblox is still unpacking");
