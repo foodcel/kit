@@ -52,7 +52,7 @@ pub fn server(home: &Home, from: &Path, parts: &[Part], job: &Folder) -> Result<
     let words = format!(
         "-placeVersion 0 -creatorId 0 -task StartServer -localProjectFile server.rbxl \
         -placeId 0 -universeId 0 -studiotestservicemode -port 0 -creatorType 0 -numTestServerPlayersUponStartup {count} \
-        -parentSessionGuid {parent} -baseUrl https://www.roblox.com -channel production -playTestSessionGuid {play}"
+        -parentSessionGuid {parent} -baseUrl https://www.roblox.com -playTestSessionGuid {play}"
     );
     let args = words.split_whitespace().collect::<Vec<_>>();
     locked(|file, since| {
