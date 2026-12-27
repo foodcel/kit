@@ -2325,19 +2325,17 @@ impl Ui {
     /// What the tool `live` has to turn, beside the title. A new account cannot be added twice at once.
     fn controls(&self) -> Vec<Aside<'static>> {
         let Some(g) = &self.guard else { return vec![] };
-        let turns = |which, name, aloud, ways: [&'static str; 2]| {
+        let turns = |which, name, ways: [&'static str; 2]| {
             let stands = self.stands(which);
             let parts = [(ways[0], false), (ways[1], true)]
                 .map(|(name, on)| (name, Hit::Guard((which, on)), stands == Some(on)));
             let how = stands.map_or("not known".into(), |on| lower(ways[usize::from(on)]));
-            Aside::Named(name, format!("{aloud}, {how}"), parts.into())
+            Aside::Named(name, format!("{name}, {how}"), parts.into())
         };
-        let several = "Several Roblox clients at once";
-        let mut all = vec![turns(Switch::Several, "Several clients", several, ["Off", "On"])];
+        let mut all = vec![turns(Switch::Several, "Multi-client", ["Off", "On"])];
         if g.window.is_some() {
             // "New": those that run stay as they are.
-            let name = "New test players";
-            all.push(turns(Switch::Window, name, name, ["Hidden", "Window"]));
+            all.push(turns(Switch::Window, "New test players", ["Hidden", "Window"]));
         }
         if g.accounts.is_some() {
             all.push(Aside::Button("Add account", Hit::Login(None), self.signs(None)));
