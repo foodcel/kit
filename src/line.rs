@@ -136,38 +136,36 @@ pub fn bigger(size: u64) -> f64 {
     (size as f64 / KNOWN as f64 - 1.0).max(0.0)
 }
 
-/// Is there memory for a job that needs `needs` GB, in a Studio that `holds` so much already (0: a new one)?
-/// `free`: GB of memory nobody uses; `promise`: GB Windows can still promise (F131: two different walls); `floor`: GB that stay free;
-/// `at_work`: the others of ours that have a job, what each holds now and what its job will need: one that is only starting holds 0.
-/// The answer for the waiting agent when not.
-pub fn room(
-    free: f64,
-    promise: f64,
-    floor: f64,
-    at_work: &[(f64, f64)],
-    holds: f64,
-    needs: f64,
-) -> Result<(), String> {
-    let more = (needs - holds).max(0.0);
-    // Not all hold their most at the same moment (0.5 GB on average, 1.1 at most): the two biggest steps count in full, the others by half,
-    // but no more than 0.5 GB less: what a big place takes above that it keeps, it is no short peak.
-    let steps = at_work.iter().map(|(holds, needs)| (needs - holds).max(0.0));
-    let mut steps: Vec<f64> = steps.chain([more]).collect();
-    steps.sort_by(|a, b| b.total_cmp(a));
-    let (two, others) = steps.split_at(steps.len().min(2));
-    let others = others.iter().map(|step| step - (step / 2.0).min(0.5));
-    let grow = two.iter().sum::<f64>() + others.sum::<f64>() - more;
+/// GB of memory, and GB that Windows promises to programs: two walls (F131), each reckoned by itself (F397).
+pub type Both = (f64, f64);
+
+/// Is there memory for a job that takes `more`? `free`: what nobody uses, and what Windows can still promise; `floor`: GB that stay free;
+/// `at_work`: what each of the others of ours that have a job will still take. The answer for the waiting agent when not.
+pub fn room(free: Both, floor: f64, at_work: &[Both], more: Both) -> Result<(), String> {
     let floor = if at_work.is_empty() { FLOOR_OF_ONE.min(floor) } else { floor };
-    let left = free.min(promise) - grow - floor;
-    if left >= more {
-        return Ok(());
-    }
-    Err(format!(
-        "needs {more:.1} GB of memory, {:.1} to give and {floor} stay free; {} at work",
-        left.max(0.0),
-        at_work.len()
-    ))
+    let wall = |free: f64, more: f64, others: fn(&Both) -> f64, what| {
+        // Not all hold their most at the same moment (0.5 GB on average, 1.1 at most): the two biggest steps count in full, the others by half,
+        // but no more than 0.5 GB less: what a big place takes above that it keeps, it is no short peak.
+        let mut steps: Vec<f64> = at_work.iter().map(others).chain([more]).collect();
+        steps.sort_by(|a, b| b.total_cmp(a));
+        let (two, others) = steps.split_at(steps.len().min(2));
+        let others = others.iter().map(|step| step - (step / 2.0).min(0.5));
+        let grow = two.iter().sum::<f64>() + others.sum::<f64>() - more;
+        let left = free - grow - floor;
+        if left >= more {
+            return Ok(());
+        }
+        Err(format!(
+            "needs {more:.1} GB of {what}, {:.1} to give and {floor} stay free; {} at work",
+            left.max(0.0),
+            at_work.len()
+        ))
+    };
+    wall(free.0, more.0, |b| b.0, "memory")?;
+    wall(free.1, more.1, |b| b.1, PROMISED)
 }
+/// The second wall, for the waiting agent: Windows can refuse memory while much of it is free.
+pub const PROMISED: &str = "memory promised by Windows";
 
 /// Does one more Studio pay? `burnt`: processors that our `studios` keep busy now, out of `all`. Only ours count: with the PC 98 % full
 /// of other programs four Studios still finished 81 % more than two (one run each, lab/fit), because a job mostly waits.
@@ -302,21 +300,20 @@ mod tests {
     #[test]
     fn one_job_alone_leaves_3_gb_and_two_leave_6() {
         let fits =
-            |free, at_work: &[(f64, f64)], holds| room(free, 40.0, FLOOR, at_work, holds, 1.6);
+            |free, at_work: &[Both], holds| room((free, 40.0), FLOOR, at_work, (1.6 - holds, 2.1));
         assert!(fits(4.7, &[], 0.0).is_ok());
         assert!(fits(4.5, &[], 0.0).is_err(), "2.9 GB would stay");
         assert!(fits(4.2, &[], 0.5).is_ok(), "its Studio holds a part of it already");
-        assert!(fits(7.7, &[(1.0, 1.0)], 0.0).is_ok());
-        assert!(fits(7.5, &[(1.0, 1.0)], 0.0).is_err());
-        assert!(fits(6.1, &[(1.0, 1.0)], 1.6).is_ok(), "a warm Studio asks for nothing");
-        assert!(fits(5.9, &[(1.0, 1.0)], 1.6).is_err(), "not even a warm Studio");
+        assert!(fits(7.7, &[(0.0, 0.0)], 0.0).is_ok());
+        assert!(fits(7.5, &[(0.0, 0.0)], 0.0).is_err());
+        assert!(fits(6.1, &[(0.0, 0.0)], 1.6).is_ok(), "a warm Studio asks for nothing");
+        assert!(fits(5.9, &[(0.0, 0.0)], 1.6).is_err(), "not even a warm Studio");
         // One that only starts counts with what it will need
-        let why = fits(9.3, &[(0.4, 2.4)], 0.0).unwrap_err();
+        let why = fits(9.3, &[(2.0, 2.0)], 0.0).unwrap_err();
         assert_eq!(why, "needs 1.6 GB of memory, 1.3 to give and 6 stay free; 1 at work");
-        assert!(fits(12.0, &[(0.5, 1.1); 10], 0.0).is_ok(), "ten do not grow at once");
-        assert!(room(20.0, 7.0, FLOOR, &[(1.0, 1.0)], 0.0, 1.6).is_err(), "the promise runs out");
-        let ours = |free, at_work: &[(f64, f64)]| room(free, 40.0, 2.0, at_work, 0.0, 1.6);
-        assert!(ours(3.7, &[(1.0, 1.0)]).is_ok(), "the owner gives us the PC: all but 2 GB");
+        assert!(fits(12.0, &[(0.6, 0.6); 10], 0.0).is_ok(), "ten do not grow at once");
+        let ours = |free, at_work: &[Both]| room((free, 40.0), 2.0, at_work, (1.6, 2.1));
+        assert!(ours(3.7, &[(0.0, 0.0)]).is_ok(), "the owner gives us the PC: all but 2 GB");
         assert!(ours(3.5, &[]).is_err());
     }
 
