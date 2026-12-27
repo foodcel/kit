@@ -550,6 +550,9 @@ impl<'a> Play<'a> {
                 Got::Word(m, word, text) if m == n && (word == "begins") == runs.is_none() => {
                     return Ok((word, text));
                 }
+                Got::Word(_, word, why) if word == OVER => {
+                    format!("the game with its players ended in the middle of part {n}: {why}")
+                }
                 Got::Word(m, word, _) => {
                     format!("Studio speaks of part {m} ({word}) in the middle of part {n}")
                 }
@@ -809,6 +812,8 @@ const COMMON: usize = 3;
 const OURS: &str = "kit's own line";
 /// How Roblox ends code that runs for 10 s without a wait on the server of a game. On the player's side and in Edit nothing ends it (F327).
 const TOO_LONG: &str = "exhausted allowed execution time";
+/// So the Edit Studio says that the game it started for several players has ended (src/window.rs).
+const OVER: &str = "over";
 const ENDED: &str = "Roblox ended this code after 10 s: a loop without task.wait()?";
 const ENDLESS: &str = "here Studio stands still: a loop without task.wait()?";
 /// Seconds that play.luau waits for the player's character, once a job.
@@ -993,6 +998,9 @@ impl Ear {
 
     /// `3|good|1|2|text`: piece 1 of 2. They come in order, or it is no answer: part 0 does not exist, so the job is played again.
     fn word(&mut self, line: &str) -> Option<(usize, String, String)> {
+        if let Some(why) = line.strip_prefix(OVER).and_then(|l| l.strip_prefix('|')) {
+            return Some((0, OVER.into(), why.into()));
+        }
         let mut cut = line.splitn(5, '|');
         let mut field = || cut.next().unwrap_or_default();
         let (n, word, k, of, text) = (field(), field(), field(), field(), field());
@@ -1188,6 +1196,9 @@ return 1"#;
             Some((3, "good".into(), "a\nb|cé%".into()))
         );
         assert_eq!(say("KITab|4|begins|1|1|"), Some((4, "begins".into(), String::new())));
+        // Red when kit calls this a broken line: nobody could tell what had happened (27 Dec, job 1534)
+        let over = (0, "over".into(), "it is over already".into());
+        assert_eq!(say("KITab|over|it is over already"), Some(over));
         let broken = |got: Option<(usize, String, String)>| assert_eq!(got.unwrap().0, 0);
         assert_eq!(say("KITab|5|good|1|3|a"), None);
         broken(say("KITab|5|good|3|3|c")); // piece 2 is missing
