@@ -1,7 +1,8 @@
 # The Roblox Player tab: what the tool behind it writes
 
 The tab shows every Roblox Player that agents have open and what they do in it. It opens, starts and installs nothing: it
-reads a folder. The tool that opens the players does not exist yet; when it writes this folder, the tab lives.
+reads a folder. The tool that opens the players is `rbx` (foodcel/rbx, `src/wall.rs`): it writes this folder as long as hidden
+players are open.
 
 - Folder: `KIT_PLAYER_HOME`, else `%LOCALAPPDATA%\kit-player`.
 - The files are kit's own, name for name: `now.json` (new every second), `line/`, `jobs/<n>/`, `days/<day>.jsonl`, `pause`.
@@ -9,6 +10,7 @@ reads a folder. The tool that opens the players does not exist yet; when it writ
   `since`; `empty` when it is open and free, `since` when), `gb`, `cpu`. Optional `name`: what the tool calls that player, "Player 3".
   Never the name of a Roblox account.
 - A picture that a job takes lies in `jobs/<n>/`, as with kit. The newest one is what the tab shows.
+  `rbx` writes a new one every 2 seconds, `a.jpg` and `b.jpg` in turns: the window lays the newest over the one before.
 - Its jobs count from 1, as kit's do: the window gives them a range of their own (`number` in data.rs), so job 7 here and
   job 7 there never mix.
 - `part` and the lines `--@` of `job.luau` are read as with kit; what is no word of kit's is shown as it stands ("walks to
