@@ -9,21 +9,13 @@
 import contextlib, ctypes, json, os, shutil, sys, time
 from ctypes import wintypes as w
 K = ctypes.WinDLL('kernel32', use_last_error=True); PS = ctypes.WinDLL('psapi')
-FILE = 'C:/tmp/kit-new/turns.json'; FLOOR = 6.0          # GB that stay free for everybody else by day: the owner's rule
+FILE = 'C:/tmp/kit-new/turns.json'; FLOOR = 6.0          # GB that stay free for everybody else: the owner's rule
 K.CreateMutexW.restype = K.OpenProcess.restype = K.CreateToolhelp32Snapshot.restype = w.HANDLE
 class PE(ctypes.Structure): _fields_ = [('n', w.DWORD), ('u', w.DWORD), ('pid', w.DWORD), ('heap', ctypes.c_size_t), ('m', w.DWORD), ('t', w.DWORD), ('ppid', w.DWORD), ('pri', ctypes.c_long), ('f', w.DWORD), ('exe', w.WCHAR * 260)]
 class PMC(ctypes.Structure): _fields_ = [('cb', w.DWORD), ('pf', w.DWORD)] + [(n, ctypes.c_size_t) for n in ('pws', 'ws', 'qpp', 'qp', 'qnp', 'qn', 'pfu', 'ppfu', 'priv')]
 class MS(ctypes.Structure): _fields_ = [('l', w.DWORD), ('load', w.DWORD)] + [(n, ctypes.c_ulonglong) for n in ('tp', 'ap', 'tpf', 'apf', 'tv', 'av', 'x')]
 MUTEX = K.CreateMutexW(None, False, 'Local\\kit-new-turn')
 
-def night():
-    "the owner's words of 23 Dec: the PC is ours from 00:00 to 08:00, each night until the 30,000 jobs are done"
-    return time.strftime('%Y-%m-%d') >= '2026-12-24' and time.strftime('%H') < '08'
-def floor_now():
-    "GB that stay free; at night as many as the lead has written down after the climb"
-    if not night(): return FLOOR
-    try: return float(open('C:/tmp/kit-new/exe/floor.txt').read())
-    except (OSError, ValueError): return 3.5
 def page_file_max():
     "GB the page files may still grow to: Windows makes them bigger by itself when promised memory runs short (seen on 22 Dec: 95 GB promised in all)"
     import winreg
@@ -74,16 +66,16 @@ def turn(gb, minutes, who, alone=False, wait_minutes=60, quiet=False, core=False
     "alone: no other program of this build has a Studio meanwhile, for a run that measures time; 5 minutes at most. core: the tool's own runs go ahead of all measuring"
     one = one or bool(os.environ.get('ONE')); alone = alone or one   # ONE=1 python check.py: a whole check as one job at a time
     assert not alone or minutes <= 5, 'alone for 5 minutes at most'
-    assert gb <= 2.6 or minutes <= 15 or night(), 'several Studios open for more than 15 minutes need the owner\'s word'
-    me = os.getpid(); row = {'pid': me, 'born': born(me), 'who': who, 'gb': gb, 'since': time.time() - 7200 * core, 'until': 0, 'in': False, 'alone': alone, 'floor': min(3.0, floor_now()) if one else floor_now()}; t0 = said = time.time()
+    assert gb <= 2.6 or minutes <= 15, 'several Studios open for more than 15 minutes need the owner\'s word'
+    me = os.getpid(); row = {'pid': me, 'born': born(me), 'who': who, 'gb': gb, 'since': time.time() - 7200 * core, 'until': 0, 'in': False, 'alone': alone, 'floor': min(3.0, FLOOR) if one else FLOOR}; t0 = said = time.time()
     def ask(rows):
         mine = next((r for r in rows if r['pid'] == me and r['since'] == row['since']), None)
         if not mine: rows.append(row); mine = row
         ahead = [r for r in rows if not r['in'] and r['since'] < mine['since']]
         kids = tree(); held = {r['pid']: used(r['pid'], kids) for r in rows if r['in']}; promised = sum(max(0, r['gb'] - held[r['pid']]) for r in rows if r['in'])
-        ram, commit = free(); room = min(ram, commit - 4) - (min(3.0, floor_now()) if one else floor_now()) - promised
+        ram, commit = free(); room = min(ram, commit - 4) - (min(3.0, FLOOR) if one else FLOOR) - promised
         # one who would not fit even if nothing of ours ran (others hold the memory) keeps nobody waiting
-        ahead = [r for r in ahead if r['gb'] <= min(ram, commit - 4) - r.get('floor', floor_now()) + sum(held.values())]      # with the floor that HE must leave
+        ahead = [r for r in ahead if r['gb'] <= min(ram, commit - 4) - r.get('floor', FLOOR) + sum(held.values())]      # with the floor that HE must leave
         # first come, first served; a small one may pass as long as the first has waited under 3 minutes (a core run stands in the line as if it had come 2 hours before)
         inside = [r for r in rows if r['in']]; clash = alone and inside or any(r['alone'] for r in inside)
         clash = clash or not core and time.time() - t0 < 600 and his()     # 10 minutes at most: beside a line that is never empty nothing would ever be built
@@ -100,5 +92,5 @@ def turn(gb, minutes, who, alone=False, wait_minutes=60, quiet=False, core=False
     finally: desk(lambda rows: rows.__setitem__(slice(None), [r for r in rows if not (r['pid'] == me and r['since'] == row['since'])]))
 
 if __name__ == '__main__':
-    kids = tree(); ram, commit = free(); print(f'free {ram:.1f} GB, commit left {commit:.1f} GB, floor {floor_now()} GB')
+    kids = tree(); ram, commit = free(); print(f'free {ram:.1f} GB, commit left {commit:.1f} GB, floor {FLOOR} GB')
     for r in desk(lambda rows: list(rows)): print(f"{r['who']}: pid {r['pid']}, {r['gb']} GB booked, {used(r['pid'], kids):.1f} used, " + (f"{(r['until'] - time.time()) / 60:.1f} min left{', alone' if r['alone'] else ''}" if r['in'] else f"waits {time.time() - r['since']:.0f} s"))

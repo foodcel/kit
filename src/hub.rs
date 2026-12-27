@@ -51,6 +51,8 @@ const IDLE: Duration = Duration::from_secs(6);
 /// The reason in the answer of `kit stop`.
 pub const STOPPED: &str = "stopped";
 const NEW_KIT: &str = "a new kit takes over";
+/// For so long this one goes on beside a new kit, until a moment comes when no job plays: see `hands_over`.
+const BESIDE: Duration = Duration::from_secs(1200);
 const DISK: &str = "less than 5 GB are free on the drive with kit's folder, so no job begins";
 /// Nobody can sign in then, and each try would leave one more Studio hanging in its sign-in: no start until it answers.
 const AWAY: &str = "Roblox does not answer from this PC";
@@ -642,6 +644,7 @@ impl Hub {
     fn lead<'s>(&'s self, threads: &'s Scope<'s, '_>, source: &Path) -> bool {
         let made = || fs::metadata(source).ok().map(|m| (m.modified().ok(), m.len()));
         let (mine, mut next, mut told) = (made(), 0, None::<Instant>);
+        let mut newer = None::<Instant>;
         let (mut busy, mut started) = (Instant::now(), None::<Instant>);
         threads.spawn(|| self.learn());
         // Behind the first jobs, unless there is no room for them.
@@ -679,6 +682,13 @@ impl Hub {
                     }
                 }
             }
+            let paused = || self.home.dir.join("pause").exists();
+            newer = (made() != mine).then(|| newer.unwrap_or_else(Instant::now));
+            let new_kit = newer.is_some_and(|since| hands_over(since.elapsed(), &st.seats));
+            st.closed = new_kit
+                .then_some(NEW_KIT)
+                .or_else(|| self.full().then_some(DISK))
+                .or_else(|| paused().then_some("the owner has paused kit"));
             let second = told.map(|t| t.elapsed().as_secs_f64());
             if second.is_none_or(|s| s >= 1.0) {
                 told = Some(Instant::now());
@@ -686,7 +696,6 @@ impl Hub {
                     st.trouble = None; // nobody needs what does not go
                 }
                 st.guess.take_if(|g| now_ms().saturating_sub(g.since) > 60_000); // he has gone, or his job has been here
-                let paused = || self.home.dir.join("pause").exists();
                 st.given = self.given();
                 st.most = line::most(st.given.is_none(), his, all as usize);
                 for w in st.open().cloned().collect::<Vec<_>>() {
@@ -696,10 +705,6 @@ impl Hub {
                         threads.spawn(move || self.without_studio(w.n, never));
                     }
                 }
-                st.closed = (made() != mine)
-                    .then_some(NEW_KIT)
-                    .or_else(|| self.full().then_some(DISK))
-                    .or_else(|| paused().then_some("the owner has paused kit"));
                 for s in st.seats.values_mut() {
                     let Some(p) = &s.studio else { continue };
                     s.sample(p.cpu(), p.gb(), p.game.load(Relaxed), second.unwrap_or(1.0));
@@ -761,7 +766,6 @@ impl Hub {
                     Err(why) => st.full = why,
                 }
             }
-            let new_kit = st.closed == Some(NEW_KIT);
             if st.seats.is_empty() && (new_kit || busy.elapsed() > EMPTY) {
                 self.tell(&st);
                 return new_kit;
@@ -1035,6 +1039,13 @@ impl Hub {
         let day = self.home.dir.join("days").join(win::today() + ".jsonl");
         let _ = append(&day, &format!("{line}\n")).and_then(|()| flush(&day)); // a crash of the PC took eight minutes of it (F348)
     }
+}
+
+/// Another kit.exe lies there since `since`. Does the line stop for it? Jobs that come from then on wait until the last one that plays has ended:
+/// 9 minutes on 27 Dec, for a new window (F396). So it stops in a moment when none plays, or when none has come for too long.
+fn hands_over(since: Duration, seats: &BTreeMap<usize, Seat>) -> bool {
+    let works = |s: &Seat| s.job.is_some() || s.held.is_some() || s.state == "starts";
+    since > BESIDE || !seats.values().any(works)
 }
 
 /// 41 of "version 41 is live (was 40)".
@@ -1570,7 +1581,7 @@ mod tests {
             (first..first + 5).map(one).find(|ms| *ms < 400)
         };
         let (before, began) = (win::WAITS.get(), Instant::now());
-        let (new, played) = std::thread::scope(|threads| {
+        let (new, played, goes_on) = std::thread::scope(|threads| {
             let tries = threads.spawn(|| {
                 sleep(Duration::from_millis(1500));
                 let new = quickest(1, &|job| hub.home.on_the_line(job).unwrap());
@@ -1593,12 +1604,18 @@ mod tests {
                     }
                     hub.state().seats.clear();
                 });
-                fs::write(&source, "a new kit").unwrap(); // so it ends
-                (new, played)
+                let plays = Seat { job: Some(Wait::default()), ..Seat::default() };
+                hub.state().seats.insert(1, plays);
+                fs::write(&source, "a new kit").unwrap();
+                sleep(Duration::from_millis(1200));
+                let goes_on = hub.state().closed.is_none();
+                hub.state().seats.clear(); // so it ends
+                (new, played, goes_on)
             });
             assert!(std::thread::scope(|threads| hub.lead(threads, &source)));
             tries.join().unwrap()
         });
+        assert!(goes_on, "the line stands still for a new kit while a job plays");
         let looks = win::WAITS.get() - before;
         assert!(
             looks > 0 && u64::from(looks) < 40 + 3 * began.elapsed().as_secs(),
@@ -1607,6 +1624,23 @@ mod tests {
         assert!(new.is_some(), "a new job waits for the look of the next second");
         assert!(played.is_some(), "a job that has played waits for the look of the next second");
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Red when a new kit stops the line while a job plays, a game is held or a Studio starts, or when it never gets its turn on a PC that is never idle.
+    #[test]
+    fn a_new_kit_takes_over_when_no_job_plays() {
+        let seat =
+            |s: Seat| BTreeMap::from([(1, Seat { state: "ready", ..Seat::default() }), (2, s)]);
+        let free = seat(Seat { state: "empty", ..Seat::default() });
+        assert!(hands_over(Duration::ZERO, &free) && hands_over(Duration::ZERO, &BTreeMap::new()));
+        for busy in [
+            Seat { job: Some(Wait::default()), ..Seat::default() },
+            Seat { held: Some(7), ..Seat::default() },
+            Seat { state: "starts", ..Seat::default() },
+        ] {
+            let busy = seat(busy);
+            assert!(!hands_over(BESIDE, &busy) && hands_over(BESIDE * 2, &busy));
+        }
     }
 
     /// Red when BROKEN names only the link helper, and kit itself had ended three times (job 830 of the night of 24 Dec).
