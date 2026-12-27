@@ -413,7 +413,7 @@ mod tests {
         let most = |text: &str| most(&crate::job::read(text).unwrap().remove(0).parts);
         let late = "--@ server\ngame:GetService('StudioTestService'):AddPlayers(1)\n";
         assert_eq!(most(&format!("--@ edit\nx()\n--@ game players=2\n{late}{late}")), 4);
-        assert_eq!(most("--@ game players=2\n--@ server\nT:AddPlayers( 3 )"), 5);
+        assert_eq!(most("--@ game players=2\n--@ server\nT:AddPlayers( 3 ) T:AddPlayers(1)"), 6);
         assert_eq!(most("--@ game players=2\n--@ server\nT:AddPlayers(n)"), 3);
         assert_eq!(most("--@ game players=2\n--@ shot player=2"), 2);
         assert_eq!((most(late), most("--@ game players=0")), (1, 0), "nobody can come there");
