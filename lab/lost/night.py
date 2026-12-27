@@ -7,7 +7,7 @@ Killed at random: a Studio that has signed in, the hub, an agent's call, our lin
 the PC hang on the one that listens, F254).
 One line for each run goes to C:/tmp/kit-new/lost/ledger.txt; the last line of the output is the result. It ends by itself after <minutes> + 4;
 is NIGHT_END set (seconds since 1970), a long wait at the desk makes the run shorter and never its slot longer,
-and the tool leaves as many GB free as the desk does: 6 by day, at night what the lead has written down."""
+and the tool leaves 6 GB free, as the desk does."""
 import collections, glob, http.server, json, os, random, re, shutil, socket, subprocess, sys, threading, time
 from pathlib import Path
 HERE = Path(__file__).resolve().parent; sys.path.insert(0, str(HERE.parent)); sys.path.insert(0, str(HERE))
@@ -16,10 +16,10 @@ import turn as desk; from turn import turn, free
 import psutil
 EXE, MINUTES, AGENTS, GAP = Path(sys.argv[1]).resolve(), float(sys.argv[2]), int(sys.argv[3]), float(sys.argv[4])
 SEED = int(sys.argv[6]) if len(sys.argv) > 6 else int(time.time()); END = float(os.environ.get('NIGHT_END', 'inf'))
-NIGHT, FLOOR = desk.night(), desk.floor_now()
+FLOOR = desk.FLOOR
 BOOK = min(float(sys.argv[5]) if len(sys.argv) > 5 else 2.6, max(2.6, free()[0] - FLOOR - 1))
-HOME = Path(f'C:/tmp/kit-new/lost/n{SEED}'); WORK = Path(f'{HOME}-work'); HOME.mkdir(); WORK.mkdir(); (HOME / 'floor').write_text(str(FLOOR if NIGHT else FLOOR + 1))      # by day a grown Studio still leaves the 6 GB free
-LEAST, LONG = (1.5 if NIGHT else 6), 5; NICE = 0x08004000; lock = threading.Lock(); did, said, hits = collections.Counter(), collections.Counter(), collections.Counter()
+HOME = Path(f'C:/tmp/kit-new/lost/n{SEED}'); WORK = Path(f'{HOME}-work'); HOME.mkdir(); WORK.mkdir(); (HOME / 'floor').write_text(str(FLOOR + 1))      # a grown Studio still leaves the 6 GB free
+LEAST, LONG = 6, 5; NICE = 0x08004000; lock = threading.Lock(); did, said, hits = collections.Counter(), collections.Counter(), collections.Counter()
 jobs, theirs, kills, live, bad, times, stops = [], [], [], {}, [], [], set(); halt = ''; T0 = until = 0; low = 99.; go = threading.Event(); go.set()
 def tick(what):
     with lock: did[what] += 1
@@ -124,7 +124,7 @@ def attacker():
         if pid and end(pid): tick('killed ' + what); kills.append((time.time(), what, pid))
 
 def guard():
-    "the PC is signed out, Roblox does not answer twice in a row, or too little memory is free for too long (at night under 1.5 GB for 5 s): nobody starts anything more. By day, under 6 GB for 5 s, the agents wait until 7.5 are free: others' programs take and give"
+    "the PC is signed out, or Roblox does not answer twice in a row: nobody starts anything more. Under 6 GB for 5 s, the agents wait until 7.5 are free: others' programs take and give"
     global halt, until, low
     sys.path.insert(0, str(HERE.parent.parent / 'proof')); from adapter import detect_signout
     def away():
@@ -134,8 +134,7 @@ def guard():
     while True:
         why = k % 15 == 0 and away() and (time.sleep(10) or away()) and 'Roblox does not answer' or k % 60 == 0 and (f := detect_signout(T0)) and f'the PC may be SIGNED OUT, see {f}'
         gb = free()[0]; low = min(low, gb); short = short + 1 if gb < LEAST else 0
-        if short >= LONG and NIGHT: why = f'only {gb:.1f} GB of memory free'
-        elif short >= LONG and go.is_set(): go.clear(); tick('paused for memory'); say(f'the agents wait, {gb:.1f} GB free')
+        if short >= LONG and go.is_set(): go.clear(); tick('paused for memory'); say(f'the agents wait, {gb:.1f} GB free')
         elif not go.is_set() and gb >= LEAST + 1.5: go.set(); say(f'they go on, {gb:.1f} GB free')
         if why: halt = why; until = time.time(); (HOME / 'pause').write_text(''); say('HALT:', why); return
         k += 1; time.sleep(1)

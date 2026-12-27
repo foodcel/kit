@@ -193,9 +193,9 @@ impl Studio {
         // What should have happened may not have had its turn: the first time such a FAIL is not believed, and the job is played again
         if verdict == Verdict::Fail && play.ear.starved && !job.has("stop") {
             if again {
-                return End::Dead(format!("the PC was full: {why}"));
+                return End::Dead(format!("{FULL}{why}"));
             }
-            why += " (the PC was so full that the game could not keep up: this may be wrong)";
+            why += doubt(&fs::read_to_string(job.path("died")).unwrap_or_default(), &why);
         }
         if let Some(e) = play.ear.errors.iter().find(|e| e.contains(OURS)) {
             return End::Dead(format!("kit's own code failed: {e}"));
@@ -217,6 +217,25 @@ impl Studio {
         let good = verdict == Verdict::Ok;
         let held = good && parts.iter().any(|p| p.kind == Kind::Keep);
         End::Done { answer, saved: play.saved.filter(|_| good), held }
+    }
+}
+
+const FULL: &str = "the PC was full: ";
+
+/// What stands behind a FAIL on a full PC. `died`: how its plays before have ended, a line each. Of 25 jobs that failed
+/// the same way in two Studios, one is known to have passed later as it was (F395): so look at the job first, and not at the PC.
+fn doubt(died: &str, why: &str) -> &'static str {
+    // How long Studio stood still meanwhile is no part of what went wrong
+    let bare = |why: &str| match why.split_once(", and Studio stood still for ") {
+        Some((what, more)) => format!("{what}{}", more.split_once(" s more").map_or("", |m| m.1)),
+        None => why.into(),
+    };
+    let why = bare(&why.replace('\n', " "));
+    match died.lines().filter_map(|l| l.strip_prefix(FULL)).any(|l| bare(l) == why) {
+        true => {
+            " (it failed the same way twice, in two Studios: most likely the job itself, though the PC was full both times)"
+        }
+        false => " (the PC was so full that the game could not keep up: this may be wrong)",
     }
 }
 
@@ -1099,6 +1118,27 @@ mod tests {
         assert_eq!((checks, ear.burnt.len(), ear.burnt[0].1), (2, 50, 1.0));
         ear.expire(|_| secs(6));
         assert!(ear.burnt.is_empty());
+    }
+
+    /// Red when the second FAIL blames the PC though it is the first one again (6 jobs looked for a map in the wrong file, each twice for 5 minutes, and
+    /// each answer said "this may be wrong"), or when a failure that differs, or the first one of all, counts as the job's own.
+    #[test]
+    fn the_same_failure_twice_is_the_jobs_own() {
+        let own = |died: &str, why: &str| doubt(died, why).contains("the same way twice");
+        let late = "part 2, not true within 300 s";
+        let first = format!("Studio hangs\n{FULL}{late}, and Studio stood still for 2 s more\n");
+        assert!(own(&first, late) && own(&format!("{FULL}{late}\n"), late));
+        assert!(
+            own(&format!("{FULL}part 3, one two\n"), "part 3, one\ntwo"),
+            "`died` has one line"
+        );
+        assert!(!own(&first, "part 4, not true within 300 s") && !own("", late));
+        let still = |s, what| format!("{late}, and Studio stood still for {s} s more: no {what}");
+        let first = format!("{FULL}{}\n", still(2, "Door"));
+        assert!(own(&first, &still(9, "Door")) && own(&first, &format!("{late}: no Door")));
+        assert!(!own(&first, &still(2, "Lamp")), "another thing was missing");
+        assert!(!own("Studio hangs\n", "Studio hangs"), "that was no full PC");
+        assert!(!own(&format!("{FULL}part 12, {{\"off\":17.4}}\n"), "part 12, {\"off\":3.9}"));
     }
 
     fn ear() -> Ear {

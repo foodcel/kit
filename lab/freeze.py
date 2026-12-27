@@ -2,7 +2,7 @@
 python -I -X utf8 freeze.py <exe> <empty folder> [twice]      about 60 s, 3 GB. Stops only the Studios of its own home, and wakes them again.
 Red when a wait in the game goes by the clock on the wall: the gate, the player's side and the walk then come back as FAIL. Red when a FAIL from a
 Studio that had no turn is believed the first time: Roblox ends `counts` after 10 s on the wall, though it computes for 3. Red when `web`, which may
-not run twice, loses its own error.
+not run twice, loses its own error. Red when `never`, frozen in both Studios, still blames the PC (F395).
 `twice`, 3 min: the gate, frozen in two Studios one after the other for longer than kit waits: red when it calls that a loop. And code that takes
 3 s in each frame, for ever: red when that has no end. And a loop that starts after a pause: on a PC that is not full it has to take one try, not two.
 And the gate with 5 minutes of patience in a Studio that stands still for 100 s: red when kit waits for it, and not only for the minute (F388)."""
@@ -23,7 +23,7 @@ JOBS = [(GATE, 2, 70, 2, ['OK', 'open']),
      '--@ server\nlocal n = workspace:GetAttribute("n") assert(n > 30, n) return "walked"\n', 2, 16, 1, ['OK', 'walked']),
     ('--@ job counts\n--@ server\nlocal n = 0 for i = 1, 1e9 do n += i % 7 end return "counted"\n', 1, 14, 1, ['OK', 'counted']),
     ('--@ job web\n--@ game web\n--@ server\ntask.wait(1) error("my own")\n', 2, 9, 1, ['FAIL', 'my own (the PC was so full']),
-    ('--@ job never\n--@ server until false max=3s\n', 1, 9, 1, ['FAIL', 'not true within 3 s'])]
+    ('--@ job never\n--@ server until false max=3s\n', 1, 9, 2, ['FAIL', 'it failed the same way twice', 2])]
 nt = ctypes.WinDLL('ntdll'); K = ctypes.WinDLL('kernel32'); K.OpenProcess.restype = ctypes.c_void_p
 def stands(pid, still):
     h = ctypes.c_void_p(K.OpenProcess(0x0800, False, pid))
@@ -54,6 +54,6 @@ with turn(gb=2.6, minutes=5, who='freeze', core=True):
 wrong = 0
 for n, (_, _, _, times, right) in enumerate(JOBS, 1):
     a = read(f'{here}/home/jobs/{n}/answer.json'); said = json.dumps(a); tries = open(f'{here}/home/jobs/{n}/tries').read().strip()
-    froze = sum(j == n for j, _ in frozen); good = a.get('verdict') == right[0] and right[1] in said and froze == times and (not twice or len(tries) == froze + 1); wrong += not good
+    froze = sum(j == n for j, _ in frozen); good = a.get('verdict') == right[0] and right[1] in said and froze == times and (not twice or len(tries) == froze + 1) and len(tries) == (right[2:] or [len(tries)])[0]; wrong += not good
     print(f"{'right' if good else 'WRONG'}  job {n}: {a.get('verdict')}, frozen {froze} times, try {tries} | {a.get('why') or [p['value'] for p in a.get('parts', [])]}")
 print(f'{time.time() - t0:.0f} s, {"ALL RIGHT" if not wrong else str(wrong) + " WRONG"}'); sys.exit(bool(wrong))
