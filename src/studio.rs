@@ -292,6 +292,7 @@ impl Studio {
             end_after_sign_in();
             return Err("login: the new Studio has not signed in for 3 minutes. Is the owner signed in to Roblox Studio on this PC?".into());
         }
+        let took = born.elapsed().unwrap_or_default();
         let Some(others) = others else {
             studio.logs.clear(); // come reads the server from its first line, like every player
             FAILED.store(0, Ordering::Relaxed);
@@ -308,6 +309,9 @@ impl Studio {
         let host = our_number(way, log, window, &others, || program.lives(), anew);
         studio.host = host.map_err(|why| {
             link::forget();
+            if why == NOT_THERE {
+                return not_there(took);
+            }
             if why != ONLY_WINDOW {
                 return why;
             }
@@ -785,10 +789,22 @@ fn our_number(
     if !lives() {
         return Err("Studio has ended".into());
     }
-    Err(format!(
+    Err(NOT_THERE.into())
+}
+const NOT_THERE: &str = "not on the link";
+/// Why a Studio that is signed in never came on the link. Another account signs in within 2 s, too (F363). One that took so much longer had no
+/// room on the PC, and the owner must not be sent to his login for that (F400).
+fn not_there(took: Duration) -> String {
+    if took > secs(30) {
+        let s = took.as_secs();
+        return format!(
+            "the PC is so full that Studio took {s} s to sign in and then did not answer: kit starts another one"
+        );
+    }
+    format!(
         "{HIS_TURN}: most likely it is signed in as another account than before, and there Studio's own link is switched off. Sign in as before, \
          or switch it on: Assistant > ... > Manage MCP Servers > Enable Studio as MCP server"
-    ))
+    )
 }
 
 /// Which of the new numbers has the Studio that writes this log? Nothing says it (F250), and those of strangers must not be harmed: one that
@@ -1179,6 +1195,17 @@ pub fn clean(home: &Home) {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    /// Red when a full PC sends the owner to his login: on 27 Dec a Studio of the right account needed 70 s, and kit asked him to sign in.
+    #[test]
+    fn a_slow_studio_is_no_matter_of_the_login() {
+        assert!(not_there(secs(2)).starts_with(HIS_TURN));
+        let full = not_there(secs(71));
+        assert!(
+            full.starts_with("the PC is so full that Studio took 71 s")
+                && !full.contains("ign in as")
+        );
+    }
 
     /// Red when a stranger's Studio gets more than the harmless question, or when a message that goes to all is taken for ours.
     #[test]
