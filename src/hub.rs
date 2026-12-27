@@ -1485,7 +1485,7 @@ pub fn levels(home: &Home, call: &Call) -> Result<Vec<Vec<Part>>, String> {
 fn memory_key(call: &Call, file: &Path, parts: &[Part]) -> MemoryKey {
     let place = call.place.as_ref().map_or(call.what.clone(), |p| p.display().to_string());
     let picture = parts.iter().any(|p| matches!(p.kind, Kind::Shot { .. }));
-    (place, world(parts), window::game(parts).0.into(), picture, weight(file))
+    (place, world(parts), window::most(parts).into(), picture, weight(file))
 }
 
 /// How much memory a place asks for, told in bytes of the towns that `Sizes::need` knows. It goes by the things in it, and a file says at its
@@ -1745,13 +1745,14 @@ mod tests {
             let call = Call {
                 copy: copy.into(),
                 what: copy.into(),
-                text: "--@ game players=2".into(),
+                text: "--@ game players=2\n--@ server\nx:AddPlayers(1)".into(),
                 sent: now_ms(),
                 ..Call::default()
             };
             hub.home.make(&call, &job).unwrap();
             let route = || hub.look(job.n).unwrap().1.unwrap().1;
             assert_eq!(route(), expected);
+            assert_eq!(hub.look(job.n).unwrap().1.unwrap().2, 3, "one comes later");
             job.mark("direct", "").unwrap();
             assert_eq!(route(), "window");
         }
