@@ -14,7 +14,10 @@ players are open.
 - While someone looks, the window films the player itself (`film.rs`): on a desktop `live-…` it looks for the window of class `WINDOWSCLIENT`
   whose program is `pid`, and only while `state` is `plays`. `still`: true while a job measures: then nobody looks. An `rbx` without that
   field takes no pictures meanwhile, so the film ends when the newest one is 6 s old.
-- The tab Now shows the same players under "Roblox Player", below kit's own jobs.
+- The tab Now shows the same players under "Roblox Player", below kit's own jobs. Below them, under "PC games", the games from a shop that
+  agents have open: no tool writes those down, the window finds them itself (`hidden` in film.rs). One beside the edge of the screen it films.
+  One on a desktop of its own it cannot: there the picture comes from whoever opened it, `%LOCALAPPDATA%\kit-games\<number of the
+  program>.jpg` (`kit-games` lies beside the player's folder, wherever that is), about once a second, written under another name and then renamed, deleted when the game ends.
 - Its jobs count from 1, as kit's do: the window gives them a range of their own (`number` in data.rs), so job 7 here and
   job 7 there never mix.
 - `part` and the lines `--@` of `job.luau` are read as with kit; what is no word of kit's is shown as it stands ("walks to
