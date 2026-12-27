@@ -74,6 +74,10 @@ pub const LIGHT: u64 = 25_000_000;
 /// The answer for a waiting agent: see `Sizes::unseen`.
 pub const FIRST: &str = "waits for the first job on a big place that kit has not seen yet: what such a job needs shows within a minute";
 
+/// From here on (26 Dec 2026, 03:11:58) a test with several players takes 1.1 GB less (F383). What such tests took before teaches nothing.
+/// shortcut: delete this and its line in `learn` after 29 Dec, when no line of before is read any more.
+const LIGHTER: u64 = 1_798_272_718_000;
+
 /// The most a Studio held in the last jobs of each sort, out of the lines in `days/`.
 #[derive(Default)]
 pub struct Sizes(HashMap<Sort, Vec<f64>>);
@@ -84,6 +88,9 @@ impl Sizes {
         let word = |k: &str| line[k].as_str().unwrap_or("");
         let Some(gb) = line["gb"].as_f64().filter(|gb| *gb > 0.0) else { return };
         let players = line["players"].as_u64().unwrap_or(1);
+        if players > 1 && line["began"].as_u64().is_some_and(|t| t < LIGHTER) {
+            return;
+        }
         let (size, picture) = (line["size"].as_u64().unwrap_or(0), !word("picture").is_empty());
         let sort = sort(word("place"), size, word("world"), players, picture);
         let last = self.0.entry(sort).or_default();
@@ -100,14 +107,17 @@ impl Sizes {
 
     /// GB to have ready for a job: the most of the last five of its sort. Never seen: what a 19 MB map needs (F62). A game with several
     /// players needs one Studio for each and one for the server. Only a test started from Edit holds the first Studio too (F377).
+    /// Two such tests of one place are up to 1.2 GB apart, so until five are known they count only above the guess (F394).
     /// Of a bigger file (`size` in bytes) the part that the place itself takes grows with it, the window and the picture do not. A guess.
     pub fn need(&self, place: &str, size: u64, world: &str, players: u64, picture: bool) -> f64 {
-        if let Some(last) = self.0.get(&sort(place, size, world, players, picture)) {
-            return last.iter().copied().fold(0.0, f64::max);
+        let last = self.0.get(&sort(place, size, world, players, picture));
+        let most = last.map_or(0.0, |all| all.iter().copied().fold(0.0, f64::max));
+        if last.is_some_and(|all| players < 2 || all.len() == 5) {
+            return most;
         }
         let studios = (players + 1) as f64;
         let (all, places) = match () {
-            () if world == "direct" => (1.9 * studios + 0.3, 0.8 * studios),
+            () if world == "direct" => (1.55 * studios + 0.3, 0.8 * studios), // F394
             () if players > 1 => (1.9 * studios + 0.8, 0.8 * studios),
             () if world == "window" => (4.0, 2.2), // F262; one of 53.5 MB on a phone's screen took 7.7 (F331)
             // The 19 MB map with the better light (F307); one of 53.5 MB took 5.9, and 5.1 without a picture (F331)
@@ -115,7 +125,7 @@ impl Sizes {
             () if world == "game" && players > 0 => (1.3, 2.1),
             () => (0.8, 0.8),
         };
-        all + places * bigger(size)
+        (all + places * bigger(size)).max(most)
     }
 }
 
@@ -327,9 +337,18 @@ mod tests {
         assert_eq!(need(&sizes, "game", 1, false), 1.2, "9 GB is long ago");
         assert_eq!(need(&sizes, "game", 1, true), 1.8, "a picture is another sort");
         assert_eq!(need(&sizes, "window", 1, false), 3.6);
-        assert_eq!((need(&sizes, "direct", 2, true) * 10.0).round(), 60.0);
+        let guess = need(&sizes, "direct", 2, true);
+        assert!((4.9..5.0).contains(&guess), "{guess}");
         sizes.learn(&json!({"place":"Town.rbxl","size":5*MB,"world":"direct","players":2,"picture":"a.jpg","gb":5.8}));
         assert_eq!(need(&sizes, "direct", 2, true), 5.8);
+        // Red when one test that ended early makes the next one of its place look small, or when what tests took before 26 Dec still counts
+        let mut teach = |began: u64, picture: &str, gb: f64| {
+            sizes.learn(&json!({"place": "Town.rbxl", "size": 5 * MB, "world": "direct", "players": 2, "picture": picture, "began": began, "gb": gb}));
+            sizes.need("Town.rbxl", 5 * MB, "direct", 2, !picture.is_empty())
+        };
+        assert_eq!(teach(LIGHTER - 1, "", 7.1), guess);
+        (0..4).for_each(|_| assert_eq!(teach(LIGHTER, "", 4.4), guess));
+        assert_eq!(teach(LIGHTER, "", 4.5), 4.5, "five are known");
         let two = need(&sizes, "window", 2, true);
         assert_eq!((two * 10.0).round(), 65.0, "one player says nothing about two");
         // The same name, but ten times the file: what the small one took says nothing
