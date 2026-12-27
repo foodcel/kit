@@ -14,8 +14,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 pub const OTHER: &str = "Other";
 /// Where a Roblox Player stands that is open without a job.
 pub const FREE: &str = "Free";
-/// The Roblox Player's jobs count from here on, its free players from twice that: its tool begins at 1, as kit does, and
-/// job 7 of the one is not job 7 of the other.
+/// The Roblox Player's jobs count from here on, its free players from twice that, games from a shop from three times: its tool begins at 1,
+/// as kit does, and job 7 of the one is not job 7 of the other.
 const PLAYER: u64 = 1 << 40;
 /// So long a job that has ended is still shown.
 pub const STAYS: i64 = 2500;
@@ -45,6 +45,8 @@ pub struct Data {
     pub held: Vec<Job>,
     /// Roblox Players that are open without a job. Not in `running`.
     pub free: Vec<Job>,
+    /// Games from a shop that agents have open, out of sight. Not in `running`: no tool runs them. They come with the player's readings.
+    pub others: Vec<Job>,
     /// Three at most, until `STAYS` after `at`.
     pub ended: Vec<Ended>,
     pub waiting: Vec<Waits>,
@@ -103,6 +105,12 @@ pub struct Picture {
     pub before: bool,
     /// The program whose window it is of, while that may be filmed. 0: no.
     pub film: u32,
+}
+impl Picture {
+    /// There is no file, only the film: a game that can be filmed.
+    pub fn no_file(&self) -> bool {
+        self.path.as_os_str().is_empty()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -284,7 +292,11 @@ pub fn is_player(id: u64) -> bool {
 }
 /// A player without a job: its number is its program's.
 pub fn is_free(id: u64) -> bool {
-    id > 2 * PLAYER
+    id > 2 * PLAYER && !is_game(id)
+}
+/// A game from a shop: its number is its program's, too.
+pub fn is_game(id: u64) -> bool {
+    id > 3 * PLAYER
 }
 fn or(a: String, b: &str) -> String {
     if a.is_empty() { b.into() } else { a }
@@ -810,6 +822,57 @@ fn account(v: &Value) -> Option<Account> {
     })
 }
 
+// ---- Games from a shop
+
+/// Into which folders the shops put their games.
+const SHOPS: [(&str, &str); 9] = [
+    (r"\steamapps\common\", "Steam"),
+    (r"\epic games\", "Epic Games"),
+    (r"\gog galaxy\games\", "GOG"),
+    (r"\gog games\", "GOG"),
+    (r"\xboxgames\", "Xbox"),
+    (r"\ea games\", "EA"),
+    (r"\ubisoft game launcher\games\", "Ubisoft"),
+    (r"\riot games\", "Riot Games"),
+    (r"\rockstar games\", "Rockstar Games"),
+];
+/// Which game a program is, by the folder it lies in, and out of which shop. Any other program: none.
+pub fn bought(path: &str) -> Option<(&str, &'static str)> {
+    let low = path.to_ascii_lowercase();
+    SHOPS.iter().find_map(|(dir, shop)| {
+        let (name, _) = path[low.find(dir)? + dir.len()..].split_once('\\')?;
+        Some((name, *shop))
+    })
+}
+/// `film`: it can be filmed. Else its agent puts what it shows just now into `pictures`, as `<number of the program>.jpg`. One from before it
+/// began is of another program.
+pub fn game(pictures: &Path, (pid, path, since, film): (u32, String, i64, bool)) -> Option<Job> {
+    let (name, shop) = bought(&path)?;
+    let path = pictures.join(format!("{pid}.jpg"));
+    let made =
+        fs::metadata(&path).ok().and_then(|m| m.modified().ok()?.duration_since(UNIX_EPOCH).ok());
+    let at = made.map_or(0, |t| t.as_millis() as i64);
+    let picture = match film {
+        true => Some(Picture { path: PathBuf::new(), at: since, before: false, film: pid }),
+        false => (at >= since).then_some(Picture { path, at, before: false, film: 0 }),
+    };
+    Some(Job {
+        id: 3 * PLAYER + u64::from(pid),
+        title: name.into(),
+        game: shop.into(),
+        does: "Plays".into(),
+        since,
+        pictures: picture.into_iter().collect(),
+        ..Default::default()
+    })
+}
+#[cfg(windows)]
+use crate::film::hidden;
+#[cfg(not(windows))]
+fn hidden() -> Vec<(u32, String, i64, bool)> {
+    vec![]
+}
+
 // ---- This PC
 
 /// Memory in GB, and the processors' time since the start of Windows: two of them make a share.
@@ -1183,6 +1246,7 @@ impl Reader {
             running,
             held,
             free,
+            others: vec![],
             ended,
             waiting,
             needs,
@@ -1576,7 +1640,11 @@ impl Reader {
                 }
                 let (turn, open) = (l.turn, l.open);
                 drop(l);
-                let data = reader.read(now(), zone(), open);
+                let mut data = reader.read(now(), zone(), open);
+                if reader.player {
+                    let pictures = reader.home.with_file_name("kit-games");
+                    data.others = hidden().into_iter().filter_map(|g| game(&pictures, g)).collect();
+                }
                 l = lock(&look.0);
                 // He has clicked meanwhile: this reading is from before, the next one comes at once.
                 if l.turn == turn {
@@ -2814,6 +2882,28 @@ mod tests {
         assert_eq!(film(json!({ "state": "plays", "still": true }), true), 0);
         assert_eq!(film(json!({ "state": "starts" }), true), 0, "it may show a sign-in");
         assert_eq!(film(json!({ "state": "plays" }), false), 0, "a Studio has no window");
+    }
+
+    #[test]
+    fn a_game_is_known_by_the_folder_its_shop_put_it_in() {
+        let steam = r"E:\SteamLibrary\steamapps\common\Portal 2\portal2.exe";
+        assert_eq!(bought(steam), Some(("Portal 2", "Steam")));
+        let xbox = r"C:\XboxGames\Forza Horizon 5\Content\game.exe";
+        assert_eq!(bought(xbox), Some(("Forza Horizon 5", "Xbox")));
+        for other in
+            [r"C:\Program Files\Ardia\Ardia.exe", r"C:\Steam\steamapps\common\loose.exe", ""]
+        {
+            assert_eq!(bought(other), None);
+        }
+        let h = Home::new();
+        let g = |since| game(&h.0, (41, steam.into(), since, false)).unwrap();
+        let film = game(&h.0, (41, steam.into(), NOW, true)).unwrap().pictures;
+        assert!(film[0].no_file() && film[0].film == 41);
+        assert!(is_game(g(NOW).id) && !is_free(g(NOW).id) && g(NOW).pictures.is_empty());
+        fs::write(h.0.join("41.jpg"), [0xff, 0xd8, 0xff]).unwrap();
+        assert_eq!(g(now() - 60_000).pictures.len(), 1);
+        assert!(g(now() + 60_000).pictures.is_empty(), "of the program that had its number before");
+        assert!(!is_game(number(41, true)) && is_free(PLAYER + number(41, true)));
     }
 
     #[test]

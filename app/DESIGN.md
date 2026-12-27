@@ -109,7 +109,8 @@ Heads: "12 running" + "412 runs today · 3 jobs still failing" (the jobs nobody 
 
 - List and Wall of Now show the Roblox players, too: Studio's jobs first, then the players. As soon as one is open each kind has its name over it, ink, 600, as the name of a game: "Studio", 22 to its first tile, and 16 under its last one "Roblox Player". Without a player there is no name and nothing moves.
 - The tiles of both kinds are alike and equally large; with a player there all have two lines below the title: "Player 1 · Portal 2" and what he does. In the List the two names stand before the game: "Studio · Portal 2", "Roblox Player · Portal 2".
-- The head counts both: "5 running". "Pause queue", who waits and "still failing" are kit's alone, as before. The Town has Studios only.
+- Last, under "PC games", the games from a shop (Steam, Epic Games, GOG, Xbox ...) that agents have open out of sight, as when a port is compared with its original: title the game, below it "Steam" and "Plays". In the List "PC games · Steam". Only what no screen shows, on a desktop of its own or beside the edge of the screen: what can be seen there is the owner's own and never appears here. Nothing to stop and no memory in the open one: it is its agent's.
+- The head counts them all: "5 running". "Pause queue", who waits and "still failing" are kit's alone, as before. The Town has Studios only.
 - An open player stays in Now, beside the page, as a job does. The switches, the link and the accounts are only in "Roblox Player".
 
 ## Roblox Player
@@ -141,6 +142,8 @@ The parts of Now, out of the other folder (`player.md`). It opens as Wall; each 
 - A Roblox player that plays is seen as it moves, wherever its picture is: tile, open job, big picture. Label "Live" (big: behind the title). At most 15 pictures a second, big 30, for a look costs the player something, too. Under a big picture the tiles rest.
 - Only while it can be seen: 3 s after the window is covered, minimised, closed or on another page it ends by itself.
 - Never while it starts (a sign-in could be seen) and never while its job measures frames. Then, and when a player hangs, the picture stands still and the label is that of a still one.
+- A game from a shop beside the edge of the screen is filmed in the same way. It has no still pictures: until the first one comes its field is well with "No picture yet", and big, once it is closed, its last one stays with "Ended".
+- One on a desktop of its own is not filmed: what draws through Vulkan, as Portal 2 does there, never gets into its window, and Windows hands out old memory instead, with what stood on the screen before. It shows the picture its agent puts down (`player.md`), a new one about every second, without a label, for that would blink; without one "No picture yet".
 - Studio's jobs have no window that could be filmed: their pictures are those that the jobs take.
 
 ## Open job (text at 24, 24 free at the right)

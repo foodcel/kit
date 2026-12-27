@@ -694,7 +694,7 @@ impl Canvas {
                         let before = stands_in(pictures.iter().map(|p| (p.0, p.1.1)), &key, on_it);
                         if pictures.contains_key(&key) {
                             self.comes |= come < 1.0;
-                        } else if key.2 > 0 && key.3 > 0 {
+                        } else if key.2 > 0 && key.3 > 0 && !path.as_os_str().is_empty() {
                             missing.push((key.clone(), before.is_some()));
                         }
                         let area = rounded(r, *round);
@@ -1095,12 +1095,15 @@ impl App {
         Ok(())
     }
 
-    /// Has the players filmed that were just drawn, and nobody else: all this ends with the drawing, so also when the window is covered or gone.
+    /// Has the players and games filmed that were just drawn, and nobody else: all this ends with the drawing, so also when the window is covered or gone.
     /// A look costs a client something, so no more of them than an eye needs, and under a big picture the small ones rest.
     fn film(&mut self) {
         let (now, scale) = (now(), self.scale());
         let one = |o: &Op| match o {
-            Op::Picture { film, at, r, whole, .. } if *film > 0 && now - at < FRESH => {
+            // Without a file nothing says how new it is: a game is there as long as its window is.
+            Op::Picture { film, at, r, whole, path, .. }
+                if *film > 0 && (now - at < FRESH || path.as_os_str().is_empty()) =>
+            {
                 Some((*film, (r.w * scale) as u32, *whole))
             }
             _ => None,

@@ -50,6 +50,12 @@ const TWO: f32 = 52.0;
 /// The two kinds that Now shows, as it names them.
 const STUDIO: &str = "Studio";
 const PLAYERS: &str = "Roblox Player";
+const GAMES: &str = "PC games";
+/// What stands in Now, in this order, each under its name.
+const KINDS: [&str; 3] = [STUDIO, PLAYERS, GAMES];
+fn kind(id: u64) -> usize {
+    usize::from(is_player(id)) + usize::from(is_game(id))
+}
 /// The part with the test accounts.
 const ACCOUNTS: Part = Part::Page(5);
 const SIGNS: &str = "Finish in the sign-in window, then close it";
@@ -883,6 +889,7 @@ impl Pen<'_> {
         }
         let says = last.last().map(|p| match (p.before, old) {
             (false, _) if !whole && self.films.contains(&p.film) => (p, "Live".into()),
+            (false, _) if !whole && p.no_file() => (p, "No picture yet".into()),
             (false, _) => (p, new.to_string()),
             (true, "") => (p, String::new()),
             (true, _) => (p, format!("{old}, {}", self.clock(p.at))),
@@ -1274,10 +1281,10 @@ impl Ui {
         // Who left no result just goes, but not from one moment to the next.
         self.lost.retain(|l| now - l.1 < LEAVE);
         let kind = if self.view() == View::Wall { "tile" } else { "row" };
-        for j in old.running.iter().chain(&old.free) {
+        for j in old.running.iter().chain(&old.free).chain(&old.others) {
             let there = |n| self.mv.all.get(&(kind, j.id, n)).map(|g| g.0.to);
             if let (Some(x), Some(y)) = (there(0), there(1))
-                && data.running.iter().chain(&data.free).all(|r| r.id != j.id)
+                && data.running.iter().chain(&data.free).chain(&data.others).all(|r| r.id != j.id)
                 && data.ended.iter().all(|e| e.job.id != j.id)
             {
                 self.lost.push((j.clone(), now, (x, y)));
@@ -2548,18 +2555,16 @@ impl Ui {
     fn list(&mut self, p: &mut Pen, d: &Data, area: Rect) {
         let (fresh, come) = turned(p, ("list", tall(p.page) as u64, 0));
         let mut jobs = self.at_work(p.now, d);
-        // Kit's first, and the Roblox players under a name of their own.
-        let theirs = |j: &Job| self.page == Page::Now && is_player(j.id);
-        jobs.sort_by(|a, b| {
-            theirs(a.0).cmp(&theirs(b.0)).then_with(|| in_order(&a.0.game, &b.0.game))
-        });
-        let split = jobs.iter().any(|j| theirs(j.0));
+        // Kit's first, and the Roblox players and the games under names of their own.
+        let kind = |j: &Job| if self.page == Page::Now { kind(j.id) } else { 0 };
+        jobs.sort_by(|a, b| kind(a.0).cmp(&kind(b.0)).then_with(|| in_order(&a.0.game, &b.0.game)));
+        let split = jobs.iter().any(|j| kind(j.0) > 0);
         let named = split || jobs.iter().any(|j| j.0.game != OTHER);
         let (tall, w) = (tall(p.page), area.w.min(WIDE) - 24.0);
         let (mut y, mut names, mut rows) = (0.0, vec![], vec![]);
-        for group in jobs.chunk_by(|a, b| (theirs(a.0), &a.0.game) == (theirs(b.0), &b.0.game)) {
+        for group in jobs.chunk_by(|a, b| (kind(a.0), &a.0.game) == (kind(b.0), &b.0.game)) {
             let game = &group[0].0.game;
-            let whose = if theirs(group[0].0) { PLAYERS } else { STUDIO };
+            let whose = KINDS[kind(group[0].0)];
             let name = if split { format!("{whose} · {game}") } else { game.clone() };
             if named {
                 y += if y > 0.0 { 16.0 } else { 0.0 };
@@ -2737,14 +2742,16 @@ impl Ui {
         let ended: Vec<&str> =
             theirs.iter().filter(|j| j.1.is_some()).map(|j| &*j.0.player).collect();
         theirs.retain(|j| j.1.is_some() || !ended.contains(&&*j.0.player));
-        theirs.sort_by_key(|j| (j.0.player.len(), &j.0.player));
+        theirs.sort_by_key(|j| (kind(j.0.id), j.0.player.len(), &j.0.player));
         self.seats.retain(|id| !is_player(*id));
         self.seated(&all);
-        let (kits, players) = (self.seats.len(), theirs.len());
+        // How many there are of each kind.
+        let games = theirs.iter().filter(|j| is_game(j.0.id)).count();
+        let kinds = [self.seats.len(), theirs.len() - games, games];
+        // In Now each kind has a name over it, as soon as there is more than kit's.
+        let split = self.page == Page::Now && !theirs.is_empty();
         self.seats.extend(theirs.iter().map(|j| j.0.id));
         all.append(&mut theirs);
-        // In Now both kinds have a name over them, as soon as a player is there.
-        let split = self.page == Page::Now && players > 0;
         // One job less does not change the size.
         let n = self.seats.len();
         if n > self.room || n + 1 < self.room {
@@ -2754,11 +2761,8 @@ impl Ui {
         let w = p.page - 24.0;
         let most = ((w / 224.0) as usize).clamp(1, 6);
         let line = if d.waiting.is_empty() { 0.0 } else { QUEUED };
-        let names = match (split, kits) {
-            (false, _) => 0.0,
-            (true, 0) => NAME,
-            (true, _) => NAME + 16.0 + NAME,
-        };
+        let named = kinds.iter().filter(|n| **n > 0).count() as f32;
+        let names = if split { named * (NAME + 16.0) - 16.0 } else { 0.0 };
         let high = p.s.size.1 - 112.0 - line - under - names;
         let within = |cols: usize| w / cols as f32 - 24.0;
         let title = |cols| {
@@ -2773,7 +2777,7 @@ impl Ui {
         };
         let tile = |cols, flat: f32| within(cols) / flat + below(cols);
         let rows = |cols| match split {
-            true => (kits.div_ceil(cols) + players.div_ceil(cols)) as f32,
+            true => kinds.iter().map(|n| n.div_ceil(cols)).sum::<usize>() as f32,
             false => self.room.div_ceil(cols) as f32,
         };
         let mut cols = most.min(3);
@@ -2785,15 +2789,20 @@ impl Ui {
         let fits = (high / rows(cols).max(1.0)).floor();
         let tall = if fits >= tile(cols, 2.3) { natural.min(fits) } else { natural };
         let (fresh, come) = turned(p, ("wall", 0, 0));
-        // Where the players' name stands, and where their tiles begin.
-        let name =
-            if kits > 0 { names - NAME + (kits.div_ceil(cols) as f32 * tall).round() } else { 0.0 };
-        let seat = |i: usize| {
-            let (i, top) = match split {
-                true if i >= kits => (i - kits, name + NAME),
-                true => (i, NAME),
-                false => (i, 0.0),
-            };
+        // Where the name of each kind stands; its tiles are below.
+        let mut from = [0.0; 3];
+        for k in 1..3 {
+            let high = NAME + (kinds[k - 1].div_ceil(cols) as f32 * tall).round() + 16.0;
+            from[k] = from[k - 1] + if kinds[k - 1] > 0 { high } else { 0.0 };
+        }
+        let seat = |mut i: usize| {
+            let (mut k, mut top) = (0, 0.0);
+            if split {
+                while k < 2 && i >= kinds[k] {
+                    (i, k) = (i - kinds[k], k + 1);
+                }
+                top = from[k] + NAME;
+            }
             let (x, y) = ((i % cols) as f32, (i / cols) as f32);
             let (a, b) = ((12.0 + x * each).round(), (12.0 + (x + 1.0) * each).round());
             let (c, e) = ((y * tall).round(), ((y + 1.0) * tall).round());
@@ -2804,8 +2813,8 @@ impl Ui {
         let long = tiles.last().map(|t| seat(t.0)).map_or(0.0, |r| r.y + r.h);
         p.faded(come, |p| {
             self.live(p, d, area, Part::Page(2), (area.w - 24.0, long), fresh, &|p, top| {
-                let names = [(STUDIO, 0.0, kits), (PLAYERS, name, players)];
-                for (name, y, _) in names.into_iter().filter(|n| split && n.2 > 0) {
+                for k in (0..3).filter(|k| split && kinds[*k] > 0) {
+                    let (name, y) = (KINDS[k], from[k]);
                     let (dx, dy, a) = p.mv.place(("name", hash(name)), (0.0, y), fresh, p.now);
                     p.faded((dx, dy, a), |p| p.heading(24.0, top + y, area.w - 48.0, name));
                 }
@@ -2884,7 +2893,9 @@ impl Ui {
                 p.lines(rect(x + 16.0, y, w - 32.0, 0.0), why, Type::Cap, SOFT, 3.0, false);
             } else {
                 // The few that are new are marked, not all the others: those say so when they are pointed at.
-                let when = ("This run", if p.over(r) { "Last run" } else { "" });
+                // A game has no run before this one, and a word on each new picture would blink.
+                let new = if is_game(j.id) { "" } else { "This run" };
+                let when = (new, if p.over(r) { "Last run" } else { "" });
                 p.picture(at, 8.0, &all, when, false);
                 big = Some(at);
             }
@@ -3457,7 +3468,8 @@ impl Ui {
 
     fn pane(&self, p: &mut Pen, d: &Data, open: &Opened, alpha: f32, r: Rect) {
         let (id, running) = match open {
-            Opened::Runs(j) => (j.id, !is_free(j.id)),
+            // A game from a shop is its agent's to close.
+            Opened::Runs(j) => (j.id, !is_free(j.id) && !is_game(j.id)),
             Opened::Ended(e) => (e.id, false),
             Opened::Queue => (QUEUE, false),
         };
@@ -3595,7 +3607,8 @@ impl Ui {
                     (of, None) => format!("Step {} of {of}", j.at),
                     (of, _) => format!("Trying again, step {} of {of}", j.at),
                 };
-                let gb = format!("{:.1} GB memory", j.gb);
+                let gb =
+                    if is_game(j.id) { String::new() } else { format!("{:.1} GB memory", j.gb) };
                 let time = if is_free(j.id) { p.age(j.since) } else { p.runs(j.since) };
                 p.right(x, y + 16.0, w, &dots(&[&time, &gb]), Type::Cap, SOFT);
                 p.read(rect(x + w / 2.0, y + 16.0, w / 2.0, 16.0), gb);
@@ -4076,10 +4089,11 @@ fn turned(p: &mut Pen, name: Name) -> (bool, (f32, f32, f32)) {
     let low = p.mv.go((name.0, name.1, 1), 8.0, 0.0, MOVE, Curve::Out, p.now);
     (had, (0.0, low, p.mv.go(name, 0.3, 1.0, FADE, Curve::Fade, p.now)))
 }
-/// Kit's page with the Roblox players that are at work in it, too. All else on it is kit's.
+/// Kit's page with the Roblox players that are at work in it, too, and the agents' games. All else on it is kit's.
 fn with_players(kit: &Data, player: &Data) -> Data {
     let mut d = kit.clone();
     d.running.extend_from_slice(&player.running);
+    d.running.extend_from_slice(&player.others);
     d.free.extend_from_slice(&player.free);
     d.ended.extend_from_slice(&player.ended);
     // Its open job has more to read, whichever of the two it belongs to
@@ -4100,7 +4114,8 @@ impl Big {
         self.runs = next.is_some();
         // What is left of the job before: whatever its player does now is not of that one.
         if next.is_none_or(|j| j.pictures.iter().all(|p| p.before)) {
-            self.all.iter_mut().for_each(|p| p.film = 0);
+            // Of a game there may be only the film: its last picture stays as long as that is asked for.
+            self.all.iter_mut().filter(|p| !p.no_file()).for_each(|p| p.film = 0);
         }
         let Some((j, ended)) = next.map(|j| (j, None)).or(ended) else { return };
         let all = pictures(j, ended);
@@ -5184,7 +5199,7 @@ mod tests {
         let names = |ui: &mut Ui| {
             let s = ui.scene(SIZE, T, &Wide);
             let all = seen(&s).into_iter().filter(|x| x.0.x == 24.0);
-            let is = |t: &str| t.starts_with(STUDIO) || t.starts_with(PLAYERS);
+            let is = |t: &str| KINDS.iter().any(|k| t.starts_with(k));
             all.filter(|x| is(&x.1) && x.0.y > HEADER).map(|x| (x.1, x.0.y)).collect::<Vec<_>>()
         };
         // Kit alone: as it always was.
@@ -5205,6 +5220,24 @@ mod tests {
             ui.take(data(4, false), T);
             assert_eq!((ui.page, ui.open), (Page::Now, Some(player)), "{page}");
             ui.press(&Hit::Close, T);
+        }
+        // A game from a shop comes last, under its own name, with nothing to stop, and goes again.
+        let path = r"E:\steamapps\common\Portal 2\portal2.exe".into();
+        let g = game(std::path::Path::new("none"), (77, path, T, false)).unwrap();
+        for page in ["wall", "list"] {
+            ui.page(page, T);
+            ui.take(Data { others: vec![g.clone()], ..players(2, false) }, T);
+            let (all, s) = (names(&mut ui), ui.scene(SIZE, T, &Wide));
+            let of = |id| s.spots.iter().find(|s| s.does == Hit::Job(id)).unwrap().r.y;
+            let last = all.last().unwrap();
+            assert!(last.0.starts_with(GAMES), "{page}: {all:?}");
+            assert!(of(number(2, true)) < last.1 && of(g.id) > last.1, "{page}: {all:?}");
+            assert!(find(&s, "7 running").is_some(), "{page}");
+            ui.press(&Hit::Job(g.id), T);
+            let s = ui.scene(SIZE, T, &Wide);
+            assert!(!hits(&s).iter().any(|h| matches!(h, Hit::Sure(_) | Hit::Stop(_))), "{page}");
+            ui.take(players(2, false), T);
+            assert_eq!(ui.open, None, "{page}");
         }
         // Gone, or in the Town: only Studios.
         ui.page("town", T);

@@ -1,6 +1,9 @@
 //! What a hidden Roblox Player shows just now, as moving pictures. `rbx` keeps each one on a desktop of its own, `live-…`, that no screen
 //! shows. A thread goes there and asks Windows for the window's picture again and again; the newest is handed over. It only looks: no input,
 //! no hook, and it ends by itself soon after nobody has asked for it any more.
+//! And which programs agents have open where nobody sees them (`hidden`). Such a game is filmed only on the owner's desktop, beside the screen.
+//! On another desktop Windows does not put windows together: what a game draws through Vulkan never gets into its own there, and we would be
+//! handed old memory instead, with whatever stood on the screen before.
 use crate::data::now;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicI64, AtomicU32, Ordering::Relaxed};
@@ -11,13 +14,19 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
 use windows::Win32::System::StationsAndDesktops::*;
-use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::System::Threading::{
+    GetCurrentThreadId, GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
 
 /// So long it goes on after it was last asked for.
 const LEASE: i64 = 3000;
-/// The game's window among those of its program: two others only show where one types.
+/// So the desktops begin that `rbx` makes. The game's window among those of its program: two others only show where one types.
+const ROBLOX: &str = "live-";
+/// The one on the screen.
+const SCREEN: &str = "Default";
 const CLASS: &str = "WINDOWSCLIENT";
 
 pub struct Pixels {
@@ -77,34 +86,60 @@ impl Film {
 }
 
 fn film(pid: u32, share: &Share, told: &dyn Fn() -> bool) {
-    for name in desktops() {
-        let access = DESKTOP_READOBJECTS.0 | DESKTOP_ENUMERATE.0;
-        unsafe {
-            let Ok(own) = GetThreadDesktop(GetCurrentThreadId()) else { return };
-            // Never made, only opened: `rbx` makes them.
-            let Ok(desk) = OpenDesktopW(&HSTRING::from(name), Default::default(), false, access)
-            else {
-                continue;
-            };
-            // Windows says nothing of a window to a thread that is not there.
-            let found = SetThreadDesktop(desk).is_ok().then(|| window(pid)).flatten();
-            if let Some(w) = found {
-                look(w, share, told);
-            }
-            let _ = SetThreadDesktop(own);
-            let _ = CloseDesktop(desk);
-            if found.is_some() {
-                return;
-            }
+    for name in desktops().iter().filter(|n| *n == SCREEN || n.starts_with(ROBLOX)) {
+        let its = |w: HWND| if name == SCREEN { large(w) && beside(w) } else { class(w) == CLASS };
+        let find = || windows().into_iter().find(|w| w.1 == pid && its(w.0));
+        if on(name, || find().map(|w| look(w.0, share, told))).flatten().is_some() {
+            return;
         }
     }
 }
 
-/// Their names hold the number of an account: they go nowhere.
+/// The programs with a large window that no screen shows: their number, where they lie, when they began, and whether they can be filmed. What
+/// can be seen on the screen is the owner's own.
+pub fn hidden() -> Vec<(u32, String, i64, bool)> {
+    let mut all = vec![];
+    for name in desktops().iter().filter(|n| !n.starts_with(ROBLOX)) {
+        let its = |w: &(HWND, u32)| large(w.0) && (name != SCREEN || beside(w.0));
+        let here = || windows().into_iter().filter(its).map(|w| (w.1, name == SCREEN));
+        all.extend(on(name, || here().collect::<Vec<_>>()).unwrap_or_default());
+    }
+    all.sort();
+    all.dedup_by_key(|w| w.0);
+    let one = |(pid, film)| program(pid).map(|(path, since)| (pid, path, since, film));
+    all.into_iter().filter_map(one).collect()
+}
+/// What Windows itself puts beside a window is small, and so is a minimised one.
+fn large(w: HWND) -> bool {
+    let mut r = RECT::default();
+    let _ = unsafe { GetWindowRect(w, &mut r) };
+    r.right - r.left >= 320 && r.bottom - r.top >= 200
+}
+/// No part of it is on a screen.
+/// shortcut: a virtual screen counts as one, so a game on it is not shown. Ask EnumDisplayDevices once agents use that again.
+fn beside(w: HWND) -> bool {
+    unsafe { MonitorFromWindow(w, MONITOR_DEFAULTTONULL) }.is_invalid()
+}
+
+/// Does `what` on that desktop: Windows says nothing of a window to a thread that is not there.
+fn on<T>(desk: &str, what: impl FnOnce() -> T) -> Option<T> {
+    let access = DESKTOP_READOBJECTS.0 | DESKTOP_ENUMERATE.0;
+    unsafe {
+        let own = GetThreadDesktop(GetCurrentThreadId()).ok()?;
+        // Never made, only opened.
+        let desk = OpenDesktopW(&HSTRING::from(desk), Default::default(), false, access).ok()?;
+        let done = SetThreadDesktop(desk).is_ok().then(what);
+        let _ = SetThreadDesktop(own);
+        let _ = CloseDesktop(desk);
+        done
+    }
+}
+
+/// The names of `rbx`'s hold the number of an account: they go nowhere.
 fn desktops() -> Vec<String> {
     extern "system" fn one(name: PCWSTR, all: LPARAM) -> BOOL {
         let all = unsafe { &mut *(all.0 as *mut Vec<String>) };
-        all.extend(unsafe { name.to_string() }.ok().filter(|n| n.starts_with("live-")));
+        all.extend(unsafe { name.to_string() });
         true.into()
     }
     let mut all = vec![];
@@ -115,20 +150,43 @@ fn desktops() -> Vec<String> {
     all
 }
 
-/// On this thread's desktop.
-fn window(pid: u32) -> Option<HWND> {
+/// What can be seen on this thread's desktop, the topmost first, and whose it is.
+fn windows() -> Vec<(HWND, u32)> {
     extern "system" fn one(w: HWND, all: LPARAM) -> BOOL {
-        unsafe { &mut *(all.0 as *mut Vec<HWND>) }.push(w);
+        let mut whose = 0;
+        unsafe {
+            GetWindowThreadProcessId(w, Some(&mut whose));
+            if IsWindowVisible(w).as_bool() {
+                (*(all.0 as *mut Vec<(HWND, u32)>)).push((w, whose));
+            }
+        }
         true.into()
     }
     let mut all = vec![];
     let _ = unsafe { EnumWindows(Some(one), LPARAM(&raw mut all as isize)) };
-    all.into_iter().find(|w| unsafe {
-        let (mut whose, mut class) = (0, [0; 32]);
-        GetWindowThreadProcessId(*w, Some(&mut whose));
-        let long = GetClassNameW(*w, &mut class) as usize;
-        whose == pid && IsWindowVisible(*w).as_bool() && class[..long] == *HSTRING::from(CLASS)
-    })
+    all
+}
+fn class(w: HWND) -> String {
+    let mut name = [0; 32];
+    let long = unsafe { GetClassNameW(w, &mut name) } as usize;
+    String::from_utf16_lossy(&name[..long])
+}
+/// Where a program lies, and when it began.
+fn program(pid: u32) -> Option<(String, i64)> {
+    let (mut path, mut long) = ([0; 1024], 1024);
+    let [mut began, mut ended, mut kernel, mut user] = [FILETIME::default(); 4];
+    unsafe {
+        let its = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let (name, to) = (PROCESS_NAME_WIN32, PWSTR(path.as_mut_ptr()));
+        let named = QueryFullProcessImageNameW(its, name, to, &mut long);
+        let timed = GetProcessTimes(its, &mut began, &mut ended, &mut kernel, &mut user);
+        let _ = CloseHandle(its);
+        named.and(timed).ok()?;
+    }
+    // Windows counts tenths of a millionth of a second since 1601.
+    let since = u64::from(began.dwHighDateTime) << 32 | u64::from(began.dwLowDateTime);
+    let path = String::from_utf16_lossy(&path[..long as usize]);
+    Some((path, (since / 10_000) as i64 - 11_644_473_600_000))
 }
 
 fn look(w: HWND, share: &Share, told: &dyn Fn() -> bool) {
