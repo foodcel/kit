@@ -11,6 +11,7 @@ players are open.
   Never the name of a Roblox account.
 - A picture that a job takes lies in `jobs/<n>/`, as with kit. The newest one is what the tab shows.
   `rbx` writes a new one every 2 seconds, `a.jpg` and `b.jpg` in turns: the window lays the newest over the one before.
+- The tab Now shows the same players under "Roblox Player", below kit's own jobs.
 - Its jobs count from 1, as kit's do: the window gives them a range of their own (`number` in data.rs), so job 7 here and
   job 7 there never mix.
 - `part` and the lines `--@` of `job.luau` are read as with kit; what is no word of kit's is shown as it stands ("walks to
