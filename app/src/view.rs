@@ -873,9 +873,11 @@ impl Pen<'_> {
             (true, _) => (p, format!("{old}, {}", self.clock(p.at))),
         });
         if let Some((p, says)) = says.filter(|s| !s.1.is_empty()) {
-            // Reading a picture takes a moment: the plate does not stand on an empty field.
+            // Reading a picture takes a moment: the plate does not stand on an empty field. Over one of the same run it stays: a player has a new one
+            // every 2 s, and it would blink.
             let name = ("flag", p.at as u64, 0);
-            let alpha = self.mv.go(name, 0.0, 1.0, MOVE, Curve::Ease, self.now);
+            let from = if last.len() == 2 && last[0].before == p.before { 1.0 } else { 0.0 };
+            let alpha = self.mv.go(name, from, 1.0, MOVE, Curve::Ease, self.now);
             self.faded((0.0, 0.0, alpha), |p| p.flag(r, &says));
         }
     }
@@ -4927,6 +4929,23 @@ mod tests {
         ui.take(broken, T);
         let s = ui.scene(SIZE, T, &Wide);
         assert!(find(&s, "No agent is playing").is_none() && find(&s, &need.title).is_some());
+    }
+
+    #[test]
+    fn a_live_picture_does_not_blink() {
+        let (mut ui, mut d) = (Ui::default(), players(1, false));
+        ui.page("player", T);
+        let picture = |path: &str, at| Picture { path: path.into(), at, before: false };
+        for at in [T, T + 2000, T + 4000] {
+            d.running[0].pictures = vec![picture("a.jpg", at - 2000), picture("b.jpg", at)];
+            ui.take(d.clone(), at);
+            ui.scene(SIZE, at, &Wide);
+        }
+        let s = ui.scene(SIZE, T + 4000, &Wide);
+        let says = |o: &Op| matches!(o, Op::Text { text, .. } if text == "This run");
+        let before = &s.ops[..s.ops.iter().position(says).unwrap()];
+        let count = |is: fn(&&Op) -> bool| before.iter().filter(is).count();
+        assert_eq!(count(|o| matches!(o, Op::Fade { .. })), count(|o| matches!(o, Op::Unfade)));
     }
 
     #[test]
