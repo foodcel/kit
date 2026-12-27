@@ -83,10 +83,12 @@ const LIGHTER: u64 = 1_798_272_718_000;
 pub struct Sizes(HashMap<Sort, Vec<f64>>);
 
 impl Sizes {
-    /// One line of `days/`, oldest first. A job that never had a Studio has no `gb` and teaches nothing.
+    /// One line of `days/`, oldest first. A job that never had a Studio has no `gb` and teaches nothing. Nor does one whose own loop never ended
+    /// and took all there was: the place needs no such thing.
     pub fn learn(&mut self, line: &Value) {
         let word = |k: &str| line[k].as_str().unwrap_or("");
-        let Some(gb) = line["gb"].as_f64().filter(|gb| *gb > 0.0) else { return };
+        let ate = word("why").contains("not enough memory");
+        let Some(gb) = line["gb"].as_f64().filter(|gb| *gb > 0.0 && !ate) else { return };
         let players = line["players"].as_u64().unwrap_or(1);
         if players > 1 && line["began"].as_u64().is_some_and(|t| t < LIGHTER) {
             return;
@@ -335,6 +337,11 @@ mod tests {
         let line = json!({"place": "Town.rbxl", "size": 5 * MB, "world": "window", "gb": 3.6});
         sizes.learn(&line);
         assert_eq!(need(&sizes, "game", 1, false), 1.2, "9 GB is long ago");
+        let why = "part 8, not enough memory (from line 1542)";
+        sizes.learn(
+            &json!({"place": "Town.rbxl", "size": 5 * MB, "world": "game", "gb": 5.8, "why": why}),
+        );
+        assert_eq!(need(&sizes, "game", 1, false), 1.2, "a loop without an end is not the place's");
         assert_eq!(need(&sizes, "game", 1, true), 1.8, "a picture is another sort");
         assert_eq!(need(&sizes, "window", 1, false), 3.6);
         let guess = need(&sizes, "direct", 2, true);
