@@ -26,6 +26,17 @@ pub fn game<'a>(parts: impl IntoIterator<Item = &'a Part>) -> (u8, Option<(u32, 
     game.unwrap_or((1, None))
 }
 
+/// Its players and those it lets in later by itself, `StudioTestService:AddPlayers(1)`: each is one Studio more (F399).
+/// shortcut: a call counts as often as it is written, so one in a loop counts once; count the living Studios when a job does that.
+pub fn most(parts: &[Part]) -> u8 {
+    let calls = parts.iter().flat_map(|p| p.code.split("AddPlayers(").skip(1));
+    let many = |rest: &str| rest.split(')').next().and_then(|n| n.trim().parse().ok()).unwrap_or(1);
+    match game(parts).0 {
+        few @ (0 | 1) => few,
+        first => calls.map(many).fold(first, u8::saturating_add),
+    }
+}
+
 pub fn needed(parts: &[Part]) -> bool {
     matches!(game(parts), (2.., _) | (_, Some(_)))
 }
@@ -47,7 +58,7 @@ pub fn server(home: &Home, from: &Path, parts: &[Part], job: &Folder) -> Result<
     let (count, path) = (game(parts).0, job.path("server.rbxl"));
     let name = crate::play::plant(parts, from, &path)?;
     let extra = studio::MORE_GB * crate::line::bigger(from.metadata().map_err(at(from))?.len());
-    let gb = MOST_GB + 5.0 * f64::from(count - 1) + extra;
+    let gb = MOST_GB + 5.0 * f64::from(most(parts) - 1) + extra;
     let (parent, play) = (session(), session());
     let words = format!(
         "-placeVersion 0 -creatorId 0 -task StartServer -localProjectFile server.rbxl \
@@ -66,7 +77,7 @@ pub fn server(home: &Home, from: &Path, parts: &[Part], job: &Folder) -> Result<
 
 /// Silent, a copy of `from` open, the phone's screen set: ready for `play`.
 pub fn start(home: &Home, from: &Path, parts: &[Part]) -> Result<Studio, String> {
-    let players = game(parts).0;
+    let players = most(parts);
     // Four Studios for two players: an empty map took 10.2 (F256), MotorTown's was refused more at 13 and crashed (F398)
     let gb = MOST_GB + if players > 1 { 5.0 * f64::from(players) } else { 0.0 };
     let mut studio = Studio::launch(home, true, gb, &[])?;
@@ -394,6 +405,19 @@ fn is_of(file: &str, pid: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Red when kit plans for fewer Studios than the job opens: on 27 Dec two players grew to four, six Studios took 18 GB where 12.5 were
+    /// booked, and 0.8 GB were left for all other programs.
+    #[test]
+    fn players_that_come_later_count_from_the_start() {
+        let most = |text: &str| most(&crate::job::read(text).unwrap().remove(0).parts);
+        let late = "--@ server\ngame:GetService('StudioTestService'):AddPlayers(1)\n";
+        assert_eq!(most(&format!("--@ edit\nx()\n--@ game players=2\n{late}{late}")), 4);
+        assert_eq!(most("--@ game players=2\n--@ server\nT:AddPlayers( 3 )"), 5);
+        assert_eq!(most("--@ game players=2\n--@ server\nT:AddPlayers(n)"), 3);
+        assert_eq!(most("--@ game players=2\n--@ shot player=2"), 2);
+        assert_eq!((most(late), most("--@ game players=0")), (1, 0), "nobody can come there");
+    }
 
     #[test]
     fn direct_only_once_and_without_edit() {
