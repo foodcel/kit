@@ -142,8 +142,11 @@ impl State {
     }
     /// The job of this Studio is over. It leaves the list, too: that is some milliseconds old, and the Studio would pick it once more, as the
     /// oldest at its place, and take that for "nothing to do". One that comes again the first thread finds anew.
-    fn over(&mut self, id: usize) {
-        if let Some(job) = self.seats.get_mut(&id).and_then(|s| s.job.take()) {
+    /// `held`: it holds the game of this one now. Both at once, or a new kit takes over in between and the game is lost.
+    fn over(&mut self, id: usize, held: Option<u32>) {
+        let Some(s) = self.seats.get_mut(&id) else { return };
+        s.held = held;
+        if let Some(job) = s.job.take() {
             self.jobs.remove(&job.n);
         }
     }
@@ -683,8 +686,12 @@ impl Hub {
                 }
             }
             let paused = || self.home.dir.join("pause").exists();
-            newer = (made() != mine).then(|| newer.unwrap_or_else(Instant::now));
-            let new_kit = newer.is_some_and(|since| hands_over(since.elapsed(), &st.seats));
+            // For a moment of an install there is no kit.exe at all: that is no new one
+            let other = made().filter(|m| mine.as_ref() != Some(m));
+            newer = other.map(|_| newer.unwrap_or_else(Instant::now));
+            // Said once, it stands: from then on threads leave their jobs to the next hub
+            let new_kit = st.closed == Some(NEW_KIT)
+                || newer.is_some_and(|since| hands_over(since.elapsed(), &st.seats));
             st.closed = new_kit
                 .then_some(NEW_KIT)
                 .or_else(|| self.full().then_some(DISK))
@@ -880,7 +887,7 @@ impl Hub {
                 {
                     died(&job, why.clone());
                 }
-                self.state().over(id); // the next try needs room for Edit too
+                self.state().over(id, None); // the next try needs room for Edit too
                 return self.no_start(why);
             }
         };
@@ -1117,7 +1124,7 @@ impl Chair<'_> {
                     last = Some((file.clone(), lies(&call, &file)));
                     (took, free) = (free.elapsed(), Instant::now());
                 }
-                self.hub.state().over(self.id);
+                self.hub.state().over(self.id, held);
                 self.is(if held.is_some() { "held" } else { "empty" });
                 continue;
             }
@@ -1176,7 +1183,7 @@ impl Chair<'_> {
         let began = Instant::now();
         loop {
             self.one(studio, &job)?;
-            self.hub.state().over(self.id);
+            self.hub.state().over(self.id, None);
             if studio.file().is_none() {
                 return Ok(());
             }
@@ -1581,7 +1588,7 @@ mod tests {
             (first..first + 5).map(one).find(|ms| *ms < 400)
         };
         let (before, began) = (win::WAITS.get(), Instant::now());
-        let (new, played, goes_on) = std::thread::scope(|threads| {
+        let (new, played, goes_on, stands) = std::thread::scope(|threads| {
             let tries = threads.spawn(|| {
                 sleep(Duration::from_millis(1500));
                 let new = quickest(1, &|job| hub.home.on_the_line(job).unwrap());
@@ -1596,7 +1603,7 @@ mod tests {
                     hub.home.on_the_line(job).unwrap();
                     sleep(Duration::from_millis(100)); // its name has rung: from here on only its Studio can
                     let chair = Chair { hub: &hub, id: 1 };
-                    hub.state().over(1);
+                    hub.state().over(1, None);
                     chair.is("empty");
                     std::mem::forget(chair); // it would ring once more
                     while !known(job.n) {
@@ -1605,17 +1612,29 @@ mod tests {
                     hub.state().seats.clear();
                 });
                 let plays = Seat { job: Some(Wait::default()), ..Seat::default() };
+                fs::remove_file(&source).unwrap(); // the moment between the two renames of an install
+                hub.lead.ring();
+                sleep(Duration::from_millis(200));
                 hub.state().seats.insert(1, plays);
                 fs::write(&source, "a new kit").unwrap();
                 sleep(Duration::from_millis(1200));
                 let goes_on = hub.state().closed.is_none();
+                hub.state().over(1, None);
+                hub.lead.ring();
+                sleep(Duration::from_millis(300));
+                let stops = hub.state().closed == Some(NEW_KIT);
+                hub.state().over(1, Some(7));
+                hub.lead.ring();
+                sleep(Duration::from_millis(300));
+                let stands = stops && hub.state().closed == Some(NEW_KIT);
                 hub.state().seats.clear(); // so it ends
-                (new, played, goes_on)
+                (new, played, goes_on, stands)
             });
             assert!(std::thread::scope(|threads| hub.lead(threads, &source)));
             tries.join().unwrap()
         });
         assert!(goes_on, "the line stands still for a new kit while a job plays");
+        assert!(stands, "a new kit does not take over at once, or the line opens again behind it");
         let looks = win::WAITS.get() - before;
         assert!(
             looks > 0 && u64::from(looks) < 40 + 3 * began.elapsed().as_secs(),
@@ -1856,7 +1875,9 @@ mod tests {
         let job = next(&mut st);
         assert_eq!(job.as_ref().map(|w| w.n), Some(1));
         st.seats.get_mut(&1).unwrap().job = job;
-        st.over(1);
+        st.over(1, Some(7));
+        assert_eq!((st.seats[&1].held, st.seats[&1].job.is_none()), (Some(7), true));
+        st.over(1, None);
         assert_eq!(next(&mut st).map(|w| w.n), Some(2));
     }
 

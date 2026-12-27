@@ -190,10 +190,8 @@ impl Studio {
             _ if alone && !why.contains("server alone") => format!("the server alone: {why}"),
             _ => why,
         };
-        // What should have happened may not have had its turn: the first time such a FAIL is not believed, and the job is played again. But what a
-        // script is not allowed to do, no PC will ever let it: other errors, as an object that is not there, do come from a slow game
-        let waits = !why.contains("(lacking capability");
-        if verdict == Verdict::Fail && play.ear.starved && waits && !job.has("stop") {
+        // What should have happened may not have had its turn: the first time such a FAIL is not believed, and the job is played again
+        if verdict == Verdict::Fail && play.ear.starved && !job.has("stop") {
             if again {
                 return End::Dead(format!("{FULL}{why}"));
             }
@@ -228,7 +226,10 @@ const FULL: &str = "the PC was full: ";
 /// the same way in two Studios, one is known to have passed later as it was (F395): so look at the job first, and not at the PC.
 fn doubt(died: &str, why: &str) -> &'static str {
     // How long Studio stood still meanwhile is no part of what went wrong
-    let bare = |why: &str| why.split(", and Studio stood still").next().map(str::to_string);
+    let bare = |why: &str| match why.split_once(", and Studio stood still for ") {
+        Some((what, more)) => format!("{what}{}", more.split_once(" s more").map_or("", |m| m.1)),
+        None => why.into(),
+    };
     let why = bare(&why.replace('\n', " "));
     match died.lines().filter_map(|l| l.strip_prefix(FULL)).any(|l| bare(l) == why) {
         true => {
@@ -1132,6 +1133,10 @@ mod tests {
             "`died` has one line"
         );
         assert!(!own(&first, "part 4, not true within 300 s") && !own("", late));
+        let still = |s, what| format!("{late}, and Studio stood still for {s} s more: no {what}");
+        let first = format!("{FULL}{}\n", still(2, "Door"));
+        assert!(own(&first, &still(9, "Door")) && own(&first, &format!("{late}: no Door")));
+        assert!(!own(&first, &still(2, "Lamp")), "another thing was missing");
         assert!(!own("Studio hangs\n", "Studio hangs"), "that was no full PC");
         assert!(!own(&format!("{FULL}part 12, {{\"off\":17.4}}\n"), "part 12, {\"off\":3.9}"));
     }
