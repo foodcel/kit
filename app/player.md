@@ -11,6 +11,9 @@ players are open.
   Never the name of a Roblox account.
 - A picture that a job takes lies in `jobs/<n>/`, as with kit. The newest one is what the tab shows.
   `rbx` writes a new one every 2 seconds, `a.jpg` and `b.jpg` in turns: the window lays the newest over the one before.
+- While someone looks, the window films the player itself (`film.rs`): on a desktop `live-…` it looks for the window of class `WINDOWSCLIENT`
+  whose program is `pid`, and only while `state` is `plays`. `still`: true while a job measures: then nobody looks. An `rbx` without that
+  field takes no pictures meanwhile, so the film ends when the newest one is 6 s old.
 - The tab Now shows the same players under "Roblox Player", below kit's own jobs.
 - Its jobs count from 1, as kit's do: the window gives them a range of their own (`number` in data.rs), so job 7 here and
   job 7 there never mix.

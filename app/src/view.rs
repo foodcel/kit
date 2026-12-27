@@ -475,6 +475,7 @@ struct Pen<'a> {
     want: Option<(Part, Rect, Rect)>,
     /// It is on its way out: no clicks.
     mute: bool,
+    films: Vec<u32>,
 }
 impl Pen<'_> {
     fn wide(&self, t: &str, font: Type) -> f32 {
@@ -877,9 +878,11 @@ impl Pen<'_> {
         let last = &all[all.len().saturating_sub(2)..];
         for (i, p) in last.iter().enumerate() {
             let none = if i == 0 { WELL } else { 0 };
-            self.s.ops.push(Op::Picture { r, round, path: p.path.clone(), at: p.at, none, whole });
+            let (path, at, film) = (p.path.clone(), p.at, p.film);
+            self.s.ops.push(Op::Picture { r, round, path, at, none, whole, film });
         }
         let says = last.last().map(|p| match (p.before, old) {
+            (false, _) if !whole && self.films.contains(&p.film) => (p, "Live".into()),
             (false, _) => (p, new.to_string()),
             (true, "") => (p, String::new()),
             (true, _) => (p, format!("{old}, {}", self.clock(p.at))),
@@ -1185,6 +1188,8 @@ type AtWork<'a> = Vec<(&'a Job, Option<&'a Ended>)>;
 #[derive(Default)]
 pub struct Ui {
     pub still: bool,
+    /// The programs that are filmed just now.
+    pub films: Vec<u32>,
     pub phone: Phone,
     /// Nothing: `live` is not installed, or was not asked yet.
     guard: Option<Guard>,
@@ -1995,6 +2000,7 @@ impl Ui {
             reveal: self.reveal.take(),
             want: None,
             mute: false,
+            films: self.films.clone(),
         };
         self.header(&mut p, &d);
         // The player's first reading comes a moment after the window.
@@ -3791,7 +3797,13 @@ impl Ui {
     fn big(&self, p: &mut Pen, b: &Big, alpha: f32) -> Rect {
         let (w, h) = p.s.size;
         let all = rect(0.0, 0.0, w, h);
-        let says = dots(&[&b.player, &b.title, if b.runs { "" } else { "Ended" }]);
+        let live = b.all.last().is_some_and(|l| p.films.contains(&l.film));
+        let how = match b.runs {
+            false => "Ended",
+            true if live => "Live",
+            true => "",
+        };
+        let says = dots(&[&b.player, &b.title, how]);
         let old = dots(&[&says, if b.runs { "Last run" } else { "Earlier run" }]);
         p.faded((0.0, 0.0, alpha), |p| {
             p.fill(all, 0.0, WELL);
@@ -3981,7 +3993,15 @@ impl Ui {
                 let x = x + (each + 12.0) * i as f32;
                 let (r, time) = (rect(x, y, each, high), p.clock(picture.at));
                 let (path, at) = (picture.path.clone(), picture.at);
-                p.s.ops.push(Op::Picture { r, round: 8.0, path, at, none: WELL, whole: false });
+                p.s.ops.push(Op::Picture {
+                    r,
+                    round: 8.0,
+                    path,
+                    at,
+                    none: WELL,
+                    whole: false,
+                    film: 0,
+                });
                 p.flag(r, &time);
                 let name = rect(x, y + high + 4.0, each, 0.0);
                 low = low.max(name.y + p.lines(name, title, Type::Cap, INK, 2.0, false));
@@ -4080,6 +4100,10 @@ impl Big {
         let next = next.or_else(|| d.running.iter().find(same));
         let ended = d.ended.iter().find(|e| e.job.id == self.id).map(|e| (&e.job, Some(e)));
         self.runs = next.is_some();
+        // What is left of the job before: whatever its player does now is not of that one.
+        if next.is_none_or(|j| j.pictures.iter().all(|p| p.before)) {
+            self.all.iter_mut().for_each(|p| p.film = 0);
+        }
         let Some((j, ended)) = next.map(|j| (j, None)).or(ended) else { return };
         let all = pictures(j, ended);
         (self.id, self.player, self.title) = (j.id, j.player.clone(), j.title.clone());
@@ -4215,7 +4239,7 @@ mod tests {
         let games = ["City", "Hat Trade", "Rounds", "Slime Shop"];
         let steps =
             ["Starts the game", "Clicks “Buy”", "Holds W for 5 s", "Waits 5 s", "Takes a picture"];
-        let picture = Picture { path: "a.png".into(), at: T - HOUR, before: true };
+        let picture = Picture { path: "a.png".into(), at: T - HOUR, before: true, film: 0 };
         Job {
             id,
             player: String::new(),
@@ -4258,7 +4282,7 @@ mod tests {
         }
     }
     fn ask() -> Ask {
-        let shot = Picture { path: "b.png".into(), at: T - HOUR, before: false };
+        let shot = Picture { path: "b.png".into(), at: T - HOUR, before: false, film: 0 };
         Ask {
             id: 900,
             title: "Slime Shop, version 46".into(),
@@ -5031,7 +5055,7 @@ mod tests {
 
         // The player's next job has no picture yet: the last one stays. Then its own comes.
         let mut next = Job { id: id + 1000, title: "Next".into(), ..d.running.remove(0) };
-        let new = Picture { path: "b.png".into(), at: T, before: false };
+        let new = Picture { path: "b.png".into(), at: T, before: false, film: 0 };
         next.pictures.clear();
         for (pictures, path) in [(vec![], "a.png"), (vec![new], "b.png")] {
             d.running.retain(|j| j.id != next.id);
@@ -5041,10 +5065,31 @@ mod tests {
             assert_eq!(big(&s), Some((all, path.into())));
             assert!(s.spots.iter().any(|s| s.name == format!("{name} · Next")));
         }
-        // Between two jobs it stays, and says so.
+        // It is filmed: that is said. In the job after it nobody has allowed that yet.
+        d.running.last_mut().unwrap().pictures[0].film = 9;
+        ui.films = vec![9];
+        ui.take(d.clone(), T);
+        let film = |s: &Scene| {
+            let film = |o: &Op| {
+                if let Op::Picture { film, whole: true, .. } = o { Some(*film) } else { None }
+            };
+            s.ops.iter().filter_map(film).last()
+        };
+        let s = ui.scene(SIZE, T, &Wide);
+        assert!(film(&s) == Some(9) && find(&s, &format!("{name} · Next · Live")).is_some());
+        let after = Job { id: id + 2000, pictures: vec![], ..next.clone() };
+        *d.running.last_mut().unwrap() = after;
+        ui.take(d.clone(), T);
+        assert_eq!(film(&ui.scene(SIZE, T, &Wide)), Some(0));
+        // Between two jobs it stays, and says so. Stopped by hand it leaves no result, and is not filmed any more either.
+        d.running.last_mut().unwrap().pictures =
+            vec![Picture { path: "c.png".into(), at: T, before: false, film: 9 }];
+        ui.take(d.clone(), T);
+        assert_eq!(film(&ui.scene(SIZE, T, &Wide)), Some(9));
         d.running.retain(|j| j.player != name);
         ui.take(d, T);
         let s = ui.scene(SIZE, T, &Wide);
+        assert_eq!(film(&s), Some(0));
         assert!(big(&s).is_some() && find(&s, &format!("{name} · Next · Ended")).is_some());
         // A click anywhere closes it, and so does Escape.
         assert_eq!(hit(&s, middle(all)), Some(Hit::Shade));
@@ -5179,7 +5224,7 @@ mod tests {
     fn a_live_picture_does_not_blink() {
         let (mut ui, mut d) = (Ui::default(), players(1, false));
         ui.page("player", T);
-        let picture = |path: &str, at| Picture { path: path.into(), at, before: false };
+        let picture = |path: &str, at| Picture { path: path.into(), at, before: false, film: 0 };
         for at in [T, T + 2000, T + 4000] {
             d.running[0].pictures = vec![picture("a.jpg", at - 2000), picture("b.jpg", at)];
             ui.take(d.clone(), at);

@@ -1,0 +1,318 @@
+//! What a hidden Roblox Player shows just now, as moving pictures. `rbx` keeps each one on a desktop of its own, `live-…`, that no screen
+//! shows. A thread goes there and asks Windows for the window's picture again and again; the newest is handed over. It only looks: no input,
+//! no hook, and it ends by itself soon after nobody has asked for it any more.
+use crate::data::now;
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicI64, AtomicU32, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
+use windows::Win32::System::StationsAndDesktops::*;
+use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::*;
+
+/// So long it goes on after it was last asked for.
+const LEASE: i64 = 3000;
+/// The game's window among those of its program: two others only show where one types.
+const CLASS: &str = "WINDOWSCLIENT";
+
+pub struct Pixels {
+    pub w: u32,
+    pub h: u32,
+    pub bgra: Vec<u8>,
+}
+
+#[derive(Default)]
+struct Share {
+    until: AtomicI64,
+    /// How wide it is shown, in the screen's pixels, and how long one picture stands at least, in ms.
+    wide: AtomicU32,
+    pace: AtomicU32,
+    new: Mutex<Option<Pixels>>,
+}
+
+pub struct Film {
+    share: Arc<Share>,
+    run: JoinHandle<()>,
+    began: i64,
+    /// When the newest picture came.
+    pub at: i64,
+}
+
+impl Film {
+    /// `told` is called from its thread when there is a new picture and the last one was taken. `false`: that did not get through.
+    pub fn new(pid: u32, told: impl Fn() -> bool + Send + 'static) -> Self {
+        let share = Arc::<Share>::default();
+        share.until.store(now() + LEASE, Relaxed);
+        let its = share.clone();
+        let run = std::thread::spawn(move || film(pid, &its, &told));
+        Film { share, run, began: now(), at: 0 }
+    }
+    pub fn want(&self, wide: u32, a_second: u32) {
+        self.share.wide.store(wide, Relaxed);
+        self.share.pace.store(1000 / a_second, Relaxed);
+        self.share.until.store(now() + LEASE, Relaxed);
+    }
+    /// It is not to be looked at any more, from the next picture on.
+    pub fn stop(&self) {
+        self.share.until.store(0, Relaxed);
+    }
+    pub fn take(&mut self) -> Option<Pixels> {
+        let new = self.share.new.lock().ok()?.take();
+        self.at = new.as_ref().map_or(self.at, |_| now());
+        new
+    }
+    /// It has ended, and may be tried again. One that waits for a client that hangs has not: there is never a second one beside it.
+    pub fn over(&self) -> bool {
+        self.run.is_finished() && now() - self.began > 2000
+    }
+    /// It gives pictures.
+    pub fn runs(&self) -> bool {
+        now() - self.at < LEASE && !self.run.is_finished()
+    }
+}
+
+fn film(pid: u32, share: &Share, told: &dyn Fn() -> bool) {
+    for name in desktops() {
+        let access = DESKTOP_READOBJECTS.0 | DESKTOP_ENUMERATE.0;
+        unsafe {
+            let Ok(own) = GetThreadDesktop(GetCurrentThreadId()) else { return };
+            // Never made, only opened: `rbx` makes them.
+            let Ok(desk) = OpenDesktopW(&HSTRING::from(name), Default::default(), false, access)
+            else {
+                continue;
+            };
+            // Windows says nothing of a window to a thread that is not there.
+            let found = SetThreadDesktop(desk).is_ok().then(|| window(pid)).flatten();
+            if let Some(w) = found {
+                look(w, share, told);
+            }
+            let _ = SetThreadDesktop(own);
+            let _ = CloseDesktop(desk);
+            if found.is_some() {
+                return;
+            }
+        }
+    }
+}
+
+/// Their names hold the number of an account: they go nowhere.
+fn desktops() -> Vec<String> {
+    extern "system" fn one(name: PCWSTR, all: LPARAM) -> BOOL {
+        let all = unsafe { &mut *(all.0 as *mut Vec<String>) };
+        all.extend(unsafe { name.to_string() }.ok().filter(|n| n.starts_with("live-")));
+        true.into()
+    }
+    let mut all = vec![];
+    unsafe {
+        let _ =
+            EnumDesktopsW(GetProcessWindowStation().ok(), Some(one), LPARAM(&raw mut all as isize));
+    }
+    all
+}
+
+/// On this thread's desktop.
+fn window(pid: u32) -> Option<HWND> {
+    extern "system" fn one(w: HWND, all: LPARAM) -> BOOL {
+        unsafe { &mut *(all.0 as *mut Vec<HWND>) }.push(w);
+        true.into()
+    }
+    let mut all = vec![];
+    let _ = unsafe { EnumWindows(Some(one), LPARAM(&raw mut all as isize)) };
+    all.into_iter().find(|w| unsafe {
+        let (mut whose, mut class) = (0, [0; 32]);
+        GetWindowThreadProcessId(*w, Some(&mut whose));
+        let long = GetClassNameW(*w, &mut class) as usize;
+        whose == pid && IsWindowVisible(*w).as_bool() && class[..long] == *HSTRING::from(CLASS)
+    })
+}
+
+fn look(w: HWND, share: &Share, told: &dyn Fn() -> bool) {
+    let mut paper = None;
+    while now() < share.until.load(Relaxed) {
+        let begun = Instant::now();
+        let Ok(new) = shot(w, &mut paper, share.wide.load(Relaxed)) else { return };
+        // A client that hung may have kept us past the end.
+        if now() < share.until.load(Relaxed) {
+            let put = |new| share.new.lock().map(|mut place| std::mem::replace(&mut *place, new));
+            // Told without holding the place, and if that fails, with the next picture again.
+            if matches!(put(Some(new)), Ok(None)) && !told() {
+                let _ = put(None);
+            }
+        }
+        let pace = Duration::from_millis(share.pace.load(Relaxed) as u64);
+        std::thread::sleep(pace.saturating_sub(begun.elapsed()).max(Duration::from_millis(5)));
+    }
+}
+
+/// What Windows draws the window on.
+struct Paper {
+    on: HDC,
+    map: HBITMAP,
+    dots: *const u32,
+    size: (i32, i32),
+}
+impl Paper {
+    fn new(size: (i32, i32)) -> Result<Self> {
+        let head = BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: size.0,
+            biHeight: -size.1, // top row first
+            biPlanes: 1,
+            biBitCount: 32,
+            ..Default::default()
+        };
+        let info = BITMAPINFO { bmiHeader: head, ..Default::default() };
+        unsafe {
+            let on = CreateCompatibleDC(None);
+            let mut dots = std::ptr::null_mut::<c_void>();
+            let map = CreateDIBSection(Some(on), &info, DIB_RGB_COLORS, &mut dots, None, 0);
+            let paper = Paper { on, map: map.unwrap_or_default(), dots: dots.cast(), size };
+            if dots.is_null() {
+                return Err(E_FAIL.into());
+            }
+            SelectObject(on, paper.map.into());
+            Ok(paper)
+        }
+    }
+}
+impl Drop for Paper {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DeleteDC(self.on);
+            let _ = DeleteObject(self.map.into());
+        }
+    }
+}
+
+/// What the window shows, without its frame. Its size is asked each time: a job may change it.
+fn shot(w: HWND, paper: &mut Option<Paper>, wide: u32) -> Result<Pixels> {
+    let (mut out, mut inside, mut corner) = (RECT::default(), RECT::default(), POINT::default());
+    unsafe {
+        GetWindowRect(w, &mut out)?;
+        GetClientRect(w, &mut inside)?;
+        let _ = ClientToScreen(w, &mut corner);
+    }
+    let size = (out.right - out.left, out.bottom - out.top);
+    let (x, y) = ((corner.x - out.left).max(0), (corner.y - out.top).max(0));
+    let (cw, ch) = (inside.right.min(size.0 - x), inside.bottom.min(size.1 - y));
+    if cw < 1 || ch < 1 {
+        return Err(E_FAIL.into()); // minimised or gone
+    }
+    if paper.as_ref().is_none_or(|p| p.size != size) {
+        *paper = None;
+        *paper = Some(Paper::new(size)?);
+    }
+    let Some(paper) = paper else { return Err(E_FAIL.into()) };
+    unsafe {
+        // PW_RENDERFULLCONTENT: also what the graphics card draws.
+        PrintWindow(w, paper.on, PRINT_WINDOW_FLAGS(2)).ok()?;
+        let _ = GdiFlush();
+        let dots = std::slice::from_raw_parts(paper.dots, (size.0 * size.1) as usize);
+        let at = |v: i32| v as usize;
+        Ok(small(&dots[at(y * size.0 + x)..], at(size.0), (at(cw), at(ch)), at(wide as i32)))
+    }
+}
+
+/// The picture as many times smaller as still covers `wide`: each dot is the middle of those it stands for. `row`: from one row to the next.
+fn small(from: &[u32], row: usize, (w, h): (usize, usize), wide: usize) -> Pixels {
+    let k = (w / wide.max(1)).clamp(1, 8).min(h);
+    let (w, h, n) = (w / k, h / k, (k * k) as u32);
+    let mut bgra = Vec::with_capacity(w * h * 4);
+    for y in 0..h {
+        if k == 1 {
+            let line = &from[y * row..y * row + w];
+            bgra.extend(line.iter().flat_map(|dot| (dot | 0xff00_0000).to_le_bytes()));
+            continue;
+        }
+        for x in 0..w {
+            let mut sum = [0; 3];
+            for line in 0..k {
+                let at = (y * k + line) * row + x * k;
+                for dot in &from[at..at + k] {
+                    let [b, g, r, _] = dot.to_le_bytes();
+                    sum = [sum[0] + b as u32, sum[1] + g as u32, sum[2] + r as u32];
+                }
+            }
+            bgra.extend(sum.map(|s| (s / n) as u8));
+            bgra.push(255);
+        }
+    }
+    Pixels { w: w as u32, h: h as u32, bgra }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::channel;
+
+    /// A window as the client's, on a desktop as `rbx` makes them: its inside is seen, and nobody looks any more soon after the last wish.
+    #[test]
+    fn a_window_on_another_desktop_is_filmed() {
+        extern "system" fn plain(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+            unsafe { DefWindowProcW(h, m, w, l) }
+        }
+        let (ready, there) = channel();
+        std::thread::spawn(move || unsafe {
+            let name = HSTRING::from(format!("live-test-{}", std::process::id()));
+            let all = GENERIC_ALL.0;
+            let desk =
+                CreateDesktopW(&name, PCWSTR::null(), None, Default::default(), all, None).unwrap();
+            SetThreadDesktop(desk).unwrap();
+            let class = HSTRING::from(CLASS);
+            let how = WNDCLASSW {
+                lpfnWndProc: Some(plain),
+                lpszClassName: PCWSTR(class.as_ptr()),
+                hbrBackground: CreateSolidBrush(COLORREF(0x0010_20f0)),
+                ..Default::default()
+            };
+            RegisterClassW(&how);
+            let style = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
+            let title = w!("Roblox");
+            CreateWindowExW(
+                Default::default(),
+                &class,
+                title,
+                style,
+                0,
+                0,
+                640,
+                400,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            ready.send(()).unwrap();
+            let mut m = MSG::default();
+            while GetMessageW(&mut m, None, 0, 0).as_bool() {
+                DispatchMessageW(&m);
+            }
+        });
+        there.recv().unwrap();
+        let (tell, told) = channel();
+        let mut film = Film::new(std::process::id(), move || tell.send(()).is_ok());
+        film.want(200, 15);
+        // The first ones may come before it has drawn itself.
+        let red = |p: &Pixels| {
+            let edge = (p.w * 2 * 4) as usize..(p.w * (p.h - 2) * 4) as usize;
+            p.bgra[edge].chunks(4).all(|d| d == [0x10, 0x20, 0xf0, 255])
+        };
+        let good = (0..40).any(|_| {
+            told.recv_timeout(Duration::from_secs(5)).unwrap();
+            film.take().is_some_and(|p| (200..400).contains(&p.w) && red(&p))
+        });
+        assert!(good && film.runs());
+        let end = Instant::now();
+        while !film.run.is_finished() {
+            assert!(end.elapsed() < Duration::from_secs(6), "it goes on although nobody looks");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!film.runs());
+    }
+}

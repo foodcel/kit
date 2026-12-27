@@ -101,6 +101,8 @@ pub struct Picture {
     pub at: i64,
     /// Of an earlier run.
     pub before: bool,
+    /// The program whose window it is of, while that may be filmed. 0: no.
+    pub film: u32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -333,7 +335,7 @@ fn own_pictures(dir: &Path) -> Vec<Picture> {
         .filter(|f| is_picture(&f.path()))
         .filter_map(|f| {
             let made = f.metadata().ok()?.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
-            Some(Picture { path: f.path(), at: made.as_millis() as i64, before: false })
+            Some(Picture { path: f.path(), at: made.as_millis() as i64, ..Default::default() })
         })
         .collect();
     all.sort_by(|a, b| (a.at, &a.path).cmp(&(b.at, &b.path)));
@@ -479,7 +481,7 @@ impl Day {
             failed: had.failed + !ok as usize,
             failed_at: if ok { had.failed_at } else { at },
             picture: match own {
-                Some(p) => Some(Picture { path: p.into(), at, before: false }),
+                Some(p) => Some(Picture { path: p.into(), at, ..Default::default() }),
                 None => had.picture.map(|p| Picture { before: true, ..p }),
             },
             ..Default::default()
@@ -1092,7 +1094,9 @@ impl Reader {
             for job in self.last.running.iter().filter(|j| running.iter().all(|r| r.id != j.id)) {
                 if let Some(run) = self.day.last.iter().rev().find(|r| r.id == job.id) {
                     let run = Run { chat: job.chat.clone(), game: job.game.clone(), ..run.clone() };
-                    ended.push(Ended { job: job.clone(), at: now, run });
+                    let mut job = job.clone();
+                    job.pictures.iter_mut().for_each(|p| p.film = 0);
+                    ended.push(Ended { job, at: now, run });
                 }
             }
         }
@@ -1282,6 +1286,10 @@ impl Reader {
         let before = self.day.jobs.get(&call.key).and_then(|p| p.run.picture.clone());
         let mut own = own_pictures(&self.dir(id));
         own.drain(..own.len().saturating_sub(2));
+        // Only while it plays: a client that starts may still show a sign-in. And never while its job measures frames: a look costs it some.
+        if self.player && s["state"] == "plays" && s["still"] != true {
+            own.iter_mut().for_each(|p| p.film = time(&s["pid"]) as u32);
+        }
         let before = before.filter(|p| p.path.exists()).map(|p| Picture { before: true, ..p });
         Job {
             id,
@@ -2347,7 +2355,7 @@ mod tests {
         assert_eq!((coins.n, coins.failed, coins.failed_at, coins.ok), (3, 1, NOW - 2, true));
         assert_eq!((coins.id, other.n, coins.ms), (3, 1, 7));
         assert_eq!((&*coins.folder, &*other.folder), ("Town", "Hat"));
-        let old = Picture { path: "C:/a.jpg".into(), at: NOW - 3, before: true };
+        let old = Picture { path: "C:/a.jpg".into(), at: NOW - 3, before: true, film: 0 };
         assert_eq!(coins.picture, Some(old), "its last one, and none of another PC");
         assert_eq!((d.games.len(), d.games[0].runs, d.games[0].ms), (1, 4, 28));
     }
@@ -2786,6 +2794,26 @@ mod tests {
         fs::remove_file(h.0.join(format!("days/{}.jsonl", date(NOW)))).unwrap();
         let d = r.read(NOW + 1000, 0, None);
         assert!(d.finished.is_empty() && d.needs.is_empty());
+    }
+
+    #[test]
+    fn only_a_client_that_plays_and_does_not_measure_is_filmed() {
+        let h = Home::new();
+        h.asks(3, 5, "f");
+        fs::write(h.0.join("jobs/3/a.jpg"), [0xff, 0xd8, 0xff]).unwrap();
+        let film = |more: Value, player: bool| {
+            let mut s = json!({ "pid": 41, "job": 3, "since": NOW });
+            s.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            h.now(NOW, json!([s]), json!([]));
+            let r = h.reader();
+            let mut r = if player { r.player(h.0.clone()) } else { r };
+            r.read(NOW, 0, None).running[0].pictures[0].film
+        };
+        assert_eq!(film(json!({ "state": "plays" }), true), 41);
+        assert_eq!(film(json!({ "state": "plays", "still": false }), true), 41);
+        assert_eq!(film(json!({ "state": "plays", "still": true }), true), 0);
+        assert_eq!(film(json!({ "state": "starts" }), true), 0, "it may show a sign-in");
+        assert_eq!(film(json!({ "state": "plays" }), false), 0, "a Studio has no window");
     }
 
     #[test]

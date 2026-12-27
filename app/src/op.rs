@@ -200,6 +200,8 @@ pub enum Op {
         none: u32,
         /// Nothing of it is cut: it lies in the middle of its place, as large as it can be.
         whole: bool,
+        /// The program whose window it is of: while that is filmed, the film is seen here.
+        film: u32,
     },
     /// The Town, drawn in 3D.
     World(Box<World>),

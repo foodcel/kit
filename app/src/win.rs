@@ -1,6 +1,7 @@
 //! The window, and how it is drawn: Direct2D draws, Direct3D the Town (world.rs), DirectWrite sets the text, WIC reads and writes the pictures.
 use crate::aloud;
 use crate::data::{self, Data, Reader, Watch};
+use crate::film::{Film, Pixels};
 use crate::line::Line;
 use crate::op::*;
 use crate::pick::{self, Mark, Piece, pieces};
@@ -50,6 +51,10 @@ const NEW_PICTURE: u32 = WM_APP + 1;
 const STOPPED: u32 = WM_APP + 2;
 /// What `live` says of its switch.
 const GUARD: u32 = WM_APP + 4;
+/// A film has a new picture; `WPARAM` is its program.
+const FILMED: u32 = WM_APP + 5;
+/// `rbx` takes a picture every 2 s, but none while a job measures: without a new one there is no film. (A newer `rbx` says so itself.)
+const FRESH: i64 = 6000;
 /// The timers: the scene changes by itself, and look again if anything of the window can be seen.
 const AGAIN: usize = 1;
 const LOOK: usize = 2;
@@ -287,12 +292,6 @@ impl Measure for Fonts {
 
 // ---- Pictures
 
-struct Pixels {
-    w: u32,
-    h: u32,
-    bgra: Vec<u8>,
-}
-
 /// A job may put its pictures anywhere on this PC, never on another one: Windows would send that one a sign-in. And its first bytes and its size say the same as its name.
 fn is_picture(path: &Path) -> bool {
     let here = matches!(path.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)));
@@ -425,6 +424,8 @@ struct Canvas {
     brush: ID2D1SolidColorBrush,
     /// With the number of the drawing that last showed it, and since when a new one comes.
     pictures: HashMap<Wanted, (ID2D1Bitmap, u64, Option<Instant>)>,
+    /// The newest picture of each film, when it came, and the drawing that last showed it.
+    films: HashMap<u32, (ID2D1Bitmap, i64, u64)>,
     /// One of them is still coming.
     comes: bool,
     turn: u64,
@@ -444,9 +445,9 @@ impl Canvas {
         let on: ID2D1RenderTarget = page.cast()?;
         let (brush, make) =
             unsafe { (on.CreateSolidColorBrush(&color(!0), None)?, on.GetFactory()?) };
-        let (pictures, plain) = (HashMap::new(), high_contrast());
+        let (pictures, films, plain) = (HashMap::new(), HashMap::new(), high_contrast());
         let (comes, turn, town) = (false, 0, None);
-        Ok(Canvas { on, page, card, town, make, brush, pictures, comes, turn, scale, plain })
+        Ok(Canvas { on, page, card, town, make, brush, pictures, films, comes, turn, scale, plain })
     }
 
     /// How a picture is made that lies on the graphics card. The window lets nothing shine through it: only so its text gets the display's smoothing.
@@ -484,6 +485,21 @@ impl Canvas {
         let how = D2D1_BITMAP_PROPERTIES { pixelFormat: FORMAT, dpiX: dpi, dpiY: dpi };
         let size = D2D_SIZE_U { width: p.w, height: p.h };
         unsafe { self.on.CreateBitmap(size, Some(p.bgra.as_ptr().cast()), p.w * 4, &how) }
+    }
+
+    fn film(&mut self, pid: u32, p: &Pixels) -> Result<()> {
+        let had = self.films.get(&pid).map(|f| f.0.clone());
+        let map = match had
+            .filter(|m| unsafe { m.GetPixelSize() } == (D2D_SIZE_U { width: p.w, height: p.h }))
+        {
+            Some(m) => {
+                unsafe { m.CopyFromMemory(None, p.bgra.as_ptr().cast(), p.w * 4)? };
+                m
+            }
+            None => self.bitmap(p)?,
+        };
+        self.films.insert(pid, (map, now(), self.turn));
+        Ok(())
     }
 
     /// `soft`: it comes softly, unless it is there already in another size.
@@ -560,6 +576,7 @@ impl Canvas {
             None => self.town = None,
         }
         let mut pictures = std::mem::take(&mut self.pictures);
+        let mut films = std::mem::take(&mut self.films);
         // The time of the picture drawn last: one without a colour of its own (`none`) lies on it.
         let mut under = i64::MIN;
         let (on, brush) = (&self.on, &self.brush);
@@ -663,7 +680,7 @@ impl Canvas {
                             D2D1_DRAW_TEXT_OPTIONS_CLIP,
                         );
                     }
-                    Op::Picture { r, round, path, at, none, whole } => {
+                    Op::Picture { r, round, path, at, none, whole, film } => {
                         let r = self.whole(*r);
                         let px = |v: f32| (v * self.scale).round() as u32;
                         let key = (path.clone(), *at, px(r.w), px(r.h), *whole);
@@ -681,12 +698,9 @@ impl Canvas {
                             missing.push((key.clone(), before.is_some()));
                         }
                         let area = rounded(r, *round);
-                        let mut show = |key: &Wanted, strong: f32| {
-                            let Some((map, last, _)) = pictures.get_mut(key) else { return false };
-                            *last = turn;
+                        let lay = |map: &ID2D1Bitmap, fits: bool, strong: f32| {
                             // What sticks out over the place is cut on both sides alike.
                             let size = map.GetSize();
-                            let fits = (key.2, key.3) == (px(r.w), px(r.h));
                             let (across, down) = (r.w / size.width, r.h / size.height);
                             let k = match (whole, fits) {
                                 (true, _) => across.min(down),
@@ -702,7 +716,7 @@ impl Canvas {
                                 middle(r.y, r.h, size.height),
                             );
                             let how = D2D1_BRUSH_PROPERTIES { opacity: strong, transform: to };
-                            let Ok(map) = on.CreateBitmapBrush(&*map, None, Some(&how)) else {
+                            let Ok(map) = on.CreateBitmapBrush(map, None, Some(&how)) else {
                                 return false;
                             };
                             // Beside it there is nothing of it to draw.
@@ -712,6 +726,18 @@ impl Canvas {
                             on.FillRoundedRectangle(&its, &map);
                             true
                         };
+                        let mut show = |key: &Wanted, strong: f32| {
+                            let Some((map, last, _)) = pictures.get_mut(key) else { return false };
+                            *last = turn;
+                            lay(map, (key.2, key.3) == (px(r.w), px(r.h)), strong)
+                        };
+                        // Also once the film has ended, until there is a newer picture: nothing steps back in time.
+                        let film = films.get_mut(film).filter(|f| f.1 >= *at);
+                        if let Some((map, _, last)) = film {
+                            *last = turn;
+                            lay(map, false, strong);
+                            continue;
+                        }
                         if come < 1.0 && !before.is_some_and(|b| show(&b, strong)) {
                             brush.SetColor(&faint(*none, strong));
                             on.FillRoundedRectangle(&area, brush);
@@ -761,7 +787,8 @@ impl Canvas {
             let done = on.EndDraw(None, None);
             // A big one is a few MB, and a player has a new one every 2 s: only those that are seen are kept.
             pictures.retain(|k, p| p.1 == turn || !k.4);
-            self.pictures = pictures;
+            films.retain(|_, f| f.2 == turn);
+            (self.pictures, self.films) = (pictures, films);
             done?;
         }
         Ok(missing)
@@ -831,6 +858,8 @@ struct App {
     /// Pictures that are read now, that the last drawing lacked, and that cannot be read.
     busy: HashSet<PathBuf>,
     wanted: Vec<Wanted>,
+    /// Who is filmed, by its program.
+    films: HashMap<u32, Film>,
     bad: HashSet<Wanted>,
     /// For the screen reader: the spots' numbers, the next one, and what it was told.
     ids: Vec<(i32, Hit, Role)>,
@@ -1062,7 +1091,47 @@ impl App {
         let now = missing.into_iter().filter(|(_, stands_in)| !(moves && *stands_in));
         self.wanted = now.map(|m| m.0).collect();
         self.ask();
+        self.film();
         Ok(())
+    }
+
+    /// Has the players filmed that were just drawn, and nobody else: all this ends with the drawing, so also when the window is covered or gone.
+    /// A look costs a client something, so no more of them than an eye needs, and under a big picture the small ones rest.
+    fn film(&mut self) {
+        let (now, scale) = (now(), self.scale());
+        let one = |o: &Op| match o {
+            Op::Picture { film, at, r, whole, .. } if *film > 0 && now - at < FRESH => {
+                Some((*film, (r.w * scale) as u32, *whole))
+            }
+            _ => None,
+        };
+        let mut all: Vec<_> = self.scene.ops.iter().filter_map(one).collect();
+        let big = self.scene.ops.iter().any(|o| matches!(o, Op::Picture { whole: true, .. }));
+        all.retain(|f| f.2 == big);
+        all.sort(); // the widest place of one player is its last, and counts
+        let is_on = |pid: &u32| all.iter().any(|f| f.0 == *pid);
+        self.films.iter().filter(|f| !is_on(f.0)).for_each(|f| f.1.stop());
+        self.films.retain(|pid, f| is_on(pid) || !f.over());
+        for (pid, wide, _) in all {
+            if self.films.get(&pid).is_none_or(Film::over) {
+                let hwnd = self.hwnd.0 as isize;
+                let told = move || unsafe {
+                    let hwnd = HWND(hwnd as *mut c_void);
+                    PostMessageW(Some(hwnd), FILMED, WPARAM(pid as usize), LPARAM(0)).is_ok()
+                };
+                self.films.insert(pid, Film::new(pid, told));
+            }
+            self.films[&pid].want(wide, if big { 30 } else { 15 });
+        }
+    }
+    /// Tells the view which of them give pictures.
+    fn filmed(&mut self) {
+        let mut all: Vec<_> = self.films.iter().filter(|f| f.1.runs()).map(|f| *f.0).collect();
+        all.sort();
+        if all != self.ui.films {
+            self.ui.films = all;
+            self.refresh();
+        }
     }
 
     /// Reads the wanted pictures on threads of their own: a big one takes a tenth of a second. The next ones follow when one is there.
@@ -1594,8 +1663,21 @@ fn handle(app: &mut App, message: u32, w: WPARAM, l: LPARAM) -> Option<isize> {
             app.paint();
             return Some(0);
         }
+        FILMED => {
+            let pid = w.0 as u32;
+            // Taken in any case: only then it tells of the next one.
+            if let Some(p) = app.films.get_mut(&pid).and_then(Film::take)
+                && let Some((_, canvas)) = &mut app.canvas
+                && app.seen == Seen::Open
+            {
+                let _ = canvas.film(pid, &p); // when the device is lost, the drawing finds out and makes a new one
+                app.filmed();
+                app.again();
+            }
+        }
         NEW_DATA => {
             let data = unsafe { Box::from_raw(l.0 as *mut Data) };
+            app.filmed();
             app.ui.take(*data, now());
             app.ui.phone = app.line.shown();
             // Pictures that could not be read, half written ones too, get another try.
@@ -2000,6 +2082,7 @@ fn stand(home: PathBuf, count: bool) -> Result<()> {
             alarm: None,
             busy: HashSet::new(),
             wanted: Vec::new(),
+            films: HashMap::new(),
             bad: HashSet::new(),
             ids: Vec::new(),
             next: 0,

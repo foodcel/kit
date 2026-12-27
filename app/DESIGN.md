@@ -133,8 +133,15 @@ The parts of Now, out of the other folder (`player.md`). It opens as Wall; each 
 
 - A click on the picture of a tile or of the open job: the picture over the whole window, as large as fits, never cut, well beside it. The words below a tile's picture still open the job.
 - Two things on it: the label, "Player 1 · Slime Shop" (its title; for a player his name first), behind it "Last run, 2:05 pm" where it is of an older run; and the close button, 16 from top and right. A click anywhere, that button or Esc closes it.
-- It is live: each new picture comes over the last one. For a player it goes on with his next job. Between two jobs, and when a job has ended, the last picture stays and the label ends with "Ended".
-- A picture smaller than the window is made larger, so a player's (960 wide) is a little soft there.
+- It is live, see "Film". For a player it goes on with his next job. Between two jobs, and when a job has ended, the last picture stays and the label ends with "Ended".
+- A picture smaller than the window is made larger: a film has the size of the player's own window, a still one of it is only 960 wide.
+
+## Film
+
+- A Roblox player that plays is seen as it moves, wherever its picture is: tile, open job, big picture. Label "Live" (big: behind the title). At most 15 pictures a second, big 30, for a look costs the player something, too. Under a big picture the tiles rest.
+- Only while it can be seen: 3 s after the window is covered, minimised, closed or on another page it ends by itself.
+- Never while it starts (a sign-in could be seen) and never while its job measures frames. Then, and when a player hangs, the picture stands still and the label is that of a still one.
+- Studio's jobs have no window that could be filmed: their pictures are those that the jobs take.
 
 ## Open job (text at 24, 24 free at the right)
 
