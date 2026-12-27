@@ -105,6 +105,13 @@ Heads: "12 running" + "412 runs today · 3 jobs still failing" (the jobs nobody 
 - No picture: field in card (pointed at: up), its words 16 from the left and 12 from below, 12 / 16, soft, at most three lines: "No picture yet", or the error if it keeps failing. A picture that still loads: field in well.
 - Ended: no bar, its place stays.
 
+## Studio and Roblox players in Now
+
+- List and Wall of Now show the Roblox players, too: Studio's jobs first, then the players. As soon as one is open each kind has its name over it, ink, 600, as the name of a game: "Studio", 22 to its first tile, and 16 under its last one "Roblox Player". Without a player there is no name and nothing moves.
+- The tiles of both kinds are alike and equally large; with a player there all have two lines below the title: "Player 1 · Portal 2" and what he does. In the List the two names stand before the game: "Studio · Portal 2", "Roblox Player · Portal 2".
+- The head counts both: "5 running". "Pause queue", who waits and "still failing" are kit's alone, as before. The Town has Studios only.
+- An open player stays in Now, beside the page, as a job does. The switches, the link and the accounts are only in "Roblox Player".
+
 ## Roblox Player
 
 The parts of Now, out of the other folder (`player.md`). It opens as Wall; each page keeps its own view, places and pause.
