@@ -277,13 +277,14 @@ impl State {
         };
         self.open().map(|w| (w.n, why(w))).collect()
     }
-    /// What this Studio will still take for `job`, which needs `needs` GB. Windows promises each Studio 0.8 GB more than it ever holds, and
-    /// 1.5 when it has a window; the players of a direct test have a small one (F397).
+    /// What this Studio will still take for `job`, which needs `needs` GB. Windows promises each Studio 0.8 GB more than it ever holds,
+    /// 1.5 with a window, also the one from which Edit starts a test (F397). One that is packed gives back none of it.
     fn grows(&self, s: &Seat, job: Option<&Wait>, needs: f64) -> Both {
-        let studios = job.map_or(1, |w| self.copies(w).max(1)) as f64;
-        let window = job.is_some_and(|w| self.has_window(w) && !self.direct(w.n));
-        let promised = needs + studios * if window { 1.5 } else { 0.8 };
-        ((needs - s.gb).max(0.0), (promised - s.promised()).max(0.0))
+        let copies = job.map_or(0, |w| self.copies(w));
+        let edit = s.again || job.is_some_and(|w| self.has_window(w) && !self.direct(w.n));
+        let more = if edit { 1.5 * (copies + 1) as f64 } else { 0.8 * copies.max(1) as f64 };
+        let most = if s.job.is_some() { needs.max(s.was) } else { needs };
+        ((needs - s.gb).max(0.0), (most + more - s.promised()).max(0.0))
     }
     /// The others of ours that have a job or start: what each will still take. One with a window between two jobs has a claim
     /// against a new Studio (`None`), but not against others: two that wait for memory would hold each other up.
@@ -297,7 +298,8 @@ impl State {
         let (needs, me) = (self.guess.as_ref()?.needs, id.and_then(|id| self.seats.get(&id)));
         let more = self.grows(me.unwrap_or(&Seat::default()), None, needs);
         let none = me.is_some() || !self.seats.values().any(Seat::idle);
-        let all = free >= more.0 + self.floor() && promise >= more.1 + self.floor();
+        let holds = me.map_or(0.0, |s| s.gb);
+        let all = free >= needs - holds + self.floor() && promise >= more.1 + self.floor();
         let at_work = self.at_work(id);
         let room = || line::room((free, promise), self.floor(), &at_work, more).is_ok();
         let place = me.is_some() || self.roof(1, 0).is_ok();
@@ -2266,7 +2268,7 @@ mod tests {
         let idle = Seat { state: "empty", gb: 0.23, promised: 0.5, ..Seat::default() };
         st.seats.extend([(1, packed), (2, idle)]);
         let mem = (7.34, 5.58);
-        // Alone it finds 7.34 + 3.43 - 3 = 7.77 >= 7.2 and 5.58 + 11.3 - 3 = 13.88 >= 11.7: NOT "even alone"
+        // Alone it finds 7.34 + 3.43 - 3 = 7.77 >= 7.2 and 5.58 + 11.3 - 3 = 13.88 >= 13.2: NOT "even alone"
         let why = &st.whys(mem)[0].1;
         assert!(!why.contains("even alone"), "{why}");
         // When it really does not fit alone (low free RAM or low total promise), "even alone" still shows
@@ -2276,7 +2278,7 @@ mod tests {
         assert_eq!(st.pick(None, mem), None);
         assert_eq!(st.first, Some(1), "beside_nobody sees the packed Studio's returning promise");
         // Beside the packed Studio, `leaves` sees 10.8 GB returning when seat 1 ends (with 3.2 GB only, seat 2 would be blocked)
-        assert_eq!(st.pick(Some(2), (11.0, 8.1)).map(|w| w.n), Some(2));
+        assert_eq!(st.pick(Some(2), (11.0, 9.6)).map(|w| w.n), Some(2));
         // `in_the_way` sees both idle and ending Studios' promised GB returning when promise is the tight wall
         let mut st2 = waiting(&["window"]); // needs 4.0 GB, and 5.5 promised
         st2.seats.insert(1, Seat { state: "empty", gb: 0.2, promised: 1.5, ..Seat::default() });
@@ -2304,12 +2306,12 @@ mod tests {
             (0..5).for_each(|_| st.sizes.learn(&line));
         }
         let new = |st: &mut State, memory| st.pick(None, memory).map(|w| w.n);
-        assert_eq!(new(&mut st, (20.0, 11.7)), Some(1), "4.1, 4.5 more promised, 3 stay");
+        assert_eq!(new(&mut st, (20.0, 13.2)), Some(1), "4.1, 6 more promised, 3 stay");
         assert_eq!(new(&mut st, (7.2, 40.0)), Some(1), "what it holds has not changed");
-        assert_eq!(new(&mut st, (20.0, 11.5)), Some(2), "a direct one is promised 2.1 less");
+        assert_eq!(new(&mut st, (20.0, 13.0)), Some(2), "a direct one is promised 3.6 less");
         assert_eq!(
             st.whys((20.0, 10.1))[0].1,
-            "needs 8.6 GB of memory promised by Windows and would find 7.1 even alone: it begins when other programs give some back"
+            "needs 10.1 GB of memory promised by Windows and would find 7.1 even alone: it begins when other programs give some back"
         );
         // It has begun: a small job leaves it what its players will be promised, and nothing once they have it
         let mut seat = Seat {
@@ -2324,12 +2326,20 @@ mod tests {
         st.seats.insert(1, seat);
         st.jobs.remove(&2);
         assert_eq!(
-            new(&mut st, (20.0, 13.8)),
+            new(&mut st, (20.0, 15.6)),
             None,
-            "6.6 for its players, 1.6 for this one, 6 stay"
+            "8.1 for its players, 1.6 for this one, 6 stay"
         );
-        assert_eq!(new(&mut st, (20.0, 14.3)), Some(3));
+        assert_eq!(new(&mut st, (20.0, 15.8)), Some(3));
         (st.seats.get_mut(&1).unwrap().gb, st.seats.get_mut(&1).unwrap().promised) = (4.1, 9.9);
-        assert_eq!(new(&mut st, (20.0, 7.7)), Some(3));
+        assert_eq!(new(&mut st, (20.0, 7.9)), Some(3));
+        // Packed it gives back what it holds, not the promise; and a window between two jobs keeps its own
+        let promise = |st: &State| (st.at_work(None)[0].1 * 10.0).round() / 10.0;
+        let packed = Seat { was: 4.1, needs: 1.6, gb: 1.0, promised: 5.0, ..Seat::default() };
+        st.seats.insert(1, Seat { state: "plays", job: Some(st.jobs[&1].0.clone()), ..packed });
+        assert_eq!(promise(&st), 5.1);
+        let between = Seat { again: true, needs: 4.0, gb: 3.0, promised: 4.0, ..Seat::default() };
+        st.seats.insert(1, Seat { state: "ready", ..between });
+        assert_eq!(promise(&st), 1.5);
     }
 }
