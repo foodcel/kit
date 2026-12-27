@@ -836,12 +836,14 @@ const SHOPS: [(&str, &str); 9] = [
     (r"\riot games\", "Riot Games"),
     (r"\rockstar games\", "Rockstar Games"),
 ];
+/// The shops' own programs, beside the games in some of those folders. They may show a sign-in.
+const NO_GAMES: [&str; 3] = ["Launcher", "Riot Client", "Social Club"];
 /// Which game a program is, by the folder it lies in, and out of which shop. Any other program: none.
 pub fn bought(path: &str) -> Option<(&str, &'static str)> {
     let low = path.to_ascii_lowercase();
     SHOPS.iter().find_map(|(dir, shop)| {
         let (name, _) = path[low.find(dir)? + dir.len()..].split_once('\\')?;
-        Some((name, *shop))
+        (!NO_GAMES.contains(&name)).then_some((name, *shop))
     })
 }
 /// `film`: it can be filmed. Else its agent puts what it shows just now into `pictures`, as `<number of the program>.jpg`. One from before it
@@ -2890,9 +2892,12 @@ mod tests {
         assert_eq!(bought(steam), Some(("Portal 2", "Steam")));
         let xbox = r"C:\XboxGames\Forza Horizon 5\Content\game.exe";
         assert_eq!(bought(xbox), Some(("Forza Horizon 5", "Xbox")));
-        for other in
-            [r"C:\Program Files\Ardia\Ardia.exe", r"C:\Steam\steamapps\common\loose.exe", ""]
-        {
+        for other in [
+            r"C:\Program Files\Ardia\Ardia.exe",
+            r"C:\Steam\steamapps\common\loose.exe",
+            r"C:\Program Files (x86)\Epic Games\Launcher\Portal\EpicGamesLauncher.exe",
+            "",
+        ] {
             assert_eq!(bought(other), None);
         }
         let h = Home::new();

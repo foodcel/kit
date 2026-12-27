@@ -1308,6 +1308,10 @@ impl Ui {
         self.both = Rc::new(with_players(&self.data, &self.player));
         if let Some(Sheet::Big(b)) = &mut self.sheet {
             b.follow(&self.both);
+            // Of a game that was only filmed nothing is left to show.
+            if !b.runs && b.all.iter().all(Picture::no_file) {
+                self.close();
+            }
         }
         // Only the reading of its own folder says that the open job is gone.
         if self.open.is_some_and(|id| id == QUEUE || is_player(id) == player)
@@ -4114,8 +4118,7 @@ impl Big {
         self.runs = next.is_some();
         // What is left of the job before: whatever its player does now is not of that one.
         if next.is_none_or(|j| j.pictures.iter().all(|p| p.before)) {
-            // Of a game there may be only the film: its last picture stays as long as that is asked for.
-            self.all.iter_mut().filter(|p| !p.no_file()).for_each(|p| p.film = 0);
+            self.all.iter_mut().for_each(|p| p.film = 0);
         }
         let Some((j, ended)) = next.map(|j| (j, None)).or(ended) else { return };
         let all = pictures(j, ended);
@@ -5108,6 +5111,16 @@ mod tests {
         assert_eq!(hit(&s, middle(all)), Some(Hit::Shade));
         ui.mouse(Some(middle(all)), T);
         ui.press(&Hit::Shade, T);
+        assert!(big(&ui.scene(SIZE, T, &Wide)).is_none());
+
+        // A game that was only filmed leaves nothing: then it closes by itself.
+        let steam = r"E:\steamapps\common\Portal 2\portal2.exe".into();
+        let g = game(std::path::Path::new("none"), (77, steam, T, true)).unwrap();
+        ui.page("wall", T);
+        ui.take(Data { others: vec![g.clone()], ..players(1, false) }, T);
+        ui.press(&Hit::Big(g.id), T);
+        assert_eq!(film(&ui.scene(SIZE, T, &Wide)), Some(77));
+        ui.take(players(1, false), T);
         assert!(big(&ui.scene(SIZE, T, &Wide)).is_none());
 
         // In the open job the cross lies on the picture.

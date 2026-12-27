@@ -1104,7 +1104,7 @@ impl App {
             Op::Picture { film, at, r, whole, path, .. }
                 if *film > 0 && (now - at < FRESH || path.as_os_str().is_empty()) =>
             {
-                Some((*film, (r.w * scale) as u32, *whole))
+                Some((*film, (r.w * scale) as u32, *whole, path.as_os_str().is_empty()))
             }
             _ => None,
         };
@@ -1115,14 +1115,14 @@ impl App {
         let is_on = |pid: &u32| all.iter().any(|f| f.0 == *pid);
         self.films.iter().filter(|f| !is_on(f.0)).for_each(|f| f.1.stop());
         self.films.retain(|pid, f| is_on(pid) || !f.over());
-        for (pid, wide, _) in all {
+        for (pid, wide, _, game) in all {
             if self.films.get(&pid).is_none_or(Film::over) {
                 let hwnd = self.hwnd.0 as isize;
                 let told = move || unsafe {
                     let hwnd = HWND(hwnd as *mut c_void);
                     PostMessageW(Some(hwnd), FILMED, WPARAM(pid as usize), LPARAM(0)).is_ok()
                 };
-                self.films.insert(pid, Film::new(pid, told));
+                self.films.insert(pid, Film::new(pid, game, told));
             }
             self.films[&pid].want(wide, if big { 30 } else { 15 });
         }

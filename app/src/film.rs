@@ -4,7 +4,7 @@
 //! And which programs agents have open where nobody sees them (`hidden`). Such a game is filmed only on the owner's desktop, beside the screen.
 //! On another desktop Windows does not put windows together: what a game draws through Vulkan never gets into its own there, and we would be
 //! handed old memory instead, with whatever stood on the screen before.
-use crate::data::now;
+use crate::data::{bought, now};
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicI64, AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
@@ -53,12 +53,13 @@ pub struct Film {
 }
 
 impl Film {
-    /// `told` is called from its thread when there is a new picture and the last one was taken. `false`: that did not get through.
-    pub fn new(pid: u32, told: impl Fn() -> bool + Send + 'static) -> Self {
+    /// `game`: one from a shop, else a Roblox Player. `told` is called from its thread when there is a new picture and the last one was taken.
+    /// `false`: that did not get through.
+    pub fn new(pid: u32, game: bool, told: impl Fn() -> bool + Send + 'static) -> Self {
         let share = Arc::<Share>::default();
         share.until.store(now() + LEASE, Relaxed);
         let its = share.clone();
-        let run = std::thread::spawn(move || film(pid, &its, &told));
+        let run = std::thread::spawn(move || film(pid, game, &its, &told));
         Film { share, run, began: now(), at: 0 }
     }
     pub fn want(&self, wide: u32, a_second: u32) {
@@ -85,11 +86,18 @@ impl Film {
     }
 }
 
-fn film(pid: u32, share: &Share, told: &dyn Fn() -> bool) {
-    for name in desktops().iter().filter(|n| *n == SCREEN || n.starts_with(ROBLOX)) {
-        let its = |w: HWND| if name == SCREEN { large(w) && beside(w) } else { class(w) == CLASS };
-        let find = || windows().into_iter().find(|w| w.1 == pid && its(w.0));
-        if on(name, || find().map(|w| look(w.0, share, told))).flatten().is_some() {
+fn film(pid: u32, game: bool, share: &Share, told: &dyn Fn() -> bool) {
+    if game {
+        // Looked up anew: the number may be another program's by now.
+        if program(pid).is_some_and(|p| bought(&p.0).is_some()) {
+            let find = || windows().into_iter().find(|w| w.1 == pid && large(w.0) && beside(w.0));
+            on(SCREEN, || find().map(|w| look(w.0, &|| beside(w.0), share, told)));
+        }
+        return;
+    }
+    for name in desktops().iter().filter(|n| n.starts_with(ROBLOX)) {
+        let find = || windows().into_iter().find(|w| w.1 == pid && class(w.0) == CLASS);
+        if on(name, || find().map(|w| look(w.0, &|| true, share, told))).flatten().is_some() {
             return;
         }
     }
@@ -189,9 +197,10 @@ fn program(pid: u32) -> Option<(String, i64)> {
     Some((path, (since / 10_000) as i64 - 11_644_473_600_000))
 }
 
-fn look(w: HWND, share: &Share, told: &dyn Fn() -> bool) {
+/// As long as it `may`.
+fn look(w: HWND, may: &dyn Fn() -> bool, share: &Share, told: &dyn Fn() -> bool) {
     let mut paper = None;
-    while now() < share.until.load(Relaxed) {
+    while now() < share.until.load(Relaxed) && may() {
         let begun = Instant::now();
         let Ok(new) = shot(w, &mut paper, share.wide.load(Relaxed)) else { return };
         // A client that hung may have kept us past the end.
@@ -354,7 +363,9 @@ mod tests {
         });
         there.recv().unwrap();
         let (tell, told) = channel();
-        let mut film = Film::new(std::process::id(), move || tell.send(()).is_ok());
+        // As a game it is none: neither from a shop nor beside the screen.
+        let game = Film::new(std::process::id(), true, || panic!("filmed"));
+        let mut film = Film::new(std::process::id(), false, move || tell.send(()).is_ok());
         film.want(200, 15);
         // The first ones may come before it has drawn itself.
         let red = |p: &Pixels| {
@@ -365,7 +376,7 @@ mod tests {
             told.recv_timeout(Duration::from_secs(5)).unwrap();
             film.take().is_some_and(|p| (200..400).contains(&p.w) && red(&p))
         });
-        assert!(good && film.runs());
+        assert!(good && film.runs() && game.run.join().is_ok());
         let end = Instant::now();
         while !film.run.is_finished() {
             assert!(end.elapsed() < Duration::from_secs(6), "it goes on although nobody looks");
