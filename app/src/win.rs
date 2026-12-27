@@ -391,6 +391,17 @@ enum Open {
     Clip,
     Fade((f32, f32), f32),
 }
+/// Until a picture has been read: what was drawn last (the number) of the same file, in another size or what it held before.
+/// Nothing from before the one it lies on, `under`: rbx writes two files in turns, and the place would step back in time.
+fn stands_in<'a>(
+    have: impl Iterator<Item = (&'a Wanted, u64)>,
+    key: &Wanted,
+    under: i64,
+) -> Option<Wanted> {
+    let same = have.filter(|(k, _)| k.0 == key.0 && *k != key && k.1 > under);
+    same.max_by_key(|k| k.1).map(|k| k.0.clone())
+}
+
 /// So long a new picture comes over the one before.
 const COMES: Duration = Duration::from_millis(140);
 
@@ -541,6 +552,8 @@ impl Canvas {
             None => self.town = None,
         }
         let mut pictures = std::mem::take(&mut self.pictures);
+        // The time of the picture drawn last: one without a colour of its own (`none`) lies on it.
+        let mut under = i64::MIN;
         let (on, brush) = (&self.on, &self.brush);
         let (mut missing, mut texts) = (Vec::new(), 0..);
         let (mut open, mut by, mut strong): (Vec<Open>, _, _) = (Vec::new(), (0.0, 0.0), 1.0f32);
@@ -651,8 +664,9 @@ impl Canvas {
                             let part = |t: Instant| t.elapsed().div_duration_f32(COMES).min(1.0);
                             p.2.map_or(1.0, |t| 1.0 - (1.0 - part(t)).powi(3))
                         });
-                        let same = pictures.iter().filter(|p| p.0.0 == *path && *p.0 != key);
-                        let before = same.max_by_key(|p| p.1.1).map(|p| p.0.clone());
+                        let on_it = if *none == 0 { under } else { i64::MIN };
+                        under = *at;
+                        let before = stands_in(pictures.iter().map(|p| (p.0, p.1.1)), &key, on_it);
                         if pictures.contains_key(&key) {
                             self.comes |= come < 1.0;
                         } else if key.2 > 0 && key.3 > 0 {
@@ -2087,5 +2101,23 @@ pub fn shot(home: PathBuf, file: &Path, page: &str, size: (f32, f32), scale: f32
         frame.WriteSource(&map, std::ptr::null())?;
         frame.Commit()?;
         png.Commit()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_live_tile_never_steps_back() {
+        let one = |file: &str, at, w| -> Wanted { (file.into(), at, w, w) };
+        let have = [one("a.jpg", 1, 9), one("b.jpg", 3, 9)];
+        let find = |key: Wanted, under| stands_in(have.iter().zip(0..), &key, under);
+        // a.jpg is new, and b.jpg lies under it: what a.jpg held before is older.
+        assert_eq!(find(one("a.jpg", 5, 9), 3), None);
+        // Nothing lies under it: better the one before than an empty field.
+        assert_eq!(find(one("a.jpg", 5, 9), i64::MIN), Some(have[0].clone()));
+        // The same picture in another size.
+        assert_eq!(find(one("b.jpg", 3, 5), 1), Some(have[1].clone()));
     }
 }
