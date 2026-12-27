@@ -54,7 +54,7 @@ One exception: the choice of game is 16 on the phone, or an iPhone zooms in. Num
 | Bar | h 4 | one piece for each step, 2 apart, square ends; over 12 steps one piece. Filled to (step - 0.5) / steps. Who has ended has no bar. The gaps stay where they are, the filling runs under them |
 | Well | padding 8 / 12 | facts: rows of 24, name 112 wide in soft, value fills and wraps. Mono text: all of it, at most 176 high, then it scrolls; after 20,000 characters "Cut here" |
 | Label | h 16 | 16 above, 8 below, soft |
-| Picture | 16 : 9 | fills its box, cut at the edges. Label: 6 from left and bottom, padding 2 / 6, 20 high |
+| Picture | 16 : 9 | fills its box, cut at the edges. Label: 6 from left and bottom, padding 2 / 6, 20 high. On a tile and in the open job a click on it opens the big picture |
 
 ## States
 
@@ -128,6 +128,13 @@ The parts of Now, out of the other folder (`player.md`). It opens as Wall; each 
 - "Link", once there is an account, is a card of its own right under the title, one row of 48: the name, 12, a field in well with an edge of 1 in up, 32 high, 12, "Paste". Empty it says soft "Paste a game or invite link here", and pressing it is pressing "Paste", which reads the clipboard; Ctrl+V does the same anywhere on this page. With a link: that in ink, without "https://www." and cut where its room ends, and in the field at its right a cross that removes it; then only "Paste" and Ctrl+V put another one there. Nothing is typed in it. One link for all, so several accounts go into the same server one after the other; the head of the accounts says "Paste a link above, then press Join" while there is none, and with one, while nobody is free, "None is free to join". Taken is one line of at most 500 characters that begins with http://, https:// or roblox://, or a number; else the footer says "First copy a game link or an invite link", the link before stays, and what was copied is not shown. The link is a kind of key: it stands in no file and is gone with the window.
 - "Join" turns the row to "Joining" at once, "Leave" to "Leaving", without a button until `live` has answered, whatever it says of the account meanwhile. A refusal is said in the footer.
 - Link and accounts scroll as one part. With nobody on the Wall it is the rest of the page. Under players it stands at the lower edge and gets at most two fifths of the page, for the pictures are what the page is for: ten accounts scroll in there, and so do the arrow keys while the focus is in it.
+
+## Big picture
+
+- A click on the picture of a tile or of the open job: the picture over the whole window, as large as fits, never cut, well beside it. The words below a tile's picture still open the job.
+- Two things on it: the label, "Player 1 · Slime Shop" (its title; for a player his name first), behind it "Last run, 2:05 pm" where it is of an older run; and the close button, 16 from top and right. A click anywhere, that button or Esc closes it.
+- It is live: each new picture comes over the last one. For a player it goes on with his next job. Between two jobs, and when a job has ended, the last picture stays and the label ends with "Ended".
+- A picture smaller than the window is made larger, so a player's (960 wide) is a little soft there.
 
 ## Open job (text at 24, 24 free at the right)
 
@@ -234,6 +241,7 @@ Only position, size and opacity move. "Less movement" in the system: nothing mov
 | to-do is done: its house | 15 % high | whole | 200 | spring |
 | chimneys of the PC | old height | new | 200 | spring |
 | picture that was not read before arrives | opacity 0, over the last one | 1 | 140 | ease-out |
+| big picture comes / goes | opacity 0 | in place / back | 140 / 110 | fade |
 | question comes / goes | 8 lower, opacity 0 (the shade only opacity) | in place / back | 140 / 110 | fade |
 | list of games comes / goes | 8 higher, opacity 0 | in place / back | 140 / 110 | fade |
 | "Stop this job" asks / is taken back | opacity 0 | 1 / 0 | 140 | fade; the last button stays where it is |

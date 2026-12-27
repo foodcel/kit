@@ -100,6 +100,8 @@ pub enum Hit {
     View(View),
     Pause,
     Job(u64),
+    /// Its picture, over the whole window.
+    Big(u64),
     Town(town::Hit),
     /// The line of who waits.
     Waits,
@@ -864,11 +866,18 @@ impl Pen<'_> {
     /// The newest lies on the one before it, which is seen until the new one has been read.
     /// Of an earlier run: then a small plate says so, `when`, and its time after a "when, ".
     /// `says`: what stands on one of this run, and what before the time of an older one; nothing: no label.
-    fn picture(&mut self, r: Rect, round: f32, all: &[&Picture], (new, old): (&str, &str)) {
+    fn picture(
+        &mut self,
+        r: Rect,
+        round: f32,
+        all: &[&Picture],
+        (new, old): (&str, &str),
+        whole: bool,
+    ) {
         let last = &all[all.len().saturating_sub(2)..];
         for (i, p) in last.iter().enumerate() {
             let none = if i == 0 { WELL } else { 0 };
-            self.s.ops.push(Op::Picture { r, round, path: p.path.clone(), at: p.at, none });
+            self.s.ops.push(Op::Picture { r, round, path: p.path.clone(), at: p.at, none, whole });
         }
         let says = last.last().map(|p| match (p.before, old) {
             (false, _) => (p, new.to_string()),
@@ -883,6 +892,11 @@ impl Pen<'_> {
             let alpha = self.mv.go(name, from, 1.0, MOVE, Curve::Ease, self.now);
             self.faded((0.0, 0.0, alpha), |p| p.flag(r, &says));
         }
+    }
+    /// A picture that can be pressed to see it over the whole window.
+    fn opens(&mut self, r: Rect, round: f32, id: u64, title: &str) {
+        self.ringed(r, round, &Hit::Big(id), false);
+        self.spot(r, Hit::Big(id), Role::Button, format!("Big picture of {title}"), false, false);
     }
     fn flag(&mut self, r: Rect, t: &str) {
         let w = (self.wide(t, Type::Cap) + 12.0).min(r.w - 12.0);
@@ -1129,6 +1143,16 @@ enum Sheet {
     /// What he answers is what he was shown: a copy, whatever the job's file says by then.
     Ask(Ask),
     Phone,
+    Big(Big),
+}
+/// A picture over the whole window: a copy, for the last one stays when its job has ended.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Big {
+    id: u64,
+    player: String,
+    title: String,
+    all: Vec<Picture>,
+    runs: bool,
 }
 /// What is open beside the page.
 enum Opened<'a> {
@@ -1270,6 +1294,9 @@ impl Ui {
             self.take_kit(data);
         }
         self.both = Rc::new(with_players(&self.data, &self.player));
+        if let Some(Sheet::Big(b)) = &mut self.sheet {
+            b.follow(&self.both);
+        }
         // Only the reading of its own folder says that the open job is gone.
         if self.open.is_some_and(|id| id == QUEUE || is_player(id) == player)
             && self.opened(&self.here()).is_none()
@@ -1573,6 +1600,19 @@ impl Ui {
                 }
             }
             Hit::Job(id) => return self.toggle(*id),
+            Hit::Big(id) => {
+                let (d, mut b) = (self.here(), Big { id: *id, ..Default::default() });
+                b.follow(&d);
+                if b.all.is_empty()
+                    && let Some(open @ Opened::Ended(r)) = self.job(&d, *id)
+                {
+                    b.title = r.title.clone();
+                    b.all = pictures_of(&d, &open).into_iter().cloned().collect();
+                }
+                if !b.all.is_empty() {
+                    self.show(Sheet::Big(b));
+                }
+            }
             Hit::Town(hit) => match hit {
                 town::Hit::Job(id) | town::Hit::Card(id) => return self.toggle(*id),
                 town::Hit::Publish(id) => self.review(*id),
@@ -1878,7 +1918,7 @@ impl Ui {
         let d = self.here();
         let mut open = None;
         match name {
-            "wall" => self.view = View::Wall,
+            "wall" | "big" => self.view = View::Wall,
             "town" => self.view = View::Town,
             "done" => self.page = Page::Done,
             "failing" | "fail" => {
@@ -1908,6 +1948,11 @@ impl Ui {
                 }
             }
             "queue" => open = (!d.waiting.is_empty()).then_some(QUEUE),
+            "big" => {
+                if let Some(j) = d.running.iter().find(|j| !j.pictures.is_empty()) {
+                    self.press(&Hit::Big(j.id), 0);
+                }
+            }
             "link" | "join" => {
                 self.link("https://www.roblox.com/games/920587237/Slime-Shop?privateServerLinkCode=48213377490162835517");
                 let all = self.guard.iter().flat_map(|g| &g.accounts).flatten();
@@ -2814,6 +2859,7 @@ impl Ui {
         let says = self.stand(j, ended);
         let (does, on, free) = (Hit::Job(j.id), self.open == Some(j.id), is_free(j.id));
         let name = self.aloud(j, &says, ended.is_some());
+        let mut big = None;
         if p.sees(r) {
             let plate = p.plate(r, &does, on);
             let (x, w) = (r.x + 12.0, r.w - 24.0);
@@ -2834,7 +2880,9 @@ impl Ui {
                 p.lines(rect(x + 16.0, y, w - 32.0, 0.0), why, Type::Cap, SOFT, 3.0, false);
             } else {
                 // The few that are new are marked, not all the others: those say so when they are pointed at.
-                p.picture(at, 8.0, &all, ("This run", if p.over(r) { "Last run" } else { "" }));
+                let when = ("This run", if p.over(r) { "Last run" } else { "" });
+                p.picture(at, 8.0, &all, when, false);
+                big = Some(at);
             }
             let mut y = at.y + at.h + 4.0;
             if ended.is_none() && !free {
@@ -2866,6 +2914,9 @@ impl Ui {
             }
         }
         p.spot(r, does, Role::Row, name, on, false);
+        if let Some(at) = big {
+            p.opens(at, 8.0, j.id, &j.title);
+        }
     }
 
     fn town(&mut self, p: &mut Pen, d: &Data, room: Rect) {
@@ -3483,12 +3534,12 @@ impl Ui {
     }
     fn words(&self, p: &mut Pen, d: &Data, open: &Opened, x: f32, y: f32, w: f32) -> f32 {
         let known = d.open.as_ref();
-        let (title, player, game, chat, folder, stuck, ended) = match open {
+        let (id, title, player, game, chat, folder, stuck, ended) = match open {
             Opened::Runs(j) => {
-                (&j.title, &*j.player, &j.game, &j.chat, &j.folder, j.stuck.as_ref(), None)
+                (j.id, &j.title, &*j.player, &j.game, &j.chat, &j.folder, j.stuck.as_ref(), None)
             }
             Opened::Ended(r) => {
-                (&r.title, "", &r.game, &r.chat, &r.folder, r.stuck.as_ref(), Some(*r))
+                (r.id, &r.title, "", &r.game, &r.chat, &r.folder, r.stuck.as_ref(), Some(*r))
             }
             Opened::Queue => return self.queue(p, d, x, y, w),
         };
@@ -3502,7 +3553,9 @@ impl Ui {
         let mut y = y;
         let mut free = 32.0;
         if fails.is_none() && !all.is_empty() {
-            p.picture(rect(x - 24.0, y, page, high), 0.0, &all, when);
+            let r = rect(x - 24.0, y, page, high);
+            p.picture(r, 0.0, &all, when, false);
+            p.opens(r, 0.0, id, title);
             (y, free) = (y + high, 0.0);
         }
         y += 16.0;
@@ -3524,7 +3577,9 @@ impl Ui {
             y = p.label(x, y, w, &t);
             y = p.printed(Part::Why(last.id), x, y, w, &last.why);
             if !all.is_empty() {
-                p.picture(rect(x - 24.0, y + 16.0, page, high), 0.0, &all, when);
+                let r = rect(x - 24.0, y + 16.0, page, high);
+                p.picture(r, 0.0, &all, when, false);
+                p.opens(r, 0.0, id, title);
                 y += 16.0 + high;
             }
         }
@@ -3732,6 +3787,21 @@ impl Ui {
         });
     }
 
+    /// A click anywhere closes it, so nothing in it is spared from that.
+    fn big(&self, p: &mut Pen, b: &Big, alpha: f32) -> Rect {
+        let (w, h) = p.s.size;
+        let all = rect(0.0, 0.0, w, h);
+        let says = dots(&[&b.player, &b.title, if b.runs { "" } else { "Ended" }]);
+        let old = dots(&[&says, if b.runs { "Last run" } else { "Earlier run" }]);
+        p.faded((0.0, 0.0, alpha), |p| {
+            p.fill(all, 0.0, WELL);
+            p.picture(all, 0.0, &b.all.iter().collect::<Vec<_>>(), (&says, &old), true);
+            let cross = rect(w - 48.0, 16.0, 32.0, 32.0);
+            p.small(cross, Icon::Cross, "Close", Hit::Back, false, true);
+        });
+        p.read(all, says);
+        Rect::default()
+    }
     /// The box of a question: title, sentence, what `body` draws, and buttons that stay when a low window lets the rest scroll. Gives back its place.
     fn sheet(&self, p: &mut Pen, d: &Data, sheet: &Sheet, alpha: f32) -> Rect {
         let (w, h) = (496f32.min(p.s.size.0 - 24.0), p.s.size.1);
@@ -3760,6 +3830,7 @@ impl Ui {
                     _ => "Open this address on your iPhone, at home or away.",
                 },
             ),
+            Sheet::Big(b) => return self.big(p, b, alpha),
         };
         let (left, wide) = (x + 24.0, w - 48.0);
         let body = |p: &mut Pen, top: f32| {
@@ -3773,7 +3844,7 @@ impl Ui {
             p.read(r, format!("{title} {sentence}"));
             match sheet {
                 Sheet::Ask(a) => self.question(p, d, a, left, y + 16.0, wide),
-                Sheet::Phone => self.phone(p, left, y + 16.0, wide),
+                _ => self.phone(p, left, y + 16.0, wide),
             }
         };
         let tall = p.dry(|p| body(p, 0.0)) + 80.0;
@@ -3787,7 +3858,7 @@ impl Ui {
             let foot = rect(left, r.y + r.h - 56.0, wide, 32.0);
             match sheet {
                 Sheet::Ask(a) => self.answers(p, a, foot),
-                Sheet::Phone => {
+                _ => {
                     let (on, why) = (self.phone.on, upper(&self.phone.error));
                     // It waits for the address.
                     let off = !on && self.phone.address.is_empty();
@@ -3910,7 +3981,7 @@ impl Ui {
                 let x = x + (each + 12.0) * i as f32;
                 let (r, time) = (rect(x, y, each, high), p.clock(picture.at));
                 let (path, at) = (picture.path.clone(), picture.at);
-                p.s.ops.push(Op::Picture { r, round: 8.0, path, at, none: WELL });
+                p.s.ops.push(Op::Picture { r, round: 8.0, path, at, none: WELL, whole: false });
                 p.flag(r, &time);
                 let name = rect(x, y + high + 4.0, each, 0.0);
                 low = low.max(name.y + p.lines(name, title, Type::Cap, INK, 2.0, false));
@@ -4000,6 +4071,22 @@ fn with_players(kit: &Data, player: &Data) -> Data {
 /// What the choice calls a game.
 fn menu(name: &str) -> &str {
     if name.is_empty() { "All games" } else { name }
+}
+impl Big {
+    /// A player goes from job to job: his next one is watched on, and until it has a picture the last one stays.
+    fn follow(&mut self, d: &Data) {
+        let same = |j: &&Job| !self.player.is_empty() && j.player == self.player;
+        let next = d.running.iter().find(|j| j.id == self.id);
+        let next = next.or_else(|| d.running.iter().find(same));
+        let ended = d.ended.iter().find(|e| e.job.id == self.id).map(|e| (&e.job, Some(e)));
+        self.runs = next.is_some();
+        let Some((j, ended)) = next.map(|j| (j, None)).or(ended) else { return };
+        let all = pictures(j, ended);
+        (self.id, self.player, self.title) = (j.id, j.player.clone(), j.title.clone());
+        if !all.is_empty() {
+            self.all = all.into_iter().cloned().collect();
+        }
+    }
 }
 /// A running or ended job's pictures, its own ones last.
 fn pictures<'a>(j: &'a Job, ended: Option<&'a Ended>) -> Vec<&'a Picture> {
@@ -4112,11 +4199,11 @@ mod tests {
     const T: i64 = 1_800_000_000_000;
     const SIZE: (f32, f32) = (1180.0, 820.0);
     #[rustfmt::skip]
-    const PAGES: [&str; 22] = [
+    const PAGES: [&str; 24] = [
         "list", "wall", "town", "done", "failing", "pc", "cpu", "job", "fail", "review", "stop",
         "queue", "donejob", "phone",
         "player", "playerlist", "playerjob", "playerstop", "playerfail", "playerqueue",
-        "playerlink", "playerjoin",
+        "playerlink", "playerjoin", "big", "playerbig",
     ];
 
     fn job(id: u64, long: bool) -> Job {
@@ -4330,7 +4417,7 @@ mod tests {
                 Op::Unclip => drop(clips.pop()),
                 Op::Fade { dx, dy, .. } => moves.push((by.0 + dx, by.1 + dy)),
                 Op::Unfade => drop(moves.pop()),
-                Op::Fill { color: SHADE, .. } => all.clear(),
+                Op::Fill { r, .. } if (r.w, r.h) == s.size => all.clear(),
                 // The list of games.
                 Op::Fill { r, color: ON, round: 8.0 } => {
                     all.retain(|t| both(t.0, *r).w * both(t.0, *r).h == 0.0)
@@ -4417,7 +4504,7 @@ mod tests {
                                     s = ui.scene(size, T, &Wide);
                                 }
                                 // The last of ten can be reached, and so can its button.
-                                if own == Some(10) && ui.open.is_none() {
+                                if own == Some(10) && ui.open.is_none() && ui.sheet.is_none() {
                                     ui.go(ACCOUNTS, f32::MAX, MOVE, T);
                                     s = ui.scene(size, T, &Wide);
                                     let last = accounts(10, long).remove(9).name;
@@ -4913,6 +5000,69 @@ mod tests {
         ui.key(Key::Enter, T);
         ui.scene(SIZE, T, &Wide);
         assert_eq!((&*ui.only, ui.menu, ui.focused()), ("Hat Trade", false, Some(&Hit::Menu)));
+    }
+
+    #[test]
+    fn a_picture_fills_the_window() {
+        let mut ui = still(data(3, false));
+        let mut d = players(3, false);
+        ui.take(d.clone(), T);
+        ui.page("player", T);
+        let big = |s: &Scene| {
+            let whole = |o: &Op| match o {
+                Op::Picture { r, path, whole: true, .. } => Some((*r, path.clone())),
+                _ => None,
+            };
+            s.ops.iter().filter_map(whole).last()
+        };
+        let hit = |s: &Scene, at| crate::pick::hit(s, at).map(|s| s.does.clone());
+        let middle = |r: Rect| (r.x + r.w / 2.0, r.y + r.h / 2.0);
+        let (id, name) = (d.running[0].id, d.running[0].player.clone());
+        let s = ui.scene(SIZE, T, &Wide);
+        // The picture opens it, the words below it still open the job.
+        let its = |s: &Scene, h: Hit| s.spots.iter().find(|s| s.does == h).unwrap().r;
+        let (tile, at) = (its(&s, Hit::Job(id)), its(&s, Hit::Big(id)));
+        assert_eq!(hit(&s, middle(at)), Some(Hit::Big(id)));
+        assert_eq!(hit(&s, (at.x, tile.y + tile.h - 10.0)), Some(Hit::Job(id)));
+        assert!(big(&s).is_none());
+        ui.press(&Hit::Big(id), T);
+        let all = rect(0.0, 0.0, SIZE.0, SIZE.1);
+        assert_eq!(big(&ui.scene(SIZE, T, &Wide)), Some((all, "a.png".into())));
+
+        // The player's next job has no picture yet: the last one stays. Then its own comes.
+        let mut next = Job { id: id + 1000, title: "Next".into(), ..d.running.remove(0) };
+        let new = Picture { path: "b.png".into(), at: T, before: false };
+        next.pictures.clear();
+        for (pictures, path) in [(vec![], "a.png"), (vec![new], "b.png")] {
+            d.running.retain(|j| j.id != next.id);
+            d.running.push(Job { pictures, ..next.clone() });
+            ui.take(d.clone(), T);
+            let s = ui.scene(SIZE, T, &Wide);
+            assert_eq!(big(&s), Some((all, path.into())));
+            assert!(s.spots.iter().any(|s| s.name == format!("{name} · Next")));
+        }
+        // Between two jobs it stays, and says so.
+        d.running.retain(|j| j.player != name);
+        ui.take(d, T);
+        let s = ui.scene(SIZE, T, &Wide);
+        assert!(big(&s).is_some() && find(&s, &format!("{name} · Next · Ended")).is_some());
+        // A click anywhere closes it, and so does Escape.
+        assert_eq!(hit(&s, middle(all)), Some(Hit::Shade));
+        ui.mouse(Some(middle(all)), T);
+        ui.press(&Hit::Shade, T);
+        assert!(big(&ui.scene(SIZE, T, &Wide)).is_none());
+
+        // In the open job the cross lies on the picture.
+        let id = ui.data.running[0].id;
+        ui.page("list", T);
+        ui.press(&Hit::Job(id), T);
+        let s = ui.scene(SIZE, T, &Wide);
+        assert_eq!(hit(&s, middle(its(&s, Hit::Close))), Some(Hit::Close));
+        assert_eq!(hit(&s, middle(its(&s, Hit::Big(id)))), Some(Hit::Big(id)));
+        ui.press(&Hit::Big(id), T);
+        assert!(big(&ui.scene(SIZE, T, &Wide)).is_some());
+        ui.key(Key::Escape, T);
+        assert!(big(&ui.scene(SIZE, T, &Wide)).is_none() && ui.open == Some(id));
     }
 
     #[test]

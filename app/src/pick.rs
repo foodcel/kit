@@ -83,9 +83,10 @@ pub fn word_at(text: &str, at: usize) -> (usize, usize) {
     (from, to)
 }
 
-/// The spot under the mouse: the last one lies on top.
+/// The spot under the mouse: the last one lies on top. Only a pane's cross lies on its picture and is met by Tab before it.
 pub fn hit(s: &Scene, at: (f32, f32)) -> Option<&Spot<Hit>> {
-    s.spots.iter().rev().find(|s| s.role != Role::Text && s.has(at))
+    let under = s.spots.iter().filter(|s| s.role != Role::Text && s.has(at));
+    under.max_by_key(|s| s.does == Hit::Close)
 }
 
 /// The number of the spot that does this. Several may: then the one nearest to where it was.

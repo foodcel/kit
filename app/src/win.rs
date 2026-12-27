@@ -310,7 +310,7 @@ fn imaging() -> Result<IWICImagingFactory> {
     unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
 }
 
-fn read_picture(path: &Path, w: u32, h: u32) -> Result<Pixels> {
+fn read_picture((path, _, w, h, whole): &Wanted) -> Result<Pixels> {
     let path = std::path::absolute(path).map_err(|_| Error::from(E_INVALIDARG))?;
     if !is_picture(&path) {
         return Err(Error::new(E_INVALIDARG, "no picture on this PC"));
@@ -320,16 +320,24 @@ fn read_picture(path: &Path, w: u32, h: u32) -> Result<Pixels> {
     let file = unsafe {
         wic.CreateDecoderFromFilename(&path, None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?
     };
-    decode(&wic, &file, w, h)
+    decode(&wic, &file, *w, *h, *whole)
 }
 
-/// A picture as small as it is shown, still covering `w` x `h`: the files are up to 4,000 pixels wide.
-fn decode(wic: &IWICImagingFactory, file: &IWICBitmapDecoder, w: u32, h: u32) -> Result<Pixels> {
+/// A picture as small as it is shown, still covering `w` x `h`: the files are up to 4,000 pixels wide. `whole`: all of it fits in there, and
+/// it is not made larger than it is, for drawing does that better.
+fn decode(
+    wic: &IWICImagingFactory,
+    file: &IWICBitmapDecoder,
+    w: u32,
+    h: u32,
+    whole: bool,
+) -> Result<Pixels> {
     unsafe {
         let frame = file.GetFrame(0)?;
         let (mut fw, mut fh) = (0, 0);
         frame.GetSize(&mut fw, &mut fh)?;
-        let scale = (w as f64 / fw.max(1) as f64).max(h as f64 / fh.max(1) as f64);
+        let (across, down) = (w as f64 / fw.max(1) as f64, h as f64 / fh.max(1) as f64);
+        let scale = if whole { across.min(down).min(1.0) } else { across.max(down) };
         let part = |v: u32| ((v as f64 * scale).round() as u32).max(1);
         let (w, h) = (part(fw), part(fh));
         // A strip one pixel high would become endless.
@@ -354,8 +362,8 @@ fn decode(wic: &IWICImagingFactory, file: &IWICBitmapDecoder, w: u32, h: u32) ->
     }
 }
 
-/// File, when it was made, width and height on the screen.
-type Wanted = (PathBuf, i64, u32, u32);
+/// File, when it was made, width and height on the screen, and if all of it is seen there.
+type Wanted = (PathBuf, i64, u32, u32, bool);
 
 // ---- Drawing
 
@@ -655,10 +663,10 @@ impl Canvas {
                             D2D1_DRAW_TEXT_OPTIONS_CLIP,
                         );
                     }
-                    Op::Picture { r, round, path, at, none } => {
+                    Op::Picture { r, round, path, at, none, whole } => {
                         let r = self.whole(*r);
                         let px = |v: f32| (v * self.scale).round() as u32;
-                        let key = (path.clone(), *at, px(r.w), px(r.h));
+                        let key = (path.clone(), *at, px(r.w), px(r.h), *whole);
                         // How far it has come: until then the one before it is seen, or while this size is read, another one.
                         let come = pictures.get(&key).map_or(0.0, |p| {
                             let part = |t: Instant| t.elapsed().div_duration_f32(COMES).min(1.0);
@@ -679,8 +687,12 @@ impl Canvas {
                             // What sticks out over the place is cut on both sides alike.
                             let size = map.GetSize();
                             let fits = (key.2, key.3) == (px(r.w), px(r.h));
-                            let k =
-                                if fits { 1.0 } else { (r.w / size.width).max(r.h / size.height) };
+                            let (across, down) = (r.w / size.width, r.h / size.height);
+                            let k = match (whole, fits) {
+                                (true, _) => across.min(down),
+                                (_, true) => 1.0,
+                                _ => across.max(down),
+                            };
                             let middle = |a: f32, long: f32, have: f32| {
                                 self.snap(a + (long - have * k) / 2.0)
                             };
@@ -693,7 +705,11 @@ impl Canvas {
                             let Ok(map) = on.CreateBitmapBrush(&*map, None, Some(&how)) else {
                                 return false;
                             };
-                            on.FillRoundedRectangle(&area, &map);
+                            // Beside it there is nothing of it to draw.
+                            let (w, h) = (size.width * k, size.height * k);
+                            let (x, y) = (r.x + (r.w - w) / 2.0, r.y + (r.h - h) / 2.0);
+                            let its = if *whole { rounded(rect(x, y, w, h), *round) } else { area };
+                            on.FillRoundedRectangle(&its, &map);
                             true
                         };
                         if come < 1.0 && !before.is_some_and(|b| show(&b, strong)) {
@@ -743,6 +759,8 @@ impl Canvas {
                 }
             }
             let done = on.EndDraw(None, None);
+            // A big one is a few MB, and a player has a new one every 2 s: only those that are seen are kept.
+            pictures.retain(|k, p| p.1 == turn || !k.4);
             self.pictures = pictures;
             done?;
         }
@@ -1059,7 +1077,7 @@ impl App {
             let (key, hwnd) = (key.clone(), self.hwnd.0 as isize);
             std::thread::spawn(move || {
                 let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-                let got = read_picture(&key.0, key.2, key.3).ok();
+                let got = read_picture(&key).ok();
                 post(hwnd, NEW_PICTURE, (key, got));
             });
         }
@@ -2075,7 +2093,7 @@ pub fn shot(home: PathBuf, file: &Path, page: &str, size: (f32, f32), scale: f32
         let read = map(D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW)?;
         canvas.page.SetTarget(&to);
         for (key, _) in canvas.draw(&scene, &fonts, None)? {
-            match read_picture(&key.0, key.2, key.3) {
+            match read_picture(&key) {
                 Ok(p) => canvas.keep(key, &p, false)?,
                 Err(e) => eprintln!("studio kit: {}: {e}", key.0.display()),
             }
@@ -2110,7 +2128,7 @@ mod tests {
 
     #[test]
     fn a_live_tile_never_steps_back() {
-        let one = |file: &str, at, w| -> Wanted { (file.into(), at, w, w) };
+        let one = |file: &str, at, w| -> Wanted { (file.into(), at, w, w, false) };
         let have = [one("a.jpg", 1, 9), one("b.jpg", 3, 9)];
         let find = |key: Wanted, under| stands_in(have.iter().zip(0..), &key, under);
         // a.jpg is new, and b.jpg lies under it: what a.jpg held before is older.

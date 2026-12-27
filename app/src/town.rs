@@ -1286,7 +1286,7 @@ fn card(c: &Card, r: &Rect, size: &Size, over: bool, ops: &mut Vec<Op>) {
     let mut y = r.y + 10.0;
     if let Some((path, at)) = &c.picture {
         let r = rect(r.x + 4.0, r.y + 4.0, r.w - 8.0, size.shot);
-        ops.push(Op::Picture { r, round: 5.0, path: path.clone(), at: *at, none: WELL });
+        ops.push(Op::Picture { r, round: 5.0, path: path.clone(), at: *at, none: WELL, whole: false });
         y = r.y + r.h + 6.0;
     }
     let title = rect(r.x + 12.0, y, r.w - 24.0, size.title(c));

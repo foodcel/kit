@@ -198,6 +198,8 @@ pub enum Op {
         path: PathBuf,
         at: i64,
         none: u32,
+        /// Nothing of it is cut: it lies in the middle of its place, as large as it can be.
+        whole: bool,
     },
     /// The Town, drawn in 3D.
     World(Box<World>),
