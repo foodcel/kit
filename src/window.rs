@@ -5,7 +5,7 @@
 use crate::folder::{Folder, Home, at};
 use crate::job::{Kind, Part};
 use crate::link::{self, SILENT};
-use crate::log::{Line, Log};
+use crate::log::{Line, Log, SIGNED_IN, SIGNED_OUT};
 use crate::play::{as_player, session};
 use crate::studio::{self, Heard, MOST_GB, Studio};
 use crate::win::{self, Program};
@@ -193,6 +193,13 @@ impl Players {
     /// each other's place (F260): so until then we hold the lock that all starts of kit share.
     pub fn start(studio: &mut Studio, name: &str, count: u8) -> Result<Players, String> {
         locked(|_, since| {
+            if all_at_once(studio::TOOK.load(Ordering::Relaxed), renewed) {
+                // The next try has a new Studio: it starts alone, and renews the login
+                return Err(format!(
+                    "{}the PC is very full, and the login has to be renewed before several Studios start at once: a new one does that first",
+                    studio::SLOW
+                ));
+            }
             studio.program.holds(studio.most, false).map_err(|e| e.to_string())?;
             come(studio, name, count, since)
         })
@@ -234,7 +241,7 @@ impl Drop for Players {
 fn locked<T>(run: impl FnOnce(&Path, SystemTime) -> Result<T, String>) -> Result<T, String> {
     let _one = studio::lock()?;
     studio::all_signed_in(Duration::from_secs(90))?;
-    wait_for_login(0);
+    wait_for_login();
     let file = studio::local().join("Roblox/server.rbxl");
     // A young one is of somebody who does not know our lock, and his Studio still reads it
     let age = || file.metadata().ok()?.modified().ok()?.elapsed().ok();
@@ -363,20 +370,31 @@ fn greets(line: &Line) -> Option<(&str, &str)> {
 
 /// The players' copies start in the same second (158 of 203 tests), up to 15 s behind us. Is the login 14 minutes old by then, both renew
 /// it, and the PC is signed out (F20). Older is fine: the server's copy comes first and renews it alone. All 67 renewals in the logs of
-/// 23 Dec came within 3 s of a start, at a login of 14 minutes, so the birth of that log tells its age. `took`: so long our last start needed;
-/// the players of a server that starts now may need as long, and their login grows older meanwhile (F401).
-pub fn wait_for_login(took: u64) {
-    let renewed = |ago| {
-        let mut logs = studio::logs_since(SystemTime::now() - Duration::from_secs(ago));
-        logs.any(|l| studio::head(&l).contains("Retrieved new access token"))
-    };
-    while old_soon(took, renewed) {
+/// 23 Dec came within 3 s of a start, at a login of 14 minutes, so the birth of that log tells its age. On a full PC the players may need as
+/// long as our last start did, and the login grows older meanwhile (F401).
+pub fn wait_for_login() {
+    while old_soon(studio::TOOK.load(Ordering::Relaxed), renewed) {
         std::thread::sleep(Duration::from_secs(1));
     }
 }
 
+/// Has a Studio that was born so few seconds ago renewed the login, or has the owner signed in there by hand?
+fn renewed(ago: u64) -> bool {
+    let by = |l: String| {
+        l.contains("Retrieved new access token")
+            || (l.contains(SIGNED_OUT) && l.contains(SIGNED_IN))
+    };
+    studio::logs_since(SystemTime::now() - Duration::from_secs(ago)).any(|l| by(studio::head(&l)))
+}
+
+/// `took`: so many seconds our last start needed until it was signed in.
 fn old_soon(took: u64, renewed: impl Fn(u64) -> bool) -> bool {
     renewed(850) && !renewed(780 - took.min(300))
+}
+
+/// Edit starts the server and the players at once. On a full PC they may all wake in the same second, and no server renews it before them.
+fn all_at_once(took: u64, renewed: impl Fn(u64) -> bool) -> bool {
+    took > 30 && !renewed(850)
 }
 
 fn pictures(pid: u32, since: SystemTime) -> Vec<PathBuf> {
@@ -417,6 +435,8 @@ mod tests {
         let soon = |took, age| old_soon(took, |ago| age < ago);
         assert!(!soon(2, 700) && soon(2, 800) && !soon(2, 900));
         assert!(soon(100, 700) && !soon(100, 600) && soon(9999, 500));
+        let once = |took, age| all_at_once(took, |ago| age < ago);
+        assert!(once(100, 900) && !once(100, 400) && !once(2, 900));
     }
 
     /// Red when kit plans for fewer Studios than the job opens: on 27 Dec two players grew to four, six Studios took 18 GB where 12.5 were
