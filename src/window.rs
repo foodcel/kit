@@ -53,6 +53,22 @@ pub fn direct(parts: &[Part], tries: usize, after: Option<u32>) -> bool {
 }
 
 pub const SPELLING: &str = "check spelling in Edit";
+pub const OLD_LOGIN: &str =
+    "a slow start: the login needs renewing before the players start, so Edit starts alone first";
+
+pub struct Server<'a> {
+    args: &'a [&'a str],
+    from: &'a Path,
+    file: &'a Path,
+}
+
+impl<'a> Server<'a> {
+    pub fn place(self, old: impl Fn() -> bool) -> Result<&'a [&'a str], String> {
+        wait_for_login(true, old)?;
+        fs::rename(self.from, self.file).map_err(at(self.file))?;
+        Ok(self.args)
+    }
+}
 
 pub fn server(home: &Home, from: &Path, parts: &[Part], job: &Folder) -> Result<Studio, String> {
     let (count, path) = (game(parts).0, job.path("server.rbxl"));
@@ -66,9 +82,9 @@ pub fn server(home: &Home, from: &Path, parts: &[Part], job: &Folder) -> Result<
         -parentSessionGuid {parent} -baseUrl https://www.roblox.com -playTestSessionGuid {play}"
     );
     let args = words.split_whitespace().collect::<Vec<_>>();
-    locked(|file, since| {
-        fs::rename(&path, file).map_err(at(file))?;
-        let mut studio = Studio::launch(home, true, gb, &args)?;
+    locked(true, |file, since| {
+        let server = Server { args: &args, from: &path, file };
+        let mut studio = Studio::launch(home, true, gb, Some(server))?;
         let players = come(&mut studio, &name, count, since).inspect_err(|_| studio.end())?;
         studio.server = Some((name, players));
         Ok(studio)
@@ -80,7 +96,7 @@ pub fn start(home: &Home, from: &Path, parts: &[Part]) -> Result<Studio, String>
     let players = most(parts);
     // Four Studios for two players: an empty map took 10.2 (F256), MotorTown's was refused more at 13 and crashed (F398)
     let gb = MOST_GB + if players > 1 { 5.0 * f64::from(players) } else { 0.0 };
-    let mut studio = Studio::launch(home, true, gb, &[])?;
+    let mut studio = Studio::launch(home, true, gb, None)?;
     std::thread::sleep(Duration::from_millis(300)); // it refuses right after our questions, and each refusal brings the next one (F294)
     let ready = studio.open(from).and_then(|()| silent(&mut studio));
     let ready = ready.and_then(|()| screen(&mut studio, parts));
@@ -192,7 +208,7 @@ impl Players {
     /// `studio` hears all of their logs. All tests of a PC go through one file, `server.rbxl` (F99), and two that start within seconds load
     /// each other's place (F260): so until then we hold the lock that all starts of kit share.
     pub fn start(studio: &mut Studio, name: &str, count: u8) -> Result<Players, String> {
-        locked(|_, since| {
+        locked(false, |_, since| {
             if all_at_once(studio::TOOK.load(Ordering::Relaxed), renewed) {
                 // The next try has a new Studio: it starts alone, and renews the login
                 return Err(format!(
@@ -238,7 +254,10 @@ impl Drop for Players {
     }
 }
 
-fn locked<T>(run: impl FnOnce(&Path, SystemTime) -> Result<T, String>) -> Result<T, String> {
+fn locked<T>(
+    direct: bool,
+    run: impl FnOnce(&Path, SystemTime) -> Result<T, String>,
+) -> Result<T, String> {
     let file = studio::local().join("Roblox/server.rbxl");
     let lock = || {
         let one = studio::lock()?;
@@ -250,19 +269,19 @@ fn locked<T>(run: impl FnOnce(&Path, SystemTime) -> Result<T, String>) -> Result
         }
         Ok(one)
     };
-    let _one = turn(wait_for_login, lock, login_old_soon)?;
+    let _one = turn(|| wait_for_login(direct, login_old_soon), lock, login_old_soon)?;
     shared(&file, |since| run(&file, since))
 }
 
 /// The lock of all starts, at a login that is not old soon. `wait` takes up to 6 minutes on a full PC and the others wait 3 at most for the lock,
 /// so never with it: has the login come to that age meanwhile, the lock goes back first.
 fn turn<T>(
-    mut wait: impl FnMut(),
+    mut wait: impl FnMut() -> Result<(), String>,
     mut lock: impl FnMut() -> Result<T, String>,
     old: impl Fn() -> bool,
 ) -> Result<T, String> {
     loop {
-        wait();
+        wait()?;
         let one = lock()?;
         if !old() {
             return Ok(one);
@@ -392,13 +411,18 @@ fn greets(line: &Line) -> Option<(&str, &str)> {
 /// it, and the PC is signed out (F20). Older is fine: the server's copy comes first and renews it alone. All 67 renewals in the logs of
 /// 23 Dec came within 3 s of a start, at a login of 14 minutes; on a full PC up to 506 s after it (27 Dec), so the line itself tells its age.
 /// The players may need as long there as our last start did, and the login grows older meanwhile (F401).
-pub fn wait_for_login() {
-    while login_old_soon() {
+fn wait_for_login(direct: bool, old: impl Fn() -> bool) -> Result<(), String> {
+    while old() {
+        // A direct server still holds the hub's only start slot. Its next try goes through Edit.
+        if direct {
+            return Err(OLD_LOGIN.into());
+        }
         std::thread::sleep(Duration::from_secs(1));
     }
+    Ok(())
 }
 
-fn login_old_soon() -> bool {
+pub fn login_old_soon() -> bool {
     old_soon(studio::TOOK.load(Ordering::Relaxed), renewed)
 }
 
@@ -497,6 +521,31 @@ mod tests {
         assert!(once(100, 900) && !once(100, 400) && !once(2, 900));
     }
 
+    #[test]
+    fn a_direct_server_gives_up_its_turn_if_setup_takes_too_long() {
+        use std::cell::Cell;
+        let age = Cell::new(479);
+        let old = || old_soon(300, |ago| age.get() < ago);
+        turn(|| wait_for_login(true, old), || Ok(()), old).unwrap();
+        age.set(481); // two seconds setting up Studio, 369 more to wait
+        let checked = Cell::new(false);
+        let dir = std::env::temp_dir().join(format!("kit-test-late-server-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (from, file) = (dir.join("job.rbxl"), dir.join("server.rbxl"));
+        fs::write(&from, "ours").unwrap();
+        let server = Server { args: &["-task", "StartServer"], from: &from, file: &file };
+        let why = server
+            .place(|| {
+                assert!(!checked.replace(true), "a direct server waited with the start lock");
+                old()
+            })
+            .unwrap_err();
+        assert_eq!(why, OLD_LOGIN);
+        assert!(studio::no_jobs_fault(&why));
+        assert!(from.exists() && !file.exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     /// Red when a game with players waits for the login while it holds the lock of all starts: on a full PC the others gave up after 3 minutes.
     #[test]
     fn nobody_waits_for_the_login_with_the_lock() {
@@ -517,6 +566,7 @@ mod tests {
                 while old() {
                     age.set(age.get() + 1);
                 }
+                Ok(())
             };
             let lock = || {
                 held.set(true);
@@ -617,7 +667,12 @@ mod tests {
                 assert!(!file.exists());
                 let aside = fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path();
                 assert_eq!(fs::read_to_string(aside).unwrap(), "his");
-                fs::write(&file, "ours").unwrap();
+                let from = dir.join("job.rbxl");
+                fs::write(&from, "ours").unwrap();
+                let args = &["-task", "StartServer"];
+                let server = Server { args, from: &from, file: &file };
+                assert_eq!(server.place(|| false).unwrap(), args);
+                assert_eq!(fs::read_to_string(&file).unwrap(), "ours");
                 result.clone()
             });
             assert_eq!(got, result);
