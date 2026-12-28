@@ -273,7 +273,10 @@ impl Studio {
             all_through(p); // a server brings its players the moment it is signed in, and they would end with it
             ended(p)
         };
-        let end_after_sign_in = || aside(pid, born, left, |p| p.lives(), end);
+        let end_after_sign_in = || {
+            TOOK.store(300, Ordering::Relaxed); // nobody knows yet, and more never counts
+            aside(pid, born, left, |p| p.lives(), end)
+        };
         let Some(log) = our_log(&program, born) else {
             if program.lives() {
                 end_after_sign_in();
@@ -987,7 +990,7 @@ fn aside<T: Send + 'static>(
 }
 
 static ASIDE: AtomicUsize = AtomicUsize::new(0);
-/// So many seconds our last start needed until it was signed in.
+/// So many seconds our last start needed until it was signed in; 300 when it was waited for in vain.
 pub static TOOK: AtomicU64 = AtomicU64::new(0);
 /// So many Studios in a row were started and did not come up. The hub starts ever fewer then: `State::rest`.
 pub static FAILED: AtomicU32 = AtomicU32::new(0);
