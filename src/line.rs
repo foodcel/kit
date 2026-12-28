@@ -93,7 +93,8 @@ impl Sizes {
         if players > 1 && line["began"].as_u64().is_some_and(|t| t < LIGHTER) {
             return;
         }
-        let (size, picture) = (line["size"].as_u64().unwrap_or(0), !word("picture").is_empty());
+        // Empty: it was to take one, and none came
+        let (size, picture) = (line["size"].as_u64().unwrap_or(0), !line["picture"].is_null());
         let sort = sort(word("place"), size, word("world"), players, picture);
         let last = self.0.entry(sort).or_default();
         last.push(gb);
@@ -341,18 +342,21 @@ mod tests {
         assert_eq!(need(&sizes, "game", 1, false), 1.2, "a loop without an end is not the place's");
         assert_eq!(need(&sizes, "game", 1, true), 1.8, "a picture is another sort");
         assert_eq!(need(&sizes, "window", 1, false), 3.6);
+        // Red when a job whose picture never came makes the jobs without one look bigger (83 lines up to 27 Dec)
+        sizes.learn(&json!({"place": "Town.rbxl", "size": 5 * MB, "world": "game", "gb": 2.3, "picture": ""}));
+        assert_eq!([need(&sizes, "game", 1, false), need(&sizes, "game", 1, true)], [1.2, 2.3]);
         let guess = need(&sizes, "direct", 2, true);
         assert!((4.9..5.0).contains(&guess), "{guess}");
         sizes.learn(&json!({"place":"Town.rbxl","size":5*MB,"world":"direct","players":2,"picture":"a.jpg","gb":5.8}));
         assert_eq!(need(&sizes, "direct", 2, true), 5.8);
         // Red when one test that ended early makes the next one of its place look small, or when what tests took before 26 Dec still counts
-        let mut teach = |began: u64, picture: &str, gb: f64| {
-            sizes.learn(&json!({"place": "Town.rbxl", "size": 5 * MB, "world": "direct", "players": 2, "picture": picture, "began": began, "gb": gb}));
-            sizes.need("Town.rbxl", 5 * MB, "direct", 2, !picture.is_empty())
+        let mut teach = |began: u64, gb: f64| {
+            sizes.learn(&json!({"place": "Town.rbxl", "size": 5 * MB, "world": "direct", "players": 2, "picture": null, "began": began, "gb": gb}));
+            sizes.need("Town.rbxl", 5 * MB, "direct", 2, false)
         };
-        assert_eq!(teach(LIGHTER - 1, "", 7.1), guess);
-        (0..4).for_each(|_| assert_eq!(teach(LIGHTER, "", 4.4), guess));
-        assert_eq!(teach(LIGHTER, "", 4.5), 4.5, "five are known");
+        assert_eq!(teach(LIGHTER - 1, 7.1), guess);
+        (0..4).for_each(|_| assert_eq!(teach(LIGHTER, 4.4), guess));
+        assert_eq!(teach(LIGHTER, 4.5), 4.5, "five are known");
         let two = need(&sizes, "window", 2, true);
         assert_eq!((two * 10.0).round(), 65.0, "one player says nothing about two");
         // The same name, but ten times the file: what the small one took says nothing
