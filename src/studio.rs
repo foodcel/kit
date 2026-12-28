@@ -269,7 +269,11 @@ impl Studio {
         FAILED.fetch_add(1, Ordering::Relaxed);
         let (pid, born) = (program.pid, SystemTime::now());
         let left = program.clone();
-        let end_after_sign_in = || aside(pid, born, left, |p| p.lives(), |p| ended(p));
+        let end = |p: &Arc<Program>| {
+            all_through(p); // a server brings its players the moment it is signed in, and they would end with it
+            ended(p)
+        };
+        let end_after_sign_in = || aside(pid, born, left, |p| p.lives(), end);
         let Some(log) = our_log(&program, born) else {
             if program.lives() {
                 end_after_sign_in();
