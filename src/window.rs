@@ -239,9 +239,10 @@ impl Drop for Players {
 }
 
 fn locked<T>(run: impl FnOnce(&Path, SystemTime) -> Result<T, String>) -> Result<T, String> {
+    wait_for_login(); // up to 6 minutes on a full PC: not with the lock, for which the other starts wait 3 at most
     let _one = studio::lock()?;
     studio::all_signed_in(Duration::from_secs(90))?;
-    wait_for_login();
+    wait_for_login(); // it may have come to that meanwhile
     let file = studio::local().join("Roblox/server.rbxl");
     // A young one is of somebody who does not know our lock, and his Studio still reads it
     let age = || file.metadata().ok()?.modified().ok()?.elapsed().ok();
