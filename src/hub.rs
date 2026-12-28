@@ -99,6 +99,7 @@ struct State {
     first: Option<u32>,
     /// How often a Studio has tried to send something to the owner's account by itself. It never should (F271).
     uploads: u32,
+    started: Option<Instant>,
     /// Why the last start of a Studio failed, and since when.
     trouble: Option<(String, u64)>,
     guess: Option<Guess>,
@@ -668,7 +669,7 @@ impl Hub {
         let made = || fs::metadata(source).ok().map(|m| (m.modified().ok(), m.len()));
         let (mine, mut next, mut told) = (made(), 0, None::<Instant>);
         let mut newer = None::<Instant>;
-        let (mut busy, mut started) = (Instant::now(), None::<Instant>);
+        let mut busy = Instant::now();
         threads.spawn(|| self.learn());
         // Behind the first jobs, unless there is no room for them.
         let mut sweep = Instant::now() + Duration::from_secs(if self.full() { 0 } else { 30 });
@@ -770,7 +771,7 @@ impl Hub {
             st.full.clear();
             if st.closed.is_none()
                 && !starts
-                && started.is_none_or(|t| t.elapsed().as_secs() >= rest)
+                && st.started.is_none_or(|t| t.elapsed().as_secs() >= rest)
                 && let memory = win::memory()
                 && let w = st.pick(None, memory)
                 && let Some(needs) =
@@ -779,7 +780,8 @@ impl Hub {
                 let burnt = st.seats.values().map(|s| s.burns).sum();
                 match line::pays(all, burnt, st.seats.len()) {
                     Ok(()) => {
-                        (next, started) = (next + 1, Some(Instant::now()));
+                        next += 1;
+                        let previous = st.started.replace(Instant::now());
                         let mut seat =
                             Seat { state: "starts", since: now_ms(), needs, ..Seat::default() };
                         if let Some(w) = w.filter(|w| st.has_window(w)) {
@@ -788,7 +790,7 @@ impl Hub {
                             seat.job = Some(w);
                         }
                         st.seats.insert(next, seat);
-                        threads.spawn(move || self.seat(next));
+                        threads.spawn(move || self.seat(next, previous));
                     }
                     Err(why) => st.full = why,
                 }
@@ -871,11 +873,11 @@ impl Hub {
     }
 
     /// The thread of one Studio, from its start to its end. One with a window comes with the place of its job open (F265).
-    fn seat(&self, id: usize) {
+    fn seat(&self, id: usize, previous: Option<Instant>) {
         let seat = Chair { hub: self, id }; // whatever happens below, its job is free again and the seat is gone
         // Started without Roblox it hangs for a minute, and signs in at some moment after that. So we look first.
         if !roblox_answers() {
-            return self.no_start(AWAY.into());
+            return self.no_start(AWAY.into(), previous);
         }
         let n = self.state().seats.get(&id).and_then(|s| s.job.as_ref().map(|j| j.n));
         let its = n.and_then(|n| self.home.waits(n));
@@ -888,7 +890,7 @@ impl Hub {
                     let result = window::server(&self.home, &quiet, &parts, job);
                     match &result {
                         Ok(_) => self.state().direct_failures = 0,
-                        Err(why) if why == window::SPELLING => (),
+                        Err(why) if why == window::SPELLING || why == window::OLD_LOGIN => (),
                         Err(_) => self.state().direct_failures += 1,
                     }
                     result
@@ -907,7 +909,7 @@ impl Hub {
                     died(&job, why.clone());
                 }
                 self.state().over(id, None); // the next try needs room for Edit too
-                return self.no_start(why);
+                return self.no_start(why, previous);
             }
         };
         self.state().trouble = None;
@@ -931,7 +933,12 @@ impl Hub {
         studio.end();
     }
 
-    fn no_start(&self, why: String) {
+    fn no_start(&self, why: String, previous: Option<Instant>) {
+        if why == window::OLD_LOGIN {
+            // No Studio started. The previous start already paid its wait, even on a full PC.
+            self.state().started = previous;
+            return;
+        }
         let away = studio::no_jobs_fault(&why) && !roblox_answers();
         self.trouble(if away { AWAY.into() } else { why });
     }
@@ -1744,6 +1751,16 @@ mod tests {
         let (state, bell, quiets) = (Mutex::default(), Condvar::new(), Mutex::default());
         let lead = win::Bell::new().unwrap();
         let hub = Hub { home: Home::at(dir.clone()).unwrap(), state, bell, lead, quiets };
+        // Skipping a direct start must not restart the five-minute wait after earlier failures.
+        let previous = Instant::now().checked_sub(Duration::from_secs(301));
+        hub.state().started = Some(Instant::now());
+        hub.no_start(window::OLD_LOGIN.into(), previous);
+        {
+            let st = hub.state();
+            assert!(st.trouble.is_none());
+            assert_eq!(st.started, previous);
+            assert!(st.started.is_none_or(|t| t.elapsed().as_secs() >= st.rest(7)));
+        }
         for (copy, expected) in [("a.rbxl", "direct"), ("b.rbxlx", "window")] {
             let job = hub.home.new_folder().unwrap();
             fs::write(job.path(copy), copy).unwrap();

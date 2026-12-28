@@ -245,25 +245,31 @@ pub fn secs(n: u64) -> Duration {
 impl Studio {
     /// Empty, signed in, ours.
     pub fn start(home: &Home) -> Result<Studio, String> {
-        Studio::launch(home, false, MOST_GB, &[])
+        Studio::launch(home, false, MOST_GB, None)
     }
 
     /// With a `window` it keeps the first place it opens for life (F265).
-    pub fn launch(home: &Home, window: bool, gb: f64, server: &[&str]) -> Result<Studio, String> {
+    pub fn launch(
+        home: &Home,
+        window: bool,
+        gb: f64,
+        server: Option<crate::window::Server<'_>>,
+    ) -> Result<Studio, String> {
         few_aside()?;
         let one = lock()?; // reentrant: shared keeps it until the last player answers
-        let folder = folder(home, !server.is_empty())?;
+        let folder = folder(home, server.is_some())?;
         let dir = home.dir.join("open");
         let no = |e: std::io::Error| format!("Studio does not start: {e}");
         fs::create_dir_all(&dir).map_err(no)?;
         let link = link::shared(&folder)?;
         all_signed_in(secs(90))?;
         let list = || numbers(&link, window).inspect_err(|_| link::forget());
-        let others = server.is_empty().then(list).transpose()?;
-        let args: &[&str] = if window { server } else { &["--headless"] };
-        if !server.is_empty() {
-            crate::window::wait_for_login();
-        }
+        let others = server.is_none().then(list).transpose()?;
+        let args: &[&str] = match server {
+            Some(server) => server.place(crate::window::login_old_soon)?,
+            None if window => &[],
+            None => &["--headless"],
+        };
         let program: Arc<Program> =
             Program::start(&folder.join(STUDIO), args, &dir, gb).map_err(no)?.into();
         FAILED.fetch_add(1, Ordering::Relaxed);
