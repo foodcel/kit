@@ -901,8 +901,7 @@ impl Hub {
             Ok(studio) => studio,
             Err(why) => {
                 // A reason other than the sign-in may be the job's own fault, like a screen of a size that does not exist: that costs it a try.
-                let robloxs = ["login:", studio::TOO_MANY].iter().any(|w| why.starts_with(w));
-                if let Some(job) = its.filter(|_| !robloxs)
+                if let Some(job) = its.filter(|_| !studio::no_jobs_fault(&why))
                     && matches!(seat.begin(&job), Ok(Some(_)))
                 {
                     died(&job, why.clone());
@@ -933,7 +932,7 @@ impl Hub {
     }
 
     fn no_start(&self, why: String) {
-        let away = why.starts_with("login:") && !roblox_answers();
+        let away = studio::no_jobs_fault(&why) && !roblox_answers();
         self.trouble(if away { AWAY.into() } else { why });
     }
     fn trouble(&self, why: String) {
