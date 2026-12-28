@@ -239,17 +239,35 @@ impl Drop for Players {
 }
 
 fn locked<T>(run: impl FnOnce(&Path, SystemTime) -> Result<T, String>) -> Result<T, String> {
-    wait_for_login(); // up to 6 minutes on a full PC: not with the lock, for which the other starts wait 3 at most
-    let _one = studio::lock()?;
-    studio::all_signed_in(Duration::from_secs(90))?;
-    wait_for_login(); // it may have come to that meanwhile
     let file = studio::local().join("Roblox/server.rbxl");
-    // A young one is of somebody who does not know our lock, and his Studio still reads it
-    let age = || file.metadata().ok()?.modified().ok()?.elapsed().ok();
-    while age().is_some_and(|age| age < Duration::from_secs(20)) {
-        std::thread::sleep(Duration::from_millis(200));
-    }
+    let lock = || {
+        let one = studio::lock()?;
+        studio::all_signed_in(Duration::from_secs(90))?;
+        // A young one is of somebody who does not know our lock, and his Studio still reads it
+        let age = || file.metadata().ok()?.modified().ok()?.elapsed().ok();
+        while age().is_some_and(|age| age < Duration::from_secs(20)) {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        Ok(one)
+    };
+    let _one = turn(wait_for_login, lock, login_old_soon)?;
     shared(&file, |since| run(&file, since))
+}
+
+/// The lock of all starts, at a login that is not old soon. `wait` takes up to 6 minutes on a full PC and the others wait 3 at most for the lock,
+/// so never with it: has the login come to that age meanwhile, the lock goes back first.
+fn turn<T>(
+    mut wait: impl FnMut(),
+    mut lock: impl FnMut() -> Result<T, String>,
+    old: impl Fn() -> bool,
+) -> Result<T, String> {
+    loop {
+        wait();
+        let one = lock()?;
+        if !old() {
+            return Ok(one);
+        }
+    }
 }
 
 fn shared<T>(file: &Path, run: impl FnOnce(SystemTime) -> Result<T, String>) -> Result<T, String> {
@@ -375,9 +393,13 @@ fn greets(line: &Line) -> Option<(&str, &str)> {
 /// 23 Dec came within 3 s of a start, at a login of 14 minutes; on a full PC up to 506 s after it (27 Dec), so the line itself tells its age.
 /// The players may need as long there as our last start did, and the login grows older meanwhile (F401).
 pub fn wait_for_login() {
-    while old_soon(studio::TOOK.load(Ordering::Relaxed), renewed) {
+    while login_old_soon() {
         std::thread::sleep(Duration::from_secs(1));
     }
+}
+
+fn login_old_soon() -> bool {
+    old_soon(studio::TOOK.load(Ordering::Relaxed), renewed)
 }
 
 /// Has a Studio renewed the login in the last so many seconds, or has the owner signed in there by hand?
@@ -467,6 +489,38 @@ mod tests {
         );
         let once = |took, age| all_at_once(took, |ago| age < ago);
         assert!(once(100, 900) && !once(100, 400) && !once(2, 900));
+    }
+
+    /// Red when a game with players waits for the login while it holds the lock of all starts: on a full PC the others gave up after 3 minutes.
+    #[test]
+    fn nobody_waits_for_the_login_with_the_lock() {
+        use std::cell::Cell;
+        struct Held<'a>(&'a Cell<bool>);
+        impl Drop for Held<'_> {
+            fn drop(&mut self) {
+                self.0.set(false);
+            }
+        }
+        // `slow`: so many seconds each lock takes, while the login grows older
+        for (age, slow, waits) in [(470, 270, 2), (100, 270, 1), (600, 0, 1), (900, 270, 1)] {
+            let (held, age, waited) = (Cell::new(false), Cell::new(age), Cell::new(0));
+            let old = || old_soon(300, |ago| age.get() < ago);
+            let wait = || {
+                assert!(!held.get(), "it waits with the lock");
+                waited.set(waited.get() + 1);
+                while old() {
+                    age.set(age.get() + 1);
+                }
+            };
+            let lock = || {
+                held.set(true);
+                age.set(age.get() + slow);
+                Ok(Held(&held))
+            };
+            let one = turn(wait, lock, old).unwrap();
+            assert!(held.get() && !old() && waited.get() == waits, "{} s", age.get());
+            drop(one);
+        }
     }
 
     /// Red when kit plans for fewer Studios than the job opens: on 27 Dec two players grew to four, six Studios took 18 GB where 12.5 were
