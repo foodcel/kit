@@ -930,7 +930,7 @@ fn our_log(program: &Program, born: SystemTime) -> Option<PathBuf> {
     }
 }
 
-fn nobody() -> String {
+pub fn nobody() -> String {
     format!(
         "{HIS_TURN}: nobody is signed in there. Open it and sign in: the jobs that wait then go on by themselves"
     )
@@ -1002,24 +1002,45 @@ fn few_aside() -> Result<(), String> {
 /// One without a log signs in later, however old it is: when Roblox does not answer it writes its number after 64 s (4 of 4 on 23 Dec), on a
 /// full PC after 314 s. Three such were let start side by side, woke in the same second, and the PC was signed out (F401).
 fn signs_in(studios: &[(u32, SystemTime)], logs: &[(SystemTime, String)]) -> bool {
+    lacks(&[SIGNED_IN], studios, logs)
+}
+
+/// Is one of them young, and has none of these words in its log?
+fn lacks(words: &[&str], studios: &[(u32, SystemTime)], logs: &[(SystemTime, String)]) -> bool {
     studios.iter().filter(|(_, born)| age(*born) < SIGN_IN).any(|(pid, born)| {
         // Windows gives a number out again: a log from before its birth is another one's
         let log = logs.iter().find(|(made, l)| *made + secs(1) >= *born && is_of(l, *pid));
-        !log.is_some_and(|(_, l)| l.contains(SIGNED_IN))
+        !log.is_some_and(|(_, l)| words.iter().any(|w| l.contains(w)))
     })
+}
+
+/// Comes back when none of these Studios of ours is in its sign-in, so that they may be ended. One at its login page is not: nobody types there.
+pub fn all_through(ours: &Program) {
+    let studios = || {
+        let pids = ours.pids(); // its web helpers are in it, too
+        let mut all = young();
+        all.retain(|(pid, _)| pids.contains(pid));
+        all
+    };
+    while lacks(&[SIGNED_IN, SIGNED_OUT], &studios(), &logs()) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// The Studios of this PC, and when each was born.
+fn young() -> Vec<(u32, SystemTime)> {
+    let all = programs("RobloxStudioBeta").into_iter();
+    all.filter_map(|(pid, _)| Some((pid, win::born(pid)?))).collect()
+}
+
+fn logs() -> Vec<(SystemTime, String)> {
+    let all = logs_since(SystemTime::now() - SIGN_IN);
+    all.filter_map(|l| Some((l.metadata().ok()?.created().ok()?, head(&l)))).collect()
 }
 
 pub fn all_signed_in(limit: Duration) -> Result<(), String> {
     let end = Instant::now() + limit;
-    let studios = || -> Vec<(u32, SystemTime)> {
-        let all = programs("RobloxStudioBeta").into_iter();
-        all.filter_map(|(pid, _)| Some((pid, win::born(pid)?))).collect()
-    };
-    let logs = || -> Vec<(SystemTime, String)> {
-        let all = logs_since(SystemTime::now() - SIGN_IN);
-        all.filter_map(|l| Some((l.metadata().ok()?.created().ok()?, head(&l)))).collect()
-    };
-    while signs_in(&studios(), &logs()) {
+    while signs_in(&young(), &logs()) {
         if Instant::now() > end {
             return Err(format!(
                 "{SLOW}another Studio on this PC has not signed in yet, so no other may start. The PC is very full, or somebody signs in there by hand"
@@ -1487,6 +1508,11 @@ mod tests {
         assert!(!signs_in(&[(7, ago(16 * 60))], &[]), "it never will");
         assert!(!signs_in(&[(7, ago(3))], std::slice::from_ref(&signed)));
         assert!(!signs_in(&[(7, ago(16 * 60))], std::slice::from_ref(&signs)));
+        // Players' copies on a PC that is signed out: they end at once, and hold up nobody for 15 minutes
+        let (copies, page) = ([(7, ago(3)), (5, ago(3))], (ago(2), log(5, SIGNED_OUT)));
+        let through = |logs: &[_]| !lacks(&[SIGNED_IN, SIGNED_OUT], &copies, logs);
+        assert!(through(&[signed.clone(), page.clone()]) && !through(&[signs.clone(), page]));
+        assert!(signs_in(&copies[1..], &[(ago(2), log(5, SIGNED_OUT))]), "his own: he types there");
 
         // The same for the end: nothing until the line is there
         let dir = std::env::temp_dir().join(format!("kit-test-aside-{}", std::process::id()));

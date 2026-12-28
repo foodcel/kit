@@ -287,7 +287,7 @@ fn come(studio: &mut Studio, name: &str, count: u8, since: SystemTime) -> Result
     let asked = studio.file().is_some().then(|| studio.program.clone());
     let pids = gather(studio, name, count, since);
     if pids.is_err() {
-        let _ = studio::all_signed_in(studio::SIGN_IN); // its copies end now, and none of them in its sign-in
+        studio::all_through(&studio.program); // its copies end now, and none of them in its sign-in
     }
     studio.program.holds(studio.most, true).map_err(|e| e.to_string())?;
     Ok(Players { pids: pids?, since, part: since, asked })
@@ -339,6 +339,7 @@ end) return 42"#
                     None if direct && !here.values().any(|p| p == pid) && spelling(&line, name) => {
                         return Err(SPELLING.into());
                     }
+                    None if line == Line::SignedOut => return Err(studio::nobody()),
                     None => lines.push(line),
                 }
             }
