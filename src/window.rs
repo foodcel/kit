@@ -5,7 +5,7 @@
 use crate::folder::{Folder, Home, at};
 use crate::job::{Kind, Part};
 use crate::link::{self, SILENT};
-use crate::log::{Line, Log, SIGNED_IN, SIGNED_OUT};
+use crate::log::{Line, Log, SIGNED_IN, SIGNED_OUT, is_head};
 use crate::play::{as_player, session};
 use crate::studio::{self, Heard, MOST_GB, Studio};
 use crate::win::{self, Program};
@@ -409,7 +409,8 @@ fn renewed(ago: u64) -> bool {
     studio::logs_since(since - studio::SIGN_IN).filter_map(at).any(|at| at >= since)
 }
 
-/// When this log says that the login is new. A line begins with its time: `2026-12-23T15:41:36.372Z,0.372715,647c,6 ...`
+/// When this log says that the login is new. A line begins with its time: `2026-12-23T15:41:36.372Z,0.372715,647c,6 ...`. That clock is ahead by
+/// the seconds in its first such line: on a full PC by 246 (F401), and the login would seem so much younger.
 fn renews(log: &str) -> Option<SystemTime> {
     let by_hand = log.contains(SIGNED_OUT);
     let is =
@@ -422,7 +423,9 @@ fn renews(log: &str) -> Option<SystemTime> {
     let days = y * 365 + y / 4 - y / 100 + y / 400 + (m * 153 + 2) / 5 + d;
     let secs =
         days.checked_sub(719_469)? * 86_400 + n(11, 13)? * 3600 + n(14, 16)? * 60 + n(17, 19)?;
-    SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(secs))
+    let ahead = log.lines().find(|l| is_head(l))?.split(',').nth(1)?.parse().ok()?;
+    let ahead = Duration::try_from_secs_f64(ahead).ok()?;
+    SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(secs).checked_sub(ahead)?)
 }
 
 /// `took`: so many seconds our last start needed until it was signed in.
@@ -474,7 +477,7 @@ mod tests {
         assert!(!soon(2, 700) && soon(2, 800) && !soon(2, 900));
         assert!(soon(100, 700) && !soon(100, 600) && soon(9999, 500));
         // A slow Studio renews it minutes after its birth: so much younger is the login then
-        let says = |at: &str, words: &str| format!("{at}.488Z,2.5,1c,6,Info [FLog::X] {words}\r\n");
+        let says = |at: &str, words: &str| format!("{at}.488Z,0.0,1c,6,Info [FLog::X] {words}\r\n");
         let new = says("2026-12-28T00:15:24", "AuthTokenRefresh, Retrieved new access token for");
         let (page, come) =
             (says("2028-02-29T23:59:59", SIGNED_OUT), says("2028-03-01T00:00:01", SIGNED_IN));
@@ -487,6 +490,9 @@ mod tests {
             (Some(1_835_481_601), None),
             "by hand, or as ever"
         );
+        // The log that signed the PC out on 27 Dec: it came 245.7 s after the start, and its clock was so much ahead (F401)
+        let late = "[FLog::Output] All use of Roblox services,0,Privacy\r\n2026-12-28T00:09:52.488Z,245.7,1c,6,Info [FLog::X] first\r\n";
+        assert_eq!(at(late.to_string() + &new), Some(1_798_416_924 - 246));
         let once = |took, age| all_at_once(took, |ago| age < ago);
         assert!(once(100, 900) && !once(100, 400) && !once(2, 900));
     }

@@ -96,7 +96,7 @@ impl Log {
 }
 
 /// `2026-12-23T15:41:36.372Z,0.372715,647c,6 [FLog::Output] ...`
-fn is_head(l: &str) -> bool {
+pub fn is_head(l: &str) -> bool {
     let b = l.as_bytes();
     b.len() > 25 && b[4] == b'-' && b[10] == b'T' && b[23] == b'Z' && b[24] == b','
 }
