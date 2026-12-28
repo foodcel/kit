@@ -371,21 +371,35 @@ fn greets(line: &Line) -> Option<(&str, &str)> {
 
 /// The players' copies start in the same second (158 of 203 tests), up to 15 s behind us. Is the login 14 minutes old by then, both renew
 /// it, and the PC is signed out (F20). Older is fine: the server's copy comes first and renews it alone. All 67 renewals in the logs of
-/// 23 Dec came within 3 s of a start, at a login of 14 minutes, so the birth of that log tells its age. On a full PC the players may need as
-/// long as our last start did, and the login grows older meanwhile (F401).
+/// 23 Dec came within 3 s of a start, at a login of 14 minutes; on a full PC up to 506 s after it (27 Dec), so the line itself tells its age.
+/// The players may need as long there as our last start did, and the login grows older meanwhile (F401).
 pub fn wait_for_login() {
     while old_soon(studio::TOOK.load(Ordering::Relaxed), renewed) {
         std::thread::sleep(Duration::from_secs(1));
     }
 }
 
-/// Has a Studio that was born so few seconds ago renewed the login, or has the owner signed in there by hand?
+/// Has a Studio renewed the login in the last so many seconds, or has the owner signed in there by hand?
 fn renewed(ago: u64) -> bool {
-    let by = |l: String| {
-        l.contains("Retrieved new access token")
-            || (l.contains(SIGNED_OUT) && l.contains(SIGNED_IN))
-    };
-    studio::logs_since(SystemTime::now() - Duration::from_secs(ago)).any(|l| by(studio::head(&l)))
+    let since = SystemTime::now() - Duration::from_secs(ago);
+    let at = |l: PathBuf| renews(&studio::head(&l));
+    studio::logs_since(since - studio::SIGN_IN).filter_map(at).any(|at| at >= since)
+}
+
+/// When this log says that the login is new. A line begins with its time: `2026-12-23T15:41:36.372Z,0.372715,647c,6 ...`
+fn renews(log: &str) -> Option<SystemTime> {
+    let by_hand = log.contains(SIGNED_OUT);
+    let is =
+        |l: &&str| l.contains("Retrieved new access token") || (by_hand && l.contains(SIGNED_IN));
+    let line = log.lines().rfind(is)?;
+    let n = |from: usize, to: usize| line.get(from..to)?.parse::<u64>().ok();
+    let (y, m, d) = (n(0, 4)?, n(5, 7)?, n(8, 10)?);
+    // The year begins in March, so the leap day is its last. 719,468 days lie between the year 0 and 1970
+    let (y, m) = if m < 3 { (y.checked_sub(1)?, m + 9) } else { (y, m - 3) };
+    let days = y * 365 + y / 4 - y / 100 + y / 400 + (m * 153 + 2) / 5 + d;
+    let secs =
+        days.checked_sub(719_469)? * 86_400 + n(11, 13)? * 3600 + n(14, 16)? * 60 + n(17, 19)?;
+    SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(secs))
 }
 
 /// `took`: so many seconds our last start needed until it was signed in.
@@ -436,6 +450,20 @@ mod tests {
         let soon = |took, age| old_soon(took, |ago| age < ago);
         assert!(!soon(2, 700) && soon(2, 800) && !soon(2, 900));
         assert!(soon(100, 700) && !soon(100, 600) && soon(9999, 500));
+        // A slow Studio renews it minutes after its birth: so much younger is the login then
+        let says = |at: &str, words: &str| format!("{at}.488Z,2.5,1c,6,Info [FLog::X] {words}\r\n");
+        let new = says("2026-12-28T00:15:24", "AuthTokenRefresh, Retrieved new access token for");
+        let (page, come) =
+            (says("2028-02-29T23:59:59", SIGNED_OUT), says("2028-03-01T00:00:01", SIGNED_IN));
+        let at = |log: String| {
+            Some(renews(&log)?.duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs())
+        };
+        assert_eq!(at(says("2026-12-28T00:09:52", "first") + &new + &come), Some(1_798_416_924));
+        assert_eq!(
+            (at(page + &come), at(come)),
+            (Some(1_835_481_601), None),
+            "by hand, or as ever"
+        );
         let once = |took, age| all_at_once(took, |ago| age < ago);
         assert!(once(100, 900) && !once(100, 400) && !once(2, 900));
     }
