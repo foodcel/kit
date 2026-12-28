@@ -234,7 +234,7 @@ impl Drop for Players {
 fn locked<T>(run: impl FnOnce(&Path, SystemTime) -> Result<T, String>) -> Result<T, String> {
     let _one = studio::lock()?;
     studio::all_signed_in(Duration::from_secs(90))?;
-    wait_for_login();
+    wait_for_login(0);
     let file = studio::local().join("Roblox/server.rbxl");
     // A young one is of somebody who does not know our lock, and his Studio still reads it
     let age = || file.metadata().ok()?.modified().ok()?.elapsed().ok();
@@ -280,7 +280,7 @@ fn come(studio: &mut Studio, name: &str, count: u8, since: SystemTime) -> Result
     let asked = studio.file().is_some().then(|| studio.program.clone());
     let pids = gather(studio, name, count, since);
     if pids.is_err() {
-        let _ = studio::all_signed_in(Duration::from_secs(90));
+        let _ = studio::all_signed_in(studio::SIGN_IN); // its copies end now, and none of them in its sign-in
     }
     studio.program.holds(studio.most, true).map_err(|e| e.to_string())?;
     Ok(Players { pids: pids?, since, part: since, asked })
@@ -363,15 +363,20 @@ fn greets(line: &Line) -> Option<(&str, &str)> {
 
 /// The players' copies start in the same second (158 of 203 tests), up to 15 s behind us. Is the login 14 minutes old by then, both renew
 /// it, and the PC is signed out (F20). Older is fine: the server's copy comes first and renews it alone. All 67 renewals in the logs of
-/// 23 Dec came within 3 s of a start, at a login of 14 minutes, so the birth of that log tells its age.
-pub fn wait_for_login() {
+/// 23 Dec came within 3 s of a start, at a login of 14 minutes, so the birth of that log tells its age. `took`: so long our last start needed;
+/// the players of a server that starts now may need as long, and their login grows older meanwhile (F401).
+pub fn wait_for_login(took: u64) {
     let renewed = |ago| {
         let mut logs = studio::logs_since(SystemTime::now() - Duration::from_secs(ago));
         logs.any(|l| studio::head(&l).contains("Retrieved new access token"))
     };
-    while renewed(850) && !renewed(780) {
+    while old_soon(took, renewed) {
         std::thread::sleep(Duration::from_secs(1));
     }
+}
+
+fn old_soon(took: u64, renewed: impl Fn(u64) -> bool) -> bool {
+    renewed(850) && !renewed(780 - took.min(300))
 }
 
 fn pictures(pid: u32, since: SystemTime) -> Vec<PathBuf> {
@@ -405,6 +410,14 @@ fn is_of(file: &str, pid: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Red when the copies of a game come while the login gets too old, on a full PC also when that is minutes away: all renew it at once.
+    #[test]
+    fn no_players_when_the_login_is_old_soon() {
+        let soon = |took, age| old_soon(took, |ago| age < ago);
+        assert!(!soon(2, 700) && soon(2, 800) && !soon(2, 900));
+        assert!(soon(100, 700) && !soon(100, 600) && soon(9999, 500));
+    }
 
     /// Red when kit plans for fewer Studios than the job opens: on 27 Dec two players grew to four, six Studios took 18 GB where 12.5 were
     /// booked, and 0.8 GB were left for all other programs.

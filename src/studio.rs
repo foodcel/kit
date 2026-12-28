@@ -6,7 +6,7 @@
 use crate::folder::{Home, INSTALLED, alike};
 use crate::line;
 use crate::link::{self, Link, Trip};
-use crate::log::{Line, Log, SIGNED_IN};
+use crate::log::{Line, Log, SIGNED_IN, SIGNED_OUT};
 use crate::save;
 use crate::win::{self, Lock, Program};
 use crate::window::films;
@@ -17,7 +17,7 @@ use std::collections::VecDeque;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
@@ -116,7 +116,7 @@ pub const TOO_MANY: &str = "Roblox lets no more than";
 /// Only the owner can help: kit touches no login and none of his settings. So begins every reason of that kind (F363).
 pub const HIS_TURN: &str = "login: the owner has to look at Roblox Studio";
 /// So begins the reason when a start only takes long: the owner has nothing to do, and his login is fine (F401).
-const SLOW: &str = "a slow start: ";
+pub const SLOW: &str = "a slow start: ";
 /// Is it a reason of Roblox or of the PC, and not the fault of the job that the Studio was for?
 pub fn no_jobs_fault(why: &str) -> bool {
     ["login:", SLOW, TOO_MANY].iter().any(|w| why.starts_with(w))
@@ -262,7 +262,7 @@ impl Studio {
         let others = server.is_empty().then(list).transpose()?;
         let args: &[&str] = if window { server } else { &["--headless"] };
         if !server.is_empty() {
-            crate::window::wait_for_login();
+            crate::window::wait_for_login(TOOK.load(Ordering::Relaxed));
         }
         let program: Arc<Program> =
             Program::start(&folder.join(STUDIO), args, &dir, gb).map_err(no)?.into();
@@ -274,7 +274,7 @@ impl Studio {
             if program.lives() {
                 end_after_sign_in();
             }
-            return Err(late("is not as far as its sign-in after 80 s"));
+            return Err(slow("is not as far as its sign-in after 80 s"));
         };
         let mut studio = Studio {
             link,
@@ -292,17 +292,25 @@ impl Studio {
             uploads: 0,
             hangs: false,
         };
-        let line = |h| matches!(h, Heard::Log(Line::SignedIn)).then_some(());
-        let signed_in = studio.wait(secs(180), None, line);
-        if signed_in.map_err(|why| last_words(&log).unwrap_or(why))?.is_none() {
-            if let Some(why) = last_words(&log) {
-                ended(&studio.program); // it stands at its login page: nobody types there, and the others would wait for it
-                return Err(why);
+        let through = |h| match h {
+            Heard::Log(Line::SignedIn) => Some(true),
+            Heard::Log(Line::SignedOut) => Some(false),
+            _ => None,
+        };
+        let through = studio.wait(secs(180), None, through);
+        match through.map_err(|why| last_words(&log).unwrap_or(why))? {
+            Some(true) => (),
+            Some(false) => {
+                ended(&studio.program); // nobody types there, and the others would wait for it
+                return Err(nobody());
             }
-            end_after_sign_in();
-            return Err(late("has not signed in after 3 minutes"));
+            None => {
+                end_after_sign_in();
+                return Err(slow("has not signed in after 3 minutes"));
+            }
         }
         let took = born.elapsed().unwrap_or_default();
+        TOOK.store(took.as_secs(), Ordering::Relaxed);
         let Some(others) = others else {
             studio.logs.clear(); // come reads the server from its first line, like every player
             FAILED.store(0, Ordering::Relaxed);
@@ -769,7 +777,7 @@ fn ended(program: &Program) {
 /// one login, and two that renew it at once sign the whole PC out (F20 to F22).
 pub fn lock() -> Result<Lock, String> {
     Lock::take(win::START, secs(180))
-        .map_err(|e| format!("another Studio has been starting for 3 minutes: {e}"))
+        .map_err(|e| format!("{SLOW}another Studio has been starting for 3 minutes: {e}"))
 }
 
 /// The number of the new Studio that writes this log. 99 of 100 are on the link 9 s after their sign-in. Is ours not, another helper looks: one
@@ -817,7 +825,7 @@ fn not_there(took: Duration) -> String {
     )
 }
 
-fn late(what: &str) -> String {
+fn slow(what: &str) -> String {
     format!(
         "{SLOW}Studio {what}. The PC is very full. kit leaves it alone until it has signed in, then tries again"
     )
@@ -902,7 +910,7 @@ pub fn head(path: &Path) -> String {
 }
 
 /// So long after its birth a Studio no longer signs in, whatever its log says.
-const SIGN_IN: Duration = Duration::from_secs(15 * 60);
+pub const SIGN_IN: Duration = Duration::from_secs(15 * 60);
 
 /// Studio writes its own number into its log, a second after it was born.
 pub fn is_of(log: &str, pid: u32) -> bool {
@@ -922,15 +930,19 @@ fn our_log(program: &Program, born: SystemTime) -> Option<PathBuf> {
     }
 }
 
-/// Why it does not come up, by its own words: nobody is signed in (F363), and one with a window shows its login page then (none of 578 good
-/// starts did, F401). Or Roblox does not let one more run (F328), and our switch for that is of no more use.
+fn nobody() -> String {
+    format!(
+        "{HIS_TURN}: nobody is signed in there. Open it and sign in: the jobs that wait then go on by themselves"
+    )
+}
+
+/// Why it has ended at its start, by its own last words: nobody is signed in (F363), or Roblox does not let one more run (F328), and our
+/// switch for that is of no more use.
 fn last_words(log: &Path) -> Option<String> {
     let text = fs::read(log).ok()?;
     let text = String::from_utf8_lossy(&text);
-    if ["no user is signed in", "show login dialog [start]"].iter().any(|w| text.contains(w)) {
-        return Some(format!(
-            "{HIS_TURN}: nobody is signed in there. Open it and sign in: the jobs that wait then go on by themselves"
-        ));
+    if text.contains("no user is signed in") {
+        return Some(nobody());
     }
     let n: usize = text.rsplit_once("Running instance count at launch ")?.1.trim().parse().ok()?;
     Some(format!("{TOO_MANY} {} Studios run on this PC", n.saturating_sub(1)))
@@ -947,7 +959,7 @@ fn age(born: SystemTime) -> Duration {
 }
 
 /// Nobody ends a Studio that signs in: the login of the whole PC could go with it (F24). So this one waits, alone and in no list, until
-/// its line is there or it is too old for that.
+/// its line is there, or its login page, or it is too old for that.
 fn aside<T: Send + 'static>(
     pid: u32,
     born: SystemTime,
@@ -956,13 +968,13 @@ fn aside<T: Send + 'static>(
     end: fn(&T),
 ) {
     ASIDE.fetch_add(1, Ordering::Relaxed);
-    let signed_in = move || {
-        logs_since(born - secs(1))
-            .map(|l| head(&l))
-            .any(|l| is_of(&l, pid) && l.contains(SIGNED_IN))
+    let through = move || {
+        let is =
+            |l: String| is_of(&l, pid) && [SIGNED_IN, SIGNED_OUT].iter().any(|w| l.contains(w));
+        logs_since(born - secs(1)).any(|l| is(head(&l)))
     };
     std::thread::spawn(move || {
-        while lives(&studio) && age(born) < SIGN_IN && !signed_in() {
+        while lives(&studio) && age(born) < SIGN_IN && !through() {
             std::thread::sleep(secs(1));
         }
         end(&studio);
@@ -971,6 +983,8 @@ fn aside<T: Send + 'static>(
 }
 
 static ASIDE: AtomicUsize = AtomicUsize::new(0);
+/// So many seconds our last start needed until it was signed in.
+static TOOK: AtomicU64 = AtomicU64::new(0);
 /// So many Studios in a row were started and did not come up. The hub starts ever fewer then: `State::rest`.
 pub static FAILED: AtomicU32 = AtomicU32::new(0);
 
@@ -1419,7 +1433,6 @@ mod tests {
         assert!(says(nobody).starts_with(HIS_TURN));
         let many = says("[FLog::SystemCheck] Running instance count at launch 13");
         assert_eq!(many, format!("{TOO_MANY} 12 Studios run on this PC"));
-        assert!(says("[FLog::StudioKeyEvents] show login dialog [start]").starts_with(HIS_TURN));
         assert_eq!(says("[FLog::StudioKeyEvents] login (automatic) [start]"), "");
         let _ = fs::remove_file(path);
     }
@@ -1501,6 +1514,11 @@ mod tests {
         fs::write(logs.join("1_Studio_last.log"), signed.1).unwrap();
         assert!(ended.recv_timeout(secs(5)).is_ok());
         assert!(soon(), "one is through");
+
+        let (tell, ended) = std::sync::mpsc::channel();
+        aside(5, SystemTime::now(), tell, |_| true, |tell| tell.send(()).unwrap());
+        fs::write(logs.join("2_Studio_last.log"), log(5, SIGNED_OUT)).unwrap();
+        assert!(ended.recv_timeout(secs(5)).is_ok(), "nobody signs in at its login page");
         let _ = fs::remove_dir_all(dir);
     }
 
