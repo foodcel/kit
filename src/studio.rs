@@ -6,7 +6,7 @@
 use crate::folder::{Home, INSTALLED, alike};
 use crate::line;
 use crate::link::{self, Link, Trip};
-use crate::log::{Line, Log, SIGNED_IN};
+use crate::log::{Line, Log, SIGNED_IN, SIGNED_OUT};
 use crate::save;
 use crate::win::{self, Lock, Program};
 use crate::window::films;
@@ -17,7 +17,7 @@ use std::collections::VecDeque;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
@@ -115,6 +115,12 @@ pub const BEFORE: &str = "after the job before: ";
 pub const TOO_MANY: &str = "Roblox lets no more than";
 /// Only the owner can help: kit touches no login and none of his settings. So begins every reason of that kind (F363).
 pub const HIS_TURN: &str = "login: the owner has to look at Roblox Studio";
+/// So begins the reason when a start only takes long: the owner has nothing to do, and his login is fine (F401).
+pub const SLOW: &str = "a slow start: ";
+/// Is it a reason of Roblox or of the PC, and not the fault of the job that the Studio was for?
+pub fn no_jobs_fault(why: &str) -> bool {
+    ["login:", SLOW, TOO_MANY].iter().any(|w| why.starts_with(w))
+}
 const ONLY_WINDOW: &str = "it came with a window though kit had asked for none";
 /// What one Studio may take at most, so that a job that eats memory ends itself and not the PC. And so much more for each 19 MB that its
 /// place is bigger: one of 53.5 MB had promised 7.1 GB after its first minute of play, and still grew (F331).
@@ -268,7 +274,7 @@ impl Studio {
             if program.lives() {
                 end_after_sign_in();
             }
-            return Err("login: the new Studio did not come as far as its sign-in: most likely Roblox does not answer this PC".into());
+            return Err(slow("is not as far as its sign-in after 80 s"));
         };
         let mut studio = Studio {
             link,
@@ -286,13 +292,25 @@ impl Studio {
             uploads: 0,
             hangs: false,
         };
-        let line = |h| matches!(h, Heard::Log(Line::SignedIn)).then_some(());
-        let signed_in = studio.wait(secs(180), None, line);
-        if signed_in.map_err(|why| last_words(&log).unwrap_or(why))?.is_none() {
-            end_after_sign_in();
-            return Err("login: the new Studio has not signed in for 3 minutes. Is the owner signed in to Roblox Studio on this PC?".into());
+        let through = |h| match h {
+            Heard::Log(Line::SignedIn) => Some(true),
+            Heard::Log(Line::SignedOut) => Some(false),
+            _ => None,
+        };
+        let through = studio.wait(secs(180), None, through);
+        match through.map_err(|why| last_words(&log).unwrap_or(why))? {
+            Some(true) => (),
+            Some(false) => {
+                ended(&studio.program); // nobody types there, and the others would wait for it
+                return Err(nobody());
+            }
+            None => {
+                end_after_sign_in();
+                return Err(slow("has not signed in after 3 minutes"));
+            }
         }
         let took = born.elapsed().unwrap_or_default();
+        TOOK.store(took.as_secs(), Ordering::Relaxed);
         let Some(others) = others else {
             studio.logs.clear(); // come reads the server from its first line, like every player
             FAILED.store(0, Ordering::Relaxed);
@@ -759,7 +777,7 @@ fn ended(program: &Program) {
 /// one login, and two that renew it at once sign the whole PC out (F20 to F22).
 pub fn lock() -> Result<Lock, String> {
     Lock::take(win::START, secs(180))
-        .map_err(|e| format!("another Studio has been starting for 3 minutes: {e}"))
+        .map_err(|e| format!("{SLOW}another Studio has been starting for 3 minutes: {e}"))
 }
 
 /// The number of the new Studio that writes this log. 99 of 100 are on the link 9 s after their sign-in. Is ours not, another helper looks: one
@@ -798,12 +816,18 @@ fn not_there(took: Duration) -> String {
     if took > secs(30) {
         let s = took.as_secs();
         return format!(
-            "the PC is so full that Studio took {s} s to sign in and then did not answer: kit starts another one"
+            "{SLOW}Studio took {s} s to sign in and then did not answer. The PC is very full. kit starts another one"
         );
     }
     format!(
         "{HIS_TURN}: most likely it is signed in as another account than before, and there Studio's own link is switched off. Sign in as before, \
          or switch it on: Assistant > ... > Manage MCP Servers > Enable Studio as MCP server"
+    )
+}
+
+fn slow(what: &str) -> String {
+    format!(
+        "{SLOW}Studio {what}. The PC is very full. kit leaves it alone until it has signed in, then tries again"
     )
 }
 
@@ -886,7 +910,7 @@ pub fn head(path: &Path) -> String {
 }
 
 /// So long after its birth a Studio no longer signs in, whatever its log says.
-const SIGN_IN: Duration = Duration::from_secs(15 * 60);
+pub const SIGN_IN: Duration = Duration::from_secs(15 * 60);
 
 /// Studio writes its own number into its log, a second after it was born.
 pub fn is_of(log: &str, pid: u32) -> bool {
@@ -906,15 +930,19 @@ fn our_log(program: &Program, born: SystemTime) -> Option<PathBuf> {
     }
 }
 
+fn nobody() -> String {
+    format!(
+        "{HIS_TURN}: nobody is signed in there. Open it and sign in: the jobs that wait then go on by themselves"
+    )
+}
+
 /// Why it has ended at its start, by its own last words: nobody is signed in (F363), or Roblox does not let one more run (F328), and our
 /// switch for that is of no more use.
 fn last_words(log: &Path) -> Option<String> {
     let text = fs::read(log).ok()?;
     let text = String::from_utf8_lossy(&text);
     if text.contains("no user is signed in") {
-        return Some(format!(
-            "{HIS_TURN}: nobody is signed in there. Open it and sign in: the jobs that wait then go on by themselves"
-        ));
+        return Some(nobody());
     }
     let n: usize = text.rsplit_once("Running instance count at launch ")?.1.trim().parse().ok()?;
     Some(format!("{TOO_MANY} {} Studios run on this PC", n.saturating_sub(1)))
@@ -931,7 +959,7 @@ fn age(born: SystemTime) -> Duration {
 }
 
 /// Nobody ends a Studio that signs in: the login of the whole PC could go with it (F24). So this one waits, alone and in no list, until
-/// its line is there or it is too old for that.
+/// its line is there, or its login page, or it is too old for that.
 fn aside<T: Send + 'static>(
     pid: u32,
     born: SystemTime,
@@ -940,13 +968,13 @@ fn aside<T: Send + 'static>(
     end: fn(&T),
 ) {
     ASIDE.fetch_add(1, Ordering::Relaxed);
-    let signed_in = move || {
-        logs_since(born - secs(1))
-            .map(|l| head(&l))
-            .any(|l| is_of(&l, pid) && l.contains(SIGNED_IN))
+    let through = move || {
+        let is =
+            |l: String| is_of(&l, pid) && [SIGNED_IN, SIGNED_OUT].iter().any(|w| l.contains(w));
+        logs_since(born - secs(1)).any(|l| is(head(&l)))
     };
     std::thread::spawn(move || {
-        while lives(&studio) && age(born) < SIGN_IN && !signed_in() {
+        while lives(&studio) && age(born) < SIGN_IN && !through() {
             std::thread::sleep(secs(1));
         }
         end(&studio);
@@ -955,6 +983,8 @@ fn aside<T: Send + 'static>(
 }
 
 static ASIDE: AtomicUsize = AtomicUsize::new(0);
+/// So many seconds our last start needed until it was signed in.
+pub static TOOK: AtomicU64 = AtomicU64::new(0);
 /// So many Studios in a row were started and did not come up. The hub starts ever fewer then: `State::rest`.
 pub static FAILED: AtomicU32 = AtomicU32::new(0);
 
@@ -963,18 +993,19 @@ fn few_aside() -> Result<(), String> {
     match ASIDE.load(Ordering::Relaxed) {
         0..3 => Ok(()),
         n => Err(format!(
-            "login: {n} Studios are stuck in their sign-in, so Roblox may be out of reach; no other starts until one is through"
+            "{SLOW}{n} Studios are stuck in their sign-in; no other starts until one is through"
         )),
     }
 }
 
 /// Is one of these Studios in the middle of its sign-in: a young one whose log has not the line, or that has no log yet?
-/// When Roblox does not answer, a Studio says its number only after 64 s, and signs in the second after (4 of 4 on 23 Dec).
+/// One without a log signs in later, however old it is: when Roblox does not answer it writes its number after 64 s (4 of 4 on 23 Dec), on a
+/// full PC after 314 s. Three such were let start side by side, woke in the same second, and the PC was signed out (F401).
 fn signs_in(studios: &[(u32, SystemTime)], logs: &[(SystemTime, String)]) -> bool {
     studios.iter().filter(|(_, born)| age(*born) < SIGN_IN).any(|(pid, born)| {
         // Windows gives a number out again: a log from before its birth is another one's
         let log = logs.iter().find(|(made, l)| *made + secs(1) >= *born && is_of(l, *pid));
-        log.map_or(age(*born) < secs(90), |(_, l)| !l.contains(SIGNED_IN))
+        !log.is_some_and(|(_, l)| l.contains(SIGNED_IN))
     })
 }
 
@@ -991,8 +1022,7 @@ pub fn all_signed_in(limit: Duration) -> Result<(), String> {
     while signs_in(&studios(), &logs()) {
         if Instant::now() > end {
             return Err(format!(
-                "login: a Studio on this PC has been signing in for more than {} s, so no other may start",
-                limit.as_secs()
+                "{SLOW}another Studio on this PC has not signed in yet, so no other may start. The PC is very full, or somebody signs in there by hand"
             ));
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -1201,10 +1231,7 @@ mod tests {
     fn a_slow_studio_is_no_matter_of_the_login() {
         assert!(not_there(secs(2)).starts_with(HIS_TURN));
         let full = not_there(secs(71));
-        assert!(
-            full.starts_with("the PC is so full that Studio took 71 s")
-                && !full.contains("ign in as")
-        );
+        assert!(full.starts_with("a slow start: Studio took 71 s") && !full.contains("ign in as"));
     }
 
     /// Red when a stranger's Studio gets more than the harmless question, or when a message that goes to all is taken for ours.
@@ -1456,7 +1483,8 @@ mod tests {
         assert!(signs_in(&[(7, ago(3))], &[(ago(99), log(7, SIGNED_IN))]), "another one's old log");
         assert!(signs_in(&[(7, ago(3))], &[]), "it is too young to have a log");
         assert!(signs_in(&[(7, ago(64))], &[]), "Roblox does not answer it: it signs in later");
-        assert!(!signs_in(&[(7, ago(100))], &[]), "no log for so long: not one that signs in");
+        assert!(signs_in(&[(7, ago(314))], &[]), "the PC is full: it signs in later");
+        assert!(!signs_in(&[(7, ago(16 * 60))], &[]), "it never will");
         assert!(!signs_in(&[(7, ago(3))], std::slice::from_ref(&signed)));
         assert!(!signs_in(&[(7, ago(16 * 60))], std::slice::from_ref(&signs)));
 
@@ -1480,12 +1508,17 @@ mod tests {
         };
         assert!(soon(), "one that has ended by itself does not count");
         aside(7, SystemTime::now(), tell, |_| true, |tell| tell.send(()).unwrap());
-        assert!(few_aside().unwrap_err().starts_with("login"));
+        assert!(few_aside().unwrap_err().starts_with(SLOW));
         fs::write(logs.join("1_Studio_last.log"), signs.1).unwrap();
         assert!(ended.recv_timeout(Duration::from_millis(1500)).is_err(), "ended in its sign-in");
         fs::write(logs.join("1_Studio_last.log"), signed.1).unwrap();
         assert!(ended.recv_timeout(secs(5)).is_ok());
         assert!(soon(), "one is through");
+
+        let (tell, ended) = std::sync::mpsc::channel();
+        aside(5, SystemTime::now(), tell, |_| true, |tell| tell.send(()).unwrap());
+        fs::write(logs.join("2_Studio_last.log"), log(5, SIGNED_OUT)).unwrap();
+        assert!(ended.recv_timeout(secs(5)).is_ok(), "nobody signs in at its login page");
         let _ = fs::remove_dir_all(dir);
     }
 

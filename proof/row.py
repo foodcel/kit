@@ -23,7 +23,7 @@ _CF = (CREATE_NO_WINDOW | _BELOW_NORMAL) if os.name == "nt" else 0
 _ROBLOX_HOSTS = (("www.roblox.com", 443), ("auth.roblox.com", 443), ("apis.roblox.com", 443))
 _JOB_HEAD_RE = re.compile(r"^(j\d+)\s+(OK|FAIL|BAD|WAIT|BROKEN)\s+(row_\d+)\b", re.M)
 _SEAL_RE = re.compile(r"SEAL:[0-9a-f]+:(?:edit|server|client):[^\s%|]+:[0-9a-f]{16}")
-_ROBLOX_ERR_RE = re.compile(r"Roblox does not answer|login:|no Studio can start|did not sign in", re.I)
+_ROBLOX_ERR_RE = re.compile(r"Roblox does not answer|login:|a slow start:|no Studio can start|did not sign in", re.I)
 _SIGNOUT_RE = re.compile(r"AuthTokenRefresh.*401|signed out|logged out|no user is signed in", re.I)
 
 _LUNE_SERVER_LUAU = r'''

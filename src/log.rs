@@ -9,6 +9,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 pub const SIGNED_IN: &str = "Login ready to enter User scope";
+pub const SIGNED_OUT: &str = "show login dialog [start]";
 
 pub struct Log {
     file: File,
@@ -27,6 +28,8 @@ pub struct Log {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Line {
     SignedIn,
+    /// It shows its login page: only the owner can sign in there. None of 578 good starts did (F401).
+    SignedOut,
     /// The place of this file is open, under this number on the link.
     Opened {
         file: String,
@@ -102,6 +105,7 @@ fn line(l: &str) -> Option<Line> {
     let (kind, text) = l.split_once('[')?.1.split_once("] ")?;
     match kind {
         "FLog::LoginController" => text.contains(SIGNED_IN).then_some(Line::SignedIn),
+        "FLog::StudioKeyEvents" => text.contains(SIGNED_OUT).then_some(Line::SignedOut),
         "FLog::AssetsUploadApiFlow" => Some(Line::Upload),
         "DFLog::WebSocketTrace" => text.contains("received").then_some(Line::Message),
         "FLog::HeadlessMcp" => {
@@ -182,6 +186,8 @@ mod tests {
         assert_eq!(say(open), vec![opened]);
         let message = format!("{head},7 [DFLog::WebSocketTrace] ws: 1 received type: 2\n");
         assert_eq!(say(message.repeat(2)), vec![Line::Message, Line::Message]);
+        let page = format!("{head},6 [FLog::StudioKeyEvents] show login dialog [start]\r\n");
+        assert_eq!(say(page.replace("show ", "") + &page), vec![Line::SignedOut]);
         let pack = format!(
             "{head},Warning [FLog::CreatorWarning] Warning: Failed to upload TexturePack\r\n\
             {head},Warning [FLog::CreatorWarning] Warning: TexturePack property set failed to upload: 429\r\n"

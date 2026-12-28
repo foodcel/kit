@@ -901,8 +901,7 @@ impl Hub {
             Ok(studio) => studio,
             Err(why) => {
                 // A reason other than the sign-in may be the job's own fault, like a screen of a size that does not exist: that costs it a try.
-                let robloxs = ["login:", studio::TOO_MANY].iter().any(|w| why.starts_with(w));
-                if let Some(job) = its.filter(|_| !robloxs)
+                if let Some(job) = its.filter(|_| !studio::no_jobs_fault(&why))
                     && matches!(seat.begin(&job), Ok(Some(_)))
                 {
                     died(&job, why.clone());
@@ -933,7 +932,7 @@ impl Hub {
     }
 
     fn no_start(&self, why: String) {
-        let away = why.starts_with("login:") && !roblox_answers();
+        let away = studio::no_jobs_fault(&why) && !roblox_answers();
         self.trouble(if away { AWAY.into() } else { why });
     }
     fn trouble(&self, why: String) {
@@ -1010,6 +1009,7 @@ impl Hub {
         let what = |say: &str| match () {
             () if say == AWAY => "roblox",
             () if say.starts_with("login:") => "login",
+            () if say.starts_with(studio::SLOW) => "slow",
             () => "studio",
         };
         let uploads =
@@ -1426,10 +1426,14 @@ fn roblox_answers() -> bool {
 /// that ends the link helper, and with it all Studios of the hub.
 const FREE: usize = 5;
 
-/// A game of the job before that does not end (F301), or the link helper that has ended under all Studios (F266): no fault of the job.
+/// A game of the job before that does not end (F301), the link helper that has ended under all Studios (F266), or a start that only takes long
+/// (F401): no fault of the job.
 /// `died`: its deaths so far, a line each.
 fn outside(died: &str, why: &str) -> bool {
-    let is = |why: &str| why.starts_with(studio::BEFORE) || why.contains(crate::link::ENDED);
+    let is = |why: &str| {
+        why.starts_with(studio::BEFORE)
+            || [crate::link::ENDED, studio::SLOW].iter().any(|w| why.contains(w))
+    };
     is(why) && died.lines().filter(|l| is(l)).count() < FREE
 }
 
@@ -1555,7 +1559,8 @@ mod tests {
     #[test]
     fn what_is_no_fault_of_the_job_costs_no_try() {
         let helper = format!("the open place does not answer: {}", crate::link::ENDED);
-        for why in [&*helper, "after the job before: Studio hangs"] {
+        let slow = format!("part 3, {}another Studio has not signed in yet", studio::SLOW);
+        for why in [&*helper, "after the job before: Studio hangs", &slow] {
             let line = format!("{why}\n");
             assert!(
                 outside("", why) && outside(&("Studio hangs\n".repeat(2) + &line.repeat(4)), why)
