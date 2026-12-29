@@ -350,10 +350,10 @@ Common: instance, place, studio, where, via = job number and place; ctx = the pa
 | `tools/plans/plans.mjs:345-362`, `registry.json` | `list` for all agents, JSON, within 5 s | shows the exam's jobs |
 | `tools/kit-check/run.sh:37`, skill lint, `tools/sync/check.mjs` | `cargo test`, `kit --version`, fixed words and folders | they pass |
 | `tools/game-lab`: `lib/core/kit.mjs`, used by `rb.mjs:68`, `bg.mjs`, `launch.mjs:142`, `place.mjs:78,194`; `core.kit.test.mjs` | `list` within 2 s | tool stopped: they hear "not known" and refuse |
-| `skills/portal-map-verify/scripts/verify-map.mjs:99`; `skills/roblox/code/scripts/check.sh:30` | steps, hidden, again on 10, 12, 20; `build` | one map, one build: same result |
-| `C:/Repos/CoolPuzzleGame/tests/studio/`: `live-quit.mjs:67`, `gel.mjs:14`, `bot.mjs` | steps, `players`, `client:N`, waits of 900 s | own tests |
+| `skills/map-verify/scripts/verify-map.mjs:99`; `skills/roblox/code/scripts/check.sh:30` | steps, hidden, again on 10, 12, 20; `build` | one map, one build: same result |
+| `C:/Repos/Puzzle/tests/studio/`: `live-quit.mjs:67`, `gel.mjs:14`, `bot.mjs` | steps, `players`, `client:N`, waits of 900 s | own tests |
 
-Beside it: `mute.mjs` (mutes the owner's Studio too), game-lab's `roblox-play` (its own Studio), `todo-gate.mjs` and `HOLD`: P3 and P25 must hold while they run. Pages (B7): about 69 `.md` files, `CoolPuzzleGame/docs/TUTORIAL.md`, `tooling-qa.json`, `game-lab/AGENTS-HINT.txt`.
+Beside it: `mute.mjs` (mutes the owner's Studio too), game-lab's `roblox-play` (its own Studio), `todo-gate.mjs` and `HOLD`: P3 and P25 must hold while they run. Pages (B7): about 69 `.md` files, `Puzzle/docs/TUTORIAL.md`, `tooling-qa.json`, `game-lab/AGENTS-HINT.txt`.
 
 **Order**
 1. *A week before:* Windows' record of program starts notes who starts `kit` with which words (owner's yes); a search in files misses loops. New callers join the table.

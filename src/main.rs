@@ -38,12 +38,25 @@ const PATIENCE: Duration = Duration::from_secs(50);
 
 const PAGE: &str = include_str!("../PAGE.md");
 
+/// What the agents do, live: a program of its own, https://github.com/foodcel/kit-window. Beside kit.exe or on the PATH.
+fn window(args: &[String]) -> ExitCode {
+    match std::process::Command::new("kit-window").args(args).status() {
+        Ok(done) if done.success() => ExitCode::SUCCESS,
+        Ok(_) => ExitCode::FAILURE,
+        Err(e) => {
+            eprintln!(
+                "kit's window is not installed ({e}). It is a program of its own, and no job needs it: https://github.com/foodcel/kit-window"
+            );
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     if words.first() == Some(&"window") || words.is_empty() && win::by_icon() {
-        studio_kit::open();
-        return ExitCode::SUCCESS;
+        return window(args.get(1..).unwrap_or_default());
     }
     let done = match words[..] {
         ["do", ..] => ask(&args[1..]),
