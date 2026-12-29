@@ -42,7 +42,7 @@ Paste this into Claude Code, Codex, Cursor or any agent with a shell:
 
 That is the whole setup. `kit` alone prints [one page](PAGE.md), which is all an agent ever has to read. The same line updates it.
 
-**You need** Windows 11 and Roblox Studio 0.752 or newer, opened once and signed in. For project folders also [Rojo](https://rojo.space).
+**You need** Windows 11 and Roblox Studio 0.752 or newer, opened once and signed in. For Rojo projects also Rojo from [Rokit](https://github.com/rojo-rbx/rokit), in the version your `rokit.toml` names (none: 7.7.1).
 
 ## What it does
 
