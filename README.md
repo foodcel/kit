@@ -1,6 +1,6 @@
 # kit
 
-**Roblox Studio for AI agents.** Many agents share one Windows PC, and none of them ever opens, books, waits for or cleans up a Studio. An agent sends a job, kit plays it in a Studio without a window and sends back one answer.
+**Roblox Studio for AI agents.** Many agents share one Windows PC, and none of them ever has to open, book or clean up a Studio. An agent sends a job, kit plays it in a Studio without a window and sends back one answer.
 
 ![The answer to the first job below: the laser has opened the vault](docs/door.jpg)
 
@@ -48,6 +48,7 @@ That is the whole setup. `kit` alone prints [one page](PAGE.md), which is all an
 
 **One Studio for everybody, never a window**
 - A queue across all agents and chats. As many Studios run as memory and processor carry, and each job that waits is told why.
+- kit remembers what memory each place took, and starts only what fits. An idle Studio gives its memory back.
 - Several jobs in one call run side by side, each in a fresh copy of the place.
 - Nothing opens on your screen, and nothing takes your mouse, keyboard or sound. Your own Studio is left alone.
 
@@ -77,7 +78,7 @@ That is the whole setup. `kit` alone prints [one page](PAGE.md), which is all an
 
 The first line is a test you can repeat (median of 9 runs with a window and 7 without). The second comes from kit's own log of one busy PC: 2,607 jobs of 17 chats in four days. It counts memory only that Studio uses, at its highest. On top of that an agent that is only thinking holds no Studio at all.
 
-In those four days 2 jobs in 2,607 ended because Studio failed for good, 124 were saved by playing them again. A job waited 10 seconds for its Studio (median).
+In those four days 2 jobs in 2,607 ended because Studio failed for good; 124 needed a second or third try, which kit did by itself. A job waited 10 seconds for its Studio (median).
 
 ## The window
 
