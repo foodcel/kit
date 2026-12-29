@@ -4,3 +4,4 @@ __pycache__/
 *.tmp
 *.rbxl.lock
 /.claude/
+/examples/*.png

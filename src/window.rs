@@ -94,7 +94,7 @@ pub fn server(home: &Home, from: &Path, parts: &[Part], job: &Folder) -> Result<
 /// Silent, a copy of `from` open, the phone's screen set: ready for `play`.
 pub fn start(home: &Home, from: &Path, parts: &[Part]) -> Result<Studio, String> {
     let players = most(parts);
-    // Four Studios for two players: an empty map took 10.2 (F256), MotorTown's was refused more at 13 and crashed (F398)
+    // Four Studios for two players: an empty map took 10.2 (F256), Cars's was refused more at 13 and crashed (F398)
     let gb = MOST_GB + if players > 1 { 5.0 * f64::from(players) } else { 0.0 };
     let mut studio = Studio::launch(home, true, gb, None)?;
     std::thread::sleep(Duration::from_millis(300)); // it refuses right after our questions, and each refusal brings the next one (F294)

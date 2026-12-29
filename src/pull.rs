@@ -478,7 +478,7 @@ fn find_rojo(project: &Path) -> Result<PathBuf, String> {
     let version = pinned.unwrap_or("7.7.1".to_owned());
     let dir = env::home_dir().unwrap_or_default().join(".rokit/tool-storage/rojo-rbx/rojo");
     let path = dir.join(&version).join(format!("rojo{}", env::consts::EXE_SUFFIX));
-    let missing = format!("Rojo {version} is not at {}: run `rokit install`", path.display());
+    let missing = format!("Rojo {version} is not at {}: run `rokit add --global rojo-rbx/rojo@{version}`", path.display());
     if path.is_file() { Ok(path) } else { Err(missing) }
 }
 

@@ -1,0 +1,21 @@
+name: test
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Some tests build a project: kit takes the rojo that Rokit has installed
+      - name: rojo
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v7.7.1 -R rojo-rbx/rojo -p "*-windows-x86_64.zip" -O rojo.zip
+          Expand-Archive rojo.zip $HOME/.rokit/tool-storage/rojo-rbx/rojo/7.7.1
+      - run: cargo test --locked
