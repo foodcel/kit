@@ -10,4 +10,13 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      # Some tests build a project: kit calls rojo for that
+      - name: rojo
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v7.7.1 -R rojo-rbx/rojo -p "*-windows-x86_64.zip" -O rojo.zip
+          Expand-Archive rojo.zip $env:RUNNER_TEMP/rojo
+          Add-Content $env:GITHUB_PATH "$env:RUNNER_TEMP/rojo"
       - run: cargo test --locked
