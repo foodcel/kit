@@ -69,27 +69,67 @@ That is the whole setup. `kit` alone prints [one page](PAGE.md), which is all an
 **Projects**
 - Takes `.rbxl`, `.rbxlx` or a Rojo project. `pull` brings edits made in Studio back into the project's files, `diff` says what changed.
 
-## Processor and memory
+## Trust me bro benchmarks (test it yourself)
 
-**About 70% less processor and half the memory** of the same test in a normal Studio window:
+**One Studio in kit takes about 1.2 GB of memory, and a quarter of a core while the game runs.** With a window it is 2.5 GB and 0.8 of a core.
+
+**The same job, three ways** (change a small game, play it, open a door, take a picture):
+
+| One agent | Normal Studio | Roblox's headless Studio | kit | kit, second job |
+|---|---:|---:|---:|---:|
+| Memory | 2.5 GB | 1.2 GB | 1.2 GB | 1.3 GB |
+| Processor | 32.5 core-seconds | 9.8 core-seconds | 9.8 core-seconds | **4.4 core-seconds** |
+| Time | 11.8 s | 10.2 s | 9.3 s | **3.7 s** |
+
+The savings of a single game come from Roblox's own headless mode, which kit runs on. kit adds the rest: a queue for all agents, Studios that are used again, a second try when Studio fails, and your file changes only if the job passes.
+
+**One AI agent, one real task** (build a door button, prove it with a mouse click; the same model, three runs each, all nine passed a hidden test):
+
+| | Normal Studio | Headless Studio | kit |
+|---|---:|---:|---:|
+| Time | 122 s | 94 s | **44 s** |
+| Calls | 13 | 13 | **4** |
+| Tokens read | 379,000 | 375,000 | **112,000** |
+
+**Ten agents at once**, one job each:
+
+| | Normal Studio | Headless Studio | kit | kit, Studios warm |
+|---|---:|---:|---:|---:|
+| All ten done | 72 s | 44 s | 24 s | **13 s** |
+| Processor | 348 core-seconds | 99 core-seconds | 83 core-seconds | **69 core-seconds** |
+| Memory, all Studios together | 6.4 GB | **2.4 GB** | 4.4 GB | 6.2 GB |
+
+**Got memory to spare? kit uses it.** One Studio is about 1.2 GB. When agents wait and memory is free, kit opens more of them and keeps them ready: up to 6 here, about 6 GB in use together (Windows counts up to 11 GB as reserved). That buys the speed: ten jobs in 13 s instead of 44, for less processor. kit opens no further Studio when that would leave less than 6 GB free for the rest of your PC, and one that nobody needs closes after 10 minutes. Is every bit of memory precious to you? Then plain headless Studios need the least.
+
+**The running game, idle Studios and real maps:**
 
 | One player | Studio with a window | kit | |
 |---|---:|---:|---:|
 | Processor, game running | 0.78 of a core | 0.23 of a core | **71% less** |
 | Processor, whole 20-second test | 23.8 core-seconds | 8.5 core-seconds | **64% less** |
 | Processor, Studio open and idle | 0.4 to 0.6 of a core | 0.05 to 0.09 of a core | **about 85% less** |
-| Memory, empty place, one picture | 2.5 GB | 1.1 GB | **55% less** |
 | Memory, real maps of 7 to 25 MB | 5.5 GB | 2.8 GB | **50% less** |
 
-An agent that is only thinking holds no Studio at all. And kit clears a Studio and gives it the next place, for a sixth of the processor time of starting a new one.
+An agent that is only thinking holds no Studio at all.
 
-How it was measured, on a PC with 8 cores and 32 GB:
+**Test it yourself:** [`lab/bench`](lab/bench) has the scripts (Python with `psutil`; the window run copies Studio once, 1.6 GB). Close every Studio, then:
 
-- **Processor:** the first example place, the same test four times each way (the window was 1280 x 720), the median, without the start of Studio. Big maps were not compared. The idle line comes from earlier measurements.
-- **Memory of the empty place:** the median of 9 runs with a window and 7 without. Only what Studio alone uses, at its highest.
-- **Memory of real maps:** the median of 11 maps in kit's own log of one busy PC, 2,607 jobs of 17 chats in four days.
+```
+python lab/bench/many.py headless a 10
+python lab/bench/many.py window a 10
+python lab/bench/many.py kit a 10
+```
 
-In those four days 2 jobs in 2,607 ended because Studio failed for good; 124 needed a second or third try, which kit did by itself. A job waited 10 seconds for its Studio (median).
+<details><summary>How it was measured</summary>
+
+On a PC with 8 cores and 32 GB.
+
+- **The same job, and ten agents:** `examples/Town.rbxl`, medians of 3 runs, 6 with ten agents and warm Studios (kit's memory with one agent: one run, and two warm). Memory is what the Studios alone really use, at its highest. Studios start one after the other, because they share one login; kit does the same. The other two got a queue from us that also leaves 6 GB free: Studio has none of its own. In one of the 6 warm runs a Studio got stuck while closing, and its job came 30 s later in another one.
+- **One AI agent:** Claude Sonnet, medians of three. The other two used Studio's own MCP server through a small command, one agent at a time. Tokens read: all that the model read over all its turns, most of it from the cache.
+- **One player, processor:** the first example place, the same test four times each way (the window was 1280 x 720), the median, without the start of Studio. Big maps were not compared. The idle line comes from earlier measurements.
+- **Memory of real maps:** the median of 11 maps in kit's own log of one busy PC, 2,607 jobs of 17 chats in four days. 2 of those jobs ended because Studio failed for good; 124 needed a second or third try, which kit did by itself. A job waited 10 seconds for its Studio (median).
+
+</details>
 
 ## The window
 
