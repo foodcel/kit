@@ -78,7 +78,7 @@ That is the whole setup. `kit` alone prints [one page](PAGE.md), which is all an
 | One agent | Normal Studio | Roblox's headless Studio | kit | kit, second job |
 |---|---:|---:|---:|---:|
 | Memory | 2.5 GB | 1.2 GB | 1.2 GB | 1.3 GB |
-| Processor | 32.5 core-seconds | 9.8 core-seconds | 9.8 core-seconds | **4.4 core-seconds** |
+| Processor time | 32.5 s | 9.8 s | 9.8 s | **4.4 s** |
 | Time | 11.8 s | 10.2 s | 9.3 s | **3.7 s** |
 
 The savings of a single game come from Roblox's own headless mode, which kit runs on. kit adds the rest: a queue for all agents, Studios that are used again, a second try when Studio fails, and your file changes only if the job passes.
@@ -96,7 +96,7 @@ The savings of a single game come from Roblox's own headless mode, which kit run
 | | Normal Studio | Headless Studio | kit | kit, Studios warm |
 |---|---:|---:|---:|---:|
 | All ten done | 72 s | 44 s | 24 s | **13 s** |
-| Processor | 348 core-seconds | 99 core-seconds | 83 core-seconds | **69 core-seconds** |
+| Processor time | 348 s | 99 s | 83 s | **69 s** |
 | Memory, all Studios together | 6.4 GB | **2.4 GB** | 4.4 GB | 6.2 GB |
 
 **Got memory to spare? kit uses it.** One Studio is about 1.2 GB. When agents wait and memory is free, kit opens more of them and keeps them ready: up to 6 here, about 6 GB in use together (Windows counts up to 11 GB as reserved). That buys the speed: ten jobs in 13 s instead of 44, for less processor. kit opens no further Studio when that would leave less than 6 GB free for the rest of your PC, and one that nobody needs closes after 10 minutes. Is every bit of memory precious to you? Then plain headless Studios need the least.
@@ -122,7 +122,7 @@ python lab/bench/many.py kit a 10
 
 <details><summary>How it was measured</summary>
 
-On a PC with 8 cores and 32 GB.
+On a PC with 8 cores and 32 GB. Processor time is one core at full work: two busy cores for 5 seconds are 10 s.
 
 - **The same job, and ten agents:** `examples/Town.rbxl`, medians of 3 runs, 6 with ten agents and warm Studios (kit's memory with one agent: one run, and two warm). Memory is what the Studios alone really use, at its highest. Studios start one after the other, because they share one login; kit does the same. The other two got a queue from us that also leaves 6 GB free: Studio has none of its own. In one of the 6 warm runs a Studio got stuck while closing, and its job came 30 s later in another one.
 - **One AI agent:** Claude Sonnet, medians of three. The other two used Studio's own MCP server through a small command, one agent at a time. Tokens read: all that the model read over all its turns, most of it from the cache.
