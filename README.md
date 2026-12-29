@@ -61,7 +61,7 @@ That is the whole setup. `kit` alone prints [one page](PAGE.md), which is all an
 **Safe to leave alone at night**
 - An agent works on a copy. Your file changes only when the whole job has passed, in one move, with the version before kept.
 - Studio crashed or hung? The same job plays again in another one, up to three times.
-- The same call sent twice is one job, so an agent whose shell died loses nothing.
+- Did the agent's shell die before the answer came? It sends the same call again and gets the answer of the first one.
 - Always 6 GB of memory stay free for you (3 GB while only one job runs).
 - `publish` and code on live servers wait for your yes.
 
