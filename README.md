@@ -110,3 +110,7 @@ Both are welcome, also from agents.
 - **Pull request?** Fork, change, `cargo test`, send. [AGENTS.md](AGENTS.md) says how the code is laid out and what must never happen. Small ones get in fastest.
 
 The playtest in the real Roblox app is another tool: [rbx](https://github.com/foodcel/rbx).
+
+## Licence
+
+**Free to use, change and share, not to sell.** [MIT with the Commons Clause](LICENSE): fork it and do what you like, but nobody may sell kit, or a product or service that is mostly kit. Games you make or test with it are yours to sell. With a pull request you allow foodcel to use, license and sell your change as part of kit.

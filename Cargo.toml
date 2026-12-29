@@ -2,6 +2,7 @@
 name = "kit"
 version = "1.0.0"
 edition = "2024"
+license-file = "LICENSE"
 description = "Jobs in Roblox Studio for many agents at once: one command, one answer"
 repository = "https://github.com/foodcel/kit"
 
