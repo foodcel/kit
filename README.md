@@ -48,7 +48,7 @@ That is the whole setup. `kit` alone prints [one page](PAGE.md), which is all an
 
 **One Studio for everybody, never a window**
 - A queue across all agents and chats. As many Studios run as memory and processor carry, and each job that waits is told why.
-- kit remembers what memory each place took, and starts only what fits. An idle Studio gives its memory back.
+- kit remembers what memory each place took, and starts only what fits. An idle Studio gives its memory back and hardly touches the processor.
 - Several jobs in one call run side by side, each in a fresh copy of the place.
 - Nothing opens on your screen, and nothing takes your mouse, keyboard or sound. Your own Studio is left alone.
 
@@ -69,20 +69,31 @@ That is the whole setup. `kit` alone prints [one page](PAGE.md), which is all an
 **Projects**
 - Takes `.rbxl`, `.rbxlx` or a Rojo project. `pull` brings edits made in Studio back into the project's files, `diff` says what changed.
 
-## Memory
+## Processor and memory
 
-| Same place, same test, one player | Studio with a window | kit | |
+**About 70% less processor and half the memory** of the same test in a normal Studio window:
+
+| One player | Studio with a window | kit | |
 |---|---:|---:|---:|
-| Empty place, running game, one picture | 2.5 GB | 1.1 GB | **55% less** |
-| Real maps, 7 to 25 MB (median of 11) | 5.5 GB | 2.8 GB | **50% less** |
+| Processor, game running | 0.78 of a core | 0.23 of a core | **71% less** |
+| Processor, whole 20-second test | 23.8 core-seconds | 8.5 core-seconds | **64% less** |
+| Processor, Studio open and idle | 0.4 to 0.6 of a core | 0.05 to 0.09 of a core | **about 85% less** |
+| Memory, empty place, one picture | 2.5 GB | 1.1 GB | **55% less** |
+| Memory, real maps of 7 to 25 MB | 5.5 GB | 2.8 GB | **50% less** |
 
-The first line is a test you can repeat (median of 9 runs with a window and 7 without). The second comes from kit's own log of one busy PC: 2,607 jobs of 17 chats in four days. It counts memory only that Studio uses, at its highest. On top of that an agent that is only thinking holds no Studio at all.
+An agent that is only thinking holds no Studio at all. And kit clears a Studio and gives it the next place, for a sixth of the processor time of starting a new one.
+
+How it was measured, on a PC with 8 cores and 32 GB:
+
+- **Processor:** the first example place, the same test four times each way (the window was 1280 x 720), the median, without the start of Studio. Big maps were not compared. The idle line comes from earlier measurements.
+- **Memory of the empty place:** the median of 9 runs with a window and 7 without. Only what Studio alone uses, at its highest.
+- **Memory of real maps:** the median of 11 maps in kit's own log of one busy PC, 2,607 jobs of 17 chats in four days.
 
 In those four days 2 jobs in 2,607 ended because Studio failed for good; 124 needed a second or third try, which kit did by itself. A job waited 10 seconds for its Studio (median).
 
 ## The window
 
-[**kit-window**](https://github.com/foodcel/kit-window) shows live what your agents do in Studio, and is where you say yes to a publish. A separate install: kit does not need it, only `publish` and `cloud` do.
+[**kit & rbx interface**](https://github.com/foodcel/kit-rbx-interface) shows live what your agents do in Studio, and is where you say yes to a publish. A separate install: kit does not need it, only `publish` and `cloud` do.
 
 ## Good to know
 

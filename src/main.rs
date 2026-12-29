@@ -38,14 +38,14 @@ const PATIENCE: Duration = Duration::from_secs(50);
 
 const PAGE: &str = include_str!("../PAGE.md");
 
-/// What the agents do, live: a program of its own, https://github.com/foodcel/kit-window. Beside kit.exe or on the PATH.
+/// What the agents do, live: a program of its own, https://github.com/foodcel/kit-rbx-interface. Beside kit.exe or on the PATH.
 fn window(args: &[String]) -> ExitCode {
     match std::process::Command::new("kit-window").args(args).status() {
         Ok(done) if done.success() => ExitCode::SUCCESS,
         Ok(_) => ExitCode::FAILURE,
         Err(e) => {
             eprintln!(
-                "kit's window is not installed ({e}). It is a program of its own, and no job needs it: https://github.com/foodcel/kit-window"
+                "kit's window is not installed ({e}). It is a program of its own, and no job needs it: https://github.com/foodcel/kit-rbx-interface"
             );
             ExitCode::FAILURE
         }

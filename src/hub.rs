@@ -228,7 +228,7 @@ impl State {
     }
     /// Why each of the waiting jobs has not begun: its own need, or what holds up all of them. One reason for everybody said "needs 9.4 GB"
     /// behind a blank place as well, and an agent made that a rule for its helpers.
-    /// The app sorts the waiting jobs by how these sentences begin (`lacks` in src/data.rs of foodcel/kit-window): change both together.
+    /// The app sorts the waiting jobs by how these sentences begin (`lacks` in src/data.rs of foodcel/kit-rbx-interface): change both together.
     fn whys(&self, (free, promise): (f64, f64)) -> Vec<(u32, String)> {
         let (floor, at_work, shows) = (self.floor(), self.at_work(None), self.shows());
         let warm = self.seats.values().filter(|s| s.idle()).max_by(|a, b| a.gb.total_cmp(&b.gb));

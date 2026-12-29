@@ -5,6 +5,6 @@
 - Your file changes only when the whole job has passed. A Studio that crashes costs the agent nothing: the job plays again.
 - No installer to click through: give your agent the lines in the [README](https://github.com/foodcel/kit#give-it-to-your-agent).
 
-New since the last build: the window is a program of its own now, [kit-window](https://github.com/foodcel/kit-window). Did you use `kit window` before? Install that too, `kit window` then opens it as always.
+New since the last build: the window is a program of its own now, [kit & rbx interface](https://github.com/foodcel/kit-rbx-interface). Did you use `kit window` before? Install that too, `kit window` then opens it as always.
 
 Needs Windows 11 and Roblox Studio 0.752 or newer.
