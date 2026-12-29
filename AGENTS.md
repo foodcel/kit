@@ -32,7 +32,7 @@ A job is a folder. The call makes it and copies the place into it; a program in 
 | `cloud.rs` | publish, code on Roblox's servers, only after the owner's yes |
 | `answer.rs`, `win.rs` | the text an agent reads; every call to Windows |
 
-What the window reads and writes is in `docs/DESIGN.md`, "What the board reads and writes". The window itself: https://github.com/foodcel/kit-window
+What the window reads and writes is in `docs/DESIGN.md`, "What the board reads and writes". The window itself: https://github.com/foodcel/kit-rbx-interface
 
 ## A release
 
