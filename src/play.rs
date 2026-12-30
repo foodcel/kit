@@ -181,10 +181,10 @@ impl Studio {
         let end = play.run();
         play.studio.program.part.lock().unwrap_or_else(|e| e.into_inner()).clear();
         let _ = fs::write(job.path("prints.txt"), play.ear.nameless(&play.ear.said));
-        // A Studio without a window may still hold what the jobs before have left: only the second one is sure to be full of this job
-        let its = !before && (play.studio.window || job.tries() > 1);
-        // And only if Studio is lost: the end of the link helper, say, is no fault of the job
-        let its = its && (play.studio.hangs || !play.studio.program.lives());
+        // Not the first time: the same job has passed in its second Studio (F404). And only if Studio is lost: the end of the link helper,
+        // say, is no fault of the job
+        let lost = play.studio.hangs || !play.studio.program.lives();
+        let its = !before && job.tries() > 1 && lost;
         let (verdict, why) = match (end, play.studio.program.used_up().filter(|_| its)) {
             (Ok(()), _) => (Verdict::Ok, String::new()),
             (Err(Stop::Over(verdict, why)), _) => (verdict, why),
