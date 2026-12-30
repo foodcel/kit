@@ -895,7 +895,8 @@ impl Hub {
                     }
                     result
                 } else {
-                    window::start(&self.home, &quiet, &parts)
+                    let needs = self.state().seats.get(&id).map_or(0.0, |s| s.needs);
+                    window::start(&self.home, &quiet, &parts, needs)
                 }
             }),
         };

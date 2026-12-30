@@ -92,15 +92,23 @@ pub fn server(home: &Home, from: &Path, parts: &[Part], job: &Folder) -> Result<
 }
 
 /// Silent, a copy of `from` open, the phone's screen set: ready for `play`.
-pub fn start(home: &Home, from: &Path, parts: &[Part]) -> Result<Studio, String> {
-    let players = most(parts);
-    // Four Studios for two players: an empty map took 10.2 (F256), Cars's was refused more at 13 and crashed (F398)
-    let gb = MOST_GB + if players > 1 { 5.0 * f64::from(players) } else { 0.0 };
+/// `needs`: GB that such jobs have held before.
+pub fn start(home: &Home, from: &Path, parts: &[Part], needs: f64) -> Result<Studio, String> {
+    let extra = studio::MORE_GB * crate::line::bigger(from.metadata().map_err(at(from))?.len());
+    let gb = limit(most(parts), needs, extra);
     let mut studio = Studio::launch(home, true, gb, None)?;
     std::thread::sleep(Duration::from_millis(300)); // it refuses right after our questions, and each refusal brings the next one (F294)
     let ready = studio.open(from).and_then(|()| silent(&mut studio));
     let ready = ready.and_then(|()| screen(&mut studio, parts));
     ready.inspect_err(|_| studio.end()).map(|()| studio)
+}
+
+/// GB for a Studio with a window, without the `extra` for a big place that `open` adds.
+fn limit(players: u8, needs: f64, extra: f64) -> f64 {
+    // Four Studios for two players: an empty map took 10.2 (F256), Cars's was refused more at 13 and crashed (F398)
+    let usual = MOST_GB + if players > 1 { 5.0 * f64::from(players) } else { 0.0 };
+    // Windows promises 1.5 more than is held (F397), and a job may ask for more than those before: 3 (a guess). A map that holds 5.9 died at 8 (F404)
+    usual.max(needs + 4.5 - extra)
 }
 
 /// The same place once more, as it was, on the screen of these parts. An error: it is not as it was, and another it does not take (F265).
@@ -493,6 +501,14 @@ fn is_of(file: &str, pid: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Red when a map that has held 5.9 GB in a window gets the bare 8 again (F404), or a big place its extra twice.
+    #[test]
+    fn a_window_gets_more_than_such_jobs_have_held() {
+        assert!((limit(1, 5.9, 0.0) - 10.4).abs() < 0.01);
+        assert_eq!((limit(1, 2.0, 0.0), limit(2, 8.2, 0.0)), (8.0, 18.0));
+        assert_eq!(limit(1, 7.7, 7.0), 8.0, "`open` adds the 7");
+    }
 
     /// Red when the copies of a game come while the login gets too old, on a full PC also when that is minutes away: all renew it at once.
     #[test]
