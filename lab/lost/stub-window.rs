@@ -4,11 +4,11 @@ use crate::job::{Kind, Part};
 use crate::studio::Studio;
 use std::path::Path;
 
-pub fn start(home: &Home, from: &Path, parts: &[Part]) -> Result<Studio, String> {
+pub fn start(home: &Home, from: &Path, parts: &[Part], _needs: f64) -> Result<Studio, String> {
     let mut studio = Studio::start(home)?;
-    again(&mut studio, from, parts).inspect_err(|_| studio.end()).map(|()| studio)
+    again(&mut studio, from, parts, 0.0).inspect_err(|_| studio.end()).map(|()| studio)
 }
-pub fn again(studio: &mut Studio, from: &Path, parts: &[Part]) -> Result<(), String> {
+pub fn again(studio: &mut Studio, from: &Path, parts: &[Part], _needs: f64) -> Result<(), String> {
     studio.open(from)?;
     if game(parts).1 == Some((1, 1)) { Err("no screen of 1x1".into()) } else { Ok(()) }
 }

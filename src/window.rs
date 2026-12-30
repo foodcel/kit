@@ -94,13 +94,17 @@ pub fn server(home: &Home, from: &Path, parts: &[Part], job: &Folder) -> Result<
 /// Silent, a copy of `from` open, the phone's screen set: ready for `play`.
 /// `needs`: GB that such jobs have held before.
 pub fn start(home: &Home, from: &Path, parts: &[Part], needs: f64) -> Result<Studio, String> {
-    let extra = studio::MORE_GB * crate::line::bigger(from.metadata().map_err(at(from))?.len());
-    let gb = limit(most(parts), needs, extra);
+    let gb = gives(from, parts, needs)?;
     let mut studio = Studio::launch(home, true, gb, None)?;
     std::thread::sleep(Duration::from_millis(300)); // it refuses right after our questions, and each refusal brings the next one (F294)
     let ready = studio.open(from).and_then(|()| silent(&mut studio));
     let ready = ready.and_then(|()| screen(&mut studio, parts));
     ready.inspect_err(|_| studio.end()).map(|()| studio)
+}
+
+fn gives(from: &Path, parts: &[Part], needs: f64) -> Result<f64, String> {
+    let extra = studio::MORE_GB * crate::line::bigger(from.metadata().map_err(at(from))?.len());
+    Ok(limit(most(parts), needs, extra))
 }
 
 /// GB for a Studio with a window, without the `extra` for a big place that `open` adds.
@@ -112,7 +116,8 @@ fn limit(players: u8, needs: f64, extra: f64) -> f64 {
 }
 
 /// The same place once more, as it was, on the screen of these parts. An error: it is not as it was, and another it does not take (F265).
-pub fn again(studio: &mut Studio, from: &Path, parts: &[Part]) -> Result<(), String> {
+pub fn again(studio: &mut Studio, from: &Path, parts: &[Part], needs: f64) -> Result<(), String> {
+    studio.usual = studio.usual.max(gives(from, parts, needs)?); // this job may need more than the one before
     studio.open(from)?;
     screen(studio, parts)
 }

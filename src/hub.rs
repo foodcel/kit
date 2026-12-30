@@ -1230,7 +1230,8 @@ impl Chair<'_> {
             };
             self.is("opens");
             let (quiet, parts) = self.for_window(&next)?;
-            window::again(studio, &quiet, &parts)?;
+            let needs = self.hub.state().seats.get(&self.id).map_or(0.0, |s| s.needs);
+            window::again(studio, &quiet, &parts, needs)?;
             job = next;
         }
     }
