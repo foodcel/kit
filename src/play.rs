@@ -161,7 +161,6 @@ fn new_lines(text: &str, from: &mut usize) -> usize {
 }
 
 impl Studio {
-    /// The place is open, or the game of the job before is still held. Writes into the job's folder only. `again`: it may be played once more.
     pub fn play(&mut self, job: &Folder, call: &Call, parts: &[Part], again: bool) -> End {
         let began = Instant::now();
         let before = self.program.used_up().is_some();
@@ -181,28 +180,24 @@ impl Studio {
         let end = play.run();
         play.studio.program.part.lock().unwrap_or_else(|e| e.into_inner()).clear();
         let _ = fs::write(job.path("prints.txt"), play.ear.nameless(&play.ear.said));
-        // Not the first time: the same job has passed in its second Studio (F404). And only if Studio is lost: the end of the link helper,
-        // say, is no fault of the job
         let lost = play.studio.hangs || !play.studio.program.lives();
-        let its = !before && job.tries() > 1 && lost;
-        let (verdict, why) = match (end, play.studio.program.used_up().filter(|_| its)) {
-            (Ok(()), _) => (Verdict::Ok, String::new()),
-            (Err(Stop::Over(verdict, why)), _) => (verdict, why),
-            (Err(Stop::Dead(why)), None) => return End::Dead(why),
+        let end = match (end, play.studio.program.used_up().filter(|_| lost && !before)) {
             (Err(Stop::Dead(why)), Some(gb)) => {
                 play.studio.hangs = true;
-                // So said, `Sizes::learn` does not take it for what the place needs
-                let say = "not enough memory: this job wanted more than the";
-                let less = "Ask for less in one job: fewer places to visit, pictures or players";
-                (Verdict::Fail, format!("{say} {gb:.1} GB that kit gives it ({why}). {less}"))
+                Err(used_up(&fs::read_to_string(job.path("died")).unwrap_or_default(), gb, &why))
             }
+            (end, _) => end,
+        };
+        let (verdict, why) = match end {
+            Ok(()) => (Verdict::Ok, String::new()),
+            Err(Stop::Over(verdict, why)) => (verdict, why),
+            Err(Stop::Dead(why)) => return End::Dead(why),
         };
         let mut why = match &why[..] {
             "" if alone => "the server alone".into(),
             _ if alone && !why.contains("server alone") => format!("the server alone: {why}"),
             _ => why,
         };
-        // What should have happened may not have had its turn: the first time such a FAIL is not believed, and the job is played again
         if verdict == Verdict::Fail && play.ear.starved && !job.has("stop") {
             if again {
                 return End::Dead(format!("{FULL}{why}"));
@@ -233,6 +228,18 @@ impl Studio {
 }
 
 const FULL: &str = "the PC was full: ";
+
+const MEMORY: &str = "not enough memory: ";
+
+fn used_up(died: &str, gb: f64, why: &str) -> Stop {
+    if !died.lines().any(|l| l.starts_with(MEMORY)) {
+        let say = "Studio had used up the";
+        return Stop::Dead(format!("{MEMORY}{say} {gb:.1} GB that kit gives it ({why})"));
+    }
+    let less = "Ask for less in one job: fewer places to visit, pictures or players";
+    let say = "this job wanted more than the";
+    Stop::Over(Verdict::Fail, format!("{MEMORY}{say} {gb:.1} GB that kit gives it ({why}). {less}"))
+}
 
 /// What stands behind a FAIL on a full PC. `died`: how its plays before have ended, a line each. Of 25 jobs that failed
 /// the same way in two Studios, one is known to have passed later as it was (F395): so look at the job first, and not at the PC.
@@ -1138,6 +1145,17 @@ mod tests {
         assert_eq!((checks, ear.burnt.len(), ear.burnt[0].1), (2, 50, 1.0));
         ear.expire(|_| secs(6));
         assert!(ear.burnt.is_empty());
+    }
+
+    #[test]
+    fn f404_only_the_second_death_for_memory_is_the_jobs_own() {
+        let Stop::Dead(first) = used_up("", 8.0, "Studio hangs") else { panic!("one is bad luck") };
+        assert!(first.contains("not enough memory") && first.contains("8.0 GB"), "{first}");
+        let other = used_up("Studio has ended\n", 8.0, "Studio hangs");
+        assert!(matches!(other, Stop::Dead(why) if why == first), "the first one for memory");
+        let died = format!("Studio has ended\n{first}\n");
+        let Stop::Over(Verdict::Fail, why) = used_up(&died, 10.4, "Studio hangs") else { panic!() };
+        assert!(why.contains("10.4 GB") && why.contains("Ask for less"), "{why}");
     }
 
     /// Red when the second FAIL blames the PC though it is the first one again (6 jobs looked for a map in the wrong file, each twice for 5 minutes, and
