@@ -413,8 +413,12 @@ impl Program {
     }
 
     fn ask<T>(&self, kind: JOBOBJECTINFOCLASS, to: &mut T) {
-        let (group, size) = (self.group.as_raw_handle(), size_of::<T>() as u32);
-        unsafe { QueryInformationJobObject(group, kind, (&raw mut *to).cast(), size, null_mut()) };
+        ask(&self.group, kind, to);
+    }
+
+    /// The GB that it and its copies may have, if they have ever come up to that.
+    pub fn used_up(&self) -> Option<f64> {
+        used_up(&self.group)
     }
 
     /// GB of memory that nobody else can have meanwhile, and GB Windows has promised it (`PrivateUsage`), of all its programs (F136).
@@ -450,6 +454,19 @@ fn limit(group: &OwnedHandle, gb: f64, with_us: bool) -> io::Result<()> {
     let (kind, size) = (JobObjectExtendedLimitInformation, size_of_val(&l) as u32);
     let group = group.as_raw_handle();
     check(unsafe { SetInformationJobObject(group, kind, (&raw const l).cast(), size) })
+}
+
+fn ask<T>(group: &OwnedHandle, kind: JOBOBJECTINFOCLASS, to: &mut T) {
+    let (group, size) = (group.as_raw_handle(), size_of::<T>() as u32);
+    unsafe { QueryInformationJobObject(group, kind, (&raw mut *to).cast(), size, null_mut()) };
+}
+
+/// Windows does not count what it refuses, and the bit that was too much may have been a big one: so a little below is there, too (F404).
+fn used_up(group: &OwnedHandle) -> Option<f64> {
+    let mut l = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    ask(group, JobObjectExtendedLimitInformation, &mut l);
+    let (most, peak) = (l.JobMemoryLimit as f64 / GB, l.PeakJobMemoryUsed as f64 / GB);
+    (peak > 0.95 * most).then_some(most)
 }
 
 /// Runs a small program of our own to its end. It gets no more than `gb` of memory, and ends when we end.
@@ -826,6 +843,27 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         Watch::new(&dir).wait(Some(&bell), long);
         assert!(began.elapsed() < long, "a ring was lost");
+    }
+
+    /// Red when a program that was refused memory at our own limit passes for one that hangs, or one far below it for one that was refused.
+    #[test]
+    fn who_has_used_up_what_we_give() {
+        let eats = |code: &str| {
+            let group = group(0.25, true).unwrap();
+            let mut c = Command::new("powershell");
+            c.args(["-NoProfile", "-Command", code]).stdin(Stdio::piped());
+            let mut child =
+                no_window(&mut c).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+            check(unsafe {
+                AssignProcessToJobObject(group.as_raw_handle(), child.as_raw_handle())
+            })
+            .unwrap();
+            drop(child.stdin.take());
+            child.wait().unwrap();
+            used_up(&group)
+        };
+        let much = "$a = @(); foreach ($i in 1..60) { $a += ,(New-Object byte[] 8MB) }";
+        assert_eq!((eats("1"), eats(much)), (None, Some(0.25)));
     }
 
     /// Breaks: another program taken for the one that listens, so that a link helper goes on which the Studios of others hang.

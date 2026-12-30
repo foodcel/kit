@@ -24,7 +24,7 @@ fn play(name: &str, job: &str) -> (Answer, Folder) {
     fs::write(folder.path("job.luau"), &words).unwrap();
     let parts = crate::job::read(&words).unwrap().remove(0).parts;
     let began = Instant::now();
-    let mut studio = start(&home, &place, &parts).unwrap();
+    let mut studio = start(&home, &place, &parts, 0.0).unwrap();
     let id = studio.file().map(std::path::Path::to_path_buf);
     println!("window, place, sound off after {:.1} s", began.elapsed().as_secs_f64());
     studio.open(&place).unwrap(); // as the hub does: nothing may happen, its place lies there already (F265)

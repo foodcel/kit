@@ -164,6 +164,7 @@ impl Studio {
     /// The place is open, or the game of the job before is still held. Writes into the job's folder only. `again`: it may be played once more.
     pub fn play(&mut self, job: &Folder, call: &Call, parts: &[Part], again: bool) -> End {
         let began = Instant::now();
+        let before = self.program.used_up().is_some();
         let (name, players) = self.server.take().unzip();
         if players.is_none() {
             self.begin()
@@ -180,10 +181,21 @@ impl Studio {
         let end = play.run();
         play.studio.program.part.lock().unwrap_or_else(|e| e.into_inner()).clear();
         let _ = fs::write(job.path("prints.txt"), play.ear.nameless(&play.ear.said));
-        let (verdict, why) = match end {
-            Ok(()) => (Verdict::Ok, String::new()),
-            Err(Stop::Over(verdict, why)) => (verdict, why),
-            Err(Stop::Dead(why)) => return End::Dead(why),
+        // Not the first time: the same job has passed in its second Studio (F404). And only if Studio is lost: the end of the link helper,
+        // say, is no fault of the job
+        let lost = play.studio.hangs || !play.studio.program.lives();
+        let its = !before && job.tries() > 1 && lost;
+        let (verdict, why) = match (end, play.studio.program.used_up().filter(|_| its)) {
+            (Ok(()), _) => (Verdict::Ok, String::new()),
+            (Err(Stop::Over(verdict, why)), _) => (verdict, why),
+            (Err(Stop::Dead(why)), None) => return End::Dead(why),
+            (Err(Stop::Dead(why)), Some(gb)) => {
+                play.studio.hangs = true;
+                // So said, `Sizes::learn` does not take it for what the place needs
+                let say = "not enough memory: this job wanted more than the";
+                let less = "Ask for less in one job: fewer places to visit, pictures or players";
+                (Verdict::Fail, format!("{say} {gb:.1} GB that kit gives it ({why}). {less}"))
+            }
         };
         let mut why = match &why[..] {
             "" if alone => "the server alone".into(),

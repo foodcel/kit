@@ -895,7 +895,8 @@ impl Hub {
                     }
                     result
                 } else {
-                    window::start(&self.home, &quiet, &parts)
+                    let needs = self.state().seats.get(&id).map_or(0.0, |s| s.needs);
+                    window::start(&self.home, &quiet, &parts, needs)
                 }
             }),
         };
@@ -1229,7 +1230,8 @@ impl Chair<'_> {
             };
             self.is("opens");
             let (quiet, parts) = self.for_window(&next)?;
-            window::again(studio, &quiet, &parts)?;
+            let needs = self.hub.state().seats.get(&self.id).map_or(0.0, |s| s.needs);
+            window::again(studio, &quiet, &parts, needs)?;
             job = next;
         }
     }
