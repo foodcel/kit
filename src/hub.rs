@@ -1293,14 +1293,11 @@ impl Chair<'_> {
         self.end(job, &Answer::short(Verdict::Broken, why)).map(|_| None)
     }
 
-    /// Plays one job in a fresh copy, or in the game that is held. `true`: its game is held now. An error: this Studio is of no more use,
-    /// and the job, still without an answer, goes to another one.
     fn play(&self, studio: &mut Studio, job: &Folder, call: &Call) -> Result<bool, String> {
         let before = levels(&self.hub.home, call)?;
         let own = own_parts(call, &before.concat())?;
         let is = |of: fn(&Kind) -> bool| move |p: &Part| of(&p.kind);
         let web = is(|k| matches!(k, Kind::Game { web: true, .. }));
-        // The file of a game that runs holds our own scripts, and the edits of the job before are to be in it: so from the start.
         let saves = own
             .iter()
             .any(is(|k| matches!(k, Kind::Save { .. } | Kind::Publish { .. } | Kind::Diff { .. })));
@@ -1322,15 +1319,7 @@ impl Chair<'_> {
             self.is("opens");
             self.set(|s| s.place.clear());
             if let Err(why) = studio.open(&quiet) {
-                // Is it the file and not Studio? Then our own reader stumbles over it, too, and no other Studio needs to try.
-                // Not when the job before or the link helper is to blame: then Studio has not even looked at this file.
-                return match place::ask("read", &[&place]) {
-                    Err(e) if studio.program.lives() && !outside("", &why) => fail(format!(
-                        "{} does not open. Studio: {why}. kit's own reader: {e}",
-                        call.what
-                    )),
-                    _ => Err(why),
-                };
+                return self.refused(studio, job, call, &quiet, why);
             }
             self.is("plays");
             for level in &before {
@@ -1358,15 +1347,12 @@ impl Chair<'_> {
         }
         self.is("plays");
         if let Some(p) = own.iter().find(|p| web(p)) {
-            // A line of its own, as `Cloud::once` writes them
             let say = format!("line {}: the game may have changed something on the web\n", p.line);
             job.mark("once", &say).map_err(at(&job.dir))?;
         }
         if job.has("stop") {
-            // `kit stop` marks first and looks for `once` then, we the other way round: so one of us sees the other.
             return fail(STOPPED.into());
         }
-        // What has reached the web, here or in the game that goes on, happens once
         let again = job.tries() < 2 && !before.iter().flatten().chain(&own).any(web);
         let (mut answer, saved, held) = match studio.play(job, call, &own, again) {
             End::Dead(why) => return Err(why),
@@ -1377,13 +1363,11 @@ impl Chair<'_> {
         if !edits {
             self.set(|s| s.place = lies(call, &job.path(&call.copy)));
         }
-        // What Studio opened may have had another ending than the place.
         let own_name = job.path(&call.saved());
         if let Some(file) = saved.as_ref().filter(|f| **f != own_name) {
             fs::rename(file, &own_name).map_err(at(&own_name))?;
         }
         let saved = saved.map(|_| own_name);
-        // The same place: no surface is hidden, but an edit may have left an old pack beside a new map.
         if let Some(file) = saved.as_ref().filter(|f| quiet != place || surfaces::any(f))
             && let Err(e) = place::ask("put_back", &[file, &quiet, file])
         {
@@ -1394,15 +1378,39 @@ impl Chair<'_> {
         } else if saves && edits && saved.is_none() {
             return Err("all parts passed, but Studio gave no file to save".into());
         } else if own.iter().any(is(takes_time)) {
-            // What the next kit would save after a crash of the PC is on the disk before `played.json` names it (F348)
             saved.map_or(Ok(()), |file| flush(&file).map_err(at(&file)))?;
-            // Behind `State::over` the first thread finds it anew, as one that needs no Studio, and this Studio takes the next job.
             note(job, &answer)?;
         } else {
             finish(&self.hub.home, job, call, &own, answer, edits)?;
             self.log(job);
         }
         Ok(held)
+    }
+
+    fn refused(
+        &self,
+        studio: &Studio,
+        job: &Folder,
+        call: &Call,
+        shown: &Path,
+        why: String,
+    ) -> Result<bool, String> {
+        let place = job.path(&call.copy);
+        let fail = |more: String| {
+            let why = format!("{} does not open. Studio: {why}. {more}", call.what);
+            self.end(job, &Answer::short(Verdict::Fail, why))
+        };
+        if !studio.program.lives() || outside("", &why) {
+            return Err(why);
+        }
+        if let Err(e) = place::ask("read", &[&place]) {
+            return fail(format!("kit's own reader: {e}"));
+        }
+        let died = fs::read_to_string(job.path("died")).unwrap_or_default();
+        if shown == place && refused_the_same_way(&died, &why) {
+            return fail("A second Studio said the same, so it is the file".into());
+        }
+        Err(why)
     }
 
     /// It has its answer, and no game of it is held: `false`.
@@ -1444,6 +1452,11 @@ fn outside(died: &str, why: &str) -> bool {
             || [crate::link::ENDED, studio::SLOW].iter().any(|w| why.contains(w))
     };
     is(why) && died.lines().filter(|l| is(l)).count() < FREE
+}
+
+fn refused_the_same_way(died: &str, why: &str) -> bool {
+    let why = why.replace('\n', " ");
+    why.contains("Couldn't open the file: ") && died.lines().any(|before| before == why)
 }
 
 /// So many of a job's tries have no death in `died`: they were lost with kit itself, whose own end leaves no line there.
@@ -1694,6 +1707,19 @@ mod tests {
             let busy = seat(busy);
             assert!(!hands_over(BESIDE, &busy) && hands_over(BESIDE * 2, &busy));
         }
+    }
+
+    #[test]
+    fn f405_a_map_that_two_studios_refuse_alike_is_at_fault_and_one_refusal_is_not_enough() {
+        let refusal =
+            |said: &str| format!("Failed to open the place: Couldn't open the file: {said}");
+        let ours = refusal("Invalid id 191/1 while\ndeserializing instances");
+        let line = format!("{}\n", ours.replace('\n', " "));
+        assert!(refused_the_same_way(&line, &ours));
+        assert!(refused_the_same_way(&format!("{line}Studio hangs\n"), &ours));
+        assert!(!refused_the_same_way("", &ours));
+        assert!(!refused_the_same_way(&line, &refusal("Malformed data")));
+        assert!(!refused_the_same_way("Studio hangs\n", "Studio hangs"));
     }
 
     /// Red when BROKEN names only the link helper, and kit itself had ended three times (job 830 of the night of 24 Dec).
