@@ -5,7 +5,7 @@
 **You want to change kit?** Read on.
 
 - `cargo build` takes seconds after a changed line. `cargo test` needs no Studio. Both must pass, with `cargo fmt` and `cargo clippy -- -D warnings`.
-- `docs/RULES.md`: how code is written here. `docs/DESIGN.md`: how it works, and what must never happen. `docs/FACTS.md`: what it cost days to find out about Studio; `F114` in a comment means fact 114.
+- `docs/RULES.md`: how code is written here. `docs/DESIGN.md`: how it works, and what must never happen. `docs/FACTS.md`: what it cost days to find out about Studio; `F114` in a test's name or an old comment means fact 114.
 - The page an agent reads is `PAGE.md`. A change to what kit does changes that page in the same pull request, and keeps it short.
 - `KIT_HOME=<empty folder>` runs your build beside an installed kit.
 - A try with a real Studio goes through `lab/turn.py`, so that all tries together leave memory for others (`lab/README.md`, `lab/HANDS-OFF.md`). `proof/` kills kit and its Studios at random and counts what is lost.
