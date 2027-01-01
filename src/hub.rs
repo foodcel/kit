@@ -872,10 +872,8 @@ impl Hub {
         (before, own)
     }
 
-    /// The thread of one Studio, from its start to its end. One with a window comes with the place of its job open (F265).
     fn seat(&self, id: usize, previous: Option<Instant>) {
-        let seat = Chair { hub: self, id }; // whatever happens below, its job is free again and the seat is gone
-        // Started without Roblox it hangs for a minute, and signs in at some moment after that. So we look first.
+        let seat = Chair { hub: self, id };
         if !roblox_answers() {
             return self.no_start(AWAY.into(), previous);
         }
@@ -884,32 +882,39 @@ impl Hub {
         let started = match &its {
             None if n.is_some() => return,
             None => Studio::start(&self.home),
-            Some(job) => seat.for_window(job).and_then(|(quiet, parts)| {
-                if self.state().direct(job.n) && !job.has("stop") {
-                    job.mark("direct", "").map_err(at(&job.dir))?;
-                    let result = window::server(&self.home, &quiet, &parts, job);
-                    match &result {
-                        Ok(_) => self.state().direct_failures = 0,
-                        Err(why) if why == window::SPELLING || why == window::OLD_LOGIN => (),
-                        Err(_) => self.state().direct_failures += 1,
-                    }
-                    result
-                } else {
-                    let needs = self.state().seats.get(&id).map_or(0.0, |s| s.needs);
-                    window::start(&self.home, &quiet, &parts, needs)
+            Some(job) => match seat.for_window(job).transpose() {
+                None => {
+                    let mut st = self.state();
+                    st.over(id, None);
+                    st.started = previous;
+                    return;
                 }
-            }),
+                Some(ready) => ready.and_then(|(quiet, parts)| {
+                    if self.state().direct(job.n) && !job.has("stop") {
+                        job.mark("direct", "").map_err(at(&job.dir))?;
+                        let result = window::server(&self.home, &quiet, &parts, job);
+                        match &result {
+                            Ok(_) => self.state().direct_failures = 0,
+                            Err(why) if why == window::SPELLING || why == window::OLD_LOGIN => (),
+                            Err(_) => self.state().direct_failures += 1,
+                        }
+                        result
+                    } else {
+                        let needs = self.state().seats.get(&id).map_or(0.0, |s| s.needs);
+                        window::start(&self.home, &quiet, &parts, needs)
+                    }
+                }),
+            },
         };
         let mut studio = match started {
             Ok(studio) => studio,
             Err(why) => {
-                // A reason other than the sign-in may be the job's own fault, like a screen of a size that does not exist: that costs it a try.
                 if let Some(job) = its.filter(|_| !studio::no_jobs_fault(&why))
                     && matches!(seat.begin(&job), Ok(Some(_)))
                 {
                     died(&job, why.clone());
                 }
-                self.state().over(id, None); // the next try needs room for Edit too
+                self.state().over(id, None);
                 return self.no_start(why, previous);
             }
         };
@@ -920,7 +925,6 @@ impl Hub {
             None => seat.work(&mut studio),
         };
         if let Err(why) = said {
-            // In a job's folder it stands, too, unless it happened between two jobs
             let say = format!(
                 "{} Studio {} is of no more use: {why}\n",
                 win::today(),
@@ -929,7 +933,7 @@ impl Hub {
             let _ = append(&self.home.dir.join("hub.log"), &say);
         }
         seat.is("ends");
-        studio.begin(); // what its log has said since its last job
+        studio.begin();
         self.state().uploads += studio.uploads;
         studio.end();
     }
@@ -1206,7 +1210,6 @@ impl Chair<'_> {
         }
     }
 
-    /// Its job, then those that want the same place, too. Each of them saves the start of a Studio.
     fn at_the_window(&self, studio: &mut Studio, mut job: Folder) -> Result<(), String> {
         let began = Instant::now();
         loop {
@@ -1229,23 +1232,33 @@ impl Chair<'_> {
                 }
             };
             self.is("opens");
-            let (quiet, parts) = self.for_window(&next)?;
+            let Some((quiet, parts)) = self.for_window(&next)? else {
+                self.hub.state().over(self.id, None);
+                return Ok(());
+            };
             let needs = self.hub.state().seats.get(&self.id).map_or(0.0, |s| s.needs);
             window::again(studio, &quiet, &parts, needs)?;
             job = next;
         }
     }
 
-    /// The file that Studio shall open for this job, and all parts that will run there.
-    fn for_window(&self, job: &Folder) -> Result<(PathBuf, Vec<Part>), String> {
+    fn for_window(&self, job: &Folder) -> Result<Option<(PathBuf, Vec<Part>)>, String> {
         let c = job.call()?;
         let (mut parts, own) = self.hub.parts(&c);
-        let (quiet, _) = self.hub.quiet(&job.path(&c.copy))?;
+        let quiet = match self.hub.quiet(&job.path(&c.copy)) {
+            Ok((quiet, _)) => quiet,
+            Err(e) => return self.not_shown(job, &c, &e).map(|_| None),
+        };
         parts.extend(own);
         let changes = |p: &Part| matches!(p.kind, Kind::Edit | Kind::Studio { .. });
         let again = window::game(&parts).0 == 1 && !parts.iter().any(changes);
         self.set(|s| s.again = again);
-        Ok((quiet, parts))
+        Ok(Some((quiet, parts)))
+    }
+
+    fn not_shown(&self, job: &Folder, call: &Call, why: &str) -> Result<bool, String> {
+        let why = format!("{} is not shown to Studio: {why}", call.what);
+        self.end(job, &Answer::short(Verdict::Fail, why))
     }
 
     /// The next job for this Studio; from here on it is ours alone.
@@ -1306,7 +1319,7 @@ impl Chair<'_> {
         let fail = |why: String| self.end(job, &Answer::short(Verdict::Fail, why));
         let (quiet, [bare, all]) = match self.hub.quiet(&place) {
             Ok(quiet) => quiet,
-            Err(e) => return fail(format!("{} is not shown to Studio: {e}", call.what)),
+            Err(e) => return self.not_shown(job, call, &e),
         };
         if saves && quiet != place && place.extension().is_some_and(|e| e == "rbxlx") {
             return fail(format!(
